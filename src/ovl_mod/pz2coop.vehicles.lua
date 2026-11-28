@@ -120,6 +120,7 @@ if s == nil then
     bCalibLogged = false,
     bNeckCalibLogged = false,
     tDriverAvatarBuild = nil, -- resumable coroutine builder for vanilla SeatDriver StartScreenAvatar
+    tFriendDriver = nil,      -- {nVehicle, nHolder, nAvatar, co, nAge, nSteer} remote driver motion-graph rig on SeatDriver
     tDriverHiddenState = {},  -- [nEntityID] = bool; guards Cobra's ref-counted model:SetHidden against double-hides
     tCamGlide = nil,          -- {fromX, fromY, fromZ, toX, toY, toZ, elapsed, dur}
     bHeadlightsOn = false,
@@ -714,6 +715,12 @@ local StepNativeHeadlights = function(_nVehicle)
 end
 
 Vehicles.ToggleHeadlights = function(_bForceState, _bNoSend)
+  -- Only the Seat 1 occupant controls the headlights; passengers keep the current state.
+  if s.nLocalSeat ~= 1 then
+    PlayUiSound("Staff_Invalid_Placement")
+    ShowToast("Only the driver can switch the headlights", "Red")
+    return s.bHeadlightsOn == true
+  end
   local bNext = (_bForceState ~= nil) and (_bForceState == true) or (not s.bHeadlightsOn)
   ApplyHeadlights(bNext, s.nVehicle)
   local bAudio = false
@@ -1378,6 +1385,9 @@ local SyncFriendVehicleAvatar = function(_nVehicle)
       return
     end
     local nVehYaw, nVehPitch, nVehRoll = ExtractTransformYPR(trVeh)
+    -- A friend driving is drawn by the motion-graph driver rig (StepFriendDriver) once it is built.
+    local tFD = s.tFriendDriver
+    local bRigShown = nFriendSeat == 1 and tFD ~= nil and tFD.nVehicle == _nVehicle and tFD.nAvatar ~= nil and tFD.co == nil
     Presence.SetVehicleFriendOverride({
       nVehicle = _nVehicle,
       lx = tLoc.x, ly = tLoc.y, lz = tLoc.z,
@@ -1385,7 +1395,7 @@ local SyncFriendVehicleAvatar = function(_nVehicle)
       yaw = nVehYaw, pitch = nVehPitch, roll = nVehRoll,
       seat = nFriendSeat,
       clip = c_sSitClip,
-      bHidden = false,
+      bHidden = bRigShown,
     })
   end)
 end
@@ -1606,6 +1616,112 @@ local StepDriverAvatarBuild = function(_oDriveSelf, _nDt)
       SetDriverAvatarState(oSelf, bIsDriver, not (oSelf.bThirdPersonCamera == true))
       Log("driver avatar ready (entity " .. tostring(oSelf.nAvatar) .. ", driver=" .. tostring(bIsDriver) .. ")")
     end
+  end
+end
+
+-- ---- remote driver rig: vanilla motion-graph driver avatar (isBuggyDriver + steering) for the friend in Seat 1 ----
+-- The presence friend body only knows baked clips ($OnRideSitIdle), so a friend driving would sit idle with hands off the
+-- wheel. The driving pose lives in the avatar motion graph, so the friend gets the same StartScreenAvatar "driver" recipe
+-- vanilla uses for the local driver, built from their sanitized look under our own holder entity on SeatDriver
+-- (StartScreenAvatar replaces any "Avatar" child of its parent, so the local SeatDriver avatar stays untouched).
+
+local DestroyFriendDriver = function(_sReason)
+  local tFD = s.tFriendDriver
+  if tFD == nil then
+    return
+  end
+  s.tFriendDriver = nil
+  if tFD.nHolder ~= nil then
+    pcall(api.entity.DestroyEntity, tFD.nHolder)
+  end
+  if _sReason ~= nil then
+    Log("friend driver rig removed (" .. tostring(_sReason) .. ")")
+  end
+end
+
+local StepFriendDriver = function(_nDt, _nVehicle)
+  local bFriendDrives = _nVehicle ~= nil and s.tSeats[1] ~= nil and s.tSeats[1].peer == "friend"
+  local tLook = bFriendDrives and Presence.GetFriendAvatarData ~= nil and Presence.GetFriendAvatarData() or nil
+  if not bFriendDrives or tLook == nil then
+    DestroyFriendDriver(s.tFriendDriver ~= nil and "friend left driver seat" or nil)
+    return
+  end
+  local tFD = s.tFriendDriver
+  if tFD ~= nil and (tFD.nVehicle ~= _nVehicle or tFD.tLook ~= tLook) then
+    DestroyFriendDriver("vehicle or friend look changed")
+    tFD = nil
+  end
+  if tFD == nil then
+    if s.nFriendDriverRetryAt ~= nil and (s.nClock or 0) < s.nFriendDriverRetryAt then
+      return
+    end
+    local bOkSeat, nSeatEnt = pcall(api.entity.FindEntityByName, "SeatDriver", _nVehicle)
+    if not bOkSeat or nSeatEnt == nil then
+      return
+    end
+    local bSSOk, StartScreenAvatar = pcall(require, "StartScreen.Shared.StartScreenAvatar")
+    if not bSSOk or type(StartScreenAvatar) ~= "table" then
+      return
+    end
+    local tAvatar = StartScreenAvatar.AvatarVersionCheck(tLook)
+    if tAvatar == nil then
+      return
+    end
+    local token = api.entity.CreateRequestCompletionToken()
+    local bOkH, nHolder = pcall(api.entity.InstantiatePrefab, {Components = {Transform = {}}}, "PZ2CoopFriendDriver",
+      token, TransformQ.Identity, nSeatEnt, true, nil)
+    if not bOkH or nHolder == nil then
+      Log("friend driver holder spawn failed: " .. tostring(nHolder))
+      s.nFriendDriverRetryAt = (s.nClock or 0) + 5.0
+      return
+    end
+    tFD = {nVehicle = _nVehicle, nHolder = nHolder, nAvatar = nil, nAge = 0, nSteer = 0, tLook = tLook}
+    tFD.co = coroutine.create(function()
+      while not api.entity.HaveRequestsCompleted(token) do
+        coroutine.yield()
+      end
+      local oSSA = StartScreenAvatar:new()
+      oSSA:Create(tAvatar, nHolder, "driver", "Static")
+      tFD.nAvatar = oSSA.nAnimatedEntityID
+    end)
+    s.tFriendDriver = tFD
+    Log("building friend driver rig on SeatDriver (holder " .. tostring(nHolder) .. ")")
+  end
+  local nDt = (type(_nDt) == "number" and _nDt > 0) and _nDt or (1 / 60)
+  if tFD.co ~= nil then
+    tFD.nAge = tFD.nAge + nDt
+    local bOk, sErr = coroutine.resume(tFD.co)
+    if not bOk or tFD.nAge >= c_nDriverAvatarTimeout then
+      Log("friend driver rig build " .. (bOk and "timed out" or ("error: " .. tostring(sErr))))
+      DestroyFriendDriver()
+      s.nFriendDriverRetryAt = (s.nClock or 0) + 5.0
+      return
+    end
+    if coroutine.status(tFD.co) ~= "dead" then
+      return
+    end
+    tFD.co = nil
+    if tFD.nAvatar == nil then
+      Log("friend driver rig build returned no avatar")
+      DestroyFriendDriver()
+      s.nFriendDriverRetryAt = (s.nClock or 0) + 5.0
+      return
+    end
+    local tWorld = WorldAPIs()
+    if tWorld ~= nil and tWorld.transform ~= nil and tWorld.transform.SetPosition ~= nil then
+      pcall(tWorld.transform.SetPosition, tWorld.transform, tFD.nAvatar, Vector3:new(0, 0, 0))
+    end
+    Log("friend driver rig ready (entity " .. tostring(tFD.nAvatar) .. ")")
+  end
+  -- Drive the wheel animation from the remote driver's steering (same variables vanilla Advance writes).
+  local nSteer = (s.tRemotePose ~= nil and IsFinite(s.tRemotePose.steer)) and Clamp(s.tRemotePose.steer, -1, 1) or 0
+  tFD.nSteer = nSteer
+  local tWorld = WorldAPIs()
+  local mg = tWorld and tWorld.motiongraph
+  if mg ~= nil and mg.SetVariable ~= nil then
+    pcall(mg.SetVariable, mg, tFD.nAvatar, "isBuggyDriver", true)
+    pcall(mg.SetVariable, mg, tFD.nAvatar, "steerLeft", nSteer < 0 and -nSteer or 0)
+    pcall(mg.SetVariable, mg, tFD.nAvatar, "steerRight", nSteer > 0 and nSteer or 0)
   end
 end
 
@@ -2452,6 +2568,7 @@ Vehicles.Uninstall = function()
   ReleaseAutoGate()
   RestoreVehicleIgnoredCollisions(s.nVehicle)
   ReleaseHeadlightDisableClaims()
+  DestroyFriendDriver()
   if Presence.SetVehiclePromptProvider ~= nil then
     Presence.SetVehiclePromptProvider(nil)
   end
@@ -2482,6 +2599,8 @@ Vehicles.Reset = function()
   ReleaseAutoGate()
   RestoreVehicleIgnoredCollisions(s.nVehicle)
   ReleaseHeadlightDisableClaims()
+  DestroyFriendDriver()
+  s.nFriendDriverRetryAt = nil
   s.nVehicle = nil
   s.bHasVehicle = false
   s.nLocalSeat = nil
@@ -2520,16 +2639,17 @@ Vehicles.OnPeerConnected = function()
   if s.nLocalSeat ~= nil then
     SendVehicleEvent({op = "seat", seat = s.nLocalSeat})
   end
-  if s.bHeadlightsManual then
-    SendVehicleEvent({op = "lights", on = s.bHeadlightsOn})
-  end
   if s.nLocalSeat == 1 then
+    if s.bHeadlightsManual then
+      SendVehicleEvent({op = "lights", on = s.bHeadlightsOn})
+    end
     SendDriverPose()
   end
 end
 
 Vehicles.OnPeerDisconnected = function()
   ClearPeerFromSeats("friend")
+  DestroyFriendDriver("peer disconnected")
   s.tRemotePose = nil
   s.tSmoothPose = nil
   if Presence.SetVehicleFriendOverride ~= nil then
@@ -2578,6 +2698,7 @@ Vehicles.Update = function(_nDt, _bActive)
 
   -- Apply remote driver's interpolated vehicle pose, friend occupant avatar placement, & manual native headlights.
   StepDriverAvatarBuild(s.tDriveModeSelf, nDt)
+  StepFriendDriver(nDt, nVeh)
   if nVeh ~= nil then
     StepRemoteVehiclePose(nDt, nVeh)
     SyncFriendVehicleAvatar(nVeh)
@@ -2637,7 +2758,12 @@ Vehicles.OnPacket = function(_tMsg)
         Log("friend entered seat " .. tostring(tEv.seat) .. " (" .. c_tSeatDefs[tEv.seat].label .. ")")
       end
     elseif tEv.op == "lights" then
-      ApplyHeadlights(tEv.on, nVeh)
+      -- Only honour a toggle from the peer who occupies Seat 1 (Driver).
+      if s.tSeats[1] ~= nil and s.tSeats[1].peer == "friend" then
+        ApplyHeadlights(tEv.on, nVeh)
+      else
+        Log("ignored headlight toggle from non-driver friend")
+      end
     elseif tEv.op == "respawn" then
       if nVeh ~= nil then
         pcall(function()

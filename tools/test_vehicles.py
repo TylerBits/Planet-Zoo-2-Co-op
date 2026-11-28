@@ -723,6 +723,12 @@ assert(retMode and retMode.args[1] == "DriveVehicle" and retMode.args[2].nSeat =
   "PhotoUIMode exit must return passenger to seat 3")
 
 -- 8) Native buggy headlights (L) control Headlight_Left & Headlight_Right via api.lighting (NO CameraTorch spawns)
+-- VEH-05: a passenger (still in seat 3 here) may not toggle the headlights.
+calls, packets = {}, {}
+assert(Vehicles.GetLocalSeat() == 3)
+assert(Vehicles.ToggleHeadlights() == false, "passenger toggle must keep headlights OFF")
+assert(#findCalls("LightingSetEnable") == 0 and #packets == 0, "passenger toggle must not touch lights or send packets")
+assert(Vehicles.SwapToSeat(1) == true)
 calls, packets = {}, {}
 assert(Vehicles.ToggleHeadlights() == true)
 assert(#findCalls("InstantiatePrefab") == 0, "native headlights must NOT spawn custom CameraTorch prefabs")
@@ -748,7 +754,7 @@ assert(#relCalls == 2, "turning headlights back ON must ReleaseDisableLight on b
 Vehicles.ToggleHeadlights(false, true)
 
 -- 9) Auto-open habitat gates while driving (ignores Aquarium Staff Doors)
-assert(Vehicles.SwapToSeat(1) == true)
+assert(Vehicles.GetLocalSeat() == 1)
 entityTransforms[gateAquariumId] = makeTransform(100, 0, 102, 0, 0, 0)
 entityTransforms[gateNormalId] = makeTransform(100, 0, 104, 0, 0, 0)
 fpiEntities[gateAquariumId] = {sType = "HabitatGate", nParentEntityID = gateAquariumId}
@@ -791,6 +797,15 @@ Vehicles.Update(0.05, true)
 assert(lastCall("SetTransform") ~= nil, "remote driver 0x13 pose must move vehicle transform")
 assert(pState.tVehicleFriendOverride ~= nil and pState.tVehicleFriendOverride.seat == 1 and pState.tVehicleFriendOverride.clip == "$OnRideSitIdle",
   "friend seat override must be updated with $OnRideSitIdle")
+-- VEH-05: incoming headlight toggles apply only while the friend occupies Seat 1.
+local bLightsBefore = Vehicles.GetState().bHeadlightsOn == true
+Vehicles.OnPacket({nType = 0x12, tData = {k = "vehicle", op = "lights", on = not bLightsBefore}})
+assert((Vehicles.GetState().bHeadlightsOn == true) == (not bLightsBefore), "driver friend headlight toggle must apply")
+Vehicles.OnPacket({nType = 0x12, tData = {k = "vehicle", op = "seat", seat = 4}})
+Vehicles.OnPacket({nType = 0x12, tData = {k = "vehicle", op = "lights", on = bLightsBefore}})
+assert((Vehicles.GetState().bHeadlightsOn == true) == (not bLightsBefore), "passenger friend headlight toggle must be ignored")
+Vehicles.OnPacket({nType = 0x12, tData = {k = "vehicle", op = "seat", seat = 1}})
+Vehicles.OnPacket({nType = 0x12, tData = {k = "vehicle", op = "lights", on = bLightsBefore}})
 
 -- Simultaneous seat race: client in seat 2 yields to seat 3 when host claims seat 2
 role = "client"

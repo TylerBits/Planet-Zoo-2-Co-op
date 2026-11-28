@@ -29,6 +29,7 @@ local c_tPlans = {
   mirror_place    = { mod = "PZ2Coop.AT_Mirror_Place",    entry = "mp_setup",           needsMenu = false, needsHost = true,  loopback = false },
   host_stress     = { mod = "PZ2Coop.AT_Host_Stress",     entry = "hs_cycle",           needsMenu = false, needsHost = true,  loopback = false },
   vehicle_bounds  = { mod = "PZ2Coop.AT_Vehicle_Bounds",  entry = "vb_setup",           needsMenu = false, needsHost = false, loopback = false },
+  vehicle_coop    = { mod = "PZ2Coop.AT_Vehicle_Coop",    entry = "vc_setup",           needsMenu = false, needsHost = true,  loopback = true  },
   eval            = { mod = "PZ2Coop.AT_Eval",            entry = "eval_run",           needsMenu = false, needsHost = false, loopback = false },
 }
 
@@ -255,7 +256,7 @@ Autotest.Start = function(_sPlan)
   s.bStaffHireSent = false
   s.bStaffFireSent = false
   s.nStaffCountBefore = 0
-  s.fw, s.sc, s.gp, s.ep, s.mp, s.hs, s.vb = nil, nil, nil, nil, nil, nil, nil
+  s.fw, s.sc, s.gp, s.ep, s.mp, s.hs, s.vb, s.vc = nil, nil, nil, nil, nil, nil, nil, nil
   s.sEvalHex = Bridge.TakeAutotestEvalHex and Bridge.TakeAutotestEvalHex() or nil
   s.nTimeStart = Now()
   s.nTimeLoadReq = nil
