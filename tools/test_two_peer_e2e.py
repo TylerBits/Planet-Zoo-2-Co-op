@@ -279,8 +279,11 @@ local mainHUD = {
     end,
   },
 }
+ratingRep = {nReputation = (PEER_GROUP == "TM") and 0.62 or 0.1, nEducationRating = 0.3, bEstablished = false}
+local ratingManager = {GetReputationCategories = function() return ratingRep end}
 local tEnv = {
   RequestInterface = function(_, name)
+    if name == "Interfaces.IParkRatingManager" then return ratingManager end
     if name == "Interfaces.INotificationManager" then return notificationManager end
     if name == "Interfaces.IScenarioManager" then return scenarioManager end
     if name == "Interfaces.INextWorldDataManager" then return nextWorldDataManager end
@@ -635,6 +638,26 @@ def main() -> int:
     pump_wire(host, guest, rounds=12)
     assert guest.globals().state["simPaused"] is True, "guest did not pause with host"
 
+    # Guest unpauses at 2x itself -> asks the host (0x12 k=session) -> host applies it -> both stay at 2x
+    guest.globals().state["simPaused"] = False
+    guest.globals().state["simSpeedIdx"] = 2
+    guest_mgr = guest.globals().ManagerMod.GetActive()
+    guest_mgr._OnLocalSpeedChange(guest_mgr)
+    _, sent_g = pump_wire(host, guest, rounds=40)
+    assert any(t == 0x12 and d.get("k") == "session" and d.get("op") == "speed" and d.get("speed") == 2
+               for t, _, d in sent_g), f"guest speed request not sent: {sent_g}"
+    assert host.globals().state["simPaused"] is False and host.globals().state["simSpeedIdx"] == 2,         "host did not apply the guest's speed request"
+    assert guest.globals().state["simPaused"] is False and guest.globals().state["simSpeedIdx"] == 2,         "guest lost its own speed choice"
+
+    # Guest drifts without asking (missed apply) -> the next host ledgers put it back (no "same as last time" skip)
+    guest.globals().state["simSpeedIdx"] = 1
+    pump_wire(host, guest, rounds=30)
+    assert guest.globals().state["simSpeedIdx"] == 2, "guest speed drift not corrected by host ledger"
+
+    # Reputation: host's ParkRatingManager values are laid over the guest's (SIM-03)
+    assert abs(guest.globals().ratingRep["nReputation"] - 0.62) < 1e-9,         f"guest reputation not following host: {guest.globals().ratingRep['nReputation']}"
+    assert abs(host.globals().ratingRep["nReputation"] - 0.62) < 1e-9, "host reputation was overwritten"
+
     # Host resync button -> sends a fresh 0x02 baseline
     host.globals().Bridge.RequestResync()
     sent_h, _ = pump_wire(host, guest, rounds=5)
@@ -808,7 +831,22 @@ def main() -> int:
         f"guest return to start screen must suppress save: {sc_g_calls}"
     )
 
-    print("ok: two-peer E2E (handshake+ver-mismatch, reconnect, scenarios, saveguard, host-exit kick, speed+ToD, resync, avatars+emotes+props 0x12, water 0x22, staff+research+exhibit 0x30, notifications, Franchise lockout)")
+    # 9. Host goes back to the main menu but keeps the room open -> guest is told and leaves the dead world (NET-01)
+    m_host = make_peer("host", "TM")
+    m_guest = make_peer("client", "AF")
+    for peer, role in ((m_host, "host"), (m_guest, "client")):
+        peer.globals().tick(60)
+        peer.globals().deliverEvent(py_to_lua(peer, {"event": "status", "role": role, "connected": True,
+                                                     "partner_name": "P", "partner_id": "1"}))
+        peer.globals().deliverEvent(py_to_lua(peer, {"event": "peer_connected"}))
+    pump_wire(m_host, m_guest, rounds=10)
+    m_host.globals().Bridge.NoteEnvironment(py_to_lua(m_host, {}), "Environments.StartScreenEnvironment", "Activate")
+    sent_mh, _ = pump_wire(m_host, m_guest, rounds=25)
+    assert any(t == 0x12 and d.get("op") == "host_left_world" for t, _, d in sent_mh), "host never announced leaving its world"
+    assert m_guest.globals().state["returnedToStart"] == 1, "guest stayed in the world after the host went to the menu"
+    assert m_host.globals().state["returnedToStart"] == 0, "host must not be sent anywhere"
+
+    print("ok: two-peer E2E (handshake+ver-mismatch, reconnect, scenarios, saveguard, host-exit kick, host-to-menu kick, speed+ToD, guest speed request, rep, avatars+emotes+props 0x12, water 0x22, staff+research+exhibit 0x30, notifications, Franchise lockout)")
     return 0
 
 

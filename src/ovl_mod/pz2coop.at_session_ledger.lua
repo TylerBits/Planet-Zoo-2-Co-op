@@ -1,0 +1,169 @@
+-- Autotest plan module (loaded lazily by pz2coop.autotest.lua): batch 2 session + ledger checks.
+-- Solo host with loopback: pause/speed broadcast (SIM-02), guest speed request applied on the host, time-of-day
+-- lighting override (SIM-01), reputation overlay surviving ParkRatingManager's recalculation (SIM-03), then a
+-- clean api.game.Quit with the Steam room still open (NET-02; tools/test_live_game.py watches the exit).
+local global = _G
+local api = global.api
+local string = global.string
+local math = global.math
+local table = global.table
+local pcall = global.pcall
+local tostring = global.tostring
+local type = global.type
+local require = global.require
+local Bridge = require("PZ2Coop.Bridge")
+
+local Plan = module(...)
+
+Plan.Register = function(ctx)
+  local s, Log, Record, SetStage = ctx.s, ctx.Log, ctx.Record, ctx.SetStage
+  s.sl, s.slq = nil, nil -- per-run state (Register runs once per Autotest.Start)
+
+  local Manager = function()
+    return require("Managers.PZ2CoopManager").GetActive()
+  end
+
+  local HUD = function()
+    local worldScript = api.world.GetScript(api.world.GetActive())
+    return worldScript and worldScript.GetHUD and worldScript:GetHUD()
+  end
+
+  local SimSettings = function()
+    local t = HUD():GetSimulationTimeSettings()
+    return t.bPaused == true, t.nTimeScaleIndex
+  end
+
+  local Fail = function(_sName, _sDetail)
+    Record(_sName, false, _sDetail)
+    SetStage("cleanup")
+  end
+
+  -- Pause through the HUD like the pause button: the hook must broadcast it at once, and the 1 Hz ledger must
+  -- keep running while the sim is paused.
+  local StepSpeed = function()
+    local m = Manager()
+    if m == nil then
+      return Fail("sl_pause_broadcast", "no active PZ2CoopManager")
+    end
+    local sl = s.sl
+    if sl == nil then
+      sl = {sPhase = "settle"}
+      s.sl = sl
+      HUD():ChangeSimulationSpeedSettings(false, 1)
+      return
+    end
+    if sl.sPhase == "settle" then
+      if s.nStageTime >= 1.5 then
+        sl.nCountBefore = m.nLedgerCount
+        sl.sPhase, sl.nAt = "paused", s.nStageTime
+        HUD():ChangeSimulationSpeedSettings(true, nil)
+      end
+    elseif sl.sPhase == "paused" then
+      local nT = s.nStageTime - sl.nAt
+      if sl.nBroadcastAt == nil and m.nLastSentSpeed == 0 then
+        sl.nBroadcastAt = nT
+        sl.nCountAtBroadcast = m.nLedgerCount
+      end
+      if nT >= 3.2 then
+        local bPaused = SimSettings()
+        Record("sl_pause_broadcast", sl.nBroadcastAt ~= nil and sl.nBroadcastAt <= 0.5 and bPaused,
+          string.format("broadcastAt=%s paused=%s", tostring(sl.nBroadcastAt), tostring(bPaused)))
+        local nWhilePaused = m.nLedgerCount - (sl.nCountAtBroadcast or m.nLedgerCount)
+        Record("sl_paused_ledger_runs", nWhilePaused >= 2 and m.nLastSentSpeed == 0,
+          string.format("ledgersWhilePaused=%d lastSpeed=%s", nWhilePaused, tostring(m.nLastSentSpeed)))
+        -- What a guest's request does on the host (the packet handler, as the friend's 0x12 reaches it).
+        m:_OnSessionPacket({k = "session", op = "speed", speed = 2})
+        sl.sPhase, sl.nAt = "request", s.nStageTime
+      end
+    elseif sl.sPhase == "request" then
+      if s.nStageTime - sl.nAt >= 0.6 then
+        local bPaused, nIndex = SimSettings()
+        Record("sl_friend_speed_request", not bPaused and nIndex == 2 and m.nLastSentSpeed == 2,
+          string.format("paused=%s index=%s lastSent=%s", tostring(bPaused), tostring(nIndex), tostring(m.nLastSentSpeed)))
+        HUD():ChangeSimulationSpeedSettings(false, 1)
+        SetStage("sl_tod")
+      end
+    end
+  end
+
+  -- The guest-side lighting override, and the host's read-back of its own clock afterwards.
+  local StepTod = function()
+    local m = Manager()
+    local park = api.world.GetWorldAPIs().park
+    local bApplied = m:_ApplyTimeOfDay(3.5)
+    local bOver = park:IsApparentTimeOfDayOverridden()
+    local nH, nM = park:GetApparentTimeOfDay()
+    m:_ClearHostOverrides()
+    local bCleared = not park:IsApparentTimeOfDayOverridden()
+    local bOk = bApplied and bOver and nH == 3 and type(nM) == "number" and math.abs(nM - 30) <= 1 and bCleared
+    Record("sl_tod_override", bOk, string.format("applied=%s overridden=%s apparent=%s:%s cleared=%s",
+      tostring(bApplied), tostring(bOver), tostring(nH), tostring(nM), tostring(bCleared)))
+    -- API audit for docs: does the retail park API expose a sim-clock setter that vanilla Lua never calls?
+    local tProbe = {}
+    for _, sName in global.ipairs({"SetTimeOfDay", "SetParkTime", "SetTimeOfMonth", "SetHour", "SetDayPropThrough"}) do
+      local bHas = pcall(function() return park[sName] end)
+      local vFn = bHas and park[sName] or nil
+      table.insert(tProbe, sName .. "=" .. type(vFn))
+    end
+    Log("park clock setters: " .. table.concat(tProbe, " "))
+    SetStage("sl_rep")
+  end
+
+  -- Host values laid over the local ParkRatingManager must survive its own 5 s recalculation, and go away again.
+  local StepRep = function()
+    local m = Manager()
+    local prm = m:_GetRatingManager()
+    if prm == nil then
+      return Fail("sl_rep_overlay", "no IParkRatingManager")
+    end
+    local nBefore = prm:GetReputation()
+    m:_ApplyReputation({k = "session", op = "rep", nReputation = 0.777, nEducationRating = 0.555, est = true}, true)
+    local nApplied = prm:GetReputation()
+    prm:_CalculateReputation()
+    local nAfterCalc = prm:GetReputation()
+    local nEdu = prm:GetReputationCategories().nEducationRating
+    m:_ClearHostOverrides()
+    prm:_CalculateReputation()
+    local nRestored = prm:GetReputation()
+    local bOk = nApplied == 0.777 and nAfterCalc == 0.777 and nEdu == 0.555 and nRestored ~= 0.777
+    Record("sl_rep_overlay", bOk, string.format("before=%s applied=%s afterCalc=%s edu=%s restored=%s",
+      tostring(nBefore), tostring(nApplied), tostring(nAfterCalc), tostring(nEdu), tostring(nRestored)))
+    SetStage("sl_quit")
+  end
+
+  -- Ends the run without "leave": the room stays open so the quit shuts Steam down with a live lobby + socket.
+  local StepQuit = function()
+    local q = s.slq
+    -- quit_probe enters straight from park load: let the park settle first (quitting mid-stream is another case).
+    if q == nil and s.sPlan == "quit_probe" and s.nStageTime < 8.0 then
+      return
+    end
+    if q == nil then
+      q = {}
+      s.slq = q
+      -- session_ledger quits as host; quit_probe (no room) is the same quit without any Steam session.
+      local bWantHost = s.sPlan ~= "quit_probe"
+      Record("sl_quit_requested", (Bridge.GetRole() == "host") == bWantHost, "role=" .. Bridge.GetRole())
+      Bridge.SetLoopback(false)
+      Bridge.Log(string.format("AUTOTEST_SUMMARY pass=%d fail=%d", s.nPass, s.nFail))
+      Bridge.Log("AUTOTEST_DONE")
+      Bridge.Flush(true)
+      return
+    end
+    if s.nStageTime >= 1.0 and not q.bQuit then
+      q.bQuit = true
+      Bridge.Log("autotest: api.game.Quit(true)")
+      Bridge.Flush(true)
+      s.bActive = false
+      s.sStage = "done"
+      api.game.Quit(true)
+    end
+  end
+
+  return {
+    sl_speed = StepSpeed,
+    sl_tod = StepTod,
+    sl_rep = StepRep,
+    sl_quit = StepQuit,
+  }
+end

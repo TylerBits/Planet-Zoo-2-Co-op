@@ -118,17 +118,39 @@ PZ2CoopLuaDatabase.StartBridgeTask = function()
   end
   local fnOriginal = GameScript.OnAdvance
   rawset(GameScript, "__PZ2CoopOriginalOnAdvance", fnOriginal)
+  -- Quitting (game.gamescript.lua): release our UI overlay like vanilla releases its own, then let the DLL go.
+  local fnPrepare = GameScript.OnPrepareToShutdown
+  GameScript.OnPrepareToShutdown = function(self, ...)
+    Bridge.Log("shutdown: GameScript.OnPrepareToShutdown")
+    Bridge.Flush(true)
+    local bOk, sError = pcall(function()
+      require("PZ2Coop.UI").ReleaseOverlay()
+    end)
+    if not bOk then
+      Bridge.Log("shutdown: overlay release error: " .. tostring(sError))
+    end
+    Bridge.Detach()
+    if fnPrepare ~= nil then
+      return fnPrepare(self, ...)
+    end
+  end
   local nFrames = 0
   local bUiErrorLogged = false
   GameScript.OnAdvance = function(self, _nDeltaTime)
     if fnOriginal ~= nil then
       fnOriginal(self, _nDeltaTime)
     end
-    PZ2CoopLuaDatabase.InstallEnvironmentHook()
     -- Real time, not game time: the Esc menu pauses the game, and the bridge must keep flushing (and the
     -- co-op screen keep polling) while it is open.
     local bRealOk, nRealDelta = pcall(api.time.GetDeltaTimeUnscaled)
     local nDelta = (bRealOk and type(nRealDelta) == "number") and nRealDelta or _nDeltaTime
+    -- Quitting: only the bridge detach runs; the per-frame hook checks would re-load vanilla modules every frame
+    -- of the teardown.
+    if Bridge.IsQuitting() then
+      pcall(Bridge.QuitTick, nDelta)
+      return
+    end
+    PZ2CoopLuaDatabase.InstallEnvironmentHook()
     local bUiOk, sUiError = pcall(function()
       require("PZ2Coop.UI").Update(nDelta)
     end)

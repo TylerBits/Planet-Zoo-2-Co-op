@@ -254,6 +254,17 @@ Steam-slot API (`api.save.*`, 37 functions) incl. `RequestSave`, `RequestLoad`, 
 `money:ModifyCash(hostCash - money:GetCash(), <category>)`. No CC setter was found; CC drift handling is still open.
 `LedgerSyncPayload.cash_cents` assumes cents; check whether `GetCash()` returns whole units.
 
+### 7.1 Game speed, time of day, reputation (audited 2026-11-29, live `session_ledger` plan)
+| API | Finding |
+| :--- | :--- |
+| `MainHUD:GetSimulationTimeSettings()` | `{bPaused, nTimeScaleIndex, bApparentEnabled, ...}` (`windows.mainhud.lua`) |
+| `MainHUD:ChangeSimulationSpeedSettings(bPause or nil, nIndex or nil)` | the one path for pause button, speed hotkeys and vanilla mode changes (walk / drive force `(false, 1)`); ignores pause while `bPauseDisabled`. Wrapped on the `Windows.MainHUD` module table. Managers keep `Advance`-ing while paused (`sl_paused_ledger_runs`). |
+| `park:GetTimeOfDay()` -> `nHour, nMinute, nDayProp, nDawnDuskProp` | the sim clock; the HUD clock shows this |
+| `park:OverrideApparentTimeOfDay(true, nPropThroughDay)` / `(false)`, `IsApparentTimeOfDayOverridden()`, `GetApparentTimeOfDay()` | lighting only (the weather panel's time setting); verified live (`sl_tod_override`) |
+| sim-clock setter | **none**: no vanilla Lua call, and the retail park API has no `SetTimeOfDay`, `SetParkTime`, `SetTimeOfMonth`, `SetHour`, `SetDayPropThrough` (runtime probe). A guest's HUD clock and sim schedule therefore stay its own; only its lighting follows the host. |
+| `Interfaces.IParkRatingManager` (`managers.parkratingmanager.lua`, Lua) | `GetReputation()`, `GetReputationCategories()` (the live `tZooReputation` table). No setter; `_CalculateReputation` recomputes it from the local sim every 5 s. Wrapping `Managers.ParkRatingManager._CalculateReputation` and laying values over `self.tZooReputation` afterwards survives the recalculation (`sl_rep_overlay`). |
+| UI overlays (`game.gamescript.lua`) | vanilla `GameScript.OnPrepareToShutdown` calls `api.ui2.UnmapResources` -> waits `AreResourcesUnmapped` -> `UnloadOverlay` for each overlay it loaded. An overlay still loaded at exit makes the game `abort()` in its CRT exit (SIGABRT handler raises `0xFDEAD` -> crash reporter). |
+
 ## 8. Animals — `tWorldAPIs.animals` / `tWorldAPIs.exhibits`
 Actions seen: `animals:AttemptToSendToTradeCentre`, `animals:RemoveAnimal`, `animals:CanSellAnimal`,
 `animals:SetUsingContraceptive`, `animals:GetAnimalsOfSpecies`, `animals:GetCurrentLocationEntity`,

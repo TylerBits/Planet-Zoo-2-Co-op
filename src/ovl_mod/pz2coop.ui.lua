@@ -79,6 +79,35 @@ local UpdateOverlay = function()
   end
 end
 
+-- Vanilla GameScript.OnPrepareToShutdown unmaps and unloads every overlay it loaded before the game exits
+-- (game.gamescript.lua); ours was left loaded, and the exit then ended in abort() (crash reporter on quit, NET-02).
+-- Runs inside that shutdown coroutine, so it may yield. Bounded waits: a stuck overlay must not block quitting.
+UI.ReleaseOverlay = function()
+  local sWas = s.sOverlay
+  if sWas ~= "mapped" and sWas ~= "loading" then
+    return
+  end
+  s.sOverlay = "released"
+  local WaitFor = function(_fnDone)
+    for _ = 1, 600 do
+      local bOk, bDone = pcall(_fnDone, c_sOverlay)
+      if not bOk or bDone then
+        return
+      end
+      global.coroutine.yield()
+    end
+  end
+  if sWas == "loading" then
+    WaitFor(api.ui2.IsOverlayLoaded)
+  else
+    pcall(api.ui2.UnmapResources, c_sOverlay)
+    WaitFor(api.ui2.AreResourcesUnmapped)
+  end
+  local bOk, sError = pcall(api.ui2.UnloadOverlay, c_sOverlay)
+  Bridge.Log("ui overlay released for shutdown (" .. sWas .. "): " .. (bOk and "ok" or tostring(sError)))
+  Bridge.Flush(true)
+end
+
 -- ---- commands from the co-op screen --------------------------------------------------------------
 local RequestFriends = function()
   if s.bAvatarsReset then

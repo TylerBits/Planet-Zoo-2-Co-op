@@ -42,6 +42,7 @@ TIMING_RE = re.compile(r"AUTOTEST_TIMING (.*)$")
 SIGNATURE_RE = re.compile(r"(error|fail|warn|crash|exception|timed out|dropped|refused)", re.IGNORECASE)
 FAST_BOOT_ARGS = ["-nointro", "-skipScenarioIntro", "-disablehelppopup", "-skipComms"]
 CASE_PLANS = ("mirror_place",)  # plans whose module honours ,case.<name>
+QUIT_PLANS = ("session_ledger", "quit_probe")  # plans that end with api.game.Quit: the exit itself is checked
 HOT_LOGIC_MAX = 14 * 1024  # leaves room for the wrapper inside the 16 KB eval bridge
 HOT_LOGIC_FORBIDDEN = (r"\bapi\s*\.", r"RegisterReceiver", r"\brequire\b", r"\bundo\b", r"\bcoroutine\b")
 
@@ -53,6 +54,11 @@ def kill_crash_reporter() -> None:
 def kill_game() -> None:
     subprocess.run(["taskkill", "/IM", "PlanetZoo2.exe", "/F"], capture_output=True)
     kill_crash_reporter()
+
+
+def is_process_running(image: str) -> bool:
+    out = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {image}", "/NH"], capture_output=True, text=True).stdout
+    return image.lower() in out.lower()
 
 
 def is_game_running() -> bool:
@@ -487,6 +493,43 @@ def run_single_plan(
                 if done:
                     break
                 time.sleep(0.5)
+            # The plan quits the game itself: it must exit on its own, without Frontier's crash reporter.
+            if done and plan in QUIT_PLANS:
+                exit_t0 = time.monotonic()
+                saw_reporter = False
+                while time.monotonic() - exit_t0 < 45.0:
+                    saw_reporter = saw_reporter or is_process_running("crash_reporter.exe")
+                    if not is_game_running():
+                        break
+                    time.sleep(0.25)
+                quit_s = time.monotonic() - exit_t0
+                time.sleep(2.0)  # the reporter starts as the game dies
+                saw_reporter = saw_reporter or is_process_running("crash_reporter.exe")
+                quit_dumps = sorted(
+                    p for p in (list_dumps() - dumps_before) if p.is_file() and p.stat().st_size > 0
+                )
+                if is_game_running():
+                    errors.append(f"game still running {quit_s:.0f}s after api.game.Quit")
+                if saw_reporter:
+                    errors.append("crash_reporter.exe started during api.game.Quit")
+                if quit_dumps:
+                    errors.append(f"crash dump(s) written during quit: {[d.name for d in quit_dumps]}")
+                    for d in quit_dumps:
+                        subprocess.run([sys.executable, str(ROOT / "tools" / "crashdump_info.py"), "--max-refs", "8", str(d)])
+                # The Lua bridge must have been detached (magic zeroed) and dropped by the DLL before Lua freed it.
+                tail = ""
+                if diag_log.is_file():
+                    with diag_log.open("rb") as fh:
+                        fh.seek(pos)
+                        tail = fh.read().decode("utf-8", errors="replace")
+                detached = "magic gone: slots 1..7 = 0 0 0 0 " in tail
+                steam_closed = "background Steam pump stopped" in tail
+                if not steam_closed:
+                    errors.append("DLL never got the quitting command (background Steam pump still armed)")
+                if not detached:
+                    errors.append("DLL did not drop the detached Lua table before exit")
+                print(f"AUTOTEST_QUIT exit={quit_s:.1f}s reporter={saw_reporter} dumps={len(quit_dumps)} "
+                      f"bridge_detached={detached} steam_pump_stopped={steam_closed}")
         finally:
             (coop_dir / "autotest.txt").unlink(missing_ok=True)
             (coop_dir / "autotest_eval.lua").unlink(missing_ok=True)

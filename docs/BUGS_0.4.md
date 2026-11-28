@@ -17,7 +17,7 @@
 | Batch | File | Bug IDs | Primary Files | Recommended Model / Effort | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **1. Vehicles** | `docs/bugs_0.4/batch_1_vehicles.md` | `VEH-01`-`VEH-05` | `pz2coop.vehicles.lua`, `pz2coop.avatar.lua` | Opus (High) | `[~]` VEH-02, VEH-05 fixed; VEH-01/03/04 open (see batch file) |
-| **2. Session & Ledger** | `docs/bugs_0.4/batch_2_session_ledger.md` | `NET-01`, `NET-02`, `SIM-01`-`SIM-03` | `src/proxy_dll/*`, `managers.pz2coopmanager.lua`, `pz2coop.ui.lua` | Opus (High) | `[ ]` |
+| **2. Session & Ledger** | `docs/bugs_0.4/batch_2_session_ledger.md` | `NET-01`, `NET-02`, `SIM-01`-`SIM-03` | `src/proxy_dll/*`, `managers.pz2coopmanager.lua`, `pz2coop.ui.lua` | Opus (High) | `[~]` NET-02 fixed (live solo); SIM-02 host side live, guest side offline; NET-01, SIM-01 (partial: no sim-clock setter), SIM-03 offline (see batch file) |
 | **3. Animals & Staff** | `docs/bugs_0.4/batch_3_animals_staff.md` | `ANI-01`-`ANI-05`, `NPC-01` | `pz2coop.animalsync.lua`, `pz2coop.staffsync.lua` | Opus (Medium) | `[ ]` |
 | **4. Building & Water** | `docs/bugs_0.4/batch_4_building_water.md` | `BLD-01`-`BLD-06` | `pz2coop.buildsync.lua`, `pz2coop.watersync.lua` | Opus (Medium) | `[ ]` |
 | **5. Paths & Collision** | `docs/bugs_0.4/batch_5_paths_collision.md` | `BLD-07`, `PHY-01` | `pz2coop.regionsync.lua`, `pz2coop.presence.lua` | Opus (High) | `[ ]` |

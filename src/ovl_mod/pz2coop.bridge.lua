@@ -175,6 +175,47 @@ Bridge.Close = function()
   s.sSid = nil
 end
 
+-- The start-screen environment only shuts down when the game quits (park changes Activate/Deactivate it), a few
+-- seconds before the Lua state and this table are freed. First the DLL is told "quitting" (it stops its background
+-- Steam pump, which would otherwise race the game's Steam shutdown), then the magic is cleared so it drops the table
+-- instead of writing its ring into freed heap (crash reporter on exit, NET-02). The gap lets it read the command.
+local c_nDetachDelay = 0.3
+
+Bridge.Detach = function()
+  if s.t == nil or s.nDetachIn ~= nil or s.bDetached then
+    return
+  end
+  Bridge.Log("bridge: game is quitting, detaching shared table")
+  Bridge.SendCommand("quitting")
+  Bridge.Flush(true)
+  s.nDetachIn = c_nDetachDelay
+end
+
+-- Per-frame while quitting (instead of the normal pump): keeps the heartbeat so the DLL keeps reading, then detaches.
+Bridge.QuitTick = function(_nDeltaTime)
+  local t = s.t
+  if t == nil or s.bDetached then
+    return
+  end
+  t[c_nSlotBeat] = t[c_nSlotBeat] + 1
+  s.nDetachIn = s.nDetachIn - (_nDeltaTime or 0)
+  if s.nDetachIn <= 0 then
+    Bridge.Close()
+    s.bDetached = true
+    for i = 1, 4 do
+      t[i] = 0
+    end
+  end
+end
+
+Bridge.IsQuitting = function()
+  return s.nDetachIn ~= nil
+end
+
+Bridge.IsDetached = function()
+  return s.bDetached == true
+end
+
 Bridge.SendCommand = function(_sCmd, _tExtra)
   local tMsg = {cmd = _sCmd}
   for k, v in pairs(_tExtra or {}) do
@@ -458,12 +499,21 @@ Bridge.NoteEnvironment = function(_tEnvironment, _sPrototypeModule, _sEvent)
   s.tLiveEnvironments = s.tLiveEnvironments or {}
   if _sEvent == "Shutdown" then
     s.tLiveEnvironments[_tEnvironment] = nil
+    if _sPrototypeModule == "Environments.StartScreenEnvironment" then
+      Bridge.Detach()
+    end
   else
     s.tLiveEnvironments[_tEnvironment] = {sPrototype = _sPrototypeModule, bActive = _sEvent ~= "Deactivate"}
   end
   -- Returning to the main menu unloads the host's world, restoring normal saving/autosaving for solo play.
   if _sPrototypeModule == "Environments.StartScreenEnvironment" and _sEvent == "Activate" and s.sRole ~= "client" then
     s.bGuestWorld = false
+    -- A host back at the main menu keeps the room open (loading a zoo sends it to the friend again), but the
+    -- friend must not stay in a world nobody hosts any more.
+    if s.sRole == "host" and s.bPeerConnected and not s.bLoopback then
+      Bridge.Log("host left world: telling friend to return to main menu")
+      Bridge.SendPacket(c_nPresenceAvatar, nil, {k = "session", op = "host_left_world"})
+    end
   end
 end
 
