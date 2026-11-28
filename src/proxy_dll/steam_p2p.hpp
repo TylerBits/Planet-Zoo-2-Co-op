@@ -132,4 +132,7 @@ void debugLog(const char* message);
 // Starts the Steam networking thread (polls steam_api64.dll until SteamAPI is initialised).
 void startSteamP2P();
 
+// Lua sent "quitting" (the game is shutting down): no more Steam calls off the main thread, no more Lua-table scans.
+bool gameQuitting();
+
 } // namespace pz2

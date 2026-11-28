@@ -1,6 +1,7 @@
 #include "mem_bridge.hpp"
 
 #include "diag.hpp"
+#include "steam_p2p.hpp"
 
 #include <windows.h>
 
@@ -195,6 +196,9 @@ void MemBridge::lose(const char* why, FileBridge& protocol) {
 
 void MemBridge::poll(FileBridge& protocol, const FileBridge::Deliver& deliver, Clock::time_point now) {
     if (base_ == nullptr) {
+        if (gameQuitting()) {
+            return; // Lua detached its table to quit; a rescan would only read memory being torn down
+        }
         if (std::uint8_t* found = foundBase_.exchange(nullptr)) {
             adopt(found, foundStride_.load());
             if (base_ != nullptr) {

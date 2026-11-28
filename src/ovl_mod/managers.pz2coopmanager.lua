@@ -33,11 +33,82 @@ local SaveGuard = require("PZ2Coop.SaveGuard")
 
 local PZ2CoopManager = module(..., (Mutators.Manager)())
 
+local rawget = global.rawget
+local rawset = global.rawset
+
+-- One park (and so one running manager) at a time; the vanilla-method wraps below reach it through this.
+local s_tActive = nil
+-- Host's reputation table, laid over the guest's own ParkRatingManager result (nil = no overlay).
+local s_tHostRep = nil
+
+PZ2CoopManager.GetActive = function()
+  return s_tActive
+end
+
+local OverlayHostRep = function(_tZooReputation)
+  if s_tHostRep == nil or type(_tZooReputation) ~= "table" then
+    return
+  end
+  for k, v in pairs(s_tHostRep) do
+    _tZooReputation[k] = v
+  end
+end
+
+-- Pause / speed buttons, hotkeys and vanilla mode changes all route through MainHUD.ChangeSimulationSpeedSettings
+-- (windows.mainhud.lua), looked up through the class on each call, so the module field is wrapped. Reputation is
+-- recomputed from the local sim by ParkRatingManager._CalculateReputation (managers.parkratingmanager.lua) every
+-- 5 s; there is no setter, so a guest lays the host's values over the result. Re-checked every frame.
+local InstallVanillaHooks = function()
+  local bOk, MainHUD = pcall(require, "Windows.MainHUD")
+  if bOk and type(MainHUD) == "table" and rawget(MainHUD, "__PZ2CoopSpeedHook") == nil then
+    local fnOriginal = rawget(MainHUD, "ChangeSimulationSpeedSettings")
+    if type(fnOriginal) == "function" then
+      rawset(MainHUD, "__PZ2CoopSpeedHook", true)
+      rawset(MainHUD, "ChangeSimulationSpeedSettings", function(self, ...)
+        local tResults = table.pack(fnOriginal(self, ...))
+        local tMgr = s_tActive
+        if tMgr ~= nil then
+          local bOkNote, sError = pcall(tMgr._OnLocalSpeedChange, tMgr)
+          if not bOkNote then
+            tMgr:_LogError("speed hook", sError)
+          end
+        end
+        return table.unpack(tResults, 1, tResults.n)
+      end)
+      Bridge.Log("time: game speed hook installed")
+    end
+  end
+  local bOkRating, ParkRatingManager = pcall(require, "Managers.ParkRatingManager")
+  if bOkRating and type(ParkRatingManager) == "table" and rawget(ParkRatingManager, "__PZ2CoopRepHook") == nil then
+    local fnOriginal = rawget(ParkRatingManager, "_CalculateReputation")
+    if type(fnOriginal) == "function" then
+      rawset(ParkRatingManager, "__PZ2CoopRepHook", true)
+      rawset(ParkRatingManager, "_CalculateReputation", function(self, ...)
+        local tResults = table.pack(fnOriginal(self, ...))
+        OverlayHostRep(self.tZooReputation)
+        return table.unpack(tResults, 1, tResults.n)
+      end)
+      Bridge.Log("reputation: calculate hook installed")
+    end
+  end
+end
+
+local GetMainHUD = function()
+  local worldScript = api.world.GetScript(api.world.GetActive())
+  return worldScript and worldScript.GetHUD and worldScript:GetHUD()
+end
+
 local c_nHandshakeHello = 0x01
 local c_nSaveChunkData = 0x02
 local c_nSaveLoadCommit = 0x03
 local c_nLedgerSync = 0x11
 local c_nLedgerInterval = 1.0
+local c_nSessionPacket = 0x12 -- PRESENCE_AVATAR, k = "session": speed requests, reputation, host left world
+local c_nRepEvery = 5 -- ledgers per reputation send (ParkRatingManager recalculates every 5 s)
+local c_nSpeedRequestHold = 2.5 -- s a guest keeps its own speed change before the host ledger wins again
+local c_tRepFields = {"nReputation", "nHusbandryRating", "nSustainabilityRating", "nEducationRating",
+  "nSceneryRating", "nSceneryTotalScore", "nSceneryTotalScoreCap", "nExperienceRating", "nWelfareRating",
+  "nFlourishingBonus", "nSpeciesDiversity", "nGuestHappiness"}
 local c_sBaselineName = "PZ2Coop_Baseline"
 local c_nProbeLimit = 10
 local c_nProbeLineMax = 900
@@ -86,13 +157,21 @@ PZ2CoopManager.Init = function(self, _tProperties, _tEnvironment)
   self.sScenarioCode = nil
   self.sGameDifficulty = nil
   self.bIsWildArea = false
-  self.nLastAppliedSpeed = nil
+  self.nHostSpeed = nil
+  self.nSpeedRequestHold = 0
+  self.bTodOverride = false
+  self.nLedgerCount = 0
   self.bMismatchNotified = false
   self.nAutoBaselineTimer = nil
   self.nReturnToMenuTimer = nil
+  self.nReturnAttempts = 0
 end
 
 PZ2CoopManager.Shutdown = function(self)
+  if s_tActive == self then
+    s_tActive = nil
+  end
+  s_tHostRep = nil
   Bridge.SetHandler(nil)
   self.nAutoBaselineTimer = nil
   self.nReturnToMenuTimer = nil
@@ -184,6 +263,7 @@ PZ2CoopManager._Start = function(self)
   self.sGameMode = sMode
   self.sScenarioCode, self.sGameDifficulty, self.bIsWildArea = self:_ReadScenarioMeta(scenarioManager)
   Bridge.SetSyncedPark(true)
+  s_tActive = self
   SaveGuard.OnParkStart()
   Bridge.SetHandler(function(_tMsg)
     local bOk, sError = pcall(self._OnMessage, self, _tMsg)
@@ -295,6 +375,10 @@ PZ2CoopManager._Advance = function(self)
     Bridge.Log("alive: role=" .. Bridge.GetRole() .. " " .. BuildSync.Summary())
   end
   SaveGuard.SyncAutosaveState()
+  InstallVanillaHooks()
+  if self.nSpeedRequestHold > 0 then
+    self.nSpeedRequestHold = self.nSpeedRequestHold - nDt
+  end
   BuildSync.Update(nDt, Bridge.GetRole() ~= "none")
   RegionSync.Update(nDt, Bridge.GetRole() ~= "none")
   WaterSync.Update(nDt, Bridge.GetRole() ~= "none")
@@ -391,17 +475,25 @@ PZ2CoopManager._ReturnGuestToStartScreen = function(self)
   if not Bridge.IsGuestWorld() or Bridge.IsLoopback() or Bridge.IsStartScreenActive() then
     return
   end
-  Bridge.Log("returning guest to start screen (host left world)")
+  self.nReturnAttempts = self.nReturnAttempts + 1
+  Bridge.Log("returning guest to start screen (host left world), attempt " .. self.nReturnAttempts)
   local bTriggered = false
-  pcall(function()
-    local worldScript = api.world and api.world.GetActive and api.world.GetScript and api.world.GetScript(api.world.GetActive())
-    local mainHUD = worldScript and worldScript.GetHUD and worldScript:GetHUD()
-    local saveAgent = mainHUD and mainHUD.saveAgent
-    if saveAgent ~= nil and saveAgent.OnPauseMenu_ReturnToStartScreen ~= nil then
-      saveAgent:OnPauseMenu_ReturnToStartScreen(mainHUD, true, false)
-      bTriggered = true
-    end
-  end)
+  -- SaveAgent only queues a coroutine and silently does nothing while another one (coAction) is running
+  -- (windows.saveagent.lua), so it is tried once; retries go straight to RequestReturnToStart.
+  if self.nReturnAttempts == 1 then
+    pcall(function()
+      local mainHUD = GetMainHUD()
+      local saveAgent = mainHUD and mainHUD.saveAgent
+      if saveAgent ~= nil and saveAgent.OnPauseMenu_ReturnToStartScreen ~= nil and saveAgent.coAction == nil then
+        saveAgent:OnPauseMenu_ReturnToStartScreen(mainHUD, true, false)
+        bTriggered = true
+      end
+    end)
+  end
+  -- Checked again later: still in the host's world means this attempt did not take.
+  if self.nReturnAttempts < 3 then
+    self.nReturnToMenuTimer = 8.0
+  end
   if not bTriggered then
     pcall(function()
       local tGameEnv = api.game and api.game.GetEnvironment and api.game.GetEnvironment()
@@ -431,7 +523,7 @@ PZ2CoopManager._OnSessionEvent = function(self, _tEvent)
   end
   if sEvent == "peer_connected" then
     self.bMismatchNotified = false
-    self.nLastAppliedSpeed = nil
+    self.nHostSpeed = nil
     self.nReturnToMenuTimer = nil
     local sName = self.sLastPartner
     self:_SendHandshakeHello()
@@ -448,7 +540,7 @@ PZ2CoopManager._OnSessionEvent = function(self, _tEvent)
     Vehicles.OnPeerDisconnected()
     local sName = self.sLastPartner or "Your friend"
     self.sLastPartner = nil
-    self.nLastAppliedSpeed = nil
+    self:_ClearHostOverrides()
     self.bMismatchNotified = false
     SaveGuard.SyncAutosaveState()
     if Bridge.IsGuestWorld() and not Bridge.IsLoopback() then
@@ -460,7 +552,7 @@ PZ2CoopManager._OnSessionEvent = function(self, _tEvent)
   elseif sEvent == "left" then
     Vehicles.OnPeerDisconnected()
     self.sLastPartner = nil
-    self.nLastAppliedSpeed = nil
+    self:_ClearHostOverrides()
     self.bMismatchNotified = false
     SaveGuard.SyncAutosaveState()
   elseif sEvent == "error" then
@@ -499,6 +591,8 @@ PZ2CoopManager._OnMessage = function(self, _tMsg)
     self:_LoadBaseline(_tMsg.sFile)
   elseif _tMsg.nType == c_nLedgerSync then
     self:_ApplyLedger(_tMsg.tData)
+  elseif _tMsg.nType == c_nSessionPacket and type(_tMsg.tData) == "table" and _tMsg.tData.k == "session" then
+    self:_OnSessionPacket(_tMsg.tData)
   elseif Vehicles.OnPacket(_tMsg) then
     return
   elseif Presence.OnPacket(_tMsg) then
@@ -618,7 +712,13 @@ PZ2CoopManager._ReadSimSpeedAndTod = function(self)
   pcall(function()
     local park = api.world.GetWorldAPIs().park
     if park ~= nil and park.GetTimeOfDay ~= nil then
-      local nHour, nMinute = park:GetTimeOfDay()
+      -- What the host sees: its weather-panel time override when set, else the sim clock.
+      local nHour, nMinute
+      if park.IsApparentTimeOfDayOverridden ~= nil and park:IsApparentTimeOfDayOverridden() and not self.bTodOverride then
+        nHour, nMinute = park:GetApparentTimeOfDay()
+      else
+        nHour, nMinute = park:GetTimeOfDay()
+      end
       if type(nHour) == "number" then
         nTod = math.max(0, math.min(23.99, nHour + (type(nMinute) == "number" and nMinute or 0) / 60.0))
       end
@@ -653,6 +753,152 @@ PZ2CoopManager._UpdateLedger = function(self, _nDt)
     tod = nTod,
     t = nTestExtra > 0 and 1 or nil,
   })
+  self.nLedgerCount = self.nLedgerCount + 1
+  self.nLastSentSpeed = nSpeed
+  if self.nLedgerCount % c_nRepEvery == 1 then
+    self:_SendReputation()
+  end
+end
+
+-- ---- reputation (SIM-03): no setter; ParkRatingManager is Lua, the guest lays host values over its result --
+PZ2CoopManager._GetRatingManager = function(self)
+  return self.tEnvironment and self.tEnvironment:RequestInterface("Interfaces.IParkRatingManager") or nil
+end
+
+PZ2CoopManager._SendReputation = function(self)
+  local prm = self:_GetRatingManager()
+  local tRep = prm ~= nil and prm.GetReputationCategories ~= nil and prm:GetReputationCategories() or nil
+  if type(tRep) ~= "table" then
+    return
+  end
+  local tOut = {k = "session", op = "rep", est = tRep.bEstablished == true}
+  for _, sField in ipairs(c_tRepFields) do
+    if type(tRep[sField]) == "number" then
+      tOut[sField] = tRep[sField]
+    end
+  end
+  Bridge.SendPacket(c_nSessionPacket, nil, tOut)
+end
+
+-- _bTest: solo check, laid over this zoo although it is the host (cleared again by the autotest).
+PZ2CoopManager._ApplyReputation = function(self, _tData, _bTest)
+  if Bridge.GetRole() ~= "client" and not _bTest then
+    return
+  end
+  local tRep = {bEstablished = _tData.est == true}
+  for _, sField in ipairs(c_tRepFields) do
+    local v = _tData[sField]
+    -- Finite, sane magnitudes only (a NaN would trip vanilla's NaN repair every 5 s).
+    if type(v) == "number" and v == v and v > -1e6 and v < 1e6 then
+      tRep[sField] = v
+    end
+  end
+  if tRep.nReputation == nil then
+    return
+  end
+  if s_tHostRep == nil or _bTest then
+    Bridge.Log(string.format("reputation: following host (%.3f)%s", tRep.nReputation, _bTest and " [solo test]" or ""))
+  end
+  s_tHostRep = tRep
+  local prm = self:_GetRatingManager()
+  local tLive = prm ~= nil and prm.GetReputationCategories ~= nil and prm:GetReputationCategories() or nil
+  OverlayHostRep(tLive)
+end
+
+PZ2CoopManager._ClearHostOverrides = function(self)
+  self.nHostSpeed = nil
+  s_tHostRep = nil
+  if self.bTodOverride then
+    self.bTodOverride = false
+    pcall(function()
+      api.world.GetWorldAPIs().park:OverrideApparentTimeOfDay(false)
+    end)
+  end
+end
+
+-- ---- game speed + time of day (SIM-01 / SIM-02) ------------------------------------------------------
+-- 0 = paused, 1..3 = MainHUD time-scale index.
+PZ2CoopManager._SetSimSpeed = function(self, _nSpeed)
+  local mainHUD = GetMainHUD()
+  if mainHUD == nil or mainHUD.ChangeSimulationSpeedSettings == nil then
+    return false
+  end
+  Bridge.BeginApply()
+  local bOk, sError = pcall(function()
+    if _nSpeed == 0 then
+      mainHUD:ChangeSimulationSpeedSettings(true, nil)
+    else
+      mainHUD:ChangeSimulationSpeedSettings(false, _nSpeed)
+    end
+  end)
+  Bridge.EndApply()
+  if not bOk then
+    self:_LogError("set speed", sError)
+  end
+  return bOk
+end
+
+-- Any local pause / speed change (hook above). Host: broadcast now instead of within 1 s. Guest: ask the host,
+-- whose next ledger then carries it to both; the guest keeps its own choice meanwhile.
+PZ2CoopManager._OnLocalSpeedChange = function(self)
+  if Bridge.IsApplying() or not self.bStarted or self.bDisabled then
+    return
+  end
+  local sRole = Bridge.GetRole()
+  if sRole == "host" then
+    self.bLedgerDirty = true
+  elseif sRole == "client" and Bridge.IsPeerConnected() then
+    local nSpeed = self:_ReadSimSpeedAndTod()
+    if nSpeed ~= self.nHostSpeed then
+      self.nSpeedRequestHold = c_nSpeedRequestHold
+      Bridge.Log("time: asking host for game speed " .. nSpeed)
+      Bridge.SendPacket(c_nSessionPacket, nil, {k = "session", op = "speed", speed = nSpeed})
+    end
+  end
+end
+
+-- No vanilla Lua sets the sim clock (only OverrideApparentTimeOfDay, the weather panel's lighting override), so
+-- the guest's lighting follows the host while its HUD clock and sim schedule stay its own.
+PZ2CoopManager._ApplyTimeOfDay = function(self, _nTod)
+  local park = api.world.GetWorldAPIs().park
+  if park == nil or park.OverrideApparentTimeOfDay == nil then
+    return false
+  end
+  park:OverrideApparentTimeOfDay(true, _nTod / 24.0)
+  if not self.bTodOverride then
+    self.bTodOverride = true
+    Bridge.Log(string.format("time: lighting follows host time of day (%.2f h)", _nTod))
+  end
+  return true
+end
+
+PZ2CoopManager._OnSessionPacket = function(self, _tData)
+  local sOp = _tData.op
+  if sOp == "speed" then
+    -- Guest -> host request.
+    if Bridge.GetRole() ~= "host" then
+      return
+    end
+    local nSpeed = tonumber(_tData.speed)
+    if nSpeed == nil then
+      return
+    end
+    nSpeed = math.floor(nSpeed + 0.5)
+    if nSpeed < 0 or nSpeed > 3 then
+      return
+    end
+    Bridge.Log("time: friend set game speed " .. nSpeed)
+    self:_SetSimSpeed(nSpeed)
+    self.bLedgerDirty = true
+  elseif sOp == "rep" then
+    self:_ApplyReputation(_tData, false)
+  elseif sOp == "host_left_world" then
+    if Bridge.IsGuestWorld() and not Bridge.IsLoopback() then
+      self:_ClearHostOverrides()
+      self:_Notify("Host returned to the main menu — returning to main menu", "Red")
+      self:_ScheduleReturnToMenu(2.0, "host left world")
+    end
+  end
 end
 
 -- There is no SetCash, so the client converges with a delta. Game speed mirrors host (0=paused, 1..3=1x/2x/5x).
@@ -680,38 +926,25 @@ PZ2CoopManager._ApplyLedger = function(self, _tData)
     Bridge.Log("ledger: this zoo has unlimited cash, overwrite skipped (test money in a zoo with a budget)")
   end
   -- Mirror host simulation speed & time-of-day on real clients (never override locally during solo loopback).
+  -- Re-applied whenever the guest differs (not just when the host changes), unless the guest just asked for its own.
   if Bridge.GetRole() == "client" and type(_tData.speed) == "number" then
     local nSpeed = math.floor(_tData.speed + 0.5)
-    if nSpeed >= 0 and nSpeed <= 3 and nSpeed ~= self.nLastAppliedSpeed then
-      self.nLastAppliedSpeed = nSpeed
-      pcall(function()
-        local worldScript = api.world.GetScript(api.world.GetActive())
-        local mainHUD = worldScript and worldScript.GetHUD and worldScript:GetHUD()
-        if mainHUD ~= nil and mainHUD.ChangeSimulationSpeedSettings ~= nil then
-          if nSpeed == 0 then
-            mainHUD:ChangeSimulationSpeedSettings(true, nil)
-          else
-            mainHUD:ChangeSimulationSpeedSettings(false, nSpeed)
-          end
+    if nSpeed >= 0 and nSpeed <= 3 then
+      self.nHostSpeed = nSpeed
+      if self.nSpeedRequestHold <= 0 and self:_ReadSimSpeedAndTod() ~= nSpeed then
+        if nSpeed ~= self.nLoggedHostSpeed then
+          self.nLoggedHostSpeed = nSpeed
+          Bridge.Log("time: following host game speed " .. nSpeed)
         end
-      end)
+        self:_SetSimSpeed(nSpeed)
+      end
     end
   end
   if Bridge.GetRole() == "client" and type(_tData.tod) == "number" and _tData.tod >= 0 and _tData.tod < 24 then
-    pcall(function()
-      local park = tWorldAPIs.park
-      if park ~= nil and park.GetTimeOfDay ~= nil and park.OverrideApparentTimeOfDay ~= nil then
-        local nHour, nMin = park:GetTimeOfDay()
-        local nLocalTod = (type(nHour) == "number" and nHour or 0) + (type(nMin) == "number" and nMin or 0) / 60.0
-        local nDiff = math.abs(nLocalTod - _tData.tod)
-        if nDiff > 12 then
-          nDiff = 24 - nDiff
-        end
-        if nDiff > 0.25 then
-          park:OverrideApparentTimeOfDay(true, _tData.tod / 24.0)
-        end
-      end
-    end)
+    local bOk, sError = pcall(self._ApplyTimeOfDay, self, _tData.tod)
+    if not bOk then
+      self:_LogError("time of day", sError)
+    end
   end
 end
 

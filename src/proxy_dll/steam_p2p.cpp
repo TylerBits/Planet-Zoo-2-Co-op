@@ -464,6 +464,9 @@ using RunCallbacksFn = void (*)();
 void* g_gameRunCallbacks = nullptr;
 std::atomic<bool> g_hookInstalled{false};
 std::atomic<std::int64_t> g_lastMainTickMs{0};
+// During the quit teardown the game stops calling SteamAPI_RunCallbacks; the fallback pump would then call Steam
+// concurrently with the game's own Steam shutdown (a quit dump showed it inside steamclient's crash handler).
+std::atomic<bool> g_gameQuitting{false};
 
 class Session;
 Session* g_session = nullptr;
@@ -519,7 +522,7 @@ public:
             }
             const std::int64_t lastMain = g_lastMainTickMs.load(std::memory_order_acquire);
             const bool mainActive = g_gameRunCallbacks != nullptr && lastMain != 0 && (steadyNowMs() - lastMain) < 250;
-            if (!mainActive) {
+            if (!mainActive && !g_gameQuitting.load(std::memory_order_acquire)) {
                 step();
             }
             std::this_thread::sleep_for(mainActive ? 25ms : 5ms);
@@ -576,6 +579,10 @@ private:
                 avatarsSent_.clear(); // a fresh Lua state has no cached pictures
             }
             emitFriends();
+        } else if (cmd == "quitting") {
+            leave(false); // the friend sees "closed by peer" at once; Steam's shutdown has no socket or lobby left
+            g_gameQuitting.store(true, std::memory_order_release);
+            diagLog("steam: game is quitting; session closed, background Steam pump stopped");
         } else if (cmd == "leave") {
             leave();
             emit(R"({"event":"left"})");
@@ -740,12 +747,14 @@ private:
         pending_ = Pending::JoinLobby;
     }
 
-    void leave() {
+    // _linger: flush queued reliable data first (normal leave); off when the game quits, so SteamAPI_Shutdown
+    // finds nothing open to wait for.
+    void leave(bool _linger = true) {
         if (!ready_) {
             return;
         }
         if (conn_ != 0) {
-            api_.CloseConnection(api_.sockets, conn_, steam::kEndReasonAppGeneric, "left session", true);
+            api_.CloseConnection(api_.sockets, conn_, steam::kEndReasonAppGeneric, "left session", _linger);
         }
         if (acceptConn_ != 0) {
             api_.CloseConnection(api_.sockets, acceptConn_, steam::kEndReasonAppGeneric, "left session", false);
@@ -1158,6 +1167,8 @@ void stepSessionFromMainThread() {
 }
 
 } // namespace
+
+bool gameQuitting() { return g_gameQuitting.load(std::memory_order_acquire); }
 
 void startSteamP2P() {
     // Intentionally leaked: the thread lives for the whole process and must never be joined

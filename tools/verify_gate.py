@@ -45,6 +45,8 @@ GENERATED_META = "pz2coop.build_meta.lua"
 PLAN_RULES = {
     "src/ovl_mod/pz2coop.regionsync.lua": ["mirror_place"],
     "src/ovl_mod/pz2coop.buildsync.lua": ["mirror_place"],
+    "src/ovl_mod/managers.pz2coopmanager.lua": ["session_ledger"],
+    "src/proxy_dll/steam_p2p.cpp": ["session_ledger"],
     "*": ["mirror_place"],
 }
 

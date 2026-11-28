@@ -83,7 +83,16 @@ sanitized `tAvatar` (`version`, `group`, `actor`, `voice`, `variant`, `skin`, `p
 validates every field as a trust boundary (no paths or dots, bounded sizes, JSON `"1".."4"` colour keys normalized
 to integer keys) and renders the friend with the vehicle-driver recipe (`StartScreenAvatar:Create(..., "friend", "Static")`)
 while walking. Also multiplexes reliable player activity events (`k = "action"`) and 4-seat Research Vehicle state
-events (`k = "vehicle"`, `op = "seat" | "lights" | "recall" | "respawn"`).
+events (`k = "vehicle"`, `op = "seat" | "lights" | "recall" | "respawn"`), plus session control (`k = "session"`,
+handled by `managers.pz2coopmanager.lua` / `pz2coop.bridge.lua`):
+- `op = "speed"`, `speed` 0..3 (guest -> host): the guest paused / changed speed itself; the host applies it through
+  `MainHUD:ChangeSimulationSpeedSettings` and its next `0x11` ledger carries it to both.
+- `op = "rep"` (host -> guest, every 5th ledger): the host's `ParkRatingManager` reputation table (`nReputation`,
+  `nHusbandryRating`, `nSustainabilityRating`, `nEducationRating`, `nSceneryRating`, `nSceneryTotalScore`,
+  `nSceneryTotalScoreCap`, `nExperienceRating`, `nWelfareRating`, `nFlourishingBonus`, `nSpeciesDiversity`,
+  `nGuestHappiness`, `est`); finite and bounded values only.
+- `op = "host_left_world"` (host -> guest): the host went back to the main menu (room stays open; loading a zoo sends
+  a new baseline); the guest returns to the main menu.
 
 ### `VEHICLE_POSE_20HZ` `0x13` (Channel 1 — Unreliable JSON) `[IMPLEMENTED]` (offline-tested)
 Sent by `src/ovl_mod/pz2coop.vehicles.lua` at 20 Hz while the local player occupies Seat 1 (Driver) of the Research
