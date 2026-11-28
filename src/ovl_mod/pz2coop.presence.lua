@@ -3790,6 +3790,11 @@ Presence.GetFriendBody = function()
   return s.tFriendBody
 end
 
+-- Sanitized friend avatar look (SanitizeAvatar output) or nil; used by Vehicles for the remote driver rig.
+Presence.GetFriendAvatarData = function()
+  return s.tFriendAvatarData
+end
+
 Presence.GetOwnPose = function()
   return s.tOwnPose
 end
