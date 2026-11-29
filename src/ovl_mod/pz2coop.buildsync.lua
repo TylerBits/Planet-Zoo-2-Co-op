@@ -241,9 +241,38 @@ local PartKey = function(_nPartID)
     nYaw, nPitch, nRoll = math.floor(vYpr:GetX() * 1000 + 0.5), math.floor(vYpr:GetY() * 1000 + 0.5),
       math.floor(vYpr:GetZ() * 1000 + 0.5)
   end
+  -- Scale in thousandths (scenery:GetPartScaleData, editors.audio.audioplacementutils.lua:68). It is part of the
+  -- key, so re-scaling a placed part re-sends it like a move (BLD-01).
+  local bScale, tScale = pcall(function()
+    return tWorldAPIs.scenery:GetPartScaleData(_nPartID)
+  end)
+  local nScale = 1000
+  if bScale and type(tScale) == "table" and type(tScale.nScale) == "number" and IsFinite(tScale.nScale) then
+    nScale = math.floor(tScale.nScale * 1000 + 0.5)
+  end
   local tKey = {x = Cm(x), y = Cm(y), z = Cm(z), ex = 0, ey = 0, ez = 0, sName = tostring(sName),
-    yaw = nYaw, pitch = nPitch, roll = nRoll}
-  tKey.sSig = string.format("%s,%d,%d,%d,%d,%d,%d", tKey.sName, tKey.x, tKey.y, tKey.z, nYaw, nPitch, nRoll)
+    yaw = nYaw, pitch = nPitch, roll = nRoll, sc = nScale}
+  -- Customisation the info popup edits (BLD-06), also part of the key so an edit re-sends the part: the custom
+  -- texture of screens/boards (CustomMediaHelper.GetSelectedTexture) and the text/font of signs
+  -- (ModularSceneryInfo_SignText).
+  pcall(function()
+    local cust = tWorldAPIs.scenery_customisables
+    if cust:CustomTextureActive(_nPartID) then
+      local nSource, sTexture = cust:GetCustomTexture(_nPartID)
+      if type(nSource) == "number" and type(sTexture) == "string" and sTexture ~= "" then
+        tKey.ts, tKey.tn = nSource, sTexture
+      end
+    end
+  end)
+  pcall(function()
+    if tWorldAPIs.scenery:IsSignPart(_nPartID) then
+      local sText, sFont = tWorldAPIs.scenery_signage:GetTextOnSign(_nPartID), tWorldAPIs.scenery_signage:GetFontOnSign(_nPartID)
+      tKey.st = type(sText) == "string" and sText or nil
+      tKey.sf = type(sFont) == "string" and sFont or nil
+    end
+  end)
+  tKey.sSig = string.format("%s,%d,%d,%d,%d,%d,%d,%d|%s|%s|%s|%s", tKey.sName, tKey.x, tKey.y, tKey.z, nYaw, nPitch, nRoll,
+    nScale, tostring(tKey.ts), tostring(tKey.tn), tostring(tKey.st), tostring(tKey.sf))
   return tKey
 end
 
@@ -538,11 +567,13 @@ local NextClipFile = function(_sPrefix)
   return (_sPrefix or "clip_") .. s.nClip .. ".bin"
 end
 
--- ponytail: a part is sent as name + transform only; scale and custom colours are not carried yet.
+-- ponytail: a part is sent as name + transform + scale + custom texture / sign text; custom colours are not
+-- carried yet, and a texture from the player's own image folder shows only if the friend has the same file.
 local SendPlacePart = function(_obj, _tKey)
   Count("sent part")
   Bridge.SendPacket(c_nPlaceObject, nil, {x = _tKey.x, y = _tKey.y, z = _tKey.z, k = "p", n = _tKey.sName,
-    yaw = _tKey.yaw, pitch = _tKey.pitch, roll = _tKey.roll})
+    yaw = _tKey.yaw, pitch = _tKey.pitch, roll = _tKey.roll, sc = _tKey.sc ~= 1000 and _tKey.sc or nil,
+    ts = _tKey.ts, tn = _tKey.tn, st = _tKey.st, sf = _tKey.sf})
 end
 
 -- _bNoSend: only save the file (own undo), e.g. a group that came with a premade blueprint sent whole.
@@ -637,7 +668,8 @@ end
 
 local Job_ApplyPlace, Job_ApplyDelete, QueueRemote -- defined below; used by the landing-offset correction
 
-local ProcessSettled = function(_bSending)
+-- _bLocal: a local commit or undo/redo settled (false: only a replayed remote action did).
+local ProcessSettled = function(_bSending, _bLocal)
   if s.fnSettleListener ~= nil then
     s.fnSettleListener()
   end
@@ -683,6 +715,12 @@ local ProcessSettled = function(_bSending)
   s.tRemoteTouched = {}
   if next(tRemoteObjs) ~= nil then
     s.tPendingNetKey = nil
+  end
+  -- Only the partner's change settled: the player's own pending edit (a part picked up in the move tool has its
+  -- pre-image noted at pickup) is not finished, so it is neither re-keyed nor sent. Sweeping it here sent the
+  -- half-moved part as a delete, and the friend's copy vanished while the player was still moving it (BLD-05).
+  if not _bLocal then
+    return
   end
   -- The batch is taken first, so an error in it drops this batch instead of repeating every frame.
   local tPre, tTouched, bUndoSettle = s.tPre, s.tTouched, s.bUndoSettle
@@ -1175,14 +1213,85 @@ Yielding_ApplyChange = function(_sWhat, _tData, _fnBuild)
   return bDone and bBuilt, true
 end
 
+-- The setters the info popup uses on the part's edit object (CustomMediaHelper.OnSelect, ModularSceneryInfo_SignText).
+-- Only the game's own images are accepted: the engine names one "[CustomTexture:TEX=|<file>|:DIR=|/run/
+-- ProvidedCustomTextures/<set>/|]" (retail 2026-11-29). Anything else would let the friend pick a local path (rule 8).
+local IsProvidedTextureName = function(_s)
+  if type(_s) ~= "string" or #_s > 256 or string.find(_s, "..", 1, true) ~= nil then
+    return false
+  end
+  local sFile, sSet = string.match(_s, "^%[CustomTexture:TEX=|([^|/\\]+)|:DIR=|/run/ProvidedCustomTextures/([^|/\\]+)/|%]$")
+  return sFile ~= nil and sSet ~= nil
+end
+
+-- True when the packet carries a texture this client will put on (see IsProvidedTextureName).
+local WantsTexture = function(_tData)
+  if _tData.tn == nil then
+    return false
+  end
+  if not IsProvidedTextureName(_tData.tn) or type(_tData.ts) ~= "number" or math.tointeger(_tData.ts) == nil then
+    Bridge.Log("build sync: custom texture skipped (not one of the game's own images): " .. string.sub(tostring(_tData.tn), 1, 80))
+    return false
+  end
+  return true
+end
+
+-- The texture goes on with a second edit of the placed part (the info popup's route): set on a part still being
+-- created, it was ignored (live 2026-11-29: "set", yet the copy showed none).
+local ApplyPartTexture = function(_moveObject, _tData)
+  local cust = api.world.GetWorldAPIs().scenery_customisables
+  local bOk, sError = pcall(function()
+    cust:SetCustomTextureActive(_moveObject, true)
+    cust:SetCustomTexture(_moveObject, math.tointeger(_tData.ts), _tData.tn)
+  end)
+  Bridge.Log("build sync: custom texture " .. _tData.tn .. (bOk and " set" or (" not set: " .. tostring(sError))))
+end
+
+local ApplyPartCustom = function(_moveObject, _tData)
+  local tWorldAPIs = api.world.GetWorldAPIs()
+  if type(_tData.st) == "string" and #_tData.st <= 256 then
+    local bOk, sError = pcall(function()
+      tWorldAPIs.scenery_signage:SetTextOnSign(_moveObject, _tData.st)
+    end)
+    if not bOk then
+      Bridge.Log("build sync: sign text not set: " .. tostring(sError))
+    end
+  end
+  if type(_tData.sf) == "string" and #_tData.sf <= 64 and string.match(_tData.sf, "^[%w_%-%. ]+$") ~= nil then
+    local bOk, sError = pcall(function()
+      tWorldAPIs.scenery_signage:SetFontOnSign(_moveObject, _tData.sf)
+    end)
+    if not bOk then
+      Bridge.Log("build sync: sign font not set: " .. tostring(sError))
+    end
+  end
+end
+
 -- A part is re-created by name, as the asset showroom spawns scenery
 -- (managers.assetsshowroomdebugmanager.lua: Yielding_CreateNewPart_Scenery + SetTransform).
+local FindNear -- defined below (remote deletes); also finds the part just placed for its texture edit
 local Job_ApplyPlacePart = function(_tData)
-  Yielding_ModeOperation("part " .. tostring(_tData.n), _tData, function(clh)
+  local bDone = Yielding_ModeOperation("part " .. tostring(_tData.n), _tData, function(clh)
     local moveObject = SceneryEditHelper.Yielding_CreateNewPart_Scenery(clh, _tData.n)
     local vYpr = Vector3:new((_tData.yaw or 0) / 1000, (_tData.pitch or 0) / 1000, (_tData.roll or 0) / 1000)
     local vPos = Vector3:new(_tData.x / 100, _tData.y / 100, _tData.z / 100)
     moveObject:SetTransform(TransformQ.FromOrPos(Quaternion.FromYawPitchRoll(vYpr), vPos), {})
+    -- Scale in thousandths (BLD-01); SetScale(n, {}) as editors.scenery.brushplacement.lua:1023 does.
+    if type(_tData.sc) == "number" and IsFinite(_tData.sc) and _tData.sc ~= 1000 then
+      moveObject:SetScale(math.max(10, math.min(_tData.sc, 100000)) / 1000, {})
+    end
+    ApplyPartCustom(moveObject, _tData)
+  end)
+  if not bDone or not WantsTexture(_tData) then
+    return
+  end
+  local obj = FindNear({k = "p", n = _tData.n, x = _tData.x, y = _tData.y, z = _tData.z, r = c_nSearchRadiusMm})
+  if obj == nil then
+    Bridge.Log("build sync: placed part " .. tostring(_tData.n) .. " not found for its texture")
+    return
+  end
+  Yielding_ModeOperation("part texture", _tData, function(clh)
+    ApplyPartTexture(SceneryEditHelper.Yielding_EditExistingPart_Scenery(clh, PartIDOf(obj)), _tData)
   end)
 end
 
@@ -1261,7 +1370,7 @@ end
 
 -- Candidates: objects seen this session + sender's ID hint + spatial query for pre-existing save objects;
 -- the spatial key (and, for parts, the resource name) always decides (CLAUDE.md rule 3).
-local FindNear = function(_tData)
+FindNear = function(_tData)
   local bPart = _tData.k == "p"
   local nRadiusCm = (_tData.r or c_nSearchRadiusMm) / 10
   local tCandidates = {}
@@ -1307,11 +1416,16 @@ Job_ApplyDelete = function(_tData)
   local tWorldAPIs = api.world.GetWorldAPIs()
   if IsPart(obj) then
     -- components.ui.exhibitinfopopup.lua:1818, through the active editor like a popup.
-    Yielding_ModeOperation("part delete", _tData, function(clh)
+    local bDone = Yielding_ModeOperation("part delete", _tData, function(clh)
       local composite = clh:CreateCompositeObject({})
       SceneryEditHelper.NonYielding_AddPartToDestroyIntoCompositeObject(clh, composite, PartIDOf(obj))
       SceneryEditHelper.Yielding_DestroyCompositeContents(tWorldAPIs, clh, composite)
     end)
+    -- Forgotten here: a remote-only settle no longer re-keys seen objects, and a stale key would send this
+    -- delete back at the player's next own commit.
+    if bDone then
+      s.tKnown[obj] = nil
+    end
     s.tNetKey[obj] = nil
     return
   end
@@ -1776,6 +1890,22 @@ BuildSync.Install = function(_fnOnLocalChange)
       end
       return token
     end,
+    -- A friend's change refused inside the editor (RequestUndoOperation) says why only on the HUD; log it.
+    CanCommitPreview = function(_token, ...)
+      local bCan = raw.CanCommitPreview(_token, ...)
+      if bCan == false and Bridge.IsApplying() then
+        local bReasons, tReasons = pcall(raw.GetCommitFailReasons, _token)
+        local tNames = {}
+        for k, v in pairs(bReasons and type(tReasons) == "table" and tReasons or {}) do
+          if v then
+            table.insert(tNames, tostring(k))
+          end
+        end
+        Bridge.Log("build sync: remote change refused by the editor, reasons: " ..
+          (#tNames > 0 and table.concat(tNames, ",") or "unknown"))
+      end
+      return bCan
+    end,
     Undo = function(...)
       s.nUndoRedoTimer = c_nUndoRedoSettle
       return raw.Undo(...)
@@ -1956,6 +2086,27 @@ BuildSync.SetExternalBusyCheck = function(_fn)
 end
 
 -- RegionSync / WaterSync: changes now belong to a premade blueprint that travels (or arrived) whole.
+-- RegionSync: a changed box (Vector3 min/max) holding a spot where a remote part or group was applied in the
+-- last few seconds. A facility's footprint changes the path volume a moment after its apply finished, which
+-- was sent back as the player's own path edit (live 2026-11-29, rule 2).
+local c_nRemoteSpotWindow = 3.0
+local c_nRemoteSpotMarginM = 2
+BuildSync.IsNearRecentRemote = function(_vMin, _vMax)
+  if _vMin == nil or _vMax == nil then
+    return false
+  end
+  for _, t in ipairs(s.tRecentRemote) do
+    local x, y, z = (tonumber(t.x) or 1e9) / 100, (tonumber(t.y) or 1e9) / 100, (tonumber(t.z) or 1e9) / 100
+    if s.nClock - t.nTime <= c_nRemoteSpotWindow and
+        x >= _vMin:GetX() - c_nRemoteSpotMarginM and x <= _vMax:GetX() + c_nRemoteSpotMarginM and
+        y >= _vMin:GetY() - c_nRemoteSpotMarginM and y <= _vMax:GetY() + c_nRemoteSpotMarginM and
+        z >= _vMin:GetZ() - c_nRemoteSpotMarginM and z <= _vMax:GetZ() + c_nRemoteSpotMarginM then
+      return true
+    end
+  end
+  return false
+end
+
 BuildSync.IsPremadeQuiet = function()
   return s.nClock < s.nPremadeUntil
 end
@@ -2080,11 +2231,11 @@ BuildSync.Update = function(_nDeltaTime, _bSending)
   end
 
   -- Commit messages can land after the commit token completes; they settle on their own.
-  local bSettled = #s.tTouched > 0 or #s.tRemoteTouched > 0
+  local bLocal = #s.tTouched > 0
   for i = #s.tCommitTokens, 1, -1 do
     if s.rawUndo.IsOperationComplete(s.tCommitTokens[i]) then
       table.remove(s.tCommitTokens, i)
-      bSettled = true
+      bLocal = true
     end
   end
   if s.nUndoRedoTimer ~= nil then
@@ -2092,10 +2243,10 @@ BuildSync.Update = function(_nDeltaTime, _bSending)
     if s.nUndoRedoTimer <= 0 then
       s.nUndoRedoTimer = nil
       s.bUndoSettle = true
-      bSettled = true
+      bLocal = true
     end
   end
-  if bSettled then
-    ProcessSettled(_bSending)
+  if bLocal or #s.tRemoteTouched > 0 then
+    ProcessSettled(_bSending, bLocal)
   end
 end
