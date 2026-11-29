@@ -35,7 +35,7 @@
     - Locate the `"friend"` fallback string in `pz2coop.presence.lua` / `pz2coop.ui.lua`.
     - Check why `partner_name` from the DLL `status` event is lost, reset, or not re-queried (`{"cmd":"status"}`) after a Career world load/transition (remember module re-execution / `_G` persistence rule in `docs/HANDOFF.md`).
 
-- [ ] **[UI-01] [Medium] Career Tasks Don't Update While in Explore Mode** *(root cause located in vanilla; not fixed, see Results)*
+- [x] **[UI-01] [Medium] Career Tasks Don't Update While in Explore Mode** *(closed: not a bug, see Results)*
   - **Observed:** In Career Mode, tasks/objectives fail to visually update while in Explore Mode, then suddenly update once exiting back to the normal overhead camera.
   - **Investigation targets:**
     - Inspect `src/ovl_mod/pz2coop.careersync.lua` and `src/ovl_mod/pz2coop.presence.lua`.
@@ -65,7 +65,9 @@ Live solo plan `avatar_ui` (`src/ovl_mod/pz2coop.at_avatar_ui.lua`): loopback fr
   stayed "Friend". Fix: while the label is shown without a partner name, `status` is re-requested every 3 s
   (`pz2coop.presence.lua` ShowLabel; offline test in `tools/test_presence.py`). Loopback always shows "You
   (mirror)", so this needs a 2-PC run.
-- **UI-01 (open):** not our tick: `pz2coop.careersync.lua` runs in every mode, vanilla `_UpdateDatastore` runs every
+- **UI-01 (closed, not a bug, per user 2026-11-30):** objectives did update for every change that syncs; the ones
+  that stayed stale were partner actions we did not sync yet (animals added to habitats, food stands placed), so the
+  objective never saw them. No code change. Earlier analysis kept for reference: not our tick: `pz2coop.careersync.lua` runs in every mode, vanilla `_UpdateDatastore` runs every
   narrative loop, and the Gameface objectives panel (`ObjectivesPanel.js`) is data-bound in explorer mode too.
   But the whole narrative coroutine yields inside stage events, and the datastore refresh sits in the same loop:
   `EventActionBlockForMode` waits for edit mode `"Select"` (walking reports `"Empty"`), `EventActionBlockForDialogue`
