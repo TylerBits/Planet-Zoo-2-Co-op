@@ -219,16 +219,19 @@ Plan.Register = function(ctx)
       end
       local dh, an = tWorld.animalsDataHelpers, tWorld.animals
       local nPick, sSpecies = nil, nil
+      -- animal_aquarium_career: only an aquarium (habitat:IsAquarium on the assigned habitat, animalinfopopup.lua:706).
+      local bAquarium = s.tPlan.aquarium == true
       for _, n in ipairs(dh:GetAllAnimalEntities(dh.AnimalListType_Habitat)) do
         local x, _, z = Pos(n)
         local nHab = an:GetAssignedHabitatEntityID(n)
-        if nHab ~= nil and x ~= nil and (x ~= 0 or z ~= 0) then
+        if nHab ~= nil and x ~= nil and (x ~= 0 or z ~= 0) and (not bAquarium or tWorld.habitat:IsAquarium(nHab) == true) then
           nPick, sSpecies = nHab, an:GetSpecies(n)
           break
         end
       end
       if nPick == nil then
-        Record("ac_habitat_add_send", false, "no habitat animal in this park (needs the Career zoo)")
+        Record("ac_habitat_add_send", false, bAquarium and "no aquarium animal in this park (needs Career_Zoo_02_02)"
+          or "no habitat animal in this park (needs the Career zoo)")
         SetStage("cleanup")
         return
       end
@@ -249,8 +252,8 @@ Plan.Register = function(ctx)
     -- 4 s after the mirrored copy landed: still exactly two new animals (no echo of the copy).
     if (ac.nReachedAt ~= nil and nT - ac.nReachedAt >= 4.0) or nT >= 30.0 then
       Record("ac_habitat_add_send", ac.nReachedAt ~= nil and nNow == ac.n0 + 2,
-        string.format("species=%s habitat=%s animals=%d->%d reachedAt=%s t=%.1fs", ac.sSpecies, tostring(ac.nHab),
-          ac.n0, nNow, tostring(ac.nReachedAt), nT))
+        string.format("species=%s habitat=%s aquarium=%s animals=%d->%d reachedAt=%s t=%.1fs", ac.sSpecies,
+          tostring(ac.nHab), tostring(tWorld.habitat:IsAquarium(ac.nHab)), ac.n0, nNow, tostring(ac.nReachedAt), nT))
       -- Leave the career zoo as it was: no mirror, and the removals sent nowhere.
       Bridge.SetLoopback(false)
       for n in pairs(tNow) do
@@ -258,7 +261,7 @@ Plan.Register = function(ctx)
           pcall(tWorld.animals.RemoveAnimal, tWorld.animals, n)
         end
       end
-      SetStage("ac_enrich")
+      SetStage(s.tPlan.aquarium == true and "cleanup" or "ac_enrich")
     end
   end
 
