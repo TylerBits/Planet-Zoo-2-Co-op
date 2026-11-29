@@ -1071,7 +1071,10 @@ local Yielding_ModeOperation = function(_sWhat, _tData, _fnChange)
         _fnChange(clh)
       end, true, function()
         NoteRemote(_tData.x, _tData.y, _tData.z)
-        s.rawUndo.ClearHistory({})
+        -- PZ2COOP_TEST_KEEP_UNDO: autotest stand-in for the player's own edit (see Yielding_CommitRegion).
+        if not rawget(global, "PZ2COOP_TEST_KEEP_UNDO") then
+          s.rawUndo.ClearHistory({})
+        end
         tState.bDone = true
         if tState.bAppliedGuard then
           tState.bAppliedGuard = false
@@ -1521,6 +1524,14 @@ BuildSync.HandleUndoRedo = function(_bUndo)
     Bridge.Log("undo: nothing to " .. sWhat)
     return true
   end
+  -- Path edits journaled with their before/after area (RegionSync) replay from those, past any partner build.
+  if tEntry.fnReplay ~= nil then
+    table.insert(tTo, tEntry)
+    Count(sWhat)
+    Bridge.Log("undo: " .. sWhat .. " " .. tEntry.sRegion .. " edit from its saved area")
+    tEntry.fnReplay(_bUndo)
+    return true
+  end
   if tEntry.sRegion ~= nil then
     local fnCan = _bUndo and s.rawUndo.CanUndo or s.rawUndo.CanRedo
     local bOk, bCan = pcall(fnCan)
@@ -1542,12 +1553,14 @@ BuildSync.HandleUndoRedo = function(_bUndo)
   return true
 end
 
--- RegionSync journals path/fence edits so Ctrl+Z order stays right.
-BuildSync.JournalRegion = function(_sKind)
+-- RegionSync journals path/fence edits so Ctrl+Z order stays right. _tEntry (optional) carries fnReplay(bUndo).
+BuildSync.JournalRegion = function(_sKind, _tEntry)
   if s.nClock < s.nJournalMuteUntil then
     return
   end
-  table.insert(s.tUndo, {sRegion = _sKind})
+  local tEntry = _tEntry or {}
+  tEntry.sRegion = _sKind
+  table.insert(s.tUndo, tEntry)
   if #s.tUndo > c_nJournalLimit then
     table.remove(s.tUndo, 1)
   end
@@ -1845,6 +1858,61 @@ BuildSync.QueueJob = function(_fn)
   table.insert(s.tJobs, {fn = _fn})
 end
 BuildSync.QueueRemote = QueueRemote
+-- One step of the game's own undo/redo for a job: through the open editor while it holds a preview (as Ctrl+Z
+-- does there, editors.shared.baseeditmode.lua RequestUndoRedo), else api.undo.Undo/Redo + IsOperationComplete.
+-- false when there was nothing to step or it did not finish within c_nModeOpTimeout.
+BuildSync.CanNativeStep = function(_bUndo)
+  local undo = s.rawUndo
+  if undo == nil then
+    return false
+  end
+  local bOk, bCan = pcall(_bUndo and undo.CanUndo or undo.CanRedo)
+  return bOk and bCan == true
+end
+
+-- _fnEachFrame: called every frame while waiting (the caller keeps its echo window open).
+BuildSync.Yielding_NativeStep = function(_bUndo, _fnEachFrame)
+  local undo = s.rawUndo
+  if not BuildSync.CanNativeStep(_bUndo) then
+    return false
+  end
+  local Yield = function()
+    coroutine.yield()
+    if _fnEachFrame ~= nil then
+      _fnEachFrame()
+    end
+  end
+  local nStart = s.nClock
+  local mode = not IsUndoFree() and GetEditMode() or nil
+  if mode ~= nil and type(mode.RequestUndoRedo) == "function" and type(mode.HasRequestedChange) == "function" then
+    if mode:HasRequestedChange() then
+      return false
+    end
+    mode:RequestUndoRedo(_bUndo)
+    Yield()
+    while mode:HasRequestedChange() or select(2, pcall(undo.IsBusy)) == true do
+      if s.nClock - nStart > c_nModeOpTimeout then
+        return false
+      end
+      Yield()
+    end
+    return true
+  end
+  while select(2, pcall(undo.IsBusy)) == true do
+    if s.nClock - nStart > c_nModeOpTimeout then
+      return false
+    end
+    Yield()
+  end
+  local token = (_bUndo and undo.Undo or undo.Redo)()
+  while not undo.IsOperationComplete(token) do
+    if s.nClock - nStart > c_nModeOpTimeout then
+      return false
+    end
+    Yield()
+  end
+  return true
+end
 BuildSync.Yielding_ModeOperation = Yielding_ModeOperation
 BuildSync.TakeLastLandedCm = function() -- autotest: distance of the last remote group from its target
   local n = s.nLastLandedCm

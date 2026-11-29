@@ -30,7 +30,7 @@ Every run in this step prints `hot=1` in AUTOTEST_META and leaves the stamp alon
 - First cold boot that keeps the game open: `python tools/dev_cycle.py --plan mirror_place --keep-open`.
 - One failing case only: `python tools/test_live_game.py --plan mirror_place --case mp_path_undo --warm --keep-open`
   (case names: `mp_path_own`, `mp_path_editor`, `mp_aquarium_probe`, `mp_aquarium_own`, `mp_aquarium_editor`,
-  `mp_path_undo`). Hot runs reset leftover sync state (queued jobs, echo areas, co-op undo journal) first.
+  `mp_path_undo`, `mp_path_undo_editor`). Hot runs reset leftover sync state (queued jobs, echo areas, co-op undo journal) first.
 - Changed only `pz2coop.regionsync_logic.lua`? Swap it into the open game, no reinstall:
   `python tools/test_live_game.py --hot-logic src/ovl_mod/pz2coop.regionsync_logic.lua --plan mirror_place
   --case mp_path_own --keep-open`. Refused when the file is over 14 KB or calls `api.*`, `require`, receivers,

@@ -716,6 +716,47 @@ local CommitChangeListSync = function(_oChangeList)
   return bCanCommit == true
 end
 
+-- Our own dabs (RegionSync's ground restore after a path removal) in one change list: committed here when the
+-- undo system is free, else handed to the open editor like a remote part edit. nil = not possible right now.
+TerrainSync.Yielding_ApplyDabs = function(_tDabs)
+  local tWorld = api.world.GetWorldAPIs()
+  local gt, editors = tWorld.gameterrain, tWorld.editors
+  if gt == nil or editors == nil or editors.CreateTerrainUndoOperationsHierarchy == nil or IsLocalTerrainBusy() then
+    return nil
+  end
+  local AddDabs = function(_clh)
+    local oOp = _clh:GetTerrainEditOperation()
+    if gt.SetTerrainEditOpCollisionFlags ~= nil then
+      gt:SetTerrainEditOpCollisionFlags(oOp, true, false, false, false, false, gt.CheckLakesMode_Off or 0, false)
+    end
+    local n = 0
+    for _, tDab in ipairs(_tDabs) do
+      if ApplyOneDab(gt, _clh, oOp, tDab, 0) then
+        n = n + 1
+      end
+    end
+    return n
+  end
+  if BuildSync.IsUndoFree() then
+    local bOk, vRes = pcall(function()
+      local clh = editors:CreateTerrainUndoOperationsHierarchy()
+      if AddDabs(clh) == 0 then
+        return false
+      end
+      return CommitChangeListSync(clh:GetFullUndoChangeList())
+    end)
+    if not bOk then
+      Log("ground restore error: " .. tostring(vRes))
+      return false
+    end
+    return vRes
+  end
+  local tNote = {x = _tDabs[1] and _tDabs[1].x or 0, y = _tDabs[1] and _tDabs[1].y or 0, z = _tDabs[1] and _tDabs[1].z or 0}
+  return BuildSync.Yielding_ModeOperation("ground restore", tNote, function(clh)
+    AddDabs(clh)
+  end)
+end
+
 local Job_ApplyTerrainBatch = function(_tBatch)
   if IsLocalTerrainBusy() or not BuildSync.IsUndoFree() then
     -- Put dabs back at the front of the queue without dropping them.
