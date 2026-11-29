@@ -1142,6 +1142,31 @@ local CollectConnected = function(_tPosts, _tPanels)
   end
 end
 
+-- A habitat's whole wall ring: everything connected to the boundary objects the habitat lists, and their box.
+-- A habitat formed in this session lists only its gate panel (also one built with the vanilla tool, live
+-- 2026-11-30); a blueprint of that list carried just the gate wall to the friend.
+-- ponytail: takes every wall joined to the ring, also open walls running off it; fine while those are few.
+local HabitatRing = function(_nHabitatID)
+  local tPosts, tPanels = {}, {}
+  pcall(function()
+    local tObjects = api.world.GetWorldAPIs().habitatboundary:GetBoundaryObjectsForHabitat(_nHabitatID) or {}
+    for o in pairs(tObjects.tControlPosts or {}) do
+      tPosts[EntityOf(o) or tostring(o)] = o
+    end
+    for o in pairs(tObjects.tPanels or {}) do
+      tPanels[EntityOf(o) or tostring(o)] = o
+    end
+  end)
+  CollectConnected(tPosts, tPanels)
+  local tBox = HabitatBoundaryBox(_nHabitatID)
+  for _, t in ipairs({tPosts, tPanels}) do
+    for _, o in pairs(t) do
+      tBox = BoxUnion(tBox, BoundaryObjectBox(o))
+    end
+  end
+  return tPosts, tPanels, tBox
+end
+
 local Pack = function(_tAll, _tFields)
   local tOut = {f = {}, v = {}}
   for _, sKey in ipairs(_tFields) do
@@ -1158,9 +1183,10 @@ local Pack = function(_tAll, _tFields)
   return tOut
 end
 
-SendFencePieces = function(_r, _tPosts, _tPanels)
+-- _tGates (optional): gates the receiver places on the rebuilt walls, {f = {sPropName, nTop}, v = {vPos, vDir}}.
+SendFencePieces = function(_r, _tPosts, _tPanels, _tGates)
   CollectConnected(_tPosts, _tPanels)
-  local tData = {k = "fence", mode = "pieces", posts = Arr(), panels = Arr()}
+  local tData = {k = "fence", mode = "pieces", posts = Arr(), panels = Arr(), gates = _tGates}
   local tIndex, tBox = {}, nil
   for key, oPost in pairs(_tPosts) do
     local bOk, tAll = pcall(function() return oPost:GetAllData() end)
@@ -1188,7 +1214,7 @@ SendFencePieces = function(_r, _tPosts, _tPanels)
   BuildSync.Count("sent fence pieces")
   BuildSync.JournalRegion("fence")
   Log("local open fence change " .. RegionText(r) .. ": " .. #tData.posts .. " posts, " .. #tData.panels ..
-    " panels (no habitat record) [tool " .. BuildSync.GetTool() .. "]")
+    " panels, " .. (_tGates and #_tGates or 0) .. " gates (no habitat record) [tool " .. BuildSync.GetTool() .. "]")
   Bridge.SendPacket(c_nRegionPacket, nil, tData)
 end
 
@@ -1209,9 +1235,47 @@ local Job_SendFence = function(_r)
       return tWorldAPIs.habitat:GetEntityIDFromHabitatID(nHabitatID)
     end)
     if bOk and nEntity ~= nil then
-      table.insert(tHabitatEntities, {nHabitatID = nHabitatID, nEntity = nEntity})
-      tBox = BoxUnion(tBox, HabitatBoundaryBox(nHabitatID))
+      local tRingPosts, tRingPanels, tRingBox = HabitatRing(nHabitatID)
+      table.insert(tHabitatEntities, {nHabitatID = nHabitatID, nEntity = nEntity, tPosts = tRingPosts, tPanels = tRingPanels})
+      tBox = BoxUnion(tBox, tRingBox)
     end
+  end
+  -- A habitat that lists only part of its ring (formed this session, see HabitatRing) cannot travel as a
+  -- blueprint: it holds only the listed walls. Send the ring as pieces with its gates; the receiver re-forms it.
+  local tGates = nil
+  for _, tHabitat in ipairs(tHabitatEntities) do
+    local nListed, nRing, tHabGates = 0, 0, {}
+    pcall(function()
+      local api_hb = tWorldAPIs.habitatboundary
+      local tObjects = api_hb:GetBoundaryObjectsForHabitat(tHabitat.nHabitatID) or {}
+      for _ in pairs(tObjects.tPanels or {}) do
+        nListed = nListed + 1
+      end
+      for oProp in pairs(tObjects.tAttachableProps or {}) do
+        local oPanel = api_hb:GetPanelForAttachableProp(oProp)
+        local tPanel = oPanel and oPanel:GetAllData() or {}
+        local tGate = Pack(oProp:GetAllData(), {"vPos", "vDir", "sPropName"})
+        tGate.f.nTop = math.max(tPanel.nWorldHeightStart or 0, tPanel.nWorldHeightEnd or 0)
+        table.insert(tHabGates, tGate)
+      end
+    end)
+    for key, o in pairs(tHabitat.tPanels) do
+      nRing = nRing + 1
+      tPanels[key] = o
+    end
+    for key, o in pairs(tHabitat.tPosts) do
+      tPosts[key] = o
+    end
+    if nRing > nListed then
+      tGates = tGates or Arr()
+      for _, tGate in ipairs(tHabGates) do
+        table.insert(tGates, tGate)
+      end
+    end
+  end
+  if tGates ~= nil then
+    Log("fence send: a habitat lists part of its ring, sending its walls as pieces with " .. #tGates .. " gates")
+    return SendFencePieces(_r, tPosts, tPanels, tGates)
   end
   -- The whole habitat boundary is replaced, so the area grows to cover it.
   local r = BoxUnion(_r, tBox and Expand(tBox, c_nMarginM) or nil)
@@ -1709,8 +1773,76 @@ local Job_ApplyFencePieces = function(_tData)
     s.nIgnoreFenceUntil = -1
     return
   end
+  -- Gates of a habitat sent as pieces (Job_SendFence): placed on the rebuilt walls in a second step, like the
+  -- player places one; walls and gate in one change list are refused.
+  local nGates = 0
+  if bDone and type(_tData.gates) == "table" and #_tData.gates > 0 then
+    local PlaceGatesInto = function(h)
+      PrepareFenceHierarchy(h)
+      local cl = h:GetHabitatBoundaryChangeList()
+      h:BeginVolumeModificationsBlock()
+      for _, tGate in ipairs(_tData.gates) do
+        local t = Unpack(tGate, nDx)
+        -- Packet text: only the vanilla gate props (HabitatBoundaryEditMode tTypeMemory) are placed.
+        local sName = type(tGate.f) == "table" and type(tGate.f.sPropName) == "string" and string.lower(tGate.f.sPropName) or ""
+        t.sPropName = ({habitatgate = "habitatgate", guestgate = "guestgate", aquariumentrance = "aquariumentrance",
+          glasstunnelgate = "glasstunnelgate"})[sName]
+        if t.vPos ~= nil and t.sPropName ~= nil then
+          local vDir = t.vDir or Vector3:new(0, 0, 1)
+          local nTop = type(t.nTop) == "number" and t.nTop or t.vPos:GetY() + 2.5
+          local sType = "Brick_Red"
+          pcall(function()
+            local _, tNear = QueryFencePieces({x0 = t.vPos:GetX() - 1, x1 = t.vPos:GetX() + 1,
+              y0 = t.vPos:GetY() - 3, y1 = nTop + 3, z0 = t.vPos:GetZ() - 1, z1 = t.vPos:GetZ() + 1})
+            for _, oNear in pairs(tNear or {}) do
+              sType = oNear:GetAllData().sBoundaryType or sType
+              break
+            end
+          end)
+          local bOk, sError = pcall(function()
+            api_hb:PlaceAttachableProp(t.sPropName, {oHabitatBoundaryChangeList = cl, vPlacePoint = t.vPos,
+              vFacingDirection = vDir, vRayStart = t.vPos + Vector3:new(0, 20, 0), vRayDir = Vector3:new(0, -1, 0),
+              nSmoothness = 0, nPanelMode = 0, nHeightAngleStart = 0, nHeightAngleEnd = 0, nWindowCutDistFromBase = 0,
+              nWindowCutDistFromTop = 0, nBoundaryExtraFlags = 0, nTopRelativeHeight = nTop - t.vPos:GetY(),
+              nTopWorldHeight = nTop, bTopHeightWorldRelative = false, bBottomHeightWorldRelative = false,
+              bUseHeightDeadZones = false, nDeadZoneRange = 0.25, bAlignMultiSelectHeights = false,
+              sBoundaryType = sType, sHabitatType = HabitatTypeFor(sType)})
+          end)
+          if bOk then
+            nGates = nGates + 1
+          else
+            Log("remote habitat gate not placed: " .. tostring(sError))
+          end
+        end
+      end
+      cl:RefreshAdjacentPosts()
+      h:EndVolumeModificationsBlock()
+      api_hb:AddCashDeltaOperation(cl, false)
+    end
+    local bGates
+    if c_bLiveFences and not BuildSync.IsUndoFree() then
+      local tNote = {x = Cm((r.x0 + r.x1) / 2), y = Cm((r.y0 + r.y1) / 2), z = Cm((r.z0 + r.z1) / 2)}
+      bGates = BuildSync.Yielding_ModeOperation("habitat gate", tNote, function(clh)
+        local bOk, sError = pcall(PlaceGatesInto, clh)
+        if not bOk then
+          Log("habitat gate in the editor failed: " .. tostring(sError))
+        end
+      end)
+    else
+      local h = tWorldAPIs.editors:CreateUndoOperationsHierarchy()
+      PlaceGatesInto(h)
+      bGates = Yielding_CommitRegion(h, nil, true)
+    end
+    if bGates ~= true then
+      Log("remote habitat gates " .. (bGates == nil and "not placed (undo system busy)" or "refused"))
+      nGates = 0
+    end
+  end
   s.nIgnoreFenceUntil = -1
   IgnoreArea(r)
+  if nGates > 0 then
+    Log("remote habitat: " .. nGates .. " gates placed on the rebuilt walls")
+  end
   BuildSync.Count(bDone and "applied open fence" or "apply failed")
   Log("remote open fence " .. RegionText(r) .. (bDone and " rebuilt" or " rejected") .. " (removed " .. nOld ..
     ", added " .. nAddedPosts .. " posts, " .. nAddedPanels .. " panels)")
