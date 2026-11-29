@@ -38,7 +38,7 @@ local c_nLoopOffsetCm = 5000 -- 50 m: wider than the prefab aquariums (29 m)
 local c_nLoopLimit = 200
 local c_nHandshakeHello, c_nSaveChunkData, c_nSaveLoadCommit, c_nCursor, c_nLedgerSync, c_nPresenceAvatar, c_nVehiclePose =
   0x01, 0x02, 0x03, 0x10, 0x11, 0x12, 0x13
-local c_sModVersion = "0.4.0"
+local c_sModVersion = "0.5.0-beta.1"
 -- Offline/local park modes supported in co-op. Franchise is strictly excluded (CLAUDE.md rules 6 & 8).
 local c_tAllowedModes = {
   Sandbox = true,
