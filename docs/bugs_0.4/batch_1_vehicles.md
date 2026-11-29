@@ -1,4 +1,4 @@
-# Batch 1 - 4-Seat Research Vehicles (`VEH-01` to `VEH-05`)
+# Batch 1 - 4-Seat Research Vehicles (`VEH-01`, `VEH-03`, `VEH-04`)
 
 **Recommended Model / Effort:** Opus (High)  
 **Primary Scope:**
@@ -25,11 +25,6 @@
     - Inspect seat-exit handler (`op = "seat"`), local vehicle ownership/authority release on exit, and whether exiting triggers a stale transform restore, recall, or `VEHICLE_POSE_20HZ` (`0x13`) interpolation/authority conflict.
     - Ensure passenger exit never mutates the driver's vehicle control state or resets the vehicle transform while Seat 1 is occupied by the remote peer.
 
-- [x] **[VEH-02] [Medium] Missing Driver Animation When Guest Drives**
-  - **Observed:** No driving animation plays on the Guest avatar when the Guest is in Seat 1 driving the research vehicle.
-  - **Investigation targets:**
-    - Check how Seat 1 selects and applies the driving clip/pose on remote avatars vs. local driver in `pz2coop.vehicles.lua` and `pz2coop.avatar.lua`.
-
 - [ ] **[VEH-03] [Medium] Standing Idle Animation Plays Inside Vehicle for Guests**
   - **Observed:** Seated Guest avatars play the standing idle animation (e.g., `$StandBaseIdle01`) while sitting inside the vehicle.
   - **Investigation targets:**
@@ -40,10 +35,6 @@
   - **Observed:** Vehicle engine/driving sounds become spatially disconnected or fail to follow the vehicle when the Guest is driving.
   - **Investigation targets:**
     - Check how `0x13` (`VEHICLE_POSE_20HZ`) updates vehicle transforms on the non-driving peer (e.g., updating only a visual child vs. root/audio entity, or audio emitter not being updated/synced when the remote player drives).
-
-- [x] **[VEH-05] [Low] Passengers Can Toggle Headlights**
-  - **Observed:** Non-driver passengers can turn vehicle headlights on/off (`L`).
-  - **Fix requirement:** Gate both local headlight input (`L`) and incoming `0x12` `op = "lights"` handling so only the occupant of Seat 1 (Driver) can toggle headlights.
 
 ---
 
@@ -56,12 +47,6 @@
 
 ## Batch 1 Results (2026-11-29, solo live plan `vehicle_coop`, `src/ovl_mod/pz2coop.at_vehicle_coop.lua`)
 Solo emulation: loopback mirror = friend, friend seat written into the seat registry, friend driving fed as `0x13` poses.
-- **VEH-02 fixed:** friend in Seat 1 now gets the vanilla motion-graph driver rig (`StartScreenAvatar` "driver" under a
-  `PZ2CoopFriendDriver` holder on `SeatDriver`), steering from `vpose.steer`; presence friend body hidden once the rig is
-  ready. Live: `veh_remote_driver_rig PASS`. Visual look on a 2nd PC not yet confirmed.
-- **VEH-05 fixed:** `ToggleHeadlights` refuses unless local Seat 1; incoming `op = "lights"` applied only when the friend
-  holds Seat 1; reconnect resync sends lights only from the driver. Live: `veh_lights_driver_only PASS`.
-  (The "Headlights" prompt is still listed for passengers.)
 - **VEH-03 not reproduced solo:** friend (seat 3) and own (seat 2) bodies both play `TM$OnRideSitIdle`
   (`veh_seated_clips PASS`). Needs 2-PC diag.log from both peers (look for `friend avatar built ... animated false`).
 - **VEH-01 not reproduced solo:** vehicle keeps tracking fed driver poses after a local passenger exit

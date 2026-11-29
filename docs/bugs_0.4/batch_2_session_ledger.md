@@ -1,4 +1,4 @@
-# Batch 2 - Session Lifecycle, Exit Crash & Ledger Sync (`NET-01`, `NET-02`, `SIM-01`-`SIM-03`)
+# Batch 2 - Session Lifecycle & Ledger Sync (`NET-01`, `SIM-01`-`SIM-03`)
 
 **Recommended Model / Effort:** Opus (High)  
 **Primary Scope:**
@@ -14,28 +14,9 @@
 - `0x11` (`LEDGER_SYNC_1HZ`, Channel 1 - 20 Bytes): `{int64 cash_cents, int32 conservation_credits, uint32 game_speed_state (0=Paused, 1=1x, 2=2x, 3=5x), float time_of_day [0.0, 24.0]}`
 - Local bridge events: `peer_disconnected`, `left`, `error` (`connection_lost`, `connect_failed`).
 
-**Optional Crash Dump Output (Paste Guest `.dmp` summary here before running Claude):**
-```text
-<!-- Run in PowerShell before starting this batch:
-$latest = Get-ChildItem "$env:LOCALAPPDATA\Temp\Frontier Developments\Planet Zoo 2\CrashDumps\*.dmp" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-python tools/crashdump_info.py $latest.FullName
--->
-
-```
-
 ---
 
 ## Bugs in This Batch
-
-* [x] **[NET-02] [High] Crash Reporter Triggered on Clean Guest Exit**
-* **Observed:** When the Guest closes *Planet Zoo 2* normally, Frontier's crash report dialog pops up.
-* **Investigation targets:**
-* Audit `DLL_PROCESS_DETACH` and shutdown sequence in `src/proxy_dll/dllmain.cpp`, `steam_p2p.cpp`, `mem_bridge.*`, and `diag.cpp`.
-* Check for background threads (Steam polling thread / memory-bridge scanner) touching freed game/Lua memory or calling into unloaded `steam_api64.dll` during process exit, or deadlocks/races on `g_steamMutex` and IAT hooks (`SetCursorPos` / `CreateFileW` / `SteamAPI_RunCallbacks`).
-* Rebuild DLL with `python tools/build_dll.py` (`/W4 /WX`, confirm `selftest: 0 check(s) failed`).
-
-
-
 
 * [ ] **[NET-01] [High] Orphaned Guest Remains in World When Host Leaves**
 * **Observed:** When the Host leaves the session, the Guest remains stuck in the world without proper teardown.
@@ -90,17 +71,6 @@ python tools/crashdump_info.py $latest.FullName
 `session_ledger` hosts a real Steam room (loopback), checks speed / time / reputation, then calls `api.game.Quit(true)`
 with the room still open; `tools/test_live_game.py` watches the exit (no `crash_reporter.exe`, no new dump, bridge
 detached, DLL told `quitting`). `quit_probe` is the same quit with no room.
-- **NET-02 fixed (live solo, reproduced on the host PC too):** quitting crashed ~1 in 3 to 3 in 3 runs, with or without
-  a co-op session. The dump is the game's own `0xFDEAD` raise from its SIGABRT handler (`PlanetZoo2.exe+0xe7c4f`,
-  registered via `signal(22, ...)` at `+0xe4ead`): `abort()` during CRT exit on the main thread. Cause: our
-  `PZ2CoopUI` overlay was loaded + mapped but never unloaded; vanilla `GameScript.OnPrepareToShutdown` unmaps and
-  unloads every overlay it loaded. Fix: `UI.ReleaseOverlay` from a wrapped `OnPrepareToShutdown`. Proof: 8/8 clean
-  quits with it, negative control (release disabled) 3/3 crashes. Also hardened (dumps showed the hazards): the Lua
-  bridge clears its magic at quit after sending `quitting`, so the DLL never writes its ring into the freed Lua table;
-  on `quitting` the DLL closes the session without linger, stops its background Steam pump (it ran Steam calls in
-  parallel with the game's Steam shutdown) and stops memory rescans; the per-frame mod hooks stop re-loading vanilla
-  modules during teardown. A `SteamAPI_Shutdown` IAT hook was tried and dropped (it made quits crash more often).
-  Live: `sl_quit_requested PASS`, `AUTOTEST_QUIT ... reporter=False dumps=0 bridge_detached=True steam_pump_stopped=True`.
 - **SIM-02 fixed host side (live), guest side offline only:** three causes. (1) The guest skipped a host speed equal
   to the last one it applied, so a guest's own pause / a failed apply was never corrected; it now re-applies whenever
   it differs. (2) A guest's own pause / speed change never reached the host; `MainHUD.ChangeSimulationSpeedSettings`

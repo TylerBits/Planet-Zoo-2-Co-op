@@ -1,4 +1,4 @@
-# Batch 3 - Animals, Habitats, Enrichment & Staff NPCs (`ANI-01`-`ANI-05`, `NPC-01`)
+# Batch 3 - Animals, Habitats, Enrichment & Staff NPCs (`ANI-01`-`ANI-03`, `ANI-05`, `NPC-01`)
 
 **Recommended Model / Effort:** Opus (Medium)  
 **Primary Scope:**
@@ -39,12 +39,6 @@
   - **Investigation targets:**
     - Check `SyncUUID` matching in `pz2coop.animalsync.lua` for pre-existing Career park animals (animals loaded from the Career baseline save vs. newly purchased animals) and verify `0x31` (`ANIMAL_WAYPOINT_10HZ`) is active in Career Mode.
   - **Status (2026-11-29): deferred (agreed with the user: cosmetic, high cost).** Nothing syncs animal movement: each peer's animal AI walks on its own, and the only "correction" was the transport order removed for ANI-02. A fix needs a host-authoritative position correction that does not box the animal, tested in a park with animals (see "Test park" below).
-
-- [x] **[ANI-04] [Medium] Food Enrichment Does Not Show When Guest Adds It**
-  - **Observed:** Food enrichment items placed by the Guest do not appear on the Host.
-  - **Investigation targets:**
-    - Trace how food enrichment placement commits (does it bypass `pz2coop.buildsync.lua`'s loose-part/group commit hook, get filtered out as habitat-owned scenery, or fail on remote replay via `editMode:RequestUndoOperation`?).
-  - **Status (2026-11-29): fixed (live solo, Career zoo).** Food enrichment (`en_melon`, the habitat browser's food category) is an ordinary placement part: sent and applied like any part, also with the Career tutorial restriction on (`ac_food_enrichment_send` PASS). The drop: every friend's single part goes to the host's active editor, and on foot / driving / photo mode that is `EmptyEditMode`, whose `Run` never performs requests, so the part waited 30 s and was lost (`remote part en_melon not committed by the editor within 30 s`). BuildSync now performs that same vanilla request itself in EmptyEditMode (`BaseEditMode.PerformRequestedChange`). `ac_part_while_walking` FAILed before (`new=0 t=15.0s`), PASSes after (`new=1 t=0.2s`). 2-PC not re-tested.
 
 - [~] **[ANI-05] [Medium] Animal Objects Do Not Sync Up (Career Mode)**
   - **Observed:** Animal-related objects (habitat items/props/shelters/feeders or animal-linked objects) fail to sync in Career Mode.
