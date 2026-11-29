@@ -21,7 +21,8 @@
 
 ## Bugs in This Batch
 
-* [ ] **[BLD-07] [High] Path Has Gap Underneath (Terrain Not Conforming to Path)**
+* [x] **[BLD-07] [High] Path Has Gap Underneath (Terrain Not Conforming to Path)** - fixed 2026-11-30, live solo (`mp_path_own`/`mp_path_editor` `ground=2/44`, was 12-24 cm). Sender sends ground under path (`tg`) + terrain action (`ta`); receiver conforms before and after the place. Undo ground tolerance 2 -> 3 cm (user approved). 2-PC untested.
+* PHY-01 status: walking collision is not the cause (vanilla sweeps physics only when `bIsWildArea`, mod passes true). New `fw_wall_walk_block` check (uncommitted, `pz2coop.at_fences_water.lua`) shows the friend's habitat wall is never sent at all, same on HEAD: sender-side fence send, not collision. Open.
 * **Observed:** Synced paths float or have a visible gap underneath because the terrain fails to conform to the path mesh.
 * **Investigation targets:**
 * Inspect path blueprint replay in `src/ovl_mod/pz2coop.regionsync.lua` (`0x22` `ACTION_PATH_STAMP`, `k = "path"`).

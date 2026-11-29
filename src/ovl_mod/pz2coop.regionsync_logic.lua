@@ -127,6 +127,76 @@ Logic.HabitatTypeFor = function(_sBoundaryType)
   return "Standard"
 end
 
+-- A path terrain action from a packet: volumes.TerrainActionType_* is 0-4 (None, FlattenOnGround, Tunnel,
+-- PathJoinPartFlatten, FillGround; retail 2026-11-29). Anything else = nil.
+Logic.PathTerrainAction = function(_n)
+  if type(_n) == "number" and _n == math.floor(_n) and _n >= 0 and _n <= 4 then
+    return _n
+  end
+  return nil
+end
+
+-- Packet field tg: the sender's terrain heights under its path (BLD-07), {x0, z0 (cm), nx, nz, c = {cell, height
+-- cm, ...}}, cell = i * nz + j + 1 on a grid of _nStepM from (x0, z0). Decoded for RegionSync's ground restore:
+-- tH[cell] = false where the sender gave a height (restore it), true elsewhere; tWant[cell] = height (m).
+-- nil when malformed. _nOxCm: the loopback x shift.
+Logic.c_nGroundTargetMaxCells = 2500
+Logic.GroundTarget = function(_tg, _nOxCm, _nStepM)
+  local IsInt = function(_n, _nMin, _nMax)
+    return type(_n) == "number" and _n == math.floor(_n) and _n >= _nMin and _n <= _nMax
+  end
+  if type(_tg) ~= "table" or not Logic.IsFiniteNum(_tg.x0) or not Logic.IsFiniteNum(_tg.z0) or
+      not IsInt(_tg.nx, 1, Logic.c_nGroundTargetMaxCells) or not IsInt(_tg.nz, 1, Logic.c_nGroundTargetMaxCells) or
+      _tg.nx * _tg.nz > Logic.c_nGroundTargetMaxCells or type(_tg.c) ~= "table" or #_tg.c % 2 ~= 0 then
+    return nil
+  end
+  local nCells = _tg.nx * _tg.nz
+  local nOx = Logic.IsFiniteNum(_nOxCm) and _nOxCm or 0
+  local g = {x0 = (_tg.x0 + nOx) / 100, z0 = _tg.z0 / 100, nx = _tg.nx, nz = _tg.nz, nStep = _nStepM, tH = {}, tWant = {}}
+  for k = 1, nCells do
+    g.tH[k] = true
+  end
+  local nGiven = 0
+  for k = 1, #_tg.c, 2 do
+    local nCell, nH = _tg.c[k], _tg.c[k + 1]
+    if not IsInt(nCell, 1, nCells) or not Logic.IsFiniteNum(nH) then
+      return nil
+    end
+    g.tH[nCell], g.tWant[nCell] = false, nH / 100
+    nGiven = nGiven + 1
+  end
+  return nGiven > 0 and g or nil
+end
+
+-- The sender's height (m) at the grid point nearest (x, z), nil off the grid or where it gave none.
+Logic.GroundTargetY = function(_g, _x, _z)
+  local i = math.floor((_x - _g.x0) / _g.nStep + 0.5)
+  local j = math.floor((_z - _g.z0) / _g.nStep + 0.5)
+  if i < 0 or i >= _g.nx or j < 0 or j >= _g.nz then
+    return nil
+  end
+  return _g.tWant[i * _g.nz + j + 1]
+end
+
+-- Keeps only cells whose 4 grid neighbours also have a height (tH[cell] = true for the rest); tWant stays,
+-- so slopes still read the edge heights.
+Logic.GroundTargetInterior = function(_g)
+  local tDrop = {}
+  for i = 0, _g.nx - 1 do
+    for j = 0, _g.nz - 1 do
+      local k = i * _g.nz + j + 1
+      if _g.tH[k] == false and not (i > 0 and i < _g.nx - 1 and j > 0 and j < _g.nz - 1 and
+          _g.tWant[k - _g.nz] and _g.tWant[k + _g.nz] and _g.tWant[k - 1] and _g.tWant[k + 1]) then
+        table.insert(tDrop, k)
+      end
+    end
+  end
+  for _, k in ipairs(tDrop) do
+    _g.tH[k] = true
+  end
+  return _g
+end
+
 Logic.IsFiniteNum = function(_n)
   return type(_n) == "number" and _n == _n and _n > -1e7 and _n < 1e7
 end

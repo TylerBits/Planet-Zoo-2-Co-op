@@ -876,7 +876,9 @@ end
 -- Vanilla blueprint commit check, exactly (SingleFeatureUndoablePlacementModeBase._OnTryCommitCheck +
 -- BlueprintPlacementMode.OnTryCommitCheck): terrain edits on, and the move object flattens/joins the ground
 -- unless its toggle is locked to never flatten. Without it a friend's aquarium or floor ignores the terrain.
-local VanillaPlacementCommitStep = function(_hierarchy, _moveObject)
+-- _nPathTerrainAction (paths only): the path tool's volumes TerrainActionType (FlattenOnGround / FillGround /
+-- Tunnel), applied like the volume modes do; join-part flatten alone left the path floating (BLD-07).
+local VanillaPlacementCommitStep = function(_hierarchy, _moveObject, _nPathTerrainAction)
   local tResult = {}
   local Step = function(_sName, _fn)
     local bOk, sErr = pcall(_fn)
@@ -884,7 +886,11 @@ local VanillaPlacementCommitStep = function(_hierarchy, _moveObject)
   end
   Step("begin", function() _hierarchy:BeginVolumeModificationsBlock() end)
   Step("terrain", function() _hierarchy:SetPerformTerrainModificationsModifyVolumes(true) end)
-  if _moveObject ~= nil then
+  if _moveObject ~= nil and _nPathTerrainAction ~= nil then
+    Step("pathterrain=" .. tostring(_nPathTerrainAction), function()
+      api.world.GetWorldAPIs().editors:SetTerrainActionOnMoveObject(_moveObject, _nPathTerrainAction, true)
+    end)
+  elseif _moveObject ~= nil then
     Step("flatten", function()
       local editors = api.world.GetWorldAPIs().editors
       local nToggle = _moveObject:GetFlattenTerrainToggleState()

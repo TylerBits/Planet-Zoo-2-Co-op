@@ -232,6 +232,31 @@ assert(has("found{ancestor=2}"), "chunks not found through the selectable ancest
 local pp = packets[1]
 assert(pp.n == 0x22 and pp.d.k == "path" and pp.d.n == 2 and pp.f ~= nil, "path packet wrong")
 assert(pp.d.wp == 1, "path packet must ask to keep the saved position")
+do
+local L = _G.__PZ2CoopRegionSyncLogic
+-- BLD-07: a packet's path terrain action is passed on only when it is a known volumes TerrainActionType (0-4)
+assert(L.PathTerrainAction(1) == 1 and L.PathTerrainAction(4) == 4 and L.PathTerrainAction(0) == 0, "valid ta dropped")
+assert(L.PathTerrainAction(5) == nil and L.PathTerrainAction(-1) == nil and L.PathTerrainAction(1.5) == nil and
+  L.PathTerrainAction("1") == nil and L.PathTerrainAction(nil) == nil, "bad ta accepted")
+-- BLD-07: the sender's ground under its path (tg) decodes onto the receiver's grid, shifted by the loopback ox
+local g = L.GroundTarget({x0 = 1000, z0 = -200, nx = 3, nz = 2, c = {1, -25, 6, 40}}, 5000, 1)
+assert(g ~= nil and g.x0 == 60 and g.z0 == -2 and g.tH[1] == false and g.tH[2] == true and g.tH[6] == false, "tg grid")
+assert(L.GroundTargetY(g, 60.2, -2.3) == -0.25 and L.GroundTargetY(g, 62, -1) == 0.4, "tg height lookup")
+assert(L.GroundTargetY(g, 61, -2) == nil and L.GroundTargetY(g, 59, -2) == nil and L.GroundTargetY(g, 63, -2) == nil,
+  "tg must give no height off its cells")
+for _, bad in ipairs({{x0 = 0, z0 = 0, nx = 3, nz = 2, c = {7, 0}}, {x0 = 0, z0 = 0, nx = 3, nz = 2, c = {1}},
+    {x0 = 0, z0 = 0, nx = 3, nz = 2, c = {1, 0 / 0}}, {x0 = 0, z0 = 0, nx = 60, nz = 60, c = {1, 0}},
+    {x0 = 0, z0 = 0, nx = 3, nz = 2, c = {}}, {x0 = "0", z0 = 0, nx = 3, nz = 2, c = {1, 0}}, "tg"}) do
+  assert(L.GroundTarget(bad, 0, 1) == nil, "malformed tg accepted")
+end
+-- only the centre of a full 3 x 3 block keeps its target (edge cells spill past the path)
+local gi = L.GroundTargetInterior(L.GroundTarget({x0 = 0, z0 = 0, nx = 3, nz = 3,
+  c = {1, 0, 2, 0, 3, 0, 4, 0, 5, 10, 6, 0, 7, 0, 8, 0, 9, 0}}, 0, 1))
+assert(gi.tH[5] == false and gi.tH[1] == true and gi.tH[4] == true and gi.tWant[4] == 0, "interior filter")
+local gh = L.GroundTargetInterior(L.GroundTarget({x0 = 0, z0 = 0, nx = 3, nz = 3,
+  c = {2, 0, 4, 0, 5, 10, 6, 0}}, 0, 1))
+assert(gh.tH[5] == true, "cell with a missing neighbour kept")
+end
 assert(pp.d.cx == 1100 and pp.d.x0 == 850, "path content/region wrong " .. pp.d.cx .. " " .. pp.d.x0)
 assert(lastCall("AddEntityID").args[1] == 112, "path blueprint must hold the chunk entities")
 -- 1b) a chunk lying inside the grown area but off the change box is sent too: the receiver replaces every chunk

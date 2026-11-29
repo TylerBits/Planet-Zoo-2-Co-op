@@ -21,6 +21,8 @@
 -- Packet 0x22 (ACTION_PATH_STAMP, JSON + optional blueprint): {k = "path"|"fence", x0..z1 = area (cm),
 --   n = chunks / habitats now there (0 = area emptied), cx,cy,cz = content AABB centre (cm)}.
 --   wp = 1: place the blueprint where it was saved (receivers without it re-target to cx/cy/cz).
+--   ta: the sender's path-tool terrain action (volumes.TerrainActionType_*, 0-4); missing = FlattenOnGround.
+--   tg: the sender's terrain heights under the path (Logic.GroundTarget), restored after the place.
 -- ox (cm, solo loopback only): the receiver shifts everything this far along x.
 local global = _G
 local api = global.api
@@ -203,8 +205,9 @@ local IsPathCovered = function(_x, _z, _r)
     s.tFlags.path) > 0
 end
 
--- Grid over _r: tH[i] = terrain height (m) where no path covers it, false where one does.
-local SampleGround = function(_r)
+-- Grid over _r: tH[i] = terrain height (m) where no path covers it, false where one does (_bUnder: the
+-- other way round, heights under the paths).
+local SampleGround = function(_r, _bUnder)
   local nx = math.max(1, math.floor((_r.x1 - _r.x0) / c_nGroundStepM) + 1)
   local nz = math.max(1, math.floor((_r.z1 - _r.z0) / c_nGroundStepM) + 1)
   local g = {x0 = _r.x0, z0 = _r.z0, nx = nx, nz = nz, tH = {}}
@@ -212,7 +215,7 @@ local SampleGround = function(_r)
     for j = 0, nz - 1 do
       local x, z = _r.x0 + i * c_nGroundStepM, _r.z0 + j * c_nGroundStepM
       local bCovered = IsPathCovered(x, z, _r)
-      g.tH[i * nz + j + 1] = (not bCovered) and (TerrainY(x, z) or false) or false
+      g.tH[i * nz + j + 1] = (bCovered == (_bUnder == true)) and (TerrainY(x, z) or false) or false
     end
   end
   return g
@@ -243,23 +246,33 @@ local RememberedY = function(_x, _z)
 end
 
 -- After an apply: cells _gBefore had under a path and no path covers now go back to their remembered height.
-local Yielding_RestoreGround = function(_r, _gBefore)
+-- _fnWant (x, z -> m or nil): the height to restore instead of the remembered one, also under a path (BLD-07).
+local Yielding_RestoreGround = function(_r, _gBefore, _fnWant)
+  local fnWant = _fnWant or RememberedY
   local nTotal, nLeft, nMaxOff = 0, 0, 0
+  -- Height after the last dab per cell; a cell that did not move is stuck (a path above it holds the ground
+  -- down) and gets no more dabs, which would only push its neighbours off (BLD-07, live 2026-11-30).
+  local tLast = {}
   for nPass = 1, c_nGroundPasses + 1 do -- the extra round only measures what is left
     local tDabs = {}
     nLeft, nMaxOff = 0, 0
     for i = 0, _gBefore.nx - 1 do
       for j = 0, _gBefore.nz - 1 do
-        if _gBefore.tH[i * _gBefore.nz + j + 1] == false then
+        local k = i * _gBefore.nz + j + 1
+        if _gBefore.tH[k] == false then
           local x, z = _gBefore.x0 + i * c_nGroundStepM, _gBefore.z0 + j * c_nGroundStepM
-          local hWant = RememberedY(x, z)
-          local hNow = hWant and not IsPathCovered(x, z, _r) and TerrainY(x, z) or nil
+          local hWant = fnWant(x, z)
+          local hNow = hWant and (_fnWant ~= nil or not IsPathCovered(x, z, _r)) and TerrainY(x, z) or nil
           if hNow ~= nil and math.abs(hNow - hWant) * 100 > c_nGroundTolCm then
             nLeft = nLeft + 1
             nMaxOff = math.max(nMaxOff, math.abs(hNow - hWant) * 100)
+          end
+          local bStuck = hNow ~= nil and tLast[k] ~= nil and math.abs(hNow - tLast[k]) * 100 < 0.5
+          if hNow ~= nil and math.abs(hNow - hWant) * 100 > c_nGroundTolCm and not bStuck then
+            tLast[k] = hNow
             -- Plane through the remembered point, tilted like the remembered slope around it.
-            local hX0, hX1 = RememberedY(x - c_nGroundStepM, z) or hWant, RememberedY(x + c_nGroundStepM, z) or hWant
-            local hZ0, hZ1 = RememberedY(x, z - c_nGroundStepM) or hWant, RememberedY(x, z + c_nGroundStepM) or hWant
+            local hX0, hX1 = fnWant(x - c_nGroundStepM, z) or hWant, fnWant(x + c_nGroundStepM, z) or hWant
+            local hZ0, hZ1 = fnWant(x, z - c_nGroundStepM) or hWant, fnWant(x, z + c_nGroundStepM) or hWant
             local dx, dz = (hX1 - hX0) / (2 * c_nGroundStepM), (hZ1 - hZ0) / (2 * c_nGroundStepM)
             local nLen = math.sqrt(dx * dx + 1 + dz * dz)
             table.insert(tDabs, {op = "flatten", x = Cm(x), y = Cm(hWant), z = Cm(z), sz = Cm(c_nGroundStepM * 1.5),
@@ -282,6 +295,41 @@ local Yielding_RestoreGround = function(_r, _gBefore)
   if nTotal > 0 then
     Log("ground restore " .. RegionText(_r) .. ": " .. nTotal .. " dabs, " .. nLeft .. " cells still over " ..
       c_nGroundTolCm .. " cm off (worst " .. math.floor(nMaxOff + 0.5) .. " cm)")
+  end
+end
+
+-- BLD-07: the path tool shapes the terrain under a path natively; a placed path blueprint only cuts what sticks
+-- out above it (TerrainActionType_FlattenOnGround) and never fills a dip, so the friend's copy floated. The
+-- sender sends its terrain heights under the path (packet tg), the receiver flattens to them after the place.
+-- ponytail: areas over Logic.c_nGroundTargetMaxCells (50 x 50 m) go without; send in strips if that shows up.
+local GroundTargetOf = function(_r)
+  local nx = math.floor((_r.x1 - _r.x0) / c_nGroundStepM) + 1
+  local nz = math.floor((_r.z1 - _r.z0) / c_nGroundStepM) + 1
+  if nx * nz > Logic.c_nGroundTargetMaxCells then
+    Log("path area too big to send its ground (" .. nx .. " x " .. nz .. " cells)")
+    return nil
+  end
+  local g = SampleGround({x0 = Cm(_r.x0) / 100, z0 = Cm(_r.z0) / 100, x1 = _r.x1, z1 = _r.z1, y0 = _r.y0, y1 = _r.y1}, true)
+  local c = {}
+  for k = 1, g.nx * g.nz do
+    if type(g.tH[k]) == "number" then
+      table.insert(c, k)
+      table.insert(c, Cm(g.tH[k]))
+    end
+  end
+  return #c > 0 and {x0 = Cm(g.x0), z0 = Cm(g.z0), nx = g.nx, nz = g.nz, c = c} or nil
+end
+
+-- _bInterior: the pass after the place, only where the path covers all around (see below).
+local Yielding_ConformGround = function(_r, _tData, _bInterior)
+  local g = Logic.GroundTarget(_tData.tg, _tData.ox, c_nGroundStepM)
+  if g ~= nil then
+    -- Interior cells only: a dab at the cut's edge spills past the path onto ground the undo then remembers
+    -- (mp_path_undo_editor 5 cm off, live 2026-11-30), and the steep edge never converged (worst 11 cm).
+    if _bInterior then
+      Logic.GroundTargetInterior(g)
+    end
+    Yielding_RestoreGround(_r, g, function(_x, _z) return Logic.GroundTargetY(g, _x, _z) end)
   end
 end
 
@@ -659,7 +707,7 @@ end
 
 -- Preview, optional adjust, optional vanilla pre-commit terrain step, commit; nil = undo system taken (the job
 -- is re-queued by BuildSync.QueueRemote).
-local Yielding_CommitRegion = function(_h, _fnAdjust, _bPlacement, _moveObject)
+local Yielding_CommitRegion = function(_h, _fnAdjust, _bPlacement, _moveObject, _nPathTerrainAction)
   local undo = api.undo
   if not BuildSync.IsUndoFree() then
     BuildSync.RequestRetry()
@@ -676,7 +724,7 @@ local Yielding_CommitRegion = function(_h, _fnAdjust, _bPlacement, _moveObject)
     end
   end
   if _bPlacement then
-    BuildSync.VanillaPlacementCommitStep(_h, _moveObject)
+    BuildSync.VanillaPlacementCommitStep(_h, _moveObject, _nPathTerrainAction)
   end
   local bCanCommit = undo.CanCommitPreview(previewToken)
   while bCanCommit == nil do
@@ -944,6 +992,9 @@ local Yielding_CaptureRegion = function(_r)
   tData.cx, tData.cy, tData.cz = c.x, c.y, c.z
   tData.by0 = Cm(tBox.y0)
   tData.wp = 1
+  local bTa, nTa = pcall(function() return api.world.GetWorldAPIs().volumes:GetVCTerrainAction() end)
+  tData.ta = bTa and Logic.PathTerrainAction(nTa) or nil
+  tData.tg = GroundTargetOf(tBox)
   return sFile, tData, true
 end
 
@@ -1209,6 +1260,15 @@ end
 local RegionFromData = function(...) return Logic.RegionFromData(...) end
 -- wp = 1: the blueprint is placed where it was saved (+ ox, + the kdy height fix), not re-targeted to cx/cy/cz.
 local TargetOf = function(...) return Logic.TargetOf(...) end
+-- The terrain action a received path is placed with: the sender's (ta), else the path tool default.
+local PathTerrainAction = function(_tData)
+  local n = Logic.PathTerrainAction(_tData.ta)
+  if n == nil then
+    local bOk, nDefault = pcall(function() return api.world.GetWorldAPIs().volumes.TerrainActionType_FlattenOnGround end)
+    n = bOk and Logic.PathTerrainAction(nDefault) or nil
+  end
+  return n
+end
 
 -- Bottom of the path pieces that are new since tOld, minus the sender's bottom (cm); nil if none visible.
 local MeasurePathDy = function(_r, _tOld, _nBy0, _sRoute)
@@ -1252,6 +1312,9 @@ Job_ApplyPath = function(_sFile, _tData)
   local tOld = RawSet(r, s.tFlags.path)
   local gBefore = SampleGround(r)
   RememberGround(gBefore)
+  -- Shape the ground first: once the path is down, a dab cannot lift ground up into it (BLD-07, the same
+  -- 174 cells stayed up to 10 cm low through every pass, live 2026-11-30). The pass after the place fixes cuts.
+  Yielding_ConformGround(r, _tData)
   -- PZ2COOP_FORCE_EDITOR (autotest only): take the editor route with the tool open but no live preview.
   local bForce = global.rawget(global, "PZ2COOP_FORCE_EDITOR") == true and not _tData.bReseat
   if not BuildSync.IsUndoFree() or bForce then
@@ -1267,7 +1330,7 @@ Job_ApplyPath = function(_sFile, _tData)
         if fnAdjust == nil then
           return
         end
-        BuildSync.VanillaPlacementCommitStep(clh, moveObject)
+        BuildSync.VanillaPlacementCommitStep(clh, moveObject, PathTerrainAction(_tData))
       end
       if #tOldChunks > 0 then
         local SceneryUtils = require("Editors.Scenery.Utils.SceneryUtils")
@@ -1283,6 +1346,9 @@ Job_ApplyPath = function(_sFile, _tData)
     IgnoreArea(r)
     if bDone and #tOldChunks > 0 then
       Yielding_RestoreGround(r, gBefore)
+    end
+    if bDone then
+      Yielding_ConformGround(r, _tData, true)
     end
     -- This route has no drift check: measure, and (variant d) re-seat through our own change list once the
     -- player's tool frees the undo system.
@@ -1312,13 +1378,16 @@ Job_ApplyPath = function(_sFile, _tData)
     end
   end
   BuildSync.Breadcrumb("apply path region: preview, commit")
-  local bCommitted = Yielding_CommitRegion(h, fnAdjust, true, moveObject)
+  local bCommitted = Yielding_CommitRegion(h, fnAdjust, true, moveObject, PathTerrainAction(_tData))
   if bCommitted == nil then
     return
   end
   IgnoreArea(r)
   if bCommitted and #tOldChunks > 0 then
     Yielding_RestoreGround(r, gBefore)
+  end
+  if bCommitted then
+    Yielding_ConformGround(r, _tData, true)
   end
   if bCommitted and type(_tData.cx) == "number" then
     CorrectPathHeight(_sFile, _tData, MeasurePathDy(r, tOld, _tData.nTargetBy0 or _tData.by0, _tData.bReseat and "corrected" or "own"))
