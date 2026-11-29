@@ -34,6 +34,7 @@ local c_nSpawnTimeout = 10.0
 local c_nEchoWindow = 10.0
 local c_nEchoRadiusCm = 250 -- 2.5 m
 local c_nLogLimit = 300
+local c_nFirePollInterval = 0.5
 
 -- Vanilla staff prefab types (helpers.staffutils.lua:34). Trust boundary: only these may be spawned.
 local c_tValidTypes = {
@@ -163,7 +164,11 @@ local SeedExisting = function()
   for _, nEntityID in ipairs(tAll) do
     local sType = StaffTypeOf(nEntityID)
     local x, y, z = StaffPosCm(nEntityID)
-    if sType ~= nil and x ~= nil then
+    local bFiredOk, bFired = pcall(function()
+      return api.world.GetWorldAPIs().staff:WasStaffMemberFired(nEntityID)
+    end)
+    -- Already walking out in the saved park: not ours to fire again.
+    if sType ~= nil and x ~= nil and not (bFiredOk and bFired == true) then
       RegisterKnown(nEntityID, sType, x, y, z, nil, false)
       nCount = nCount + 1
     end
@@ -470,6 +475,23 @@ StaffSync.Update = function(_nDt, _bSending)
   if Bridge.IsApplying() then
     return
   end
+  -- A fired staff member walks out of the park first; its destroyed message can come minutes later (live:
+  -- none within 12 s), so the friend's copy kept working (NPC-01). staff:WasStaffMemberFired is the vanilla
+  -- check (staffinfopopup.lua:96). ponytail: a rehire while walking out is not sent; add a "rehire" op if needed.
+  s.nFirePollTimer = (s.nFirePollTimer or 0) + _nDt
+  if s.nFirePollTimer >= c_nFirePollInterval then
+    s.nFirePollTimer = 0
+    local staff = api.world.GetWorldAPIs().staff
+    for nEntityID in pairs(s.tKnown) do
+      local bOk, bFired = pcall(staff.WasStaffMemberFired, staff, nEntityID)
+      if bOk and bFired == true then
+        local bEmit, sError = pcall(EmitFire, nEntityID)
+        if not bEmit then
+          Log("emit fire error: " .. tostring(sError))
+        end
+      end
+    end
+  end
   local bInPlaceTool = BuildSync.GetTool() == "StaffMovement"
   local tReady = {}
   for nEntityID, tPend in pairs(s.tPending) do
@@ -491,6 +513,10 @@ StaffSync.Update = function(_nDt, _bSending)
       end
     end
   end
+end
+
+StaffSync.IsSeeded = function()
+  return s.bSeeded
 end
 
 StaffSync.HasSyncId = function(_sSyncId)

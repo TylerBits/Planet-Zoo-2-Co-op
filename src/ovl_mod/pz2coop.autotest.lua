@@ -31,6 +31,7 @@ local c_tPlans = {
   vehicle_bounds  = { mod = "PZ2Coop.AT_Vehicle_Bounds",  entry = "vb_setup",           needsMenu = false, needsHost = false, loopback = false },
   vehicle_coop    = { mod = "PZ2Coop.AT_Vehicle_Coop",    entry = "vc_setup",           needsMenu = false, needsHost = true,  loopback = true  },
   session_ledger  = { mod = "PZ2Coop.AT_Session_Ledger",  entry = "sl_speed",           needsMenu = false, needsHost = true,  loopback = true  },
+  animal_staff    = { mod = "PZ2Coop.AT_Animal_Staff",    entry = "as_staff",           needsMenu = false, needsHost = true,  loopback = true  },
   quit_probe      = { mod = "PZ2Coop.AT_Session_Ledger",  entry = "sl_quit",            needsMenu = false, needsHost = false, loopback = false },
   eval            = { mod = "PZ2Coop.AT_Eval",            entry = "eval_run",           needsMenu = false, needsHost = false, loopback = false },
 }

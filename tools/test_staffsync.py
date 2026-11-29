@@ -39,7 +39,9 @@ local tWorldAPIs = {
     GetStaffMemberType = function(_, id) return staffEntities[id] and staffEntities[id].type end,
     SetStaffMemberSuspended = function(_, id, b) call("SetStaffMemberSuspended", id, b) end,
     IncreasePriorityOfNearestApplicableJobInRange = function(_, id) call("IncreasePriority", id) end,
-    FireStaffMember = function(_, id) call("FireStaffMember", id) staffEntities[id] = nil end,
+    -- Retail: a fired staff member stays (walks out of the park); no destroyed message for a long time.
+    FireStaffMember = function(_, id) call("FireStaffMember", id) if staffEntities[id] then staffEntities[id].fired = true end end,
+    WasStaffMemberFired = function(_, id) return staffEntities[id] ~= nil and staffEntities[id].fired == true end,
   },
   transform = {
     CalculateWorldTransform = function(_, id)
@@ -190,6 +192,16 @@ StaffSync.OnPacket({nType = 0x30, tData = pFire.d})
 tick(5)
 assert(count("FireStaffMember") == 1 and lastCall("FireStaffMember").args[1] == spawnedId,
   "remote fire did not target SyncUUID match:\n" .. dump())
+
+-- 4b) NPC-01: firing via the engine only marks the staff fired (no destroyed message) -> fire still sent, once;
+--     the receiver's own fired copy is not sent back.
+local nBefore = #packets
+tWorldAPIs.staff:FireStaffMember(10)
+tick(10)
+assert(#packets == nBefore + 1 and packets[#packets].d.op == "fire" and packets[#packets].d.t == "Keeper",
+  "engine-only fire (WasStaffMemberFired) not sent exactly once:" .. string.char(10) .. dump())
+tick(10)
+assert(#packets == nBefore + 1, "remote-applied fire echoed back:" .. string.char(10) .. dump())
 
 -- 5) untrusted prefab type rejected
 calls = {}
