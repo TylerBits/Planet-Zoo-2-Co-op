@@ -39,6 +39,7 @@ local c_nEchoWindow = 10.0
 local c_nHabitatPollInterval = 0.5
 local c_nWaypointInterval = 0.5
 local c_nMaxWaypointsPerPacket = 24
+local c_nHabitatAnchorCm = 1000 -- habitat entity positions match across peers; 10 m absorbs float drift
 local c_nLogLimit = 300
 
 local s = {
@@ -116,6 +117,22 @@ local IsRemoteEcho = function(_sKey, _x, _y, _z)
     if tEntry.sKey == _sKey then
       local dx, dy, dz = tEntry.x - _x, tEntry.y - _y, tEntry.z - _z
       if dx * dx + dy * dy + dz * dz <= nR2 then
+        return true
+      end
+    end
+  end
+  return false
+end
+
+-- Like IsRemoteEcho but uses the entry up: one remote add hides exactly one local detection, so a second animal
+-- of that species bought into that habitat within the echo window is still sent.
+local TakeRemoteEcho = function(_sKey, _x, _y, _z)
+  local nR2 = c_nEchoRadiusCm * c_nEchoRadiusCm
+  for i, tEntry in ipairs(s.tRecentRemote) do
+    if tEntry.sKey == _sKey then
+      local dx, dy, dz = tEntry.x - _x, tEntry.y - _y, tEntry.z - _z
+      if dx * dx + dy * dy + dz * dz <= nR2 then
+        table.remove(s.tRecentRemote, i)
         return true
       end
     end
@@ -381,6 +398,51 @@ local ReadAnimalGenderAge = function(_animals, _nEntityID)
   return nGender, nAge
 end
 
+-- Land habitats and aquariums. facilities:GetAllHabitatsEntityIDs and habitat:GetHabitats are both vanilla
+-- enumerators (notificationtasks.lua:197, :361); the union keeps an aquarium that only one of them lists.
+local ListHabitatEntities = function(_tWorld)
+  local tOut, tSeen = {}, {}
+  local Add = function(_t)
+    if type(_t) == "table" then
+      for _, nEnt in pairs(_t) do
+        if type(nEnt) == "number" and not tSeen[nEnt] then
+          tSeen[nEnt] = true
+          table.insert(tOut, nEnt)
+        end
+      end
+    end
+  end
+  pcall(function() Add(_tWorld.facilities:GetAllHabitatsEntityIDs()) end)
+  pcall(function() Add(_tWorld.habitat:GetHabitats()) end)
+  return tOut
+end
+
+-- The habitat entity's own position: identical on both peers for a habitat from the shared save or a synced
+-- build, unlike an animal's position (crate at the gate, AI wandering).
+local FindHabitatByAnchor = function(_hx, _hy, _hz)
+  local nBest, nBestD2 = nil, c_nHabitatAnchorCm * c_nHabitatAnchorCm
+  for _, nEnt in ipairs(ListHabitatEntities(api.world.GetWorldAPIs())) do
+    local hx, hy, hz = EntityPosCm(nEnt)
+    if hx ~= nil then
+      local dx, dy, dz = hx - _hx, hy - _hy, hz - _hz
+      local d2 = dx * dx + dy * dy + dz * dz
+      if d2 <= nBestD2 then
+        nBestD2 = d2
+        nBest = nEnt
+      end
+    end
+  end
+  return nBest
+end
+
+local AssignedHabitat = function(_animals, _nEntityID)
+  local bOk, nHab = pcall(_animals.GetAssignedHabitatEntityID, _animals, _nEntityID)
+  if bOk and type(nHab) == "number" and nHab ~= 0 then
+    return nHab
+  end
+  return nil
+end
+
 local FindHabitatAt = function(_xCm, _yCm, _zCm)
   local tWorld = api.world.GetWorldAPIs()
   local vPos = Vector3:new(_xCm / 100, _yCm / 100, _zCm / 100)
@@ -393,14 +455,9 @@ local FindHabitatAt = function(_xCm, _yCm, _zCm)
   if bCont and nHabEnt ~= nil then
     return nHabEnt
   end
-  local bAll, tHabs = pcall(function()
-    return tWorld.facilities and tWorld.facilities:GetAllHabitatsEntityIDs() or nil
-  end)
-  if not bAll or type(tHabs) ~= "table" then
-    return nil
-  end
+  local tHabs = ListHabitatEntities(tWorld)
   local nBest, nBestD2 = nil, math.huge
-  for _, nEnt in pairs(tHabs) do
+  for _, nEnt in ipairs(tHabs) do
     local hx, hy, hz = EntityPosCm(nEnt)
     if hx ~= nil then
       local dx, dz = hx - _xCm, hz - _zCm
@@ -474,7 +531,12 @@ local PollHabitatAnimals = function()
     local ax, ay, az = EntityPosCm(nEntityID)
     if tInfo == nil then
       local bSp, sSp = pcall(animals.GetSpecies, animals, nEntityID)
-      if bSp and IsSafeSpecies(sSp) and ax ~= nil then
+      -- A bought animal is listed while still in transit (crate on its way, position not in any habitat). Wait
+      -- until it has a habitat and address that habitat by its own position (ANI-01: guest shark never reached
+      -- the host's aquarium). Untracked until then, so the next poll retries.
+      local nHab = AssignedHabitat(animals, nEntityID)
+      local hx, hy, hz = EntityPosCm(nHab)
+      if bSp and IsSafeSpecies(sSp) and ax ~= nil and hx ~= nil then
         local bCOk, bContra = pcall(function()
           return animals.IsUsingContraceptive and animals:IsUsingContraceptive(nEntityID) == true or false
         end)
@@ -483,11 +545,12 @@ local PollHabitatAnimals = function()
         s.tHabitatKnown[nEntityID] = {sSyncId = sSyncId, sSpecies = sSp, bContra = bCOk and bContra == true,
           x = ax, y = ay, z = az}
         s.tBySyncId[sSyncId] = nEntityID
-        if s.bSending and not Bridge.IsApplying() and not IsRemoteEcho("hab_add:" .. sSp, ax, ay, az) then
+        local bEcho = TakeRemoteEcho("hab_add:" .. sSp, hx, hy, hz)
+        if s.bSending and not Bridge.IsApplying() and not bEcho then
           local nGender, nAge = ReadAnimalGenderAge(animals, nEntityID)
           BuildSync.Count("sent animal add")
-          Log(string.format("local habitat animal add %s (id %s) at (%.1f,%.1f,%.1f)",
-            sSp, sSyncId, ax / 100, ay / 100, az / 100))
+          Log(string.format("local habitat animal add %s (id %s) at (%.1f,%.1f,%.1f) habitat %s at (%.1f,%.1f,%.1f)",
+            sSp, sSyncId, ax / 100, ay / 100, az / 100, tostring(nHab), hx / 100, hy / 100, hz / 100))
           Bridge.SendPacket(c_nAnimalEventPacket, nil, {
             k = "animal",
             op = "add",
@@ -498,6 +561,9 @@ local PollHabitatAnimals = function()
             x = ax,
             y = ay,
             z = az,
+            hx = hx,
+            hy = hy,
+            hz = hz,
           })
         end
       end
@@ -554,8 +620,6 @@ local ApplyWaypoints = function(_tData)
   if type(_tData.a) ~= "table" then
     return
   end
-  local tWorld = api.world.GetWorldAPIs()
-  local animals = tWorld and tWorld.animals
   for i = 1, math.min(#_tData.a, c_nMaxWaypointsPerPacket) do
     local tEntry = _tData.a[i]
     if type(tEntry) == "table" and IsSafeSyncId(tEntry.id) and IsSafeSpecies(tEntry.s) and
@@ -570,22 +634,9 @@ local ApplyWaypoints = function(_tData)
           tKnown.sSyncId = tEntry.id
           s.tBySyncId[tEntry.id] = nTarget
         end
-        -- Reconcile large animal position drift (> 12 m) gently via vanilla transport API when safe.
-        if Bridge.GetRole() == "client" and animals ~= nil and animals.AttemptRequestToTransportAnimalToPosition ~= nil then
-          local ax, ay, az = EntityPosCm(nTarget)
-          if ax ~= nil then
-            local dx, dz = (ax - tEntry.x) / 100, (az - tEntry.z) / 100
-            if dx * dx + dz * dz > 12.0 * 12.0 then
-              pcall(function()
-                local bBoxed = animals.IsBoxed and animals:IsBoxed(nTarget) == true
-                if not bBoxed then
-                  animals:AttemptRequestToTransportAnimalToPosition(nTarget,
-                    Vector3:new(tEntry.x / 100, tEntry.y / 100, tEntry.z / 100))
-                end
-              end)
-            end
-          end
-        end
+        -- Identity binding only. Never AttemptRequestToTransportAnimalToPosition here: that is vanilla's player
+        -- "move animal" order (animalmovementeditmode.lua:765) which boxes the animal for staff transport; firing
+        -- it on every 0.5 s waypoint kept animals in an endless crate open/close loop (ANI-02).
       elseif Bridge.GetRole() == "client" and not s.tRequestedReconcile[tEntry.id] then
         -- Client is missing a habitat animal that exists on the host: catch-up spawn it once.
         s.tRequestedReconcile[tEntry.id] = true
@@ -608,7 +659,14 @@ Job_ApplyHabitatAnimal = function(_tData)
       Log("remote animal add: facilities:CreateAnimalInHabitatAtTransform unavailable")
       return
     end
-    local nHabEntityID = FindHabitatAt(_tData.x, _tData.y, _tData.z)
+    local bAnchor = IsFinite(_tData.hx) and IsFinite(_tData.hy) and IsFinite(_tData.hz)
+    local nHabEntityID = bAnchor and FindHabitatByAnchor(_tData.hx, _tData.hy, _tData.hz) or nil
+    if nHabEntityID == nil and bAnchor then
+      Log(string.format("remote animal add %s: no habitat within %d m of the sender's habitat at (%.1f,%.1f,%.1f) " ..
+        "(%d habitats here); trying the animal position", _tData.s, c_nHabitatAnchorCm / 100, _tData.hx / 100,
+        _tData.hy / 100, _tData.hz / 100, #ListHabitatEntities(tWorld)))
+    end
+    nHabEntityID = nHabEntityID or FindHabitatAt(_tData.x, _tData.y, _tData.z)
     if nHabEntityID == nil then
       Log(string.format("remote animal add %s: no habitat found near (%.1f,%.1f,%.1f)",
         _tData.s, _tData.x / 100, _tData.y / 100, _tData.z / 100))
@@ -617,14 +675,32 @@ Job_ApplyHabitatAnimal = function(_tData)
     local nGender = _tData.g == 1 and 1 or 0
     local nAge = _tData.age == 0 and 0 or 1
     local vPos = Vector3:new(_tData.x / 100, _tData.y / 100, _tData.z / 100)
-    NoteRemote("hab_add:" .. _tData.s, _tData.x, _tData.y, _tData.z)
+    local hx, hy, hz = EntityPosCm(nHabEntityID)
+    NoteRemote("hab_add:" .. _tData.s, hx or _tData.x, hy or _tData.y, hz or _tData.z)
     BuildSync.Breadcrumb("apply habitat animal add " .. _tData.s)
     Bridge.BeginApply()
+    -- At the sender's spot when it lies in this habitat, else at the habitat's gate (vanilla debug spawn,
+    -- habitatgateinfopopup.lua:414): a crate still at the gate or in transit is not inside the habitat.
+    local bInside = false
+    pcall(function()
+      bInside = tWorld.habitat:GetHabitatContainingPoint(vPos, true, 3.0) == nHabEntityID
+    end)
+    local sHow = bInside and "at transform" or "at gate"
     local bOk, tRes = pcall(function()
-      return facilities:CreateAnimalInHabitatAtTransform(nHabEntityID, nGender, nAge, _tData.s,
-        TransformQ.FromOrPos(Quaternion.Identity, vPos))
+      if bInside then
+        return facilities:CreateAnimalInHabitatAtTransform(nHabEntityID, nGender, nAge, _tData.s,
+          TransformQ.FromOrPos(Quaternion.Identity, vPos))
+      end
+      return facilities:CreateAnimalInHabitat(nHabEntityID, nGender, nAge, _tData.s)
     end)
     Bridge.EndApply()
+    if bOk and type(tRes) == "table" then
+      local tKeys = {}
+      for k, v in pairs(tRes) do
+        table.insert(tKeys, tostring(k) .. "=" .. tostring(v))
+      end
+      Log("remote animal add result (" .. sHow .. "): " .. table.concat(tKeys, ","))
+    end
     if bOk then
       local nEnt = type(tRes) == "table" and (tRes.animalEntityID or tRes.nEntityID or tRes.entityID) or nil
       local sSyncId = IsSafeSyncId(_tData.id) and _tData.id or nil
