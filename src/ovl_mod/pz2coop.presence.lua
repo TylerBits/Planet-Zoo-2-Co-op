@@ -464,6 +464,12 @@ end
 local ShowLabel = function(_nX, _nY, _nZ)
   local manager, nType = LabelManager()
   local tSession = Bridge.GetSession()
+  -- AVA-03: the Steam name only arrives in a DLL "status" reply, which the bridge asks for on hello and while the
+  -- co-op screen is open; a partner who connects after that (e.g. once a Career zoo has loaded) stayed "Friend".
+  if not Bridge.IsLoopback() and (tSession.sPartner == nil or tSession.sPartner == "") and s.nClock >= (s.nNameAskAt or 0) then
+    s.nNameAskAt = s.nClock + 3.0
+    Bridge.SendCommand("status")
+  end
   local sName = Bridge.IsLoopback() and "You (mirror)" or (tSession.sPartner or "Friend")
   -- BillboardedWidgetLabels parses sLabel through Frontier's localisation tag parser; plain strings
   -- like "TylerBits" trigger "Parse error in 'ylerbits'" unless wrapped in STRING_LITERAL.
@@ -475,6 +481,7 @@ local ShowLabel = function(_nX, _nY, _nZ)
   manager:SetBillboardWidgetUIInfo(nType, 1, tLabel)
   manager:SetBillboardWidgetData(nType, {tLabel})
   s.bLabelShown = true
+  s.tLabelPos = {x = _nX, y = _nY, z = _nZ}
 end
 
 local HideLabel = function()
@@ -3788,6 +3795,20 @@ end
 
 Presence.GetFriendBody = function()
   return s.tFriendBody
+end
+
+-- Where the friend's name label was last placed ({x, y, z}) or nil; read by the avatar_ui autotest.
+Presence.GetLabelPos = function()
+  return s.bLabelShown and s.tLabelPos or nil
+end
+
+-- Vehicles calls this right after it set the friend's seat pose. It runs after Presence.Update, and only then is the
+-- vehicle at this frame's pose: placed from UpdateFriend alone the label trailed a moving vehicle (AVA-02).
+Presence.PlaceFriendLabelInVehicle = function()
+  local v = s.tVehicleFriendOverride
+  if v ~= nil and s.bLabelShown then
+    pcall(ShowLabel, v.x, v.y + c_nLabelHeight, v.z)
+  end
 end
 
 -- Sanitized friend avatar look (SanitizeAvatar output) or nil; used by Vehicles for the remote driver rig.
