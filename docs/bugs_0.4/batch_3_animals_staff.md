@@ -20,40 +20,54 @@
 
 ## Bugs in This Batch
 
-- [ ] **[ANI-01] [Critical] Habitat/Aquarium Animal Placement Fails to Sync (Guest → Host)**
+- [~] **[ANI-01] [Critical] Habitat/Aquarium Animal Placement Fails to Sync (Guest → Host)**
   - **Repro:** Guest adds an animal to a habitat or aquarium (specifically reproduced by Guest adding a shark to an aquarium).
   - **Observed:** Host sees neither the animal entity visually nor any UI update in the habitat/aquarium.
   - **Investigation targets:**
     - Check whether `pz2coop.animalsync.lua` hooks aquarium/habitat placement from trade center/storage, whether Guest → Host sends are gated/dropped, and whether aquatic/aquarium APIs differ from standard terrestrial habitat/exhibit APIs in `decompiled_lua/vanilla/`.
+  - **Status (2026-11-29): offline only, NOT verified in game.** A bought animal is listed while its crate is still in transit, so the old poll sent it at once with a spot outside any habitat; the receiver then looked only in `facilities:GetAllHabitatsEntityIDs` (aquariums may be missing there). Now the add waits for `animals:GetAssignedHabitatEntityID`, carries that habitat's own position (`hx,hy,hz`), and the receiver matches it against `facilities:GetAllHabitatsEntityIDs` + `habitat:GetHabitats` (10 m), spawning at the sender's spot when it lies inside, else at the gate (`facilities:CreateAnimalInHabitat`). One remote add hides exactly one local detection (no echo). Live: the enumerators run in retail and a habitat-less add is refused cleanly (`as_habitat_apis`); no test park with a habitat exists yet. Note: habitats built by a player are not synced at all (fence receive is OFF), so an animal added to a guest-built habitat still cannot land on the host.
 
-- [ ] **[ANI-02] [Critical] Placed Animals Stuck in Infinite Crate-Opening Animation Loop**
+- [~] **[ANI-02] [Critical] Placed Animals Stuck in Infinite Crate-Opening Animation Loop**
   - **Observed:** Placed animals remain stuck inside their delivery boxes with the box-opening animation looping continuously.
   - **Investigation targets:**
     - Check if `0x31` (`ANIMAL_WAYPOINT_10HZ`) position/waypoint replay or `0x30` spawn/transfer replay interrupts the crate-unpack state machine or forces an animal into an invalid/uninitialized habitat state.
     - Inspect vanilla crate delivery/unpack handling in `decompiled_lua/vanilla/` before patching.
+  - **Status (2026-11-29): root cause fixed, offline only, NOT verified in game.** The guest's 0x31 handler called `animals:AttemptRequestToTransportAnimalToPosition` on every 0.5 s waypoint when an animal sat > 12 m from the host's copy. That is vanilla's player "move animal" order (`editors.animal.animalmovementeditmode.lua:765`), which boxes the animal for staff transport; its `IsBoxed` guard is not a real API (vanilla: `IsAnimalBoxed`), so it fired every time. Removed: waypoints only bind SyncUUIDs now (`tools/test_animalsync.py` check 8 fails on the old code).
 
 - [ ] **[ANI-03] [High] Animal Locations Do Not Sync Up (Career Mode)**
   - **Observed:** Animal world positions diverge between Host and Guest when tested in Career Mode.
   - **Investigation targets:**
     - Check `SyncUUID` matching in `pz2coop.animalsync.lua` for pre-existing Career park animals (animals loaded from the Career baseline save vs. newly purchased animals) and verify `0x31` (`ANIMAL_WAYPOINT_10HZ`) is active in Career Mode.
+  - **Status (2026-11-29): open.** Nothing syncs animal movement: each peer's animal AI walks on its own, and the only "correction" was the transport order removed for ANI-02. A fix needs a host-authoritative position correction that does not box the animal, tested in a park with animals (see "Test park" below).
 
 - [ ] **[ANI-04] [Medium] Food Enrichment Does Not Show When Guest Adds It**
   - **Observed:** Food enrichment items placed by the Guest do not appear on the Host.
   - **Investigation targets:**
     - Trace how food enrichment placement commits (does it bypass `pz2coop.buildsync.lua`'s loose-part/group commit hook, get filtered out as habitat-owned scenery, or fail on remote replay via `editMode:RequestUndoOperation`?).
+  - **Status (2026-11-29): not started** (needs a habitat in the test park).
 
 - [ ] **[ANI-05] [Medium] Animal Objects Do Not Sync Up (Career Mode)**
   - **Observed:** Animal-related objects (habitat items/props/shelters/feeders or animal-linked objects) fail to sync in Career Mode.
   - **Investigation targets:**
     - Audit what hooks/filters differ between Sandbox and Career Mode in `pz2coop.animalsync.lua` and `pz2coop.buildsync.lua` (e.g., mode gating, habitat ownership filtering, or pre-existing Career habitat lookup).
+  - **Status (2026-11-29): not started** (needs a habitat in the test park). Known gap: habitat boundaries are not synced (`c_bApplyFences = false`).
 
-- [ ] **[NPC-01] [High] Staff NPCs Are Not Synced**
+- [~] **[NPC-01] [High] Staff NPCs Are Not Synced**
   - **Observed:** Staff NPCs fail to sync between players in live 2-PC testing (despite `pz2coop.staffsync.lua` passing solo live hire/fire tests).
   - **Investigation targets:**
     - Check `0x30` staff hire/fire wire serialization in C++ + Lua (remember Lesson: never trust loopback alone-verify `0x30` JSON packing/unpacking across `steam_p2p.cpp` / `file_bridge.cpp`).
     - Check whether staff position/workzone/assignment sync is missing or failing to match pre-existing staff on the remote peer.
+  - **Status (2026-11-29): fire fixed (live), hire send path live-proven.** Firing only marks the staff member fired; it walks out and its destroyed message did not come within 12 s, so the friend's copy kept working. StaffSync now polls `staff:WasStaffMemberFired` (vanilla, `staffinfopopup.lua:96`) every 0.5 s. Live plan `animal_staff` (solo loopback): `as_staff_hire_send` and `as_staff_fire_send` PASS; before the fix `as_staff_fire_send` FAILed (`mirrorAlive=true`). The 0x30 staff JSON goes through the same generic C++ path as every other JSON packet (`steam_p2p.cpp` frames payloads unchanged). Still open: relocating staff (pick up / drop), patrol zones, and staff walking positions (each peer's AI) are not synced.
 
 ---
+
+## Test park (blocks ANI-01..05 live proof)
+The autotest park (`PZ2Coop_Baseline.bin`, else the flat Sandbox zoo) has no habitat, aquarium or animal, and the
+`test_aquarium.bin` fixture is not a functional habitat (0 habitats after placing it). The user's own sandbox saves
+have no animals; loading the Career zoo through `LoadParkFromSaveToken` from the test park crashed the game. Needed:
+a Sandbox zoo with one land habitat and one aquarium, each with one animal (unboxed), and one Keeper, hosted once so
+the mod writes `<game>\PZ2Coop\PZ2Coop_Baseline.bin` (Esc -> Co-op -> Host Co-op -> Test join; it reloads the zoo from that file). Probe:
+`python tools/test_live_game.py --eval-file tools/eval_probes/animal_inventory.lua`.
 
 ## Batch Exit Criteria
 1. Offline suite passes: `python tools/run_all_tests.py --quiet`.
