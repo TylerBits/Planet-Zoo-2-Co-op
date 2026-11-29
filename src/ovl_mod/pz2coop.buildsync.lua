@@ -1089,6 +1089,14 @@ local Yielding_ModeOperation = function(_sWhat, _tData, _fnChange)
       if bQueued then
         Bridge.Log("build sync: " .. _sWhat .. " handed to the active editor")
         local nQueued = s.nClock
+        -- On foot, driving or taking photos the active editor is EmptyEditMode, whose Run never performs
+        -- requested changes, so the friend's part waited 30 s and was dropped (ANI-04, live 2026-11-29). Drive
+        -- that same vanilla request here instead (BaseEditMode.PerformRequestedChange, as TransitionOut does).
+        local bEmptyOk, EmptyEditMode = pcall(require, "Editors.Shared.EmptyEditMode")
+        if bEmptyOk and type(EmptyEditMode) == "table" and mode.Run == EmptyEditMode.Run then
+          Bridge.Log("build sync: " .. _sWhat .. " runs in the idle EmptyEditMode (player is not in an editor)")
+          mode:PerformRequestedChange()
+        end
         local nIdleAfterRun = 0
         while not tState.bDone and s.nClock - nQueued < c_nModeOpTimeout do
           if tState.bRan and not mode:HasRequestedChange() then
