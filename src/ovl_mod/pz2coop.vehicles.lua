@@ -1397,6 +1397,9 @@ local SyncFriendVehicleAvatar = function(_nVehicle)
       clip = c_sSitClip,
       bHidden = bRigShown,
     })
+    if Presence.PlaceFriendLabelInVehicle ~= nil then
+      Presence.PlaceFriendLabelInVehicle()
+    end
   end)
 end
 

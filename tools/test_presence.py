@@ -1171,6 +1171,21 @@ __PZ2CoopBridgeState.tSession.sPartner = "TylerBits[|]"
 Presence.Update(0.05, true)
 assert(labels.info.sLabel == "[STRING_LITERAL:Value=|TylerBits|]",
   "partner name not wrapped/sanitized cleanly: " .. tostring(labels.info and labels.info.sLabel))
+-- AVA-03: no partner name yet (peer connected after the last status reply) -> label asks the DLL again, throttled.
+local savedSendCommand, nStatusAsks = Bridge.SendCommand, 0
+Bridge.SendCommand = function(cmd, t) if cmd == "status" then nStatusAsks = nStatusAsks + 1 end end
+__PZ2CoopBridgeState.tSession.sPartner = nil
+__PZ2CoopPresenceState.nNameAskAt = nil
+Presence.Update(0.05, true)
+Presence.Update(0.05, true)
+assert(nStatusAsks == 1, "missing partner name must request status once per throttle window, got " .. nStatusAsks)
+assert(labels.info.sLabel == "[STRING_LITERAL:Value=|Friend|]", "fallback label wrong: " .. tostring(labels.info.sLabel))
+for _ = 1, 70 do Presence.Update(0.05, true) end
+assert(nStatusAsks == 2, "status must be re-requested after the throttle window, got " .. nStatusAsks)
+__PZ2CoopBridgeState.tSession.sPartner = "TylerBits"
+for _ = 1, 70 do Presence.Update(0.05, true) end
+assert(nStatusAsks == 2, "status must not be requested once the partner name is known, got " .. nStatusAsks)
+Bridge.SendCommand = savedSendCommand
 Bridge.IsLoopback, Bridge.IsPeerConnected = savedLoopback, savedConnected
 
 Bridge.ClearCachedPeerAvatar()

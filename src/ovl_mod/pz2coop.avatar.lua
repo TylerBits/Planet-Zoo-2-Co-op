@@ -1154,7 +1154,10 @@ Avatar.CreateAnimated = function(_tAvatar, _nParentID, _sRole, _sInitialClipSuff
                 ShadowCascade3 = true, ShadowCascade4to7 = true},
             },
           }
-          pcall(api.entity.InstantiatePrefab, tHatPrefab, "Hat", hatToken, nil, nHeadID, nil, nil)
+          -- Vanilla hangs the hat on Head, a direct child of the animated root (startscreenavatar.lua:442), and the
+          -- hat's parts reach that root by relative path. Our Head sits one level deeper (under HeadRig), so the hat
+          -- goes on HeadRig: same depth to the animated root, and it still turns with the head look (AVA-01).
+          pcall(api.entity.InstantiatePrefab, tHatPrefab, "Hat", hatToken, nil, nHeadRigID or nHeadID, nil, nil)
           WaitToken(hatToken)
           if bNeedToHideHair and nHairID ~= nil then
             pcall(tWorld.model.SetHidden, tWorld.model, nHairID, true)

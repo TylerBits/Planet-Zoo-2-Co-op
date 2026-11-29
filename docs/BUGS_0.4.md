@@ -21,7 +21,7 @@
 | **3. Animals & Staff** | `docs/bugs_0.4/batch_3_animals_staff.md` | `ANI-01`-`ANI-05`, `NPC-01` | `pz2coop.animalsync.lua`, `pz2coop.staffsync.lua` | Opus (Medium) | `[~]` NPC-01 fire fixed (live), hire send live; ANI-01 add route live in Career zoo (aquarium + 2-PC untested); ANI-02 fixed offline only; ANI-04 fixed live (friend's parts dropped while host on foot); ANI-05 likely same cause; ANI-03 deferred (see batch file) |
 | **4. Building & Water** | `docs/bugs_0.4/batch_4_building_water.md` | `BLD-01`-`BLD-06` | `pz2coop.buildsync.lua`, `pz2coop.watersync.lua` | Opus (Medium) | `[~]` BLD-01/04/06 fixed (live solo); BLD-02/03 not reproducible on current code (live PASS, likely bbcbed0); BLD-05 fixed, held-edit case needs 2-PC (see batch file) |
 | **5. Paths & Collision** | `docs/bugs_0.4/batch_5_paths_collision.md` | `BLD-07`, `PHY-01` | `pz2coop.regionsync.lua`, `pz2coop.presence.lua` | Opus (High) | `[~]` BLD-07 fixed (live solo); PHY-01 open: habitat wall never sent (sender side, pre-existing) (see batch file) |
-| **6. Avatars & UI** | `docs/bugs_0.4/batch_6_avatars_ui.md` | `AVA-01`-`AVA-03`, `UI-01` | `pz2coop.avatar.lua`, `pz2coop.presence.lua`, `pz2coop.careersync.lua` | Sonnet (Medium) | `[ ]` |
+| **6. Avatars & UI** | `docs/bugs_0.4/batch_6_avatars_ui.md` | `AVA-01`-`AVA-03`, `UI-01` | `pz2coop.avatar.lua`, `pz2coop.presence.lua`, `pz2coop.careersync.lua` | Sonnet (Medium) | `[~]` AVA-02 fixed (live solo); AVA-01 fixed (live structural check, look not verified); AVA-03 fixed offline only (2-PC); UI-01 open: vanilla narrative blockers in explore mode (see batch file) |
 
 ---
 
