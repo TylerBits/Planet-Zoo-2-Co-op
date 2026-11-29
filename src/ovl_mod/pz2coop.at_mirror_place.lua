@@ -45,6 +45,7 @@ local c_tMPCases = {
   {sName = "mp_aquarium_own", sKind = "aq"},
   {sName = "mp_aquarium_editor", sKind = "aq", bEditor = true},
   {sName = "mp_path_undo", sKind = "path", bUndo = true},
+  {sName = "mp_path_undo_editor", sKind = "path", bUndo = true, bEditor = true},
 }
 
 local GroundGrid = function(_x, _z)
@@ -136,6 +137,8 @@ local StrayBoxes = function(_rRef, _rMirror)
   return t
 end
 
+local c_nRefStrayBox = 5 -- StrayBoxes index of the reference (sender) area
+
 local StrayCounts = function(_tBoxes)
   local RegionSync = require("PZ2Coop.RegionSync")
   local t = {}
@@ -225,6 +228,7 @@ end
 local FinishMPCase = function(_bPass, _sDetail, _sMeasure)
   local mp = s.mp
   rawset(global, "PZ2COOP_FORCE_EDITOR", nil)
+  rawset(global, "PZ2COOP_TEST_KEEP_UNDO", nil)
   Bridge.SetLoopback(false)
   CloseTool()
   Bridge.Log("MEASURE " .. mp.case.sName .. " " .. (_sMeasure or _sDetail))
@@ -256,12 +260,13 @@ local FinishPathUndoCase = function(_c)
   local bRefOk = s.nExpRef ~= nil and _c.nRefChunks == s.nExpRef
   local bEmpty0 = _c.nMirHits0 == 0 and _c.nMirChunks0 == 0
   local bApply = f.nChunks == _c.nRefChunks and f.nDiff == 0 and f.nStray == 0
-  local bUndo = u.nHits == 0 and u.nChunks == 0 and u.nStray == 0 and u.nGroundCm <= c_nPathTolCm
+  local bUndo = u.nHits == 0 and u.nChunks == 0 and u.nStray == 0 and u.nRefLeft == 0 and u.nGroundCm <= c_nPathTolCm
   local bRedo = r.nChunks == _c.nRefChunks and r.nDiff == 0 and r.nStray == 0
   local sDetail = string.format("undoHits=%d redoHits=%d redoDiff=%d strayAfterUndo=%d gridMaxDeltaCm=%d " ..
     "expRef=%s ref=%s apply=%s applyDiff=%d undoChunks=%s redoChunks=%s strayAfterRedo=%d mirror0=%d",
     u.nHits, r.nHits, r.nDiff, u.nStray, u.nGroundCm, tostring(s.nExpRef), tostring(_c.nRefChunks),
     tostring(f.nChunks), f.nDiff, tostring(u.nChunks), tostring(r.nChunks), r.nStray, _c.nMirHits0)
+  sDetail = sDetail .. " refLeftAfterUndo=" .. tostring(u.nRefLeft)
   local sMeasure = sDetail .. string.format(" applyStray=%d undoTimeout=%s redoTimeout=%s err=%s",
     f.nStray, tostring(u.bTimeout), tostring(r.bTimeout), tostring(_c.sUndoErr))
   FinishMPCase(bRefOk and bEmpty0 and bApply and bUndo and bRedo and _c.sUndoErr == nil, sDetail, sMeasure)
@@ -286,6 +291,16 @@ local StepPathUndoRedo = function(_c)
   tNow.bTimeout = not bStable
   if _c.sPhase == "undo" then
     tNow.nGroundCm = GridMaxDelta(_c.tMirGround0, GroundGrid(_c.x + c_nMirrorDxM, _c.z))
+    -- The player's own undo removes their path at home too: the reference area must lose exactly its path
+    -- (0 pieces left), and every other stray box must stay unchanged.
+    local tCounts = StrayCounts(_c.tStrayBoxes)
+    local tBase = {}
+    for i, n in ipairs(_c.tStray0) do
+      tBase[i] = n
+    end
+    tBase[c_nRefStrayBox] = tCounts[c_nRefStrayBox]
+    tNow.nStray = StrayDelta(tBase, tCounts)
+    tNow.nRefLeft = tCounts[c_nRefStrayBox] or -1
     _c.tUndo = tNow
     _c.sPhase = "redo"
     StartUndoRedo(_c, false)
@@ -368,8 +383,14 @@ local StepMPCase = function()
         y1 = c.rRef.y1, z1 = c.z + c_nProbeHalfM}
       c.rMirror = ShiftX(c.rProbe, c_nMirrorDxM)
       c.fnSetRouteFlags = SetRouteFlags
+      -- Undo cases: the reference stands in for a path the player drew, so its commit stays in the game's undo
+      -- history (a real remote apply clears it) and the sender can capture the area before it.
+      if tCase.bUndo then
+        rawset(global, "PZ2COOP_TEST_KEEP_UNDO", true)
+      end
+      -- bReseat (undo cases): no automatic height re-place, so the stand-in edit is ONE game undo step like a draw.
       RegionSync.OnPacket({nType = 0x22, sFile = Bridge.GetPrefix() .. "test_path.bin", tData = {
-        k = "path", n = 1, cx = nX, cy = nY + 50, cz = nZ, by0 = nY,
+        k = "path", n = 1, cx = nX, cy = nY + 50, cz = nZ, by0 = nY, bReseat = tCase.bUndo or nil,
         x0 = nX - 1500, y0 = nY - 300, z0 = nZ - 1500, x1 = nX + 1500, y1 = nY + 600, z1 = nZ + 1500}})
       c.sPhase = "ref"
       ResetCaseClock(c)
@@ -393,6 +414,7 @@ local StepMPCase = function()
       c.nRefAt = c.nT
     end
     if c.bRefDone and c.nT - c.nRefAt >= 1.0 then
+      rawset(global, "PZ2COOP_TEST_KEEP_UNDO", nil)
       -- Ground truth before anything is sent: the reference copy, the empty mirror area, the stray boxes.
       c.nRefBottom = RegionSync.TestPathBottom(c.rProbe)
       c.nRefChunks = RegionSync.TestPathChunks(c.rProbe)

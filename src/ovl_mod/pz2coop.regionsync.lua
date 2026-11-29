@@ -122,8 +122,8 @@ local Centre = function(...) return Logic.Centre(...) end
 -- Echo suppression by area: only changes overlapping a just-applied remote area are dropped, so the player's
 -- own next stroke elsewhere is still sent (a global 1.5 s window lost half a path circle, diag.log 2026-11-27).
 local c_nIgnoreMarginM = 5 -- the engine re-joins neighbouring chunks a little past the applied area
-local IgnoreArea = function(_r)
-  table.insert(s.tIgnore, {r = Expand(_r, c_nIgnoreMarginM), nUntil = s.nClock + c_nIgnoreAfterApply})
+local IgnoreArea = function(_r, _nFor)
+  table.insert(s.tIgnore, {r = Expand(_r, c_nIgnoreMarginM), nUntil = s.nClock + (_nFor or c_nIgnoreAfterApply)})
 end
 
 local IsIgnored = function(_tBox)
@@ -175,6 +175,116 @@ local QueryHits = function(_r, _nFlag)
 end
 
 -- ---- paths ----------------------------------------------------------------------------------------------
+-- ---- ground memory -------------------------------------------------------------------------------------
+-- Placing a path flattens the ground under it; removing it does not give that ground back (the game's own undo
+-- does, but a remote apply has to clear that history). So the terrain height is remembered on a grid wherever
+-- no path covers it, before every apply and in the undo capture; when an apply uncovers cells, they are
+-- plane-flattened back to the newest remembered height.
+-- ponytail: newest uncovered sample wins, up to c_nGroundMemLimit areas; a terrain sculpt done between that sample
+-- and the path's placement would be reverted under the removed path. Keep per-area history if that shows up.
+local c_nGroundStepM = 1.0
+local c_nGroundMemLimit = 24
+local c_nGroundTolCm = 1
+local c_nGroundPasses = 6
+
+local TerrainY = function(_x, _z)
+  local bOk, y = pcall(function()
+    local tWorld = api.world.GetWorldAPIs()
+    local nTerrainId = tWorld.CameraModeManager:GetVoxelTerrainID()
+    local nDist = tWorld.voxelterrain:RayCast(nTerrainId, Vector3:new(_x, 400, _z), Vector3:new(0, -1, 0), 800)
+    return type(nDist) == "number" and 400 - nDist or nil
+  end)
+  return bOk and y or nil
+end
+
+local IsPathCovered = function(_x, _z, _r)
+  local nHalf = c_nGroundStepM / 4
+  return #QueryHits({x0 = _x - nHalf, x1 = _x + nHalf, z0 = _z - nHalf, z1 = _z + nHalf, y0 = _r.y0 - 2, y1 = _r.y1 + 2},
+    s.tFlags.path) > 0
+end
+
+-- Grid over _r: tH[i] = terrain height (m) where no path covers it, false where one does.
+local SampleGround = function(_r)
+  local nx = math.max(1, math.floor((_r.x1 - _r.x0) / c_nGroundStepM) + 1)
+  local nz = math.max(1, math.floor((_r.z1 - _r.z0) / c_nGroundStepM) + 1)
+  local g = {x0 = _r.x0, z0 = _r.z0, nx = nx, nz = nz, tH = {}}
+  for i = 0, nx - 1 do
+    for j = 0, nz - 1 do
+      local x, z = _r.x0 + i * c_nGroundStepM, _r.z0 + j * c_nGroundStepM
+      local bCovered = IsPathCovered(x, z, _r)
+      g.tH[i * nz + j + 1] = (not bCovered) and (TerrainY(x, z) or false) or false
+    end
+  end
+  return g
+end
+
+local RememberGround = function(_g)
+  s.tGroundMem = s.tGroundMem or {}
+  table.insert(s.tGroundMem, _g)
+  if #s.tGroundMem > c_nGroundMemLimit then
+    table.remove(s.tGroundMem, 1)
+  end
+end
+
+local RememberedY = function(_x, _z)
+  local tMem = s.tGroundMem or {}
+  for k = #tMem, 1, -1 do
+    local g = tMem[k]
+    local i = math.floor((_x - g.x0) / c_nGroundStepM + 0.5)
+    local j = math.floor((_z - g.z0) / c_nGroundStepM + 0.5)
+    if i >= 0 and i < g.nx and j >= 0 and j < g.nz then
+      local h = g.tH[i * g.nz + j + 1]
+      if type(h) == "number" then
+        return h
+      end
+    end
+  end
+  return nil
+end
+
+-- After an apply: cells _gBefore had under a path and no path covers now go back to their remembered height.
+local Yielding_RestoreGround = function(_r, _gBefore)
+  local nTotal, nLeft, nMaxOff = 0, 0, 0
+  for nPass = 1, c_nGroundPasses + 1 do -- the extra round only measures what is left
+    local tDabs = {}
+    nLeft, nMaxOff = 0, 0
+    for i = 0, _gBefore.nx - 1 do
+      for j = 0, _gBefore.nz - 1 do
+        if _gBefore.tH[i * _gBefore.nz + j + 1] == false then
+          local x, z = _gBefore.x0 + i * c_nGroundStepM, _gBefore.z0 + j * c_nGroundStepM
+          local hWant = RememberedY(x, z)
+          local hNow = hWant and not IsPathCovered(x, z, _r) and TerrainY(x, z) or nil
+          if hNow ~= nil and math.abs(hNow - hWant) * 100 > c_nGroundTolCm then
+            nLeft = nLeft + 1
+            nMaxOff = math.max(nMaxOff, math.abs(hNow - hWant) * 100)
+            -- Plane through the remembered point, tilted like the remembered slope around it.
+            local hX0, hX1 = RememberedY(x - c_nGroundStepM, z) or hWant, RememberedY(x + c_nGroundStepM, z) or hWant
+            local hZ0, hZ1 = RememberedY(x, z - c_nGroundStepM) or hWant, RememberedY(x, z + c_nGroundStepM) or hWant
+            local dx, dz = (hX1 - hX0) / (2 * c_nGroundStepM), (hZ1 - hZ0) / (2 * c_nGroundStepM)
+            local nLen = math.sqrt(dx * dx + 1 + dz * dz)
+            table.insert(tDabs, {op = "flatten", x = Cm(x), y = Cm(hWant), z = Cm(z), sz = Cm(c_nGroundStepM * 1.5),
+              int = 1000, dx = math.floor(-dx / nLen * 1000 + 0.5), dy = math.floor(1 / nLen * 1000 + 0.5),
+              dz = math.floor(-dz / nLen * 1000 + 0.5), ox0 = Cm(x), oy0 = Cm(hWant), oz0 = Cm(z)})
+          end
+        end
+      end
+    end
+    if #tDabs == 0 or nPass > c_nGroundPasses then
+      break
+    end
+    nTotal = nTotal + #tDabs
+    IgnoreArea(_r)
+    if require("PZ2Coop.TerrainSync").Yielding_ApplyDabs(tDabs) ~= true then
+      Log("ground restore: " .. #tDabs .. " cells could not be committed (pass " .. nPass .. ")")
+      break
+    end
+  end
+  if nTotal > 0 then
+    Log("ground restore " .. RegionText(_r) .. ": " .. nTotal .. " dabs, " .. nLeft .. " cells still over " ..
+      c_nGroundTolCm .. " cm off (worst " .. math.floor(nMaxOff + 0.5) .. " cm)")
+  end
+end
+
 local VolumeOf = function(_volumes, _nEntity)
   if _nEntity == nil then
     return nil
@@ -593,7 +703,10 @@ local Yielding_CommitRegion = function(_h, _fnAdjust, _bPlacement, _moveObject)
     coroutine.yield()
   end
   undo.Checkpoint({sMode = "PZ2Coop"})
-  undo.ClearHistory({})
+  -- PZ2COOP_TEST_KEEP_UNDO (autotest only): this apply stands in for the player's own edit, so it stays undoable.
+  if not global.rawget(global, "PZ2COOP_TEST_KEEP_UNDO") then
+    undo.ClearHistory({})
+  end
   return bCanCommit
 end
 
@@ -810,33 +923,118 @@ local Yielding_SaveSelection = function(_sPrefix, _fnFill)
   return sFile
 end
 
-local Job_SendPath = function(_r)
-  BuildSync.Breadcrumb("path region " .. RegionText(_r) .. ": query")
+-- The path chunks touching _r saved as a blueprint (nil when the area holds none) plus their packet fields; the
+-- area grows to the whole chunks. Third value false = the save failed.
+local Yielding_CaptureRegion = function(_r)
   local _, tChunks, tBox = QueryPathChunks(_r)
-  -- The area grows to the whole sent chunks, so the receiver's matching chunks fall inside it.
   local tData = RegionFields({k = "path", n = #tChunks}, BoxUnion(_r, tBox))
-  local sFile = nil
-  if #tChunks > 0 then
-    BuildSync.Breadcrumb("path region: save " .. #tChunks .. " chunks")
-    sFile = Yielding_SaveSelection("path_", function(_selection)
-      for _, nChunk in ipairs(tChunks) do
-        _selection:AddEntityID(nChunk)
-      end
-    end)
-    if sFile == nil or tBox == nil then
-      BuildSync.Count("path send failed")
-      Log("path not sent (" .. (sFile == nil and "save failed" or "chunks have no box") .. ")")
-      return
+  if #tChunks == 0 then
+    return nil, tData, true
+  end
+  BuildSync.Breadcrumb("path region: save " .. #tChunks .. " chunks")
+  local sFile = Yielding_SaveSelection("path_", function(_selection)
+    for _, nChunk in ipairs(tChunks) do
+      _selection:AddEntityID(nChunk)
     end
-    local c = Centre(tBox)
-    tData.cx, tData.cy, tData.cz = c.x, c.y, c.z
-    tData.by0 = Cm(tBox.y0)
-    tData.wp = 1
+  end)
+  if sFile == nil or tBox == nil then
+    return nil, tData, false
+  end
+  local c = Centre(tBox)
+  tData.cx, tData.cy, tData.cz = c.x, c.y, c.z
+  tData.by0 = Cm(tBox.y0)
+  tData.wp = 1
+  return sFile, tData, true
+end
+
+local Job_ApplyPath
+local Job_SendPath
+
+local CountChunks = function(_r)
+  local _, tChunks = QueryPathChunks(_r)
+  return #tChunks
+end
+
+-- Packet fields with the area widened to _rOuter (cm), so replaying one state also removes the other's chunks.
+local WithArea = function(_tData, _rOuter)
+  local t = {}
+  for k, v in pairs(_tData) do
+    t[k] = v
+  end
+  return RegionFields(t, _rOuter)
+end
+
+-- The player's own path edit, undone and redone from its saved before/after area: Ctrl+Z keeps working after the
+-- partner built (a remote apply clears the game's undo history; the engine has no undo-free commit).
+local ReplayPath = function(_tEntry, _bUndo)
+  local tState = _bUndo and _tEntry.tBefore or _tEntry.tAfter
+  -- Saved names are bare (path_N.bin); loading needs the engine path, like a received file.
+  local sPath = tState.sFile and (Bridge.GetPrefix() .. tState.sFile) or nil
+  BuildSync.QueueRemote(function() Job_ApplyPath(sPath, tState.tData) end, sPath ~= nil, true)
+  BuildSync.QueueJob(function() Job_SendPath(Logic.RegionFromData(tState.tData), true) end)
+end
+
+-- The edit's previous state, while the game's history still holds it (just after it settled): one native undo
+-- step, save the area, one redo step. nil when there is nothing to step back (a remote apply cleared it). If the
+-- redo does not bring the edit back, the saved after-state is re-placed.
+local c_nCaptureIgnore = 0.3 -- s the capture's own undo/redo changes are dropped; the player's next stroke is not
+local Yielding_CaptureBefore = function(_r, _sAfterFile, _tAfter)
+  if not BuildSync.CanNativeStep(true) then
+    return nil
+  end
+  local nAfter = CountChunks(_r)
+  -- Each step re-arms the window; it closes shortly after the redo, so a stroke right after is still sent.
+  local fnStep = function(_bUndo)
+    IgnoreArea(_r, c_nCaptureIgnore)
+    local bOk = BuildSync.Yielding_NativeStep(_bUndo, function() IgnoreArea(_r, c_nCaptureIgnore) end)
+    IgnoreArea(_r, c_nCaptureIgnore)
+    return bOk
+  end
+  if not fnStep(true) then
+    return nil
+  end
+  RememberGround(SampleGround(_r)) -- the ground as it was before the player's edit
+  local sFile, tData, bOk = Yielding_CaptureRegion(_r)
+  local bRedo = fnStep(false)
+  local nNow = CountChunks(_r)
+  if not bRedo or nNow ~= nAfter then
+    Log("undo capture: redo did not bring the edit back (" .. nNow .. " of " .. nAfter .. " chunks), re-placing it")
+    local sPath = _sAfterFile and (Bridge.GetPrefix() .. _sAfterFile) or nil
+    BuildSync.QueueRemote(function() Job_ApplyPath(sPath, _tAfter) end, sPath ~= nil, true)
+  end
+  if not bOk then
+    Log("undo capture: saving the area before the edit failed, this edit is not undoable")
+    return nil
+  end
+  return {sFile = sFile, tData = tData}
+end
+
+-- _bReplay: an own undo/redo being sent; not journaled again.
+Job_SendPath = function(_r, _bReplay)
+  BuildSync.Breadcrumb("path region " .. RegionText(_r) .. ": query")
+  local sFile, tData, bOk = Yielding_CaptureRegion(_r)
+  if not bOk then
+    BuildSync.Count("path send failed")
+    Log("path not sent (save failed or chunks have no box)")
+    return
   end
   BuildSync.Count("sent path region")
-  BuildSync.JournalRegion("path")
-  Log("local path change " .. RegionText(_r) .. ": " .. #tChunks .. " chunks" ..
-    (sFile and (", blueprint " .. sFile) or ", area now empty") .. " [tool " .. BuildSync.GetTool() .. "]")
+  if not _bReplay then
+    local rArea = Logic.RegionFromData(tData)
+    local tBefore = Yielding_CaptureBefore(rArea, sFile, tData)
+    local tEntry = nil
+    if tBefore ~= nil then
+      -- Both states cover both areas: undo removes the edit's chunks, redo removes the restored ones.
+      local rBoth = BoxUnion(rArea, Logic.RegionFromData(tBefore.tData))
+      tEntry = {tBefore = {sFile = tBefore.sFile, tData = WithArea(tBefore.tData, rBoth)},
+        tAfter = {sFile = sFile, tData = WithArea(tData, rBoth)}}
+      tEntry.fnReplay = function(_bUndo) ReplayPath(tEntry, _bUndo) end
+    end
+    BuildSync.JournalRegion("path", tEntry)
+  end
+  Log("local path change " .. RegionText(_r) .. ": " .. tData.n .. " chunks" ..
+    (sFile and (", blueprint " .. sFile) or ", area now empty") .. (_bReplay and " (own undo/redo)" or "") ..
+    " [tool " .. BuildSync.GetTool() .. "]")
   Bridge.SendPacket(c_nRegionPacket, sFile, tData)
 end
 
@@ -1032,8 +1230,6 @@ local MeasurePathDy = function(_r, _tOld, _nBy0, _sRoute)
   return nDy
 end
 
-local Job_ApplyPath
-
 -- The preview drift check cannot see where path pieces really land: it read 0 cm while the commit put them
 -- a fixed, blueprint-specific offset off (+26 / -83 cm, autotest mirror_place 2026-11-27). So measure after
 -- the commit and re-place once with the target shifted by that offset; it is constant, so one pass lands it.
@@ -1054,6 +1250,8 @@ Job_ApplyPath = function(_sFile, _tData)
   BuildSync.Breadcrumb("apply path region " .. RegionText(r) .. ": query own chunks")
   local ms, tOldChunks = QueryPathChunks(r, r)
   local tOld = RawSet(r, s.tFlags.path)
+  local gBefore = SampleGround(r)
+  RememberGround(gBefore)
   -- PZ2COOP_FORCE_EDITOR (autotest only): take the editor route with the tool open but no live preview.
   local bForce = global.rawget(global, "PZ2COOP_FORCE_EDITOR") == true and not _tData.bReseat
   if not BuildSync.IsUndoFree() or bForce then
@@ -1083,6 +1281,9 @@ Job_ApplyPath = function(_sFile, _tData)
       return
     end
     IgnoreArea(r)
+    if bDone and #tOldChunks > 0 then
+      Yielding_RestoreGround(r, gBefore)
+    end
     -- This route has no drift check: measure, and (variant d) re-seat through our own change list once the
     -- player's tool frees the undo system.
     local nDy = bDone and MeasurePathDy(r, tOld, _tData.nTargetBy0 or (tTarget and tTarget.by0), _tData.bReseat and "corrected-editor" or "editor") or nil
@@ -1116,6 +1317,9 @@ Job_ApplyPath = function(_sFile, _tData)
     return
   end
   IgnoreArea(r)
+  if bCommitted and #tOldChunks > 0 then
+    Yielding_RestoreGround(r, gBefore)
+  end
   if bCommitted and type(_tData.cx) == "number" then
     CorrectPathHeight(_sFile, _tData, MeasurePathDy(r, tOld, _tData.nTargetBy0 or _tData.by0, _tData.bReseat and "corrected" or "own"))
   end
