@@ -22,7 +22,10 @@ local c_sFlatZoo = "/run/Zoos/Sandbox/Flat/Sandbox_Zoo_01_BL_Rural.bin"
 
 local c_tPlans = {
   full            = { mod = "PZ2Coop.AT_Core",            entry = "test_notifications", needsMenu = true,  needsHost = true,  loopback = true  },
-  fences_water    = { mod = "PZ2Coop.AT_Fences_Water",    entry = "fw_inspect",         needsMenu = false, needsHost = false, loopback = false },
+  -- needsHost: fw_habitat_gate_blueprint sends a real local habitat; RegionSync sends nothing without a role.
+  fences_water    = { mod = "PZ2Coop.AT_Fences_Water",    entry = "fw_inspect",         needsMenu = false, needsHost = true,  loopback = false },
+  -- The baseline zoo has no lake for fw_water_roundtrip; Career Zoo 2 has 6 (probe 2026-11-30).
+  fences_water_career = { mod = "PZ2Coop.AT_Fences_Water", entry = "fw_inspect",        needsMenu = false, needsHost = true,  loopback = false, career = "CAREER_0_Career_Zoo_02_02" },
   showcase        = { mod = "PZ2Coop.AT_Showcase",        entry = "sc_prepare",         needsMenu = false, needsHost = false, loopback = false },
   gate_probe      = { mod = "PZ2Coop.AT_Gate_Probe",      entry = "gp_setup",           needsMenu = false, needsHost = false, loopback = false },
   explore_preview = { mod = "PZ2Coop.AT_Explore_Preview", entry = "ep_enter",           needsMenu = false, needsHost = false, loopback = false },

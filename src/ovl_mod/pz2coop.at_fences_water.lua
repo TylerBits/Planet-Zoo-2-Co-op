@@ -36,7 +36,22 @@ local StepFWInspect = function()
   -- Find a clear open flat spot where BOTH (tx, tz) AND loopback mirror (tx + 50, tz) have zero fences & zero water.
   local Vector3 = require("Vector3")
   local gx, gy, gz = cx, RaycastGroundY(cx, cz, 0), cz
-  for _, tOff in ipairs({{0, 0}, {40, 0}, {-40, 0}, {0, 40}, {0, -40}, {-80, 40}, {80, 40}, {-80, -40}, {0, 80}, {0, -80}, {-120, 0}, {60, -80}}) do
+  -- {-60, 0} first: the +50 m mirror must stay inside the playable area (like mirror_place). At the camera
+  -- spot the mirror habitat was refused bOutsidePlayableArea,bObstructed (probe fence_bp_variants, 2026-11-30).
+  -- No paths either: a wall across one is refused bMalformedPathPart_HabitatBoundary (Career Zoo 2, 2026-11-30).
+  local NoPaths = function(_x, _y, _z)
+    local tHits = tWorld.spatial:CylinderQuery(Vector3:new(_x, _y - 10, _z), Vector3:new(_x, _y + 20, _z), 18,
+      tWorld.spatial.Flag_Path, 0, 10) or {}
+    return #tHits == 0
+  end
+  local tOffs = {{-60, 0}, {0, 0}, {40, 0}, {-40, 0}, {0, 40}, {0, -40}, {-80, 40}, {80, 40}, {-80, -40}, {0, 80}, {0, -80}, {-120, 0}, {60, -80}}
+  for ox = -240, 160, 40 do -- busy (Career) zoos: a wider grid, still west-biased for the +50 m mirror
+    for oz = -200, 200, 40 do
+      table.insert(tOffs, {ox, oz})
+    end
+  end
+  local bClear = false
+  for _, tOff in ipairs(tOffs) do
     local tx, tz = cx + tOff[1], cz + tOff[2]
     local ty = RaycastGroundY(tx, tz, nil)
     local tyM = RaycastGroundY(tx + 50, tz, nil)
@@ -45,14 +60,16 @@ local StepFWInspect = function()
       local npM, nlM = CountFenceInBox(tx + 54, tyM, tz + 4, 18)
       local tNearLakes = gt:FindLakesWithSphereCheck(Vector3:new(tx + 4, ty, tz + 4), 20) or {}
       local tNearLakesM = gt:FindLakesWithSphereCheck(Vector3:new(tx + 54, tyM, tz + 4), 20) or {}
-      if np == 0 and nl == 0 and npM == 0 and nlM == 0 and #tNearLakes == 0 and #tNearLakesM == 0 then
-        gx, gy, gz = tx, ty, tz
+      if np == 0 and nl == 0 and npM == 0 and nlM == 0 and #tNearLakes == 0 and #tNearLakesM == 0 and
+          NoPaths(tx + 6, ty, tz + 6) and NoPaths(tx + 56, tyM, tz + 6) then
+        gx, gy, gz, bClear = tx, ty, tz, true
         break
       end
     end
   end
   s.fw = {gx = gx, gy = gy, gz = gz, lakes = tLakes, sent = false, stepTime = 0}
-  local sLakeDetail = "lakes=" .. #tLakes .. " habs=" .. #tHabs
+  -- clear=false: no free spot, the cases below run on top of existing builds and their counts are not clean.
+  local sLakeDetail = "clear=" .. tostring(bClear) .. " lakes=" .. #tLakes .. " habs=" .. #tHabs
   if #tLakes > 0 then
     local id = tLakes[1]
     local vFill = gt:FindLakeRefillPoint(id)
@@ -141,6 +158,23 @@ local StepFWOpenWall = function()
     end
     Record("fw_open_wall", nPosts >= 3 and nPanels >= 2,
       string.format("posts=%d panels=%d habs=%d (t=%.1fs)", nPosts, nPanels, nHabs, s.nStageTime))
+    -- PHY-01: walking (first/third person) must not pass through the friend's wall. Sweep across the middle of
+    -- panel 1 (z = tz, x tx..tx+4) at eye height, through the walking collision the player uses and through the
+    -- vanilla physics sweep alone (measurement: shows whether the wall has a physics collider).
+    local WalkingCamera = require("Components.Cameras.WalkingCamera")
+    local Vector3 = require("Vector3")
+    local nEye = ty1 + WalkingCamera.GetDefaultWalkingHeight()
+    local vA, vB = Vector3:new(tx + 2, nEye, tz - 1.6), Vector3:new(tx + 2, nEye, tz + 1.6)
+    local nPhys = api.entity.FindEntityByName("MainPhysicsWorld")
+    local nFlags = WalkingCamera.GetCollisionFlags(true)
+    local bW, vW = pcall(WalkingCamera.SweepAndSlide, nPhys, vA, vB, nFlags, 0.15, 4)
+    local fnOrig = rawget(WalkingCamera, "__PZ2CoopOriginalSweep") or WalkingCamera.SweepAndSlide
+    local bV, vV = pcall(fnOrig, nPhys, vA, vB, nFlags, 0.15, 4)
+    local nWalkZ = bW and vW ~= nil and vW:GetZ() - tz or nil
+    local nPhysZ = bV and vV ~= nil and vV:GetZ() - tz or nil
+    Record("fw_wall_walk_block", nPanels >= 2 and nWalkZ ~= nil and nWalkZ < 0,
+      string.format("walkZ=%s physZ=%s (wall at 0, start -1.60, goal +1.60) panels=%d",
+        nWalkZ and string.format("%.2f", nWalkZ) or tostring(vW), nPhysZ and string.format("%.2f", nPhysZ) or tostring(vV), nPanels))
     fw.sent = false
     SetStage("fw_delete_open")
   end
@@ -287,9 +321,25 @@ local StepFWHabitatGateBlueprint = function()
   end
   local nPosts1, nPanels1, nHabs1 = CountFenceInBox(tx + 4, y1, tz + 4, 12)
   local nPosts2, nPanels2, nHabs2 = CountFenceInBox(tx + 54, RaycastGroundY(tx + 54, tz + 4, y1), tz + 4, 14)
-  if (nHabs1 >= 1 and nHabs2 >= 1) or s.nStageTime >= 18.0 then
+  -- The friend's copy must be the whole habitat, not just a habitat: same posts and panels as the original
+  -- (first PASS counted mirror posts=2 panels=1 the moment the habitat formed). Up to 6 s for the walls to land.
+  if nHabs1 >= 1 and nHabs2 >= 1 and fw.nHabsAt == nil then
+    fw.nHabsAt = s.nStageTime
+  end
+  local bSame = nHabs1 >= 1 and nHabs2 >= 1 and nPosts2 == nPosts1 and nPanels2 == nPanels1
+  if bSame or (fw.nHabsAt ~= nil and s.nStageTime - fw.nHabsAt >= 6.0) or s.nStageTime >= 18.0 then
+    fw.nHabsAt = nil
     Bridge.SetLoopback(false)
-    Record("fw_habitat_gate_blueprint", nHabs1 >= 1 and nHabs2 >= 1,
+    -- Measurement: panels the original habitat lists now (a habitat blueprint saves only these).
+    pcall(function()
+      local tW = api.world.GetWorldAPIs()
+      for _, nEnt in pairs(tW.facilities:GetAllHabitatsEntityIDs() or {}) do
+        local nId, n = tW.habitat:GetHabitatIDFromEntityID(nEnt), 0
+        for _ in pairs(tW.habitatboundary:GetBoundaryObjectsForHabitat(nId).tPanels or {}) do n = n + 1 end
+        Log("fw_gate: habitat " .. tostring(nId) .. " lists " .. n .. " panels at record time")
+      end
+    end)
+    Record("fw_habitat_gate_blueprint", bSame,
       string.format("orig(posts=%d panels=%d habs=%d) mirror+50m(posts=%d panels=%d habs=%d) t=%.1fs",
         nPosts1, nPanels1, nHabs1, nPosts2, nPanels2, nHabs2, s.nStageTime))
     -- Clean up both original and mirrored habitats
