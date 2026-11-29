@@ -838,6 +838,10 @@ AnimalSync.Update = function(_nDt, _bSending)
   end
 end
 
+AnimalSync.IsSeeded = function()
+  return s.bHabitatSeeded
+end
+
 AnimalSync.HasSyncId = function(_sSyncId)
   return s.tBySyncId[_sSyncId] ~= nil
 end

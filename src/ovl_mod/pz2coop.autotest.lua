@@ -32,6 +32,7 @@ local c_tPlans = {
   vehicle_coop    = { mod = "PZ2Coop.AT_Vehicle_Coop",    entry = "vc_setup",           needsMenu = false, needsHost = true,  loopback = true  },
   session_ledger  = { mod = "PZ2Coop.AT_Session_Ledger",  entry = "sl_speed",           needsMenu = false, needsHost = true,  loopback = true  },
   animal_staff    = { mod = "PZ2Coop.AT_Animal_Staff",    entry = "as_staff",           needsMenu = false, needsHost = true,  loopback = true  },
+  animal_career   = { mod = "PZ2Coop.AT_Animal_Staff",    entry = "ac_add",             needsMenu = false, needsHost = true,  loopback = true,  career = "CAREER_0_Career_Zoo_01_01" },
   quit_probe      = { mod = "PZ2Coop.AT_Session_Ledger",  entry = "sl_quit",            needsMenu = false, needsHost = false, loopback = false },
   eval            = { mod = "PZ2Coop.AT_Eval",            entry = "eval_run",           needsMenu = false, needsHost = false, loopback = false },
 }
@@ -137,7 +138,36 @@ local StepMenu = function()
     if s.tPlan.needsMenu then
       bReady = bReady and bOverlayOk
     end
-    if bReady then
+    if bReady and s.tPlan.career ~= nil then
+      -- A plan that needs a real zoo (habitats, animals) loads the player's own save by name, the way the
+      -- career select screen does (startscreen.globe.careerzooselectmode.lua:648). Enumeration is async.
+      local bOk, sResult = pcall(function()
+        local ok, done, tSaves = api.save.GetExistingSaves(api.player.GetGameOwner(),
+          api.save.GetIdentForSaveID(api.save.ID_Zoo))
+        if not (ok and done and type(tSaves) == "table") then
+          return "pending"
+        end
+        for _, tok in global.ipairs(tSaves) do
+          if api.save.GetSaveCustomName(tok) == s.tPlan.career then
+            local pls = api.game.GetEnvironment():RequireInterface("Interfaces.IParkLoadSaveManager")
+            return pls:LoadParkFromSaveToken(tok, false) and "loading" or "refused"
+          end
+        end
+        return "missing"
+      end)
+      if bOk and sResult == "pending" and s.nStageTime < 30.0 then
+        return
+      end
+      s.bLoadRequested = true
+      s.nTimeLoadReq = Now()
+      Log("requested career save " .. s.tPlan.career .. ": " .. tostring(sResult))
+      if not bOk or sResult ~= "loading" then
+        Record("park_load", false, "career save " .. s.tPlan.career .. " not loaded: " .. tostring(sResult))
+        SetStage("cleanup")
+      else
+        SetStage("wait_park")
+      end
+    elseif bReady then
       if s.tPlan.needsMenu then
         s.nMenuReadyTime = (s.nMenuReadyTime or 0) + 0.05
         if s.nMenuReadyTime < 0.5 then
@@ -184,7 +214,7 @@ local StepWaitPark = function()
       Record("park_load", true, "synced Sandbox park loaded")
       EnterPark()
     end
-  elseif s.nStageTime >= 60.0 then
+  elseif s.nStageTime >= (s.tPlan.career ~= nil and 150.0 or 60.0) then
     Record("park_load", false, "timed out waiting for park load")
     SetStage("cleanup")
   end

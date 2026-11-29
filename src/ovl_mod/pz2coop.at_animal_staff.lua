@@ -11,6 +11,7 @@ local string = global.string
 local math = global.math
 local table = global.table
 local ipairs = global.ipairs
+local pairs = global.pairs
 local pcall = global.pcall
 local tostring = global.tostring
 local type = global.type
@@ -26,7 +27,7 @@ local c_nTimeout = 12.0
 
 Plan.Register = function(ctx)
   local s, Log, Record, SetStage = ctx.s, ctx.Log, ctx.Record, ctx.SetStage
-  s.as = nil -- per-run state (Register runs once per Autotest.Start)
+  s.as, s.ac = nil, nil -- per-run state (Register runs once per Autotest.Start)
 
   local AllStaff = function()
     local bOk, t = pcall(function() return api.world.GetWorldAPIs().staff:GetAllStaffEntities() end)
@@ -179,8 +180,90 @@ Plan.Register = function(ctx)
     end
   end
 
+  -- Habitat animals of one species assigned to one habitat (AnimalListType_Habitat + GetAssignedHabitatEntityID).
+  local HabitatAnimals = function(_nHab, _sSpecies)
+    local tWorld = api.world.GetWorldAPIs()
+    local dh, an = tWorld.animalsDataHelpers, tWorld.animals
+    local tOut = {}
+    for _, n in ipairs(dh:GetAllAnimalEntities(dh.AnimalListType_Habitat)) do
+      if an:GetAssignedHabitatEntityID(n) == _nHab and an:GetSpecies(n) == _sSpecies then
+        tOut[n] = true
+      end
+    end
+    return tOut
+  end
+
+  local Count = function(_t)
+    local n = 0
+    for _ in pairs(_t) do
+      n = n + 1
+    end
+    return n
+  end
+
+  -- animal_career (Career_Zoo_01_01 has habitats + animals): an animal that arrives in a habitat outside any
+  -- remote apply (a delivery, as after a purchase) must be sent, land once more in the same habitat through the
+  -- friend's route (loopback, habitat addressed by its anchor) and not be echoed back. ANI-01.
+  local StepAnimalAdd = function()
+    local tWorld = api.world.GetWorldAPIs()
+    local ac = s.ac
+    if ac == nil then
+      -- AnimalSync's first poll (5 s after a park load) seeds every animal already there as pre-existing.
+      if not require("PZ2Coop.AnimalSync").IsSeeded() then
+        if s.nStageTime >= 20.0 then
+          Record("ac_habitat_add_send", false, "animal sync never seeded")
+          SetStage("cleanup")
+        end
+        return
+      end
+      local dh, an = tWorld.animalsDataHelpers, tWorld.animals
+      local nPick, sSpecies = nil, nil
+      for _, n in ipairs(dh:GetAllAnimalEntities(dh.AnimalListType_Habitat)) do
+        local x, _, z = Pos(n)
+        local nHab = an:GetAssignedHabitatEntityID(n)
+        if nHab ~= nil and x ~= nil and (x ~= 0 or z ~= 0) then
+          nPick, sSpecies = nHab, an:GetSpecies(n)
+          break
+        end
+      end
+      if nPick == nil then
+        Record("ac_habitat_add_send", false, "no habitat animal in this park (needs the Career zoo)")
+        SetStage("cleanup")
+        return
+      end
+      ac = {nHab = nPick, sSpecies = sSpecies, t0 = HabitatAnimals(nPick, sSpecies), nAt = s.nStageTime}
+      s.ac = ac
+      ac.n0 = Count(ac.t0)
+      -- Vanilla debug "spawn at gate" call (habitatgateinfopopup.lua:414), outside any remote apply.
+      tWorld.facilities:CreateAnimalInHabitat(nPick, 0, 0, sSpecies)
+      Log(string.format("ac: spawned local %s in habitat %s (had %d)", sSpecies, tostring(nPick), ac.n0))
+      return
+    end
+    local nT = s.nStageTime - ac.nAt
+    local tNow = HabitatAnimals(ac.nHab, ac.sSpecies)
+    local nNow = Count(tNow)
+    if ac.nReachedAt == nil and nNow >= ac.n0 + 2 then
+      ac.nReachedAt = nT
+    end
+    -- 4 s after the mirrored copy landed: still exactly two new animals (no echo of the copy).
+    if (ac.nReachedAt ~= nil and nT - ac.nReachedAt >= 4.0) or nT >= 30.0 then
+      Record("ac_habitat_add_send", ac.nReachedAt ~= nil and nNow == ac.n0 + 2,
+        string.format("species=%s habitat=%s animals=%d->%d reachedAt=%s t=%.1fs", ac.sSpecies, tostring(ac.nHab),
+          ac.n0, nNow, tostring(ac.nReachedAt), nT))
+      -- Leave the career zoo as it was: no mirror, and the removals sent nowhere.
+      Bridge.SetLoopback(false)
+      for n in pairs(tNow) do
+        if not ac.t0[n] then
+          pcall(tWorld.animals.RemoveAnimal, tWorld.animals, n)
+        end
+      end
+      SetStage("cleanup")
+    end
+  end
+
   return {
     as_staff = StepStaff,
     as_habitat = StepHabitat,
+    ac_add = StepAnimalAdd,
   }
 end
