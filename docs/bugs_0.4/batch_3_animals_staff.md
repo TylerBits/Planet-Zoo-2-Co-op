@@ -25,7 +25,7 @@
   - **Observed:** Host sees neither the animal entity visually nor any UI update in the habitat/aquarium.
   - **Investigation targets:**
     - Check whether `pz2coop.animalsync.lua` hooks aquarium/habitat placement from trade center/storage, whether Guest → Host sends are gated/dropped, and whether aquatic/aquarium APIs differ from standard terrestrial habitat/exhibit APIs in `decompiled_lua/vanilla/`.
-  - **Status (2026-11-29): offline only, NOT verified in game.** A bought animal is listed while its crate is still in transit, so the old poll sent it at once with a spot outside any habitat; the receiver then looked only in `facilities:GetAllHabitatsEntityIDs` (aquariums may be missing there). Now the add waits for `animals:GetAssignedHabitatEntityID`, carries that habitat's own position (`hx,hy,hz`), and the receiver matches it against `facilities:GetAllHabitatsEntityIDs` + `habitat:GetHabitats` (10 m), spawning at the sender's spot when it lies inside, else at the gate (`facilities:CreateAnimalInHabitat`). One remote add hides exactly one local detection (no echo). Live: the enumerators run in retail and a habitat-less add is refused cleanly (`as_habitat_apis`); no test park with a habitat exists yet. Note: habitats built by a player are not synced at all (fence receive is OFF), so an animal added to a guest-built habitat still cannot land on the host.
+  - **Status (2026-11-29): send/receive route live-verified in the Career zoo (`animal_career`: `ac_habitat_add_send` PASS, a giraffe delivered into a habitat was sent, its copy landed in the same habitat through the gate route, no echo; before the seeding wait it was taken for a pre-existing animal). The aquarium/shark case itself is not covered (Career_Zoo_01_01 has no aquarium), and 2-PC is untested.** A bought animal is listed while its crate is still in transit, so the old poll sent it at once with a spot outside any habitat; the receiver then looked only in `facilities:GetAllHabitatsEntityIDs` (aquariums may be missing there). Now the add waits for `animals:GetAssignedHabitatEntityID`, carries that habitat's own position (`hx,hy,hz`), and the receiver matches it against `facilities:GetAllHabitatsEntityIDs` + `habitat:GetHabitats` (10 m), spawning at the sender's spot when it lies inside, else at the gate (`facilities:CreateAnimalInHabitat`). One remote add hides exactly one local detection (no echo). Live: the enumerators run in retail and a habitat-less add is refused cleanly (`as_habitat_apis`). Note: habitats built by a player are not synced at all (fence receive is OFF), so an animal added to a guest-built habitat still cannot land on the host.
 
 - [~] **[ANI-02] [Critical] Placed Animals Stuck in Infinite Crate-Opening Animation Loop**
   - **Observed:** Placed animals remain stuck inside their delivery boxes with the box-opening animation looping continuously.
@@ -61,13 +61,14 @@
 
 ---
 
-## Test park (blocks ANI-01..05 live proof)
-The autotest park (`PZ2Coop_Baseline.bin`, else the flat Sandbox zoo) has no habitat, aquarium or animal, and the
-`test_aquarium.bin` fixture is not a functional habitat (0 habitats after placing it). The user's own sandbox saves
-have no animals; loading the Career zoo through `LoadParkFromSaveToken` from the test park crashed the game. Needed:
-a Sandbox zoo with one land habitat and one aquarium, each with one animal (unboxed), and one Keeper, hosted once so
-the mod writes `<game>\PZ2Coop\PZ2Coop_Baseline.bin` (Esc -> Co-op -> Host Co-op -> Test join; it reloads the zoo from that file). Probe:
-`python tools/test_live_game.py --eval-file tools/eval_probes/animal_inventory.lua`.
+## Test park
+`python tools/test_live_game.py --plan animal_career --timeout 360` loads the player's own save
+`CAREER_0_Career_Zoo_01_01` from the main menu (`GetExistingSaves` + `LoadParkFromSaveToken`, plan field `career`) and
+removes the animals it spawned. The flat test zoo has no habitat. Loading a career save from inside an already
+loaded park works too. Probe: `tools/eval_probes/animal_inventory.lua` (warm). In the Career zoo,
+`animals:IsAnimalBoxed` / `IsBoxAnimating` / `GetCurrentLocationType` / `IsInHabitat`, `habitat:IsAquarium` /
+`IsHabitat` or the `HabitatInTradeCenterWithEntities` list crashed the game (`PlanetZoo2.exe+0x36da7d`, twice);
+not bisected, and no mod code calls them.
 
 ## Batch Exit Criteria
 1. Offline suite passes: `python tools/run_all_tests.py --quiet`.
