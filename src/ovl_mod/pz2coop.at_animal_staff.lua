@@ -12,6 +12,7 @@ local math = global.math
 local table = global.table
 local ipairs = global.ipairs
 local pairs = global.pairs
+local next = global.next
 local pcall = global.pcall
 local tostring = global.tostring
 local type = global.type
@@ -27,7 +28,7 @@ local c_nTimeout = 12.0
 
 Plan.Register = function(ctx)
   local s, Log, Record, SetStage = ctx.s, ctx.Log, ctx.Record, ctx.SetStage
-  s.as, s.ac = nil, nil -- per-run state (Register runs once per Autotest.Start)
+  s.as, s.ac, s.ae, s.aw = nil, nil, nil, nil -- per-run state (Register runs once per Autotest.Start)
 
   local AllStaff = function()
     local bOk, t = pcall(function() return api.world.GetWorldAPIs().staff:GetAllStaffEntities() end)
@@ -257,6 +258,137 @@ Plan.Register = function(ctx)
           pcall(tWorld.animals.RemoveAnimal, tWorld.animals, n)
         end
       end
+      SetStage("ac_enrich")
+    end
+  end
+
+  -- Placement parts named _sName within 2.5 m (xz) of the point.
+  local PartsNear = function(_sName, _x, _y, _z)
+    local Vector3 = require("Vector3")
+    local tWorld = api.world.GetWorldAPIs()
+    local sp, pup = tWorld.spatial, tWorld.scenery_puppets
+    local n = 0
+    for _, e in ipairs(sp:SphereQuery(Vector3:new(_x, _y, _z), 2.5, sp.Flag_Scenery, 0, 64) or {}) do
+      local bOk, nPid = pcall(pup.EntityIDToPlacementID, pup, e)
+      if bOk and nPid ~= nil and tWorld.placement:GetPartResourceName(nPid) == _sName then
+        n = n + 1
+      end
+    end
+    return n
+  end
+
+  -- ANI-04: food enrichment (en_melon, a placement part from the habitat browser's food category) committed by
+  -- the player inside a habitat must be sent, land once at the friend's copy (50 m east) and not come back.
+  local c_sFood = "en_melon"
+  local StepEnrich = function()
+    local tWorld = api.world.GetWorldAPIs()
+    local ae = s.ae
+    if ae == nil then
+      local ac = s.ac or {}
+      local x, _, z = Pos(next(ac.t0 or {}) or 0)
+      if x == nil then
+        Record("ac_food_enrichment_send", false, "no habitat animal to place food next to")
+        SetStage("cleanup")
+        return
+      end
+      x, z = x + 3, z + 3
+      ae = {x = x, z = z, y = H.RaycastGroundY(x, z, 0), nAt = s.nStageTime}
+      ae.yM = H.RaycastGroundY(x + c_nMirrorDxM, z, 0)
+      s.ae = ae
+      ae.n0, ae.nM0 = PartsNear(c_sFood, x, ae.y, z), PartsNear(c_sFood, x + c_nMirrorDxM, ae.yM, z)
+      Bridge.SetLoopback(true)
+      -- The player's commit through the active editor (the route SubmodePlacement commits through), with the
+      -- Career tutorial restriction lifted as for a player who has the item unlocked.
+      local Vector3, TransformQ, Quaternion = require("Vector3"), require("TransformQ"), require("Quaternion")
+      local SceneryEditHelper = require("Editors.Scenery.SceneryEditHelper")
+      local BaseEditMode = require("Editors.Shared.BaseEditMode")
+      local mode = tWorld.ModeHelperComponent:GetCurrentMode(BaseEditMode.GetModeHelperEntity())
+      local ed = tWorld.editors
+      local bTut = ed:GetIsTutorialActive() == true
+      ae.bQueued = mode:RequestUndoOperation(function(clh)
+        ed:SetIsTutorialActive(false)
+        local mo = SceneryEditHelper.Yielding_CreateNewPart_Scenery(clh, c_sFood)
+        mo:SetTransform(TransformQ.FromOrPos(Quaternion.Identity, Vector3:new(x, ae.y, z)), {})
+      end, true, function()
+        if bTut then
+          ed:SetIsTutorialActive(true)
+        end
+      end)
+      Log(string.format("ac: local %s at %.1f,%.1f,%.1f queued=%s", c_sFood, x, ae.y, z, tostring(ae.bQueued)))
+      return
+    end
+    local nT = s.nStageTime - ae.nAt
+    if ae.sPhase == "remove" then
+      if nT >= 3.0 then
+        SetStage("ac_walk")
+      end
+      return
+    end
+    local nLocal = PartsNear(c_sFood, ae.x, ae.y, ae.z) - ae.n0
+    local nMirror = PartsNear(c_sFood, ae.x + c_nMirrorDxM, ae.yM, ae.z) - ae.nM0
+    if ae.nReachedAt == nil and nMirror >= 1 then
+      ae.nReachedAt = nT
+    end
+    if (ae.nReachedAt ~= nil and nT - ae.nReachedAt >= 3.0) or nT >= 20.0 then
+      Record("ac_food_enrichment_send", ae.nReachedAt ~= nil and nLocal == 1 and nMirror == 1,
+        string.format("local=%d mirror=%d reachedAt=%s t=%.1fs", nLocal, nMirror, tostring(ae.nReachedAt), nT))
+      -- Leave the career zoo as it was: both melons removed through the remote delete route, sent nowhere (the
+      -- mirrored copy keeps the sender's height).
+      Bridge.SetLoopback(false)
+      local BuildSync = require("PZ2Coop.BuildSync")
+      for _, x in ipairs({ae.x, ae.x + c_nMirrorDxM}) do
+        BuildSync.OnPacket({nType = 0x21, tData = {k = "p", n = c_sFood, h = 0, r = 250, x = math.floor(x * 100 + 0.5),
+          y = math.floor(ae.y * 100 + 0.5), z = math.floor(ae.z * 100 + 0.5)}})
+      end
+      ae.sPhase, ae.nAt = "remove", s.nStageTime
+    end
+  end
+
+  -- ANI-04/05 in 2-PC: the host on foot (Explore) has EmptyEditMode as its editor, which never runs a request, so
+  -- every friend's single part (food enrichment, feeders, toys, props) waited 30 s and was dropped.
+  local StepWalk = function()
+    local BaseUIMode = require("Editors.Shared.BaseUIMode")
+    local aw = s.aw
+    if aw == nil then
+      local ae = s.ae or {}
+      if ae.x == nil then
+        Record("ac_part_while_walking", false, "no spot from ac_enrich")
+        SetStage("cleanup")
+        return
+      end
+      aw = {x = ae.x - 3, z = ae.z, nAt = s.nStageTime, sPhase = "enter"}
+      aw.y = H.RaycastGroundY(aw.x, aw.z, 0)
+      aw.n0 = PartsNear(c_sFood, aw.x, aw.y, aw.z)
+      s.aw = aw
+      BaseUIMode.SetNewMode("WalkingCameraInit")
+      return
+    end
+    local nT = s.nStageTime - aw.nAt
+    local BuildSync = require("PZ2Coop.BuildSync")
+    if aw.sPhase == "enter" then
+      if nT >= 2.0 then
+        local BaseEditMode = require("Editors.Shared.BaseEditMode")
+        local mode = api.world.GetWorldAPIs().ModeHelperComponent:GetCurrentMode(BaseEditMode.GetModeHelperEntity())
+        aw.sMode = type(mode) == "table" and tostring(mode._NAME) or tostring(mode)
+        BuildSync.OnPacket({nType = 0x20, tData = {k = "p", n = c_sFood, x = math.floor(aw.x * 100 + 0.5),
+          y = math.floor(aw.y * 100 + 0.5), z = math.floor(aw.z * 100 + 0.5), yaw = 0, pitch = 0, roll = 0}})
+        aw.sPhase, aw.nAt = "wait", s.nStageTime
+      end
+      return
+    end
+    if aw.sPhase == "wait" then
+      local nNew = PartsNear(c_sFood, aw.x, aw.y, aw.z) - aw.n0
+      if nNew >= 1 or nT >= 15.0 then
+        Record("ac_part_while_walking", nNew == 1, string.format("editor=%s new=%d t=%.1fs ui=%s", aw.sMode, nNew, nT,
+          tostring(BuildSync.GetTool())))
+        BaseUIMode.SetNewMode("Select")
+        BuildSync.OnPacket({nType = 0x21, tData = {k = "p", n = c_sFood, h = 0, r = 250, x = math.floor(aw.x * 100 + 0.5),
+          y = math.floor(aw.y * 100 + 0.5), z = math.floor(aw.z * 100 + 0.5)}})
+        aw.sPhase, aw.nAt = "remove", s.nStageTime
+      end
+      return
+    end
+    if nT >= 3.0 then
       SetStage("cleanup")
     end
   end
@@ -265,5 +397,7 @@ Plan.Register = function(ctx)
     as_staff = StepStaff,
     as_habitat = StepHabitat,
     ac_add = StepAnimalAdd,
+    ac_enrich = StepEnrich,
+    ac_walk = StepWalk,
   }
 end
