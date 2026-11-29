@@ -33,6 +33,8 @@ local c_tPlans = {
   session_ledger  = { mod = "PZ2Coop.AT_Session_Ledger",  entry = "sl_speed",           needsMenu = false, needsHost = true,  loopback = true  },
   animal_staff    = { mod = "PZ2Coop.AT_Animal_Staff",    entry = "as_staff",           needsMenu = false, needsHost = true,  loopback = true  },
   animal_career   = { mod = "PZ2Coop.AT_Animal_Staff",    entry = "ac_add",             needsMenu = false, needsHost = true,  loopback = true,  career = "CAREER_0_Career_Zoo_01_01" },
+  build_water     = { mod = "PZ2Coop.AT_Build_Water",     entry = "bw_case",            needsMenu = false, needsHost = true,  loopback = true  },
+  build_water_career = { mod = "PZ2Coop.AT_Build_Water", entry = "bw_case",           needsMenu = false, needsHost = true,  loopback = true,  career = "CAREER_0_Career_Zoo_01_01" },
   quit_probe      = { mod = "PZ2Coop.AT_Session_Ledger",  entry = "sl_quit",            needsMenu = false, needsHost = false, loopback = false },
   eval            = { mod = "PZ2Coop.AT_Eval",            entry = "eval_run",           needsMenu = false, needsHost = false, loopback = false },
 }

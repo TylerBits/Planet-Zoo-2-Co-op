@@ -1736,8 +1736,10 @@ local OnSpatialChanged = function(_tMessages)
     return
   end
   for _, tMessage in pairs(_tMessages) do
+    -- Also not a footprint change of a part/group BuildSync just applied for the partner (rule 2).
     if type(tMessage) == "table" and tMessage.sType == "SpatialDatabase" and tMessage.nFlags ~= nil and
-        not IsIgnored(Grow(nil, tMessage.vAABBMin, tMessage.vAABBMax)) then
+        not IsIgnored(Grow(nil, tMessage.vAABBMin, tMessage.vAABBMax)) and
+        not BuildSync.IsNearRecentRemote(tMessage.vAABBMin, tMessage.vAABBMax) then
       if Grow(nil, tMessage.vAABBMin, tMessage.vAABBMax) ~= nil then
         s.tAllFlags[tMessage.nFlags] = (s.tAllFlags[tMessage.nFlags] or 0) + 1
       end

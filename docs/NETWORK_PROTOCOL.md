@@ -132,6 +132,18 @@ limit (`k_EResultLimitExceeded`) wait in an ordered backlog instead of being dro
 Payload: UTF-8 JSON object, optionally followed by `0x00` and a binary attachment (e.g. a blueprint
 file for `ACTION_PLACE_OBJECT`, whose JSON is `{"x":cm,"y":cm,"z":cm}` = AABB centre of the group).
 
+`ACTION_PLACE_OBJECT` loose part (`k = "p"`, no attachment) `[IMPLEMENTED]`:
+`{k = "p", n = resource name, x, y, z (cm), yaw, pitch, roll (mrad), sc = scale x1000 (omitted at 1.0),
+ts + tn = custom texture source + name, st = sign text, sf = sign font}`. Re-scaling, re-texturing or re-texting a
+placed part re-sends it (delete + place). Only the game's own images are applied (`tn` must be
+`[CustomTexture:TEX=|<file>|:DIR=|/run/ProvidedCustomTextures/<set>/|]`); a texture from the player's own image
+folder is skipped by the receiver (rule 8).
+
+`ACTION_PATH_STAMP` plumbing (`k = "plumb"`, no attachment) `[IMPLEMENTED]` (solo-verified): water treatment
+junctions and pipes, `{op = "junction" | "unjunction", px, py, pz (cm)}` or `{op = "pipe" | "unpipe", ax, ay, az,
+bx, by, bz (cm)}`. Each pipe end is the plumbing node at that position (within 0.5 m); a pipe whose end (a pump
+or filter still being placed) does not exist yet is retried for 30 s, in order.
+
 `ACTION_PLACE_OBJECT` premade blueprint (`k = "bp"`, no attachment) `[IMPLEMENTED]` (offline-tested):
 `{k = "bp", id = game database blueprintID, x, y, z (cm), yaw, pitch, roll (rad)}` = the transform the
 blueprint tool committed. The receiver resolves `id` through its own `Blueprints` database

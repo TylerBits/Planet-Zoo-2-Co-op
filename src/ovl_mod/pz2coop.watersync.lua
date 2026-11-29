@@ -7,6 +7,7 @@
 --            CreateLakeAddOperationFromLakePreview -> undo preview/commit -> ResetPreviewLakeAddition);
 --            remove = gameterrain:FindLakesWithSphereCheck(vPos, r) -> CreateLakeRemoveOperation -> commit.
 -- Packet 0x22 (ACTION_PATH_STAMP, JSON): {k = "water", op = "add"|"remove", x, y, z (cm), ...}.
+-- Plumbing (water treatment pipes and junctions, BLD-04) travels as k = "plumb"; see the plumbing section.
 -- ox (cm, solo loopback only): receiver shifts x by ox.
 local global = _G
 local api = global.api
@@ -17,6 +18,9 @@ local pairs = global.pairs
 local ipairs = global.ipairs
 local pcall = global.pcall
 local tostring = global.tostring
+local tonumber = global.tonumber
+local rawget = global.rawget
+local rawset = global.rawset
 local type = global.type
 local next = global.next
 local coroutine = global.coroutine
@@ -54,6 +58,7 @@ local s = {
   fnReceiver = nil,
   tKnown = {}, -- nLakeID -> {x, y, z (cm), tProps = packed properties}
   tRecentRemote = {}, -- {x, y, z (cm), nTime}
+  tPlumb = {}, -- queued remote plumbing ops {d = packet, nAt}
 }
 
 local Log = function(_s)
@@ -529,6 +534,211 @@ local OnLakeUpdate = function()
   s.nLastChange = s.nClock
 end
 
+-- ---- plumbing (water treatment pipes) --------------------------------------------------------------------
+-- The plumbing tool works outside the undo system (editors.plumbing.plumbingeditmode.lua): a junction is
+-- api.entity.InstantiatePrefab("PlumbingJunction"), a pipe is park:PlumbingAddPipe(left, right) between two
+-- nodes, deleting is api.entity.DestroyEntity (junction) or park:PlumbingRemovePipe. Pumps and filters are
+-- placement parts (BuildSync). Nodes have no shared ID, so each end is addressed by its world position (rule 3).
+-- Packet 0x22 {k = "plumb", op = "junction" (px,py,pz) | "pipe" / "unpipe" (ax..az, bx..bz) | "unjunction"
+-- (px,py,pz)}, positions in cm.
+local c_nNodeMatchM = 0.5
+local c_nPlumbTimeout = 30.0 -- a pipe whose end node (e.g. a pump still being placed) never appears is dropped
+local c_sPlumbHook = "__PZ2CoopPlumbHook"
+
+local NodePos = function(_nEntity)
+  local bOk, x, y, z = pcall(function()
+    local v = api.world.GetWorldAPIs().transform:CalculateWorldPosition(_nEntity)
+    return v:GetX(), v:GetY(), v:GetZ()
+  end)
+  if bOk and IsFinite(x) and IsFinite(y) and IsFinite(z) then
+    return Cm(x), Cm(y), Cm(z)
+  end
+  return nil
+end
+
+-- The plumbing node nearest to (x, y, z) in cm within c_nNodeMatchM, found the way the tool hovers one
+-- (spatial Flag_Plumbing hit, resolved with park:GetPlumbingNodeFromSpatial).
+local FindNode = function(_x, _y, _z)
+  local tWorld = api.world.GetWorldAPIs()
+  local park, spatial = tWorld.park, tWorld.spatial
+  local bOk, tHits = pcall(spatial.SphereQuery, spatial, Vector3:new(_x / 100, _y / 100, _z / 100), c_nNodeMatchM + 2,
+    spatial.Flag_Plumbing, 0, 64)
+  if not bOk or type(tHits) ~= "table" then
+    return nil
+  end
+  local nBest, nBestD2 = nil, (c_nNodeMatchM * 100) ^ 2
+  for _, e in ipairs(tHits) do
+    local nNode = nil
+    pcall(function()
+      if park:IsPlumbingNode(e) then
+        nNode = e
+      else
+        nNode = park:GetPlumbingNodeFromSpatial(e)
+      end
+    end)
+    if type(nNode) == "number" then
+      local x, y, z = NodePos(nNode)
+      if x ~= nil then
+        local nD2 = (x - _x) ^ 2 + (y - _y) ^ 2 + (z - _z) ^ 2
+        if nD2 <= nBestD2 then
+          nBest, nBestD2 = nNode, nD2
+        end
+      end
+    end
+  end
+  return nBest
+end
+
+local SendPlumb = function(_tData)
+  if not s.bInstalled or not s.bSending or Bridge.IsApplying() then
+    return
+  end
+  _tData.k = "plumb"
+  BuildSync.Count("sent plumb " .. _tData.op)
+  Log("local plumbing " .. _tData.op)
+  Bridge.SendPacket(c_nRegionPacket, nil, _tData)
+end
+
+-- Wraps the vanilla tool's own methods on its module table (instances look them up through the class), re-checked
+-- every frame because the game re-runs module files.
+local HookPlumbing = function()
+  local bOk, Mode = pcall(require, "Editors.Plumbing.PlumbingEditMode")
+  if not bOk or type(Mode) ~= "table" or rawget(Mode, c_sPlumbHook) ~= nil then
+    return
+  end
+  local fnJunction, fnConnect, fnDelete = rawget(Mode, "_InstantiateJunction"), rawget(Mode, "_ConnectNodes"),
+    rawget(Mode, "_OnDelete")
+  if type(fnJunction) ~= "function" or type(fnConnect) ~= "function" or type(fnDelete) ~= "function" then
+    return
+  end
+  rawset(Mode, c_sPlumbHook, true)
+  rawset(Mode, "_InstantiateJunction", function(_self, _vPos, ...)
+    local nJunction = fnJunction(_self, _vPos, ...)
+    if nJunction ~= nil then
+      pcall(function()
+        SendPlumb({op = "junction", px = Cm(_vPos:GetX()), py = Cm(_vPos:GetY()), pz = Cm(_vPos:GetZ())})
+      end)
+    end
+    return nJunction
+  end)
+  rawset(Mode, "_ConnectNodes", function(_self, _nLeft, _nRight, ...)
+    local bAdded, v2 = fnConnect(_self, _nLeft, _nRight, ...)
+    if bAdded then
+      pcall(function()
+        local ax, ay, az = NodePos(_nLeft)
+        local bx, by, bz = NodePos(_nRight)
+        if ax ~= nil and bx ~= nil then
+          SendPlumb({op = "pipe", ax = ax, ay = ay, az = az, bx = bx, by = by, bz = bz})
+        end
+      end)
+    end
+    return bAdded, v2
+  end)
+  rawset(Mode, "_OnDelete", function(_self, _nEntity, ...)
+    -- Read before the delete: afterwards the junction or pipe is gone.
+    local tSend = nil
+    pcall(function()
+      local tWorld = api.world.GetWorldAPIs()
+      local park = tWorld.park
+      if _nEntity == nil or tWorld.editors:GetIsTutorialActive() then
+        return
+      end
+      if park:IsPlumbingNode(_nEntity) then
+        if park:GetPlumbingNodeType(_nEntity) == park.PlumbingNodeType_Junction then
+          local px, py, pz = NodePos(_nEntity)
+          tSend = px ~= nil and {op = "unjunction", px = px, py = py, pz = pz} or nil
+        end
+        return
+      end
+      local nLeft, nRight = park:PlumbingGetPipeFromSpatial(_nEntity)
+      if nLeft ~= nil and nRight ~= nil then
+        local ax, ay, az = NodePos(nLeft)
+        local bx, by, bz = NodePos(nRight)
+        tSend = (ax ~= nil and bx ~= nil) and {op = "unpipe", ax = ax, ay = ay, az = az, bx = bx, by = by, bz = bz} or nil
+      end
+    end)
+    -- Sent first: the vanilla delete may raise after removing a junction (it then looks up a pipe on it).
+    if tSend ~= nil then
+      pcall(SendPlumb, tSend)
+    end
+    return fnDelete(_self, _nEntity, ...)
+  end)
+  Log("plumbing tool hooks installed")
+end
+
+-- Applies the oldest queued plumbing op once its nodes exist; returns true when it is done (or dropped).
+local TryApplyPlumb = function(_d)
+  local tWorld = api.world.GetWorldAPIs()
+  local park = tWorld.park
+  local ox = tonumber(_d.ox) or 0
+  if _d.op == "junction" then
+    if FindNode(_d.px + ox, _d.py, _d.pz) ~= nil then
+      Log("remote junction already there")
+      return true
+    end
+    local TransformQ, Quaternion = require("TransformQ"), require("Quaternion")
+    local vPos = Vector3:new((_d.px + ox) / 100, _d.py / 100, _d.pz / 100)
+    -- The tool's own recipe (PlumbingEditMode._InstantiateJunction), without its tutorial-area tooltip.
+    local nJunction = api.entity.InstantiatePrefab("PlumbingJunction", nil, api.entity.CreateRequestCompletionToken(),
+      TransformQ.FromOrPos(Quaternion.Identity, vPos))
+    NoteRemote(_d.px + ox, _d.py, _d.pz)
+    BuildSync.Count(nJunction ~= nil and "applied plumb junction" or "apply failed")
+    Log("remote junction " .. (nJunction ~= nil and "placed" or "not placed"))
+    return true
+  end
+  if _d.op == "unjunction" then
+    local nNode = FindNode(_d.px + ox, _d.py, _d.pz)
+    if nNode == nil or park:GetPlumbingNodeType(nNode) ~= park.PlumbingNodeType_Junction then
+      return false
+    end
+    api.entity.DestroyEntity(nNode)
+    BuildSync.Count("applied plumb unjunction")
+    Log("remote junction removed")
+    return true
+  end
+  local nA = FindNode(_d.ax + ox, _d.ay, _d.az)
+  local nB = FindNode(_d.bx + ox, _d.by, _d.bz)
+  if nA == nil or nB == nil then
+    return false -- an end (a junction or pump still on its way) is not there yet
+  end
+  if _d.op == "pipe" then
+    if park:ArePlumbingNodesNeighbours(nA, nB) then
+      return true
+    end
+    local bAdded = park:PlumbingAddPipe(nA, nB)
+    BuildSync.Count(bAdded and "applied plumb pipe" or "apply failed")
+    Log("remote pipe " .. (bAdded and "added" or "refused"))
+  else
+    park:PlumbingRemovePipe(nA, nB)
+    BuildSync.Count("applied plumb unpipe")
+    Log("remote pipe removed")
+  end
+  return true
+end
+
+-- One op per frame, strictly in order (a pipe needs the junction queued before it).
+local UpdatePlumbing = function()
+  local tHead = s.tPlumb[1]
+  if tHead == nil or Bridge.IsApplying() then
+    return
+  end
+  Bridge.BeginApply()
+  local bOk, bDone = pcall(TryApplyPlumb, tHead.d)
+  Bridge.EndApply()
+  if not bOk then
+    Log("plumbing apply error: " .. tostring(bDone))
+    bDone = true
+  end
+  if not bDone and s.nClock - tHead.nAt > c_nPlumbTimeout then
+    BuildSync.Count("apply failed")
+    Log("remote plumbing " .. tostring(tHead.d.op) .. " dropped: its nodes never appeared")
+    bDone = true
+  end
+  if bDone then
+    table.remove(s.tPlumb, 1)
+  end
+end
+
 -- ---- module API ------------------------------------------------------------------------------------------
 WaterSync.Install = function()
   if s.bInstalled then
@@ -540,6 +750,7 @@ WaterSync.Install = function()
   s.nIgnoreUntil = -1
   s.tKnown = {}
   s.tRecentRemote = {}
+  s.tPlumb = {}
   local nMsg = api.messaging.MsgType_LakeUpdateMessage
   if nMsg ~= nil then
     s.fnReceiver = function()
@@ -566,6 +777,7 @@ WaterSync.ResetSnapshot = function()
   s.bDirty = false
   s.tKnown = {}
   s.tRecentRemote = {}
+  s.tPlumb = {}
   s.nStartedAt = s.nClock
 end
 
@@ -580,6 +792,8 @@ WaterSync.Update = function(_nDt, _bSending)
       table.remove(s.tRecentRemote, i)
     end
   end
+  HookPlumbing()
+  UpdatePlumbing()
   if not s.bSeeded and s.nClock >= s.nStartedAt + c_nStartupIgnore then
     RefreshSnapshot()
     return
@@ -606,7 +820,27 @@ WaterSync.Update = function(_nDt, _bSending)
   end
 end
 
+-- Autotest: the plumbing node at (x, y, z) in cm, as a remote pipe end is resolved.
+WaterSync.FindPlumbingNode = function(_x, _y, _z)
+  return FindNode(_x, _y, _z)
+end
+
 WaterSync.OnPacket = function(_tMsg)
+  if _tMsg.nType == c_nRegionPacket and type(_tMsg.tData) == "table" and _tMsg.tData.k == "plumb" then
+    local d = _tMsg.tData
+    local tNeed = (d.op == "junction" or d.op == "unjunction") and {"px", "py", "pz"} or
+      ((d.op == "pipe" or d.op == "unpipe") and {"ax", "ay", "az", "bx", "by", "bz"} or nil)
+    local bValid = tNeed ~= nil and (d.ox == nil or IsFinite(d.ox))
+    for _, sField in ipairs(tNeed or {}) do
+      bValid = bValid and IsFinite(d[sField])
+    end
+    if bValid then
+      table.insert(s.tPlumb, {d = d, nAt = s.nClock})
+    else
+      Log("malformed plumbing packet dropped (op " .. tostring(d.op) .. ")")
+    end
+    return true
+  end
   if _tMsg.nType ~= c_nRegionPacket or type(_tMsg.tData) ~= "table" or _tMsg.tData.k ~= "water" then
     return false
   end

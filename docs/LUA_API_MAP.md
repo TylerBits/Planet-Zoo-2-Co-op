@@ -374,3 +374,22 @@ code → **inspect at runtime**). Sync-relevant types:
   `tWorldAPIs.billboardwidgets.WidgetType_WidgetLabel`, `SetBillboardWidgetUIInfo(type, 1, {sLabel, vPos, nOpacity})`,
   `SetBillboardWidgetData(type, {...})`, `ClearBillboardWidgetData(type)` (`V/editors.volume.volumeedithelper.lua:67-68,599-608`).
   Shared with the volume / fence / camera-route editors.
+
+## 13. Part customisation and plumbing (decompiled + live `build_water`, 2026-11-29)
+- Scale: `tWorldAPIs.scenery:GetPartScaleData(nPartID)` -> `{nScale, nMinScale, nMaxScale}`
+  (`V/editors.audio.audioplacementutils.lua:68`); set on an edit/move object with `mo:SetScale(n, {})`
+  (`V/editors.scenery.brushplacement.lua:1023`). Live: works on a new part and on an edited one.
+- Custom image: `tWorldAPIs.scenery_customisables:CustomTextureActive(nPartID)`, `:GetCustomTexture(nPartID)` ->
+  `nSource, sName` (`V/components.ui.custommediahelper.lua:77`); setters on the part's edit object
+  `:SetCustomTextureActive(mo, b)`, `:SetCustomTexture(mo, nSource, sName)` (same file :269-274). `TextureSource_Provided = 0`,
+  `TextureSource_User = 1` (retail). A provided name reads `[CustomTexture:TEX=|<file>|:DIR=|/run/ProvidedCustomTextures/<set>/|]`.
+  Live: ignored on a part still being created; applied through `SceneryEditHelper.Yielding_EditExistingPart_Scenery`.
+- Sign text: `tWorldAPIs.scenery:IsSignPart(nPartID)`, `scenery_signage:GetTextOnSign/GetFontOnSign(nPartID)`,
+  `:SetTextOnSign/SetFontOnSign(mo, s)` (`V/components.ui.modularscenery.modularsceneryinfo_signtext.lua`). Live: works on a new part.
+- Plumbing (water treatment, `V/editors.plumbing.plumbingeditmode.lua`, outside the undo system): entered with
+  `BaseEditMode.SetNewMode("Plumbing"[, nEntityID])` (placing a pump/filter opens it, `V/editors.scenery.submodeplacement.lua:974`).
+  Junction = `api.entity.InstantiatePrefab("PlumbingJunction", nil, token, TransformQ)`, removed with `api.entity.DestroyEntity`.
+  `tWorldAPIs.park`: `IsPlumbingNode(e)`, `GetPlumbingNodeFromSpatial(e)`, `GetPlumbingNodeType(e)` (`PlumbingNodeType_Junction`),
+  `PlumbingAddPipe(a, b)`, `PlumbingRemovePipe(a, b)`, `ArePlumbingNodesNeighbours(a, b)`, `PlumbingGetPipeFromSpatial(e)` -> `a, b`.
+  Nodes are found with `spatial:SphereQuery(..., spatial.Flag_Plumbing, ...)`. Live: all used by `pz2coop.watersync.lua`.
+- `GetPartResourceName` returns the engine's spelling, often lower case (`so_bench_01`); `CreateNewPart` accepts it.
