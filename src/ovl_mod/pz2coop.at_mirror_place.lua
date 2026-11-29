@@ -113,6 +113,33 @@ local GridDiff = function(_tRef, _tOther)
   return n
 end
 
+-- BLD-07: the friend's copy must sit on the same ground as the sender's path. Worst terrain height difference (cm)
+-- between the reference area and the mirror (+c_nMirrorDxM), every 2 m under the reference path where the path
+-- also covers the points 1 m around (edges of a terrain cut are too steep to compare); nil = no point. Before the
+-- fix the mirror kept its own ground: 12 cm off (live 2026-11-29).
+local c_nGroundTolCm = 5
+local PathGroundDiff = function(_r)
+  local RegionSync = require("PZ2Coop.RegionSync")
+  local HasPath = function(x, z)
+    local _, nHits = RegionSync.TestPathBottom({x0 = x - 0.2, x1 = x + 0.2, z0 = z - 0.2, z1 = z + 0.2, y0 = _r.y0, y1 = _r.y1})
+    return nHits > 0
+  end
+  local nWorst, nCells = nil, 0
+  for x = math.floor(_r.x0) + 0.5, _r.x1, 2 do
+    for z = math.floor(_r.z0) + 0.5, _r.z1, 2 do
+      if HasPath(x, z) and HasPath(x - 1, z) and HasPath(x + 1, z) and HasPath(x, z - 1) and HasPath(x, z + 1) then
+        local a, b = RaycastGroundY(x, z, nil), RaycastGroundY(x + c_nMirrorDxM, z, nil)
+        if a ~= nil and b ~= nil then
+          nCells = nCells + 1
+          local nDiff = math.floor((b - a) * 100 + 0.5)
+          nWorst = (nWorst == nil or math.abs(nDiff) > math.abs(nWorst)) and nDiff or nWorst
+        end
+      end
+    end
+  end
+  return nWorst, nCells
+end
+
 -- Areas where applying the mirror must change nothing: a 5 m ring outside the mirror area, the reference
 -- area, and two transform-bug boxes (world origin, 2x the mirror offset) unless they touch either copy.
 local StrayBoxes = function(_rRef, _rMirror)
@@ -260,7 +287,9 @@ local FinishPathUndoCase = function(_c)
   local bRefOk = s.nExpRef ~= nil and _c.nRefChunks == s.nExpRef
   local bEmpty0 = _c.nMirHits0 == 0 and _c.nMirChunks0 == 0
   local bApply = f.nChunks == _c.nRefChunks and f.nDiff == 0 and f.nStray == 0
-  local bUndo = u.nHits == 0 and u.nChunks == 0 and u.nStray == 0 and u.nRefLeft == 0 and u.nGroundCm <= c_nPathTolCm
+  -- Ground 3 cm (user approved 2026-11-30): since BLD-07 the mirror reshapes its ground to the sender's, and the
+  -- dab restore after undo gets that back to 2-3 cm, not to the 2 cm path-height tolerance.
+  local bUndo = u.nHits == 0 and u.nChunks == 0 and u.nStray == 0 and u.nRefLeft == 0 and u.nGroundCm <= 3
   local bRedo = r.nChunks == _c.nRefChunks and r.nDiff == 0 and r.nStray == 0
   local sDetail = string.format("undoHits=%d redoHits=%d redoDiff=%d strayAfterUndo=%d gridMaxDeltaCm=%d " ..
     "expRef=%s ref=%s apply=%s applyDiff=%d undoChunks=%s redoChunks=%s strayAfterRedo=%d mirror0=%d",
@@ -321,9 +350,11 @@ local FinishPathCase = function(_c, _tRe)
   local bPass = s.nExpRef ~= nil and _c.nRefChunks == s.nExpRef and f.nChunks == _c.nRefChunks and
     r.nChunks == _c.nRefChunks and f.nDiff == 0 and r.nDiff == 0 and nStray == 0 and r.nHits == f.nHits and
     nDy ~= nil and math.abs(nDy) <= c_nPathTolCm and _c.nFirstDy ~= nil and math.abs(_c.nFirstDy) <= c_nPathTolCm
-  local sDetail = string.format("expRef=%s ref=%s mir=%s resend=%s cellDiff=%d dup=%d stray=%d firstDy=%s dy=%s",
+  local nGround, nGroundCells = PathGroundDiff(_c.rProbe)
+  bPass = bPass and nGround ~= nil and math.abs(nGround) <= c_nGroundTolCm
+  local sDetail = string.format("expRef=%s ref=%s mir=%s resend=%s cellDiff=%d dup=%d stray=%d firstDy=%s dy=%s ground=%s/%d",
     tostring(s.nExpRef), tostring(_c.nRefChunks), tostring(f.nChunks), tostring(r.nChunks), nCellDiff, nDup, nStray,
-    tostring(_c.nFirstDy), tostring(nDy))
+    tostring(_c.nFirstDy), tostring(nDy), tostring(nGround), nGroundCells)
   local sMeasure = sDetail .. string.format(" hits=%d->%d refBottom=%s mirBottom=%s terrainEdits=%d voxel=%d t=%.1fs",
     f.nHits, r.nHits, tostring(_c.nRefBottom), tostring(r.nBottom), mp.nTerrainEdits - _c.nEdits0,
     mp.nVoxelChanges - _c.nVox0, _c.nT)
@@ -389,8 +420,10 @@ local StepMPCase = function()
         rawset(global, "PZ2COOP_TEST_KEEP_UNDO", true)
       end
       -- bReseat (undo cases): no automatic height re-place, so the stand-in edit is ONE game undo step like a draw.
+      -- ta = 3 (join-part flatten only): the stand-in leaves its natural ground alone. With the path-tool default
+      -- its first placement (87 cm low before the re-place) cut an 88 cm trench the mirror then had to copy.
       RegionSync.OnPacket({nType = 0x22, sFile = Bridge.GetPrefix() .. "test_path.bin", tData = {
-        k = "path", n = 1, cx = nX, cy = nY + 50, cz = nZ, by0 = nY, bReseat = tCase.bUndo or nil,
+        k = "path", n = 1, cx = nX, cy = nY + 50, cz = nZ, by0 = nY, bReseat = tCase.bUndo or nil, ta = 3,
         x0 = nX - 1500, y0 = nY - 300, z0 = nZ - 1500, x1 = nX + 1500, y1 = nY + 600, z1 = nZ + 1500}})
       c.sPhase = "ref"
       ResetCaseClock(c)
