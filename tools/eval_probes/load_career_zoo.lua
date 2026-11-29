@@ -1,3 +1,5 @@
+-- Eval probe: load the Career zoo save CAREER_0_Career_Zoo_01_01 from inside any loaded park (then probe with --warm).
+--   python tools/test_live_game.py --eval-file tools/eval_probes/load_career_zoo.lua --keep-open
 local owner = api.player.GetGameOwner()
 local ident = api.save.GetIdentForSaveID(api.save.ID_Zoo)
 local ok, done, t = api.save.GetExistingSaves(owner, ident)
