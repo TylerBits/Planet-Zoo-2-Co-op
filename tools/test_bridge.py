@@ -54,6 +54,47 @@ assert(string.sub(text, -1) == "\n", "stream does not end on a line")
 Bridge.SendCommand("after")
 for _ = 1, 5 do Bridge.Update(0.03) dll() end
 assert(string.find(table.concat(read), '"after"', 1, true), "nothing sent after the big batch")
+-- A guest keeps the host's edits while the host's zoo loads and hands them to the new park's handler, in order.
+local state = rawget(_G, "__PZ2CoopBridgeState")
+local function pump(...)
+  local tIn = {...}
+  Bridge.Update = function() return tIn end
+  Bridge.Pump(0.03)
+end
+local function packet(nType, tData) return {sKind = "packet", nType = nType, tData = tData or {}, sFile = nType == 3 and "save" or nil} end
+local tOld, tNew = {}, {}
+state.sRole = "client"
+Bridge.SetHandler(function(m) table.insert(tOld, m) end)
+pump(packet(0x20, {id = "before"}))
+assert(#tOld == 1 and tOld[1].bReplay == nil, "live edit not delivered")
+pump(packet(3), packet(0x20, {id = "a"}), packet(0x30, {k = "roster"}))
+assert(#tOld == 3 and tOld[2].nType == 3 and tOld[3].nType == 0x30, "edit reached the zoo that is being replaced")
+Bridge.SetHandler(nil)
+pump(packet(0x21, {id = "b"}))
+pump()
+assert(#tNew == 0)
+Bridge.SetHandler(function(m) table.insert(tNew, m) end)
+pump(packet(0x20, {id = "c"}))
+assert(#tNew == 3 and tNew[1].tData.id == "a" and tNew[2].tData.id == "b" and tNew[3].tData.id == "c", "edits lost or reordered")
+assert(tNew[1].bReplay and tNew[2].bReplay and not tNew[3].bReplay, "replay mark wrong")
+-- leaving drops what waits; the next session starts clean
+pump(packet(3), packet(0x20, {id = "d"}))
+pump({sKind = "event", tData = {event = "left"}})
+Bridge.SetHandler(function(m) table.insert(tNew, m) end)
+local nNew = #tNew
+pump()
+assert(#tNew == nNew, "edit of a left session replayed")
+-- The host's own edits wait until its save has been sent.
+state.sRole = "host"
+state.tOutLines = {}
+Bridge.HoldEdits()
+Bridge.SendPacket(0x20, nil, {id = "h"})
+Bridge.SendPacket(0x31, nil, {id = "pose"})
+Bridge.SendPacket(2, "save.bin", {})
+Bridge.ReleaseEdits()
+local sOut = table.concat(state.tOutLines, "|")
+local nPose, nSave, nEdit = string.find(sOut, "pose"), string.find(sOut, "save.bin"), string.find(sOut, '"h"')
+assert(nPose and nSave and nEdit and nPose < nSave and nSave < nEdit, "edit did not follow the save: " .. sOut)
 return "ok: " .. N .. " lines (" .. #text .. " bytes) through a 65536 byte ring"
 """
 

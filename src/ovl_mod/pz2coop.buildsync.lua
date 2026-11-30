@@ -75,6 +75,8 @@ local c_nProofLimit = 3
 local c_nModeOpTimeout = 30 -- seconds to wait for an idle editor / for its commit of a remote part edit
 local c_nDefaultExtentCm = 5000 -- footprint of a remote building whose sender gave none
 local c_nMaxExtentCm = 100000
+local c_nEditorGoneFrames = 10
+local c_nSameSpotMm = 20 -- a replayed place this close to an equal object is already in the loaded zoo
 local c_nMaxRetries = 100 -- a remote job re-queued this often (undo never free when it commits) is dropped -- save-proofs per kind (habitat, each volume message type)
 -- Seconds after a premade blueprint commit (extended while its pieces keep settling) during which its groups,
 -- fences, paths and lakes are not sent on their own: the whole blueprint went as one k = "bp" packet.
@@ -1138,6 +1140,9 @@ local Yielding_ModeOperation = function(_sWhat, _tData, _fnChange)
     if mode ~= nil and not bBusy and not mode:HasRequestedChange() then
       local tState = {bDone = false, bRan = false, bAppliedGuard = false, bTutSuspended = false}
       local bQueued = mode:RequestUndoOperation(function(clh)
+        if tState.bGone then
+          return -- already handed to the editor that replaced this one
+        end
         tState.bRan = true
         tState.bTutSuspended = SuspendTutorialRestriction()
         if not Bridge.IsApplying() then
@@ -1175,13 +1180,23 @@ local Yielding_ModeOperation = function(_sWhat, _tData, _fnChange)
           Bridge.Log("build sync: " .. _sWhat .. " runs in the idle EmptyEditMode (player is not in an editor)")
           mode:PerformRequestedChange()
         end
-        local nIdleAfterRun = 0
+        local nIdleAfterRun, nGoneFrames = 0, 0
         while not tState.bDone and s.nClock - nQueued < c_nModeOpTimeout do
           if tState.bRan and not mode:HasRequestedChange() then
             nIdleAfterRun = nIdleAfterRun + 1
             if nIdleAfterRun >= 2 then
               break -- editor completed the coroutine without calling postWait (commit refused)
             end
+          end
+          -- An editor that was replaced never runs its request (first frames of a loaded zoo, plan join_hold).
+          if not tState.bRan and GetEditMode() ~= mode then
+            nGoneFrames = nGoneFrames + 1
+            if nGoneFrames >= c_nEditorGoneFrames then
+              tState.bGone = true
+              break
+            end
+          else
+            nGoneFrames = 0
           end
           coroutine.yield()
         end
@@ -1194,7 +1209,9 @@ local Yielding_ModeOperation = function(_sWhat, _tData, _fnChange)
           RestoreTutorialRestriction(true)
         end
         s.nRemoteGraceUntil = s.nClock + c_nRemoteGrace
-        if tState.bDone then
+        if tState.bGone then
+          Bridge.Log("build sync: the editor was replaced before it ran " .. _sWhat .. ", handing it over again")
+        elseif tState.bDone then
           Count("applied " .. _sWhat)
           Bridge.Log("build sync: remote " .. _sWhat .. " applied, undo history cleared")
         elseif tState.bRan and nIdleAfterRun >= 2 then
@@ -1204,7 +1221,9 @@ local Yielding_ModeOperation = function(_sWhat, _tData, _fnChange)
           Count("apply failed")
           Bridge.Log("build sync: remote " .. _sWhat .. " not committed by the editor within " .. c_nModeOpTimeout .. " s")
         end
-        return tState.bDone
+        if not tState.bGone then
+          return tState.bDone
+        end
       end
     end
     if not bLoggedWait then
@@ -1442,6 +1461,20 @@ FindNear = function(_tData)
     bestObj = SearchCandidates()
   end
   return bestObj
+end
+
+-- Edits received while the host's zoo was loading (Bridge bReplay): the save may already hold the object.
+local IsAlreadyThere = function(_tMsg, _tData)
+  if _tMsg.bReplay ~= true or not IsNum(_tData.x) or not IsNum(_tData.y) or not IsNum(_tData.z) then
+    return false
+  end
+  local obj = FindNear({k = _tData.k, n = _tData.n, x = _tData.x, y = _tData.y, z = _tData.z, r = c_nSameSpotMm})
+  if obj == nil then
+    return false
+  end
+  Count("already there")
+  Bridge.Log("build sync: " .. Label(obj, KeyOf(obj)) .. " is already in the loaded zoo, not placed again")
+  return true
 end
 
 Job_ApplyDelete = function(_tData)
@@ -1787,12 +1820,20 @@ BuildSync.OnPacket = function(_tMsg)
   end
   if _tMsg.nType == c_nPlaceObject and _tMsg.tData and _tMsg.tData.k == "p" and type(_tMsg.tData.n) == "string" then
     local tData = _tMsg.tData
-    table.insert(s.tJobs, {fn = function() Job_ApplyPlacePart(tData) end, tArea = DeleteArea(tData)})
+    table.insert(s.tJobs, {fn = function()
+      if not IsAlreadyThere(_tMsg, tData) then
+        Job_ApplyPlacePart(tData)
+      end
+    end, tArea = DeleteArea(tData)})
     return true
   end
   if _tMsg.nType == c_nPlaceObject and _tMsg.sFile ~= nil then
     local sFile, tData = _tMsg.sFile, _tMsg.tData
-    QueueRemote(function() Job_ApplyPlace(sFile, tData) end, true, true, PlaceArea(tData))
+    QueueRemote(function()
+      if not IsAlreadyThere(_tMsg, tData) then
+        Job_ApplyPlace(sFile, tData)
+      end
+    end, true, true, PlaceArea(tData))
     return true
   end
   if _tMsg.nType == c_nDeleteSpatial then
