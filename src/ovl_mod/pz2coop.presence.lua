@@ -178,6 +178,7 @@ if s == nil then
     nRemoteOpenGate = nil,
     tOpenPortals = {},
     fnHasClosedDoorAt = nil,
+    fnClosedDoorSlabs = nil, -- (x, feetY, z) -> {{ax, az, bx, bz}, ...}: closed doors that have no physics collider
     -- Hooks set by PZ2Coop.Actions & PZ2Coop.Vehicles (sitting, vehicle seats, arrival, emote wheel)
     tSeatOverride = nil, -- {x, y, z, yaw, eyeHeight}
     tFriendSeatOverride = nil,
@@ -278,6 +279,7 @@ end
 -- Returns (bDeep, nWaterSurfaceY) when feet are submerged at least c_nSwimDepth below an open lake/pond surface.
 -- Uses exact vertical FindLake raycast at (_nX, _nZ) (zero horizontal bleed through aquarium glass walls!) and
 -- verifies no solid ceiling/wall separates the player from the water surface (protects underwater viewing tunnels).
+local CollectNearbyGuestGates, IsPointInOpenGate -- defined with the walking collision below
 local IsInDeepWater = function(_nX, _nY, _nZ)
   local gt = WorldAPIs().gameterrain
   if gt == nil then
@@ -292,6 +294,18 @@ local IsInDeepWater = function(_nX, _nY, _nZ)
       if nHitLake ~= nil and type(nHitDist) == "number" and nHitDist >= 0 then
         nLakeID = nHitLake
         nSurf = nRayTop - nHitDist
+        -- Aquarium lake surfaces overhang the Acrylic wall: standing against the glass outside (or in a guest
+        -- gate doorway under the waterline) hit the lake and swim-lifted the player up the wall. Require lake
+        -- 0.5 m around and reject guest gate doorways.
+        for _, o in ipairs({{0.5, 0}, {-0.5, 0}, {0, 0.5}, {0, -0.5}}) do
+          if gt:FindLake(Vector3:new(_nX + o[1], nRayTop, _nZ + o[2]), Vector3:new(0, -1, 0), 31.5) == nil then
+            return false, nil
+          end
+        end
+        local tGates = CollectNearbyGuestGates(_nX, _nY + 0.85, _nZ, nil)
+        if tGates ~= nil and IsPointInOpenGate(tGates, _nX, _nY + 0.85, _nZ, true) then
+          return false, nil
+        end
       end
     elseif gt.FindLakesWithSphereCheck ~= nil then
       -- Legacy fallback only when FindLake is unavailable: tight 0.15 m radius never bleeds through aquarium walls.
@@ -1316,6 +1330,20 @@ local ResolveEntityName = function(_tWorld, _nEnt)
   return nil
 end
 
+-- Ivy and vine scenery (engine returns these names in either case): never blocks walking.
+local IsVineEntity = function(_nEntityID)
+  if _nEntityID == nil then
+    return false
+  end
+  local sName = ResolveEntityName(WorldAPIs(), _nEntityID)
+  if type(sName) ~= "string" then
+    return false
+  end
+  local sLow = string.lower(sName)
+  return string.find(sLow, "climber_", 1, true) == 1 or string.find(sLow, "tangled_liana", 1, true) == 1 or
+    string.find(sLow, "hanging_vine", 1, true) ~= nil
+end
+
 -- Returns true ONLY for Aquarium Staff Doors (AquariumEntrance, which open directly into flooded underwater tanks).
 -- Explicitly allows GlassTunnelGate (dry underwater viewing tunnel entrance) and all standard/guest/wide doors.
 local IsAquariumStaffDoorEntity = function(_nEntityID)
@@ -1503,7 +1531,7 @@ local IsNearOpenGate = function(_nX, _nY, _nZ)
   return false
 end
 
-local IsPointInOpenGate = function(_tOpenGates, _nX, _nY, _nZ, _bRequireAcrylicPass)
+IsPointInOpenGate = function(_tOpenGates, _nX, _nY, _nZ, _bRequireAcrylicPass)
   if _tOpenGates == nil then
     return false
   end
@@ -1583,6 +1611,10 @@ local ResolveFenceCollision = function(_nSx, _nSy, _nSz, _nRx, _nRz, _tPassPorta
               local bCrossed = (sSide * rSide < 0) and (t > 0 and t < 1)
               if d2 < nPad * nPad or bCrossed then
                 bHitFence = true
+                if s.bWalkDebug and s.tWalkDbg ~= nil then
+                  s.tWalkDbg.sFence = string.format("ent=%s type=%s a=(%.2f,%.2f) b=(%.2f,%.2f) c=(%.2f,%.2f)",
+                    tostring(nEnt), tostring(d.sBoundaryType), ax, az, bx, bz, cx, cz)
+                end
                 local abLen = math.sqrt(abLenSq)
                 -- Normal pointing toward the starting side (sx, sz)
                 local nx, nz = -abz / abLen, abx / abLen
@@ -1627,6 +1659,164 @@ local ResolveFenceCollision = function(_nSx, _nSy, _nSz, _nRx, _nRz, _tPassPorta
     end
   end
   return rx, rz, bHitFence
+end
+
+-- Closed doors with no physics collider (facility Door parts): each slab is a segment (ax, az)-(bx, bz) the move
+-- (sx, sz)->(rx, rz) may not cross or come within the body pad of; slides along it like ResolveFenceCollision.
+local ResolveDoorSlabCollision = function(_nSx, _nSz, _nRx, _nRz, _tSlabs)
+  local nPad = 0.24
+  local rx, rz, bHit = _nRx, _nRz, false
+  for _, t in ipairs(_tSlabs) do
+    local ax, az, abx, abz = t[1], t[2], t[3] - t[1], t[4] - t[2]
+    local abLenSq = abx * abx + abz * abz
+    if abLenSq > 1e-6 then
+      local u = Clamp(((rx - ax) * abx + (rz - az) * abz) / abLenSq, 0, 1)
+      local cx, cz = ax + abx * u, az + abz * u
+      local sSide = abx * (_nSz - az) - abz * (_nSx - ax)
+      local rSide = abx * (rz - az) - abz * (rx - ax)
+      local bCrossed = sSide * rSide < 0 and u > 0 and u < 1
+      if bCrossed or (rx - cx) ^ 2 + (rz - cz) ^ 2 < nPad * nPad then
+        bHit = true
+        local abLen = math.sqrt(abLenSq)
+        local nx, nz = -abz / abLen, abx / abLen
+        if sSide < 0 then
+          nx, nz = -nx, -nz
+        end
+        local nSigned = (rx - cx) * nx + (rz - cz) * nz
+        if nSigned < nPad then
+          rx, rz = rx + nx * (nPad - nSigned), rz + nz * (nPad - nSigned)
+        end
+      end
+    end
+  end
+  return rx, rz, bHit
+end
+
+-- Path railings have no physics collider (live probe 2026-11-30: 16 directions x knee/waist x all 13 physics flags,
+-- no hit). Their geometry is the path volume outline: volumes:GetVolumeOutline(id) is a closed polygon of points at
+-- deck height; the edge from point i to i+1 has a railing when tEdgeStyle.sRailingOverrideType is not "DUMMY".
+-- Joins between path chunks are outline edges too, so an edge is open wherever path deck continues on both sides.
+local c_sNoRailingType = "DUMMY"
+local tRailingCache = {nAt = -math.huge, x = 0, y = 0, z = 0, tSegs = {}}
+-- shortcut: straight segments between outline points (what nRadius means for curved edges is unverified, the error
+-- is unmeasured); sample the curve if players report clipping on bends.
+-- _nR (optional): query radius, uncached (walker default 8 m, cached 0.25 s).
+local CollectRailingSegments = function(_nX, _nZ, _nFeetY, _nR)
+  local c = tRailingCache
+  local nNow = s.nClock or 0
+  if _nR == nil and nNow >= c.nAt and nNow - c.nAt < 0.25 and (_nX - c.x) ^ 2 + (_nZ - c.z) ^ 2 < 4.0 and math.abs(_nFeetY - c.y) < 1.0 then
+    return c.tSegs
+  end
+  local tSegs = {}
+  local tWorld = WorldAPIs()
+  local sp, vol = tWorld and tWorld.spatial, tWorld and tWorld.volumes
+  if sp ~= nil and vol ~= nil and sp.CylinderQuery ~= nil and type(sp.Flag_Path) == "number" and
+    vol.GetVolumeIDFromEntityID ~= nil and vol.GetVolumeOutline ~= nil then
+    local bQ, tHits = pcall(sp.CylinderQuery, sp, Vector3:new(_nX, _nFeetY - 2.0, _nZ), Vector3:new(_nX, _nFeetY + 2.0, _nZ),
+      _nR or 8.0, sp.Flag_Path, 0, 64)
+    local tVols = {}
+    for _, nEnt in ipairs(bQ and type(tHits) == "table" and tHits or {}) do
+      local bV, nVol = pcall(vol.GetVolumeIDFromEntityID, vol, nEnt)
+      if bV and nVol ~= nil and not tVols[nVol] then
+        tVols[nVol] = true
+        local bO, tOut = pcall(vol.GetVolumeOutline, vol, nVol)
+        if bO and type(tOut) == "table" then
+          for i = 1, #tOut do
+            local a, b = tOut[i], tOut[i % #tOut + 1]
+            local tStyle = type(a) == "table" and a.tEdgeStyle or nil
+            local sRail = type(tStyle) == "table" and tStyle.sRailingOverrideType or nil
+            if type(sRail) == "string" and sRail ~= "" and sRail ~= c_sNoRailingType and type(b) == "table" and
+              a.vPos ~= nil and b.vPos ~= nil then
+              tSegs[#tSegs + 1] = {a.vPos:GetX(), a.vPos:GetZ(), b.vPos:GetX(), b.vPos:GetZ(),
+                (a.vPos:GetY() + b.vPos:GetY()) * 0.5, a.vPos:GetY(), b.vPos:GetY()}
+            end
+          end
+        end
+      end
+    end
+  end
+  if _nR == nil then
+    c.nAt, c.x, c.y, c.z, c.tSegs = nNow, _nX, _nFeetY, _nZ, tSegs
+  end
+  return tSegs
+end
+
+-- True when a path deck (nav part) lies within 0.5 m of height _nY under (x, z).
+local IsPathDeckAt = function(_nX, _nY, _nZ)
+  local tWorld = WorldAPIs()
+  local vol = tWorld and tWorld.volumes
+  if vol == nil or vol.GetNavPartFromRay == nil then
+    return false
+  end
+  local bOk, bDeck = pcall(function()
+    local oNav, vHit = vol:GetNavPartFromRay(Vector3:new(_nX, _nY + 0.5, _nZ), Vector3:new(0, -1, 0))
+    if oNav == nil or vHit == nil then
+      return false
+    end
+    local nY = vHit.GetY and vHit:GetY() or vHit:Y()
+    return type(nY) == "number" and math.abs(nY - _nY) <= 0.5
+  end)
+  return bOk and bDeck == true
+end
+
+-- Railing collision for the move (sx, sz)->(rx, rz) of a body whose feet are at _nFeetY: closed railing edges near the
+-- move slide it like closed door slabs.
+local ResolveRailingCollision = function(_nSx, _nSz, _nRx, _nRz, _nFeetY)
+  local nPad = 0.24
+  local tClosed = {}
+  for _, t in ipairs(CollectRailingSegments(_nRx, _nRz, _nFeetY)) do
+    -- Railing stands on the deck (~1 m tall): ignore it from far below (under a bridge) or above.
+    if _nFeetY > t[5] - 1.2 and _nFeetY < t[5] + 0.9 then
+      local ax, az, abx, abz = t[1], t[2], t[3] - t[1], t[4] - t[2]
+      local abLenSq = abx * abx + abz * abz
+      if abLenSq > 1e-6 then
+        local u = Clamp(((_nRx - ax) * abx + (_nRz - az) * abz) / abLenSq, 0, 1)
+        local cx, cz = ax + abx * u, az + abz * u
+        local sSide = abx * (_nSz - az) - abz * (_nSx - ax)
+        local rSide = abx * (_nRz - az) - abz * (_nRx - ax)
+        if (sSide * rSide < 0 and u > 0 and u < 1) or (_nRx - cx) ^ 2 + (_nRz - cz) ^ 2 < nPad * nPad then
+          local abLen = math.sqrt(abLenSq)
+          local nx, nz = -abz / abLen * 0.35, abx / abLen * 0.35
+          if not (IsPathDeckAt(cx + nx, t[5], cz + nz) and IsPathDeckAt(cx - nx, t[5], cz - nz)) then
+            tClosed[#tClosed + 1] = t
+          end
+        end
+      end
+    end
+  end
+  if #tClosed == 0 then
+    return _nRx, _nRz, false
+  end
+  return ResolveDoorSlabCollision(_nSx, _nSz, _nRx, _nRz, tClosed)
+end
+
+-- Closed railing edges within _nR of (x, y, z), cut into level pieces of at most 1 m for the driven vehicle's
+-- colliders: key -> {x, y (deck), z, yaw (local Z along the edge)}. _tOpen caches the keys found open (joins).
+local GetClosedRailingPieces = function(_nX, _nY, _nZ, _nR, _tOpen)
+  local tPieces = {}
+  for _, t in ipairs(CollectRailingSegments(_nX, _nZ, _nY, _nR)) do
+    local dx, dz = t[3] - t[1], t[4] - t[2]
+    local nLen = math.sqrt(dx * dx + dz * dz)
+    if nLen > 0.05 and math.abs(t[5] - _nY) < 3.0 then
+      local n = math.ceil(nLen)
+      local nx, nz = -dz / nLen * 0.35, dx / nLen * 0.35
+      for i = 1, n do
+        local u = (i - 0.5) / n
+        local x, y, z = t[1] + dx * u, t[6] + (t[7] - t[6]) * u, t[2] + dz * u
+        if (x - _nX) ^ 2 + (z - _nZ) ^ 2 <= _nR * _nR then
+          local sKey = string.format("%.1f|%.1f|%.1f", x, y, z)
+          if not _tOpen[sKey] and tPieces[sKey] == nil then
+            if IsPathDeckAt(x + nx, y, z + nz) and IsPathDeckAt(x - nx, y, z - nz) then
+              _tOpen[sKey] = true
+            else
+              tPieces[sKey] = {x = x, y = y, z = z, yaw = math.atan(dx, dz)}
+            end
+          end
+        end
+      end
+    end
+  end
+  return tPieces
 end
 
 -- ---- opened gate / door / cutout pass-through (vanilla RequestHabitatGateOpen animates GateModel open but
@@ -1782,6 +1972,84 @@ local CollectNearbyCutouts = function(_nX, _nY, _nZ, _tOut)
   return bOk and tRes or _tOut
 end
 
+-- Guest gates (incl. aquarium guest gates on Acrylic walls) have no first-person "E" interaction, so they are
+-- never in s.tOpenGates; treat every nearby GuestGate as a permanently open walkthrough portal (Acrylic allowed).
+-- Vanilla prop names: Standard GuestGate = "guestgate", Aquarium GuestGate = "glasstunnelgate".
+local IsGuestGateName = function(_sName)
+  if type(_sName) ~= "string" then
+    return false
+  end
+  local sLow = string.lower(_sName)
+  -- Exact gate prop only: glass tunnel segments also live in Flag_HabitatBoundary and must stay solid.
+  return string.find(sLow, "guestgate", 1, true) ~= nil or string.find(sLow, "glasstunnelgate", 1, true) ~= nil
+end
+
+CollectNearbyGuestGates = function(_nX, _nY, _nZ, _tOut)
+  local bOk, tRes = pcall(function()
+    local tWorld = WorldAPIs()
+    local sp = tWorld and tWorld.spatial
+    local hb = tWorld and tWorld.habitatboundary
+    local trApi = tWorld and tWorld.transform
+    if sp == nil or sp.SphereQuery == nil or sp.Flag_HabitatBoundary == nil or hb == nil or
+      hb.GetBoundaryObjectFromEntity == nil or trApi == nil or trApi.CalculateWorldTransform == nil then
+      return _tOut
+    end
+    local tHits = sp:SphereQuery(Vector3:new(_nX, _nY, _nZ), 3.0, sp.Flag_HabitatBoundary, 0, 24)
+    if type(tHits) ~= "table" or #tHits == 0 then
+      return _tOut
+    end
+    local tOut = _tOut
+    local tSeen = {}
+    for _, nEnt in ipairs(tHits) do
+      local nGateId, sName = nEnt, nil
+      local bB, bHit, oPanel, _, oProp = pcall(hb.GetBoundaryObjectFromEntity, hb, nEnt)
+      if bB and bHit then
+        if oProp == nil and oPanel ~= nil and oPanel.GetAllData ~= nil then
+          local bP, dP = pcall(oPanel.GetAllData, oPanel)
+          oProp = bP and type(dP) == "table" and dP.oAttachedProp or nil
+        end
+        if oProp ~= nil and oProp.GetAllData ~= nil then
+          local bD, dProp = pcall(oProp.GetAllData, oProp)
+          if bD and type(dProp) == "table" then
+            nGateId = dProp.nEntityID or nGateId
+            -- Live probe: aquarium entrance prop data is {nEntityID, nPropType=6, sPropName="GlassTunnelGate"}.
+            sName = dProp.sPropName or dProp.sPropType or dProp.sAttachablePropType or dProp.sType or
+              dProp.sPrefabName or dProp.sName
+            if dProp.bIsGuestGate == true then
+              sName = "guestgate"
+            end
+          end
+        end
+      end
+      if not tSeen[nGateId] then
+        tSeen[nGateId] = true
+        if not IsGuestGateName(sName) then
+          sName = ResolveEntityName(tWorld, nGateId)
+        end
+        if IsGuestGateName(sName) then
+          local gx, gy, gz, fx, fz, rx, rz = ExtractPortalBasis(trApi:CalculateWorldTransform(nGateId))
+          if gx ~= nil then
+            tOut = tOut or {}
+            table.insert(tOut, {
+              nId = nGateId,
+              gx = gx, gy = gy, gz = gz,
+              fx = fx, fz = fz,
+              rx = rx, rz = rz,
+              nHalfW = c_nGateGuestHalfWidth,
+              nHalfDepth = 0.90,
+              nMinY = c_nGateOpenMinY,
+              nMaxY = 2.85,
+              bAllowAcrylic = true,
+            })
+          end
+        end
+      end
+    end
+    return tOut
+  end)
+  return bOk and tRes or _tOut
+end
+
 -- Checks whether an uphill move from (sx, sy, sz) to (ex, ey, ez) follows a continuous walkable slope/path/stairs
 -- (each <= 0.28 m sub-step rises <= c_nMaxStepUpM) rather than stepping abruptly onto a short wall or bench.
 -- Returns (nVerifiedSweepClimb, bClimbAllowed).
@@ -1843,7 +2111,7 @@ SweepAndSlideFiltered = function(_nPhysWorld, _vStart, _vEnd, _nFlags, _nRadius,
   local nR = type(_nRadius) == "number" and _nRadius or 0.15
   local vSweepStart = Vector3:new(sx - vx * nR, sy - vy * nR, sz - vz * nR)
   local vSweepEnd = Vector3:new(ex + vx * nR, ey + vy * nR, ez + vz * nR)
-  local tResults = api.physics.SphereSweep(_nPhysWorld, vSweepStart, vSweepEnd, nR, _nFlags, 8)
+  local tResults = api.physics.SphereSweep(_nPhysWorld, vSweepStart, vSweepEnd, nR, _nFlags, 32)
   local tClosest = nil
   if type(tResults) == "table" then
     for _, tRes in ipairs(tResults) do
@@ -1864,10 +2132,10 @@ SweepAndSlideFiltered = function(_nPhysWorld, _vStart, _vEnd, _nFlags, _nRadius,
             local nHitD = type(tRes.nDistance) == "number" and tRes.nDistance or 0
             hx, hy, hz = sx + vx * (nHitD - nR), sy + vy * (nHitD - nR), sz + vz * (nHitD - nR)
           end
-          if _tOpenGates == nil or not IsPointInOpenGate(_tOpenGates, hx, hy, hz) then
-            if tClosest == nil or (tRes.nDistance or math.huge) < (tClosest.nDistance or math.huge) then
-              tClosest = tRes
-            end
+          if (_tOpenGates == nil or not IsPointInOpenGate(_tOpenGates, hx, hy, hz)) and
+            (tClosest == nil or (tRes.nDistance or math.huge) < (tClosest.nDistance or math.huge)) and
+            not IsVineEntity(tRes.nEntityID) then
+            tClosest = tRes
           end
         end
       end
@@ -1875,6 +2143,14 @@ SweepAndSlideFiltered = function(_nPhysWorld, _vStart, _vEnd, _nFlags, _nRadius,
   end
   if tClosest == nil then
     return _vEnd
+  end
+  if s.bWalkDebug and s.tWalkDbg ~= nil and s.tWalkDbg.sSweep == nil then
+    local vI = tClosest.vImpactPoint or tClosest.vCentrePoint
+    local vNn = tClosest.vNormal
+    s.tWalkDbg.sSweep = string.format("id=%s name=%s y=%.2f hit=(%.2f,%.2f,%.2f) n=(%.2f,%.2f,%.2f)",
+      tostring(tClosest.nEntityID), tostring(ResolveEntityName(WorldAPIs(), tClosest.nEntityID)), sy,
+      vI and vI:GetX() or 0, vI and vI:GetY() or 0, vI and vI:GetZ() or 0,
+      vNn and vNn:GetX() or 0, vNn and vNn:GetY() or 0, vNn and vNn:GetZ() or 0)
   end
   local nAdvance = Clamp((tClosest.nDistance or 0) - nR, 0, nDist)
   local ix, iy, iz = sx + vx * nAdvance, sy + vy * nAdvance, sz + vz * nAdvance
@@ -1924,6 +2200,7 @@ local InstallCameraWrap = function()
           return Vector3:new(sx, math.min(ey, sy), sz)
         end
         local nWalkH = WalkingHeight()
+        s.tWalkDbg = s.bWalkDebug and {} or nil
         local nGoalDist = math.sqrt(nGoalLenSq)
         local nSweepClimb, bClimbAllowed = VerifyWalkableClimb(sx, sy, sz, ex, ey, ez, nGoalDist, nWalkH)
         -- Include Flag_Prop so chairs, benches, tables, and scenery props are solid, EXCEPT when stepping
@@ -1932,6 +2209,7 @@ local InstallCameraWrap = function()
         local tOpenGates = CollectOpenGates()
         local nMidFeetY = sy - nWalkH + 0.85
         tOpenGates = CollectNearbyCutouts((sx + ex) * 0.5, nMidFeetY, (sz + ez) * 0.5, tOpenGates)
+        tOpenGates = CollectNearbyGuestGates((sx + ex) * 0.5, nMidFeetY, (sz + ez) * 0.5, tOpenGates)
         local bInPortal = bNearGate or
           (tOpenGates ~= nil and (IsPointInOpenGate(tOpenGates, sx, nMidFeetY, sz) or
             IsPointInOpenGate(tOpenGates, ex, nMidFeetY, ez)))
@@ -1953,7 +2231,13 @@ local InstallCameraWrap = function()
           local nDrop, nBandR = tBand[1], tBand[2]
           local vLowStart = Vector3:new(sx, sy - nDrop, sz)
           local vLowEnd = Vector3:new(ex, sy + nSweepClimb - nDrop, ez)
-          local vLowRes = SweepAndSlideFiltered(_nPhysWorld, vLowStart, vLowEnd, nBandFlags, nBandR, _nIters, tOpenGates, fnOrigSweep)
+          -- Path tunnel walls are Flag_Landscape only (live probe); chest/waist bands only, so low path edges and
+          -- terrain lips under the knee band stay steppable (walkable floor normals are filtered anyway).
+          local nThisFlags = nBandFlags
+          if nDrop <= 0.90 and type(api.physics.Flag_Landscape) == "number" then
+            nThisFlags = nThisFlags | api.physics.Flag_Landscape
+          end
+          local vLowRes = SweepAndSlideFiltered(_nPhysWorld, vLowStart, vLowEnd, nThisFlags, nBandR, _nIters, tOpenGates, fnOrigSweep)
           if vLowRes ~= nil then
             local lx, lz = vLowRes:GetX(), vLowRes:GetZ()
             if ((lx - ex) ^ 2 + (lz - ez) ^ 2) > 2.5e-5 then
@@ -1973,6 +2257,48 @@ local InstallCameraWrap = function()
             rx, rz = fx, fz
             bBlocked = true
           end
+        end
+        if s.tSeatOverride == nil and s.fnClosedDoorSlabs ~= nil then
+          local bSlabOk, tSlabs = pcall(s.fnClosedDoorSlabs, sx, sy - nWalkH, sz)
+          if bSlabOk and type(tSlabs) == "table" and #tSlabs > 0 then
+            local dx, dz, bDoor = ResolveDoorSlabCollision(sx, sz, rx, rz, tSlabs)
+            if bDoor then
+              rx, rz = dx, dz
+              bBlocked = true
+              if s.tWalkDbg ~= nil then
+                s.tWalkDbg.sSlab = "closed door slab"
+              end
+            end
+          end
+        end
+        -- Path railings (no physics collider; path volume outline edges).
+        if s.tSeatOverride == nil then
+          local px, pz, bRail = ResolveRailingCollision(sx, sz, rx, rz, sy - nWalkH)
+          if bRail then
+            rx, rz = px, pz
+            bBlocked = true
+            if s.tWalkDbg ~= nil then
+              s.tWalkDbg.sSlab = tostring(s.tWalkDbg.sSlab or "") .. " path railing"
+            end
+          end
+        end
+        local tDbg = s.tWalkDbg
+        if tDbg ~= nil and math.abs(ey - sy) > 0.25 then
+          Log(string.format("walkdbg JUMP s=(%.2f,%.2f,%.2f) e=(%.2f,%.2f,%.2f) climb=%.2f climbOk=%s inPortal=%s",
+            sx, sy, sz, ex, ey, ez, nSweepClimb, tostring(bClimbAllowed), tostring(bInPortal)))
+        end
+        if tDbg ~= nil and (s.nClock or 0) >= (s.nWalkDbgAt or 0) then
+          s.nWalkDbgAt = (s.nClock or 0) + 0.5
+          local tP = {}
+          for _, g in ipairs(tOpenGates or {}) do
+            tP[#tP + 1] = string.format("{id=%s cut=%s acr=%s g=(%.2f,%.2f,%.2f) f=(%.2f,%.2f) w=%.2f d=%.2f}",
+              tostring(g.nId), tostring(g.bIsCutout == true), tostring(g.bAllowAcrylic == true),
+              g.gx or 0, g.gy or 0, g.gz or 0, g.fx or 0, g.fz or 0, g.nHalfW or 0, g.nHalfDepth or 0)
+          end
+          Log(string.format("walkdbg pos=(%.2f,%.2f,%.2f) goal=(%.2f,%.2f,%.2f) res=(%.2f,%.2f) blocked=%s inPortal=%s " ..
+            "sweep=[%s] fence=[%s] slab=[%s] portals=%s", sx, sy, sz, ex, ey, ez, rx, rz, tostring(bBlocked),
+            tostring(bInPortal), tostring(tDbg.sSweep), tostring(tDbg.sFence), tostring(tDbg.sSlab),
+            table.concat(tP, " ")))
         end
         -- Resolve vertical Y strictly at the post-collision (rx, rz) so wall hits never ratchet the player upward,
         -- while continuous uphill slopes/paths (including wall-sliding along handrails) climb without clipping.
@@ -2025,8 +2351,14 @@ local InstallCameraWrap = function()
             local nRayTop = math.max(sy, ry) - 0.15
             local nRayBottom = math.min(sy - 2.0, nTargetFeetY - 0.50)
             local tHits = api.physics.RayCast(_nPhysWorld, Vector3:new(rx, nRayTop, rz),
-              Vector3:new(rx, nRayBottom, rz), nCheckFlags, 1)
-            local tHit = type(tHits) == "table" and tHits[1] or nil
+              Vector3:new(rx, nRayBottom, rz), nCheckFlags, 8)
+            local tHit = nil
+            for _, tRayHit in ipairs(type(tHits) == "table" and tHits or {}) do
+              if not IsVineEntity(tRayHit.nEntityID) then
+                tHit = tRayHit
+                break
+              end
+            end
             if tHit ~= nil and tHit.vNormal ~= nil then
               local bNearFeet = true
               local nHitY = nil
@@ -2051,6 +2383,11 @@ local InstallCameraWrap = function()
               end
             end
           end
+        end
+        -- Vanilla ground raycast lands on the guest/glass-tunnel gate frame collider: never rise inside that doorway.
+        if ry > sy and tOpenGates ~= nil and (IsPointInOpenGate(tOpenGates, rx, nMidFeetY, rz, true) or
+          IsPointInOpenGate(tOpenGates, sx, nMidFeetY, sz, true)) then
+          ry = sy
         end
         return Vector3:new(rx, ry, rz)
       end)
@@ -3901,6 +4238,8 @@ Presence.BeginVehicleExit = function(_vPos, _vYPR, _fnOnReady)
   }
 end
 
+Presence.IsVineEntity = IsVineEntity
+
 Presence.IsThirdPerson = function()
   return s.bThirdPerson == true
 end
@@ -3949,11 +4288,23 @@ Presence.SetClosedDoorCheck = function(_fn)
   s.fnHasClosedDoorAt = _fn
 end
 
+Presence.SetClosedDoorSlabs = function(_fn)
+  s.fnClosedDoorSlabs = _fn
+end
+
 Presence.HasClosedDoorAt = function(_x, _y, _z)
   return s.fnHasClosedDoorAt ~= nil and s.fnHasClosedDoorAt(_x, _y, _z) == true
 end
 
 Presence.IsAquariumStaffDoorEntity = IsAquariumStaffDoorEntity
+-- Closed path railing pieces for the driven vehicle's colliders: (x, y, z, r, tOpenCache) -> key -> piece.
+Presence.GetClosedRailingPieces = GetClosedRailingPieces
+-- Dev-only: throttled "walkdbg" diag.log lines naming which walking-collision stage blocked (eval probe toggles it).
+Presence.IsInDeepWater = IsInDeepWater
+Presence.SetWalkDebug = function(_bOn)
+  s.bWalkDebug = _bOn == true
+  s.tWalkDbg = nil
+end
 
 Presence.ClassifyCutoutResource = ClassifyCutoutResource
 

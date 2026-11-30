@@ -18,7 +18,29 @@ local H = require("PZ2Coop.AT_Helpers")
 local Plan = module(...)
 
 Plan.Register = function(ctx)
-  local s, Log, Record, SetStage = ctx.s, ctx.Log, ctx.Record, ctx.SetStage
+  local s, Log, Record = ctx.s, ctx.Log, ctx.Record
+  s.au = nil -- per-run state (Register runs once per Autotest.Start)
+  -- --case <name>: run only that group of stages, then clean up.
+  local c_tCaseStart = {door = "au_door", fac_door = "au_fac_door", vine = "au_vine", hat = "au_hat_inject",
+    label = "au_label_setup"}
+  local c_tStageCase = {au_door = "door", au_fac_door = "fac_door", au_vine = "vine", au_hat_inject = "hat",
+    au_hat_check = "hat", au_label_setup = "label", au_label_seated = "label"}
+  local SetStage = function(_sStage)
+    local sCase = c_tStageCase[_sStage]
+    if s.sCase ~= nil and sCase ~= nil then
+      s.au = s.au or {}
+      if not s.au.bCaseStarted then
+        s.au.bCaseStarted = true
+        if c_tCaseStart[s.sCase] == nil then
+          Record("case_filter", false, "avatar_ui has no case named " .. s.sCase)
+        end
+        _sStage = c_tCaseStart[s.sCase] or "au_cleanup"
+      elseif sCase ~= s.sCase then
+        _sStage = "au_cleanup"
+      end
+    end
+    return ctx.SetStage(_sStage)
+  end
   local RaycastGroundY = H.RaycastGroundY
 
   local c_nAvatarPacket = 0x12
@@ -99,11 +121,313 @@ Plan.Register = function(ctx)
       return
     end
     if BodyReady() and s.nStageTime >= 2.0 then
-      SetStage("au_hat_inject")
+      SetStage("au_door")
     elseif s.nStageTime >= 25.0 then
       Record("ava_friend_body", false, "friend avatar never built")
       SetStage("au_cleanup")
     end
+  end
+
+  -- Scenery door swing (DOOR-01): a parented part (PL_Door_01) must swing ~90 deg about its hinge and come back,
+  -- never be thrown away (world pose written as local) or hidden. Placed by the remote place-part job, sent nowhere.
+  local c_sDoorPart = "PL_Door_01"
+  local Yaw = function(_nId)
+    local bOk, n = pcall(function()
+      return api.world.GetWorldAPIs().transform:CalculateWorldTransform(_nId):GetOr():ToYawPitchRoll():GetX()
+    end)
+    return bOk and type(n) == "number" and n or nil
+  end
+  local YawDelta = function(_a, _b)
+    local d = (_a - _b) % (2 * math.pi)
+    if d > math.pi then
+      d = d - 2 * math.pi
+    end
+    return math.abs(d)
+  end
+  local FindDoor = function(_x, _y, _z)
+    local tWorld = api.world.GetWorldAPIs()
+    local sp, puppets, placement = tWorld.spatial, tWorld.scenery_puppets, tWorld.placement
+    local nFlags = (sp.Flag_Scenery or 0) | (sp.Flag_NonStaticScenery or 0)
+    local tHits = sp:SphereQuery(require("Vector3"):new(_x, _y + 0.8, _z), 1.5, nFlags, 0, 32) or {}
+    for _, nEnt in ipairs(tHits) do
+      local bOk, sName = pcall(function()
+        return placement:GetPartResourceName(puppets:EntityIDToPlacementID(nEnt))
+      end)
+      if bOk and type(sName) == "string" and string.lower(sName) == string.lower(c_sDoorPart) then
+        return nEnt
+      end
+    end
+    return nil
+  end
+  local DoorDiff = function(_d)
+    local p = WorldPos(_d.nId)
+    local nYaw = Yaw(_d.nId)
+    if p == nil or nYaw == nil then
+      return nil
+    end
+    local dx, dz = p.x - _d.p0.x, p.z - _d.p0.z
+    return math.sqrt(dx * dx + dz * dz), math.abs(p.y - _d.p0.y), math.deg(YawDelta(nYaw, _d.nYaw0)), p
+  end
+  local DoorHidden = function(_d)
+    local tRec = require("PZ2Coop.Actions").GetDoorRecord(_d.nId)
+    return tRec ~= nil and tRec.bHiddenFallback == true
+  end
+  local ToggleDoor = function(_d)
+    return require("PZ2Coop.Actions").TriggerInteraction({kind = "door", nEntityID = _d.nId,
+      x = _d.p0.x, y = _d.p0.y, z = _d.p0.z, yaw = _d.nYaw0, sStyle = "swing",
+      nHalfW = 0.75, nHalfDepth = 0.65, nMaxY = 2.45, nHingeOffset = 0.52})
+  end
+  local RemoveDoor = function(_d)
+    require("PZ2Coop.BuildSync").OnPacket({nType = 0x21, tData = {k = "p", n = c_sDoorPart, h = 0, r = 250,
+      x = math.floor(_d.x * 100 + 0.5), y = math.floor(_d.y * 100 + 0.5), z = math.floor(_d.z * 100 + 0.5)}})
+  end
+
+  local StepDoor = function()
+    s.au = s.au or {}
+    local d = s.au.door
+    if d == nil then
+      local vCam = api.world.GetWorldAPIs().CameraModeManager:GetPosYPRZoom()
+      local x, z = vCam:GetX() + 3.0, vCam:GetZ()
+      local y = RaycastGroundY(x, z, vCam:GetY())
+      d = {x = x, y = y, z = z, sPhase = "placing", t = 0}
+      s.au.door = d
+      require("PZ2Coop.BuildSync").OnPacket({nType = 0x20, tData = {k = "p", n = c_sDoorPart,
+        x = math.floor(x * 100 + 0.5), y = math.floor(y * 100 + 0.5), z = math.floor(z * 100 + 0.5), yaw = 0}})
+      return
+    end
+    if d.sPhase == "placing" then
+      d.nId = FindDoor(d.x, d.y, d.z)
+      if d.nId ~= nil then
+        d.p0, d.nYaw0 = WorldPos(d.nId), Yaw(d.nId)
+        d.bToggled = ToggleDoor(d)
+        d.sPhase, d.t = "opening", s.nStageTime
+      elseif s.nStageTime >= 15.0 then
+        Record("door_open_pose", false, c_sDoorPart .. " never placed at " .. Fmt(d))
+        d.sPhase = "done"
+      end
+      return
+    end
+    if d.sPhase == "opening" and s.nStageTime - d.t >= 1.2 then
+      local nMove, nDy, nDeg, p = DoorDiff(d)
+      local bOk = d.bToggled == true and nMove ~= nil and nMove <= 1.0 and nDy <= 0.05 and math.abs(nDeg - 90) <= 15 and
+        not DoorHidden(d)
+      Record("door_open_pose", bOk, string.format("toggled=%s move=%s dy=%s yawDelta=%s hidden=%s p0=%s now=%s",
+        tostring(d.bToggled), tostring(nMove), tostring(nDy), tostring(nDeg), tostring(DoorHidden(d)), Fmt(d.p0), Fmt(p)))
+      d.bToggled = ToggleDoor(d)
+      d.sPhase, d.t = "closing", s.nStageTime
+      return
+    end
+    if d.sPhase == "closing" and s.nStageTime - d.t >= 1.2 then
+      local nMove, nDy, nDeg, p = DoorDiff(d)
+      local bOk = d.bToggled == true and nMove ~= nil and nMove <= 0.02 and nDy <= 0.02 and nDeg <= 1.0 and
+        not DoorHidden(d)
+      Record("door_close_pose", bOk, string.format("toggled=%s move=%s dy=%s yawDelta=%s hidden=%s p0=%s now=%s",
+        tostring(d.bToggled), tostring(nMove), tostring(nDy), tostring(nDeg), tostring(DoorHidden(d)), Fmt(d.p0), Fmt(p)))
+      d.sPhase = "done"
+      return
+    end
+    if d.sPhase == "done" then
+      RemoveDoor(d)
+      SetStage("au_fac_door")
+    end
+  end
+
+  -- Facility door (Staff Room "Door" part): opens on its hinge through motion graph GateState, has no physics
+  -- collider, so the mod's closed-door slab must stop a walking sweep until it is opened.
+  local c_sFacPart = "FAC_Staff_StaffCentre_Small"
+  local FacGate = function(_n, _sStream)
+    local bOk, v = pcall(function()
+      local mg = api.world.GetWorldAPIs().motiongraph
+      return mg:GetDataStreamValue(_n, _sStream, "Gate")
+    end)
+    return bOk and v or nil
+  end
+  -- Walks the eye-height sweep from 1.2 m in front of the door to 1.2 m behind it; returns how far past the door
+  -- plane it got (negative = stopped on the start side).
+  local SweepThroughDoor = function(_d)
+    local V = require("Vector3")
+    local fx, fz = -_d.rz, _d.rx
+    local nY = _d.gy + 1.55
+    local p = api.physics
+    local nFlags = (p.Flag_Building or 0) | (p.Flag_Scenery or 0) | (p.Flag_FirstPersonObstruction or 0) |
+      (p.Flag_Landscape or 0)
+    local bOk, vRes = pcall(require("Components.Cameras.WalkingCamera").SweepAndSlide,
+      api.entity.FindEntityByName("MainPhysicsWorld"), V:new(_d.gx + fx * 1.2, nY, _d.gz + fz * 1.2),
+      V:new(_d.gx - fx * 1.2, nY, _d.gz - fz * 1.2), nFlags, 0.15, 4)
+    if not bOk or vRes == nil then
+      return nil
+    end
+    return -((vRes:GetX() - _d.gx) * fx + (vRes:GetZ() - _d.gz) * fz)
+  end
+  local FacRemove = function(_f)
+    require("PZ2Coop.BuildSync").OnPacket({nType = 0x21, tData = {k = "p", n = c_sFacPart, h = 0, r = 600,
+      x = math.floor(_f.x * 100 + 0.5), y = math.floor(_f.y * 100 + 0.5), z = math.floor(_f.z * 100 + 0.5)}})
+  end
+  local FacToggle = function(_f)
+    return require("PZ2Coop.Actions").TriggerInteraction({kind = "door", sStyle = "facility", nEntityID = _f.d.nEntityID,
+      x = _f.d.gx, y = _f.d.gy, z = _f.d.gz})
+  end
+
+  -- Nearest level ground to (x, z) with no facility, building, scenery or habitat boundary within 6 m (the building is about 7 m deep).
+  local ClearSpot = function(_x, _z, _nFallbackY)
+    local sp = api.world.GetWorldAPIs().spatial
+    local V = require("Vector3")
+    local nFlags = 0
+    for _, sFlag in ipairs({"Flag_Facility", "Flag_Building", "Flag_Scenery", "Flag_NonStaticScenery", "Flag_HabitatBoundary"}) do
+      nFlags = nFlags | (sp[sFlag] or 0)
+    end
+    for nRing = 0, 40 do
+      for i = 0, nRing == 0 and 0 or 31 do
+        local a = i * math.pi / 16
+        local x, z = _x + math.cos(a) * nRing * 4, _z + math.sin(a) * nRing * 4
+        local y = RaycastGroundY(x, z, _nFallbackY)
+        local tHits = sp:SphereQuery(V:new(x, y + 1.0, z), 6.0, nFlags, 0, 1) or {}
+        local bLevel = true
+        for j = 0, 7 do
+          local nY = RaycastGroundY(x + math.cos(j * math.pi / 4) * 5, z + math.sin(j * math.pi / 4) * 5, -1000)
+          bLevel = bLevel and math.abs(nY - y) < 0.5
+        end
+        if #tHits == 0 and bLevel then
+          return x, z
+        end
+      end
+    end
+    return nil
+  end
+  local c_nDoorWaitS = 3.0 -- live: GateOpen turns 1 between 1.50 and 1.75 s after the toggle
+
+  local StepFacDoor = function()
+    local f = s.au.fac
+    if f == nil then
+      local vCam = api.world.GetWorldAPIs().CameraModeManager:GetPosYPRZoom()
+      local x, z = ClearSpot(vCam:GetX() - 10.0, vCam:GetZ(), vCam:GetY())
+      if x == nil then
+        Record("fac_door_open", false, "no clear level ground for " .. c_sFacPart .. " within 160 m of the camera")
+        SetStage("au_vine")
+        return
+      end
+      local y = RaycastGroundY(x, z, vCam:GetY()) + 1.98 -- facility origin sits 1.98 m above its door / floor
+      f = {x = x, y = y, z = z, sPhase = "placing"}
+      s.au.fac = f
+      require("PZ2Coop.BuildSync").OnPacket({nType = 0x20, tData = {k = "p", n = c_sFacPart,
+        x = math.floor(x * 100 + 0.5), y = math.floor(y * 100 + 0.5), z = math.floor(z * 100 + 0.5), yaw = 0}})
+      return
+    end
+    if f.sPhase == "placing" then
+      if s.nStageTime >= 2.0 then
+        local tNear = require("PZ2Coop.Actions").FacilityDoorsNear(f.x, f.y - 1.98, f.z, 6.0)
+        f.d = tNear[1]
+        if f.d ~= nil then
+          f.nClosedPast = SweepThroughDoor(f.d)
+          f.bToggled = FacToggle(f)
+          f.sPhase, f.t = "opening", s.nStageTime
+        elseif s.nStageTime >= 15.0 then
+          Record("fac_door_open", false, c_sFacPart .. " door never indexed near " .. Fmt(f))
+          f.sPhase = "done"
+        end
+      end
+      return
+    end
+    if f.sPhase == "opening" then
+      local nOpen, nPast = FacGate(f.d.nEntityID, "GateOpen"), SweepThroughDoor(f.d)
+      if not (nOpen == 1 and nPast ~= nil and nPast > 0.5) and s.nStageTime - f.t < c_nDoorWaitS then
+        return
+      end
+      Record("fac_door_closed_blocks", f.nClosedPast ~= nil and f.nClosedPast < 0,
+        string.format("closed sweep past door plane=%s m (want < 0) door=%s", tostring(f.nClosedPast), Fmt({x = f.d.gx, y = f.d.gy, z = f.d.gz})))
+      Record("fac_door_open", f.bToggled == true and nOpen == 1 and nPast ~= nil and nPast > 0.5,
+        string.format("toggled=%s GateOpen=%s open sweep past door plane=%s m (want > 0.5) t=%.2fs", tostring(f.bToggled), tostring(nOpen), tostring(nPast), s.nStageTime - f.t))
+      f.bToggled = FacToggle(f)
+      f.sPhase, f.t = "closing", s.nStageTime
+      return
+    end
+    if f.sPhase == "closing" then
+      local nClosed, nPast = FacGate(f.d.nEntityID, "GateClosed"), SweepThroughDoor(f.d)
+      if not (nClosed == 1 and nPast ~= nil and nPast < 0) and s.nStageTime - f.t < c_nDoorWaitS then
+        return
+      end
+      Record("fac_door_close", f.bToggled == true and nClosed == 1 and nPast ~= nil and nPast < 0,
+        string.format("toggled=%s GateClosed=%s sweep past door plane=%s m (want < 0) t=%.2fs", tostring(f.bToggled), tostring(nClosed), tostring(nPast), s.nStageTime - f.t))
+      f.sPhase = "done"
+      return
+    end
+    if f.sPhase == "done" then
+      FacRemove(f)
+      SetStage("au_vine")
+    end
+  end
+
+  -- Ivy and vines (Tree_trunk / Tree_branch bodies in the vanilla walking flags) must not stop the walking sweep.
+  local c_tVineParts = {"Climber_Ivy_Common_Bush_2x2m", "Climber_Liana_8m_01"}
+  local VinePacket = function(_nType, _v, _bRemove)
+    require("PZ2Coop.BuildSync").OnPacket({nType = _nType, tData = {k = "p", n = _v.n, yaw = 0, h = _bRemove and 0 or nil,
+      r = _bRemove and 250 or nil, x = math.floor(_v.x * 100 + 0.5), y = math.floor(_v.y * 100 + 0.5),
+      z = math.floor(_v.z * 100 + 0.5)}})
+  end
+  -- Returns (lines whose raw physics sweep hits the vine, how many of those the walking sweep does not cross).
+  local ScanVine = function(_v)
+    local V = require("Vector3")
+    local WalkingCamera = require("Components.Cameras.WalkingCamera")
+    local nPhys = api.entity.FindEntityByName("MainPhysicsWorld")
+    local nFlags = WalkingCamera.GetCollisionFlags(true)
+    local tWorld = api.world.GetWorldAPIs()
+    local nHit, nStopped = 0, 0
+    for _, d in ipairs({{1, 0}, {0, 1}}) do
+      for i = -4, 4 do
+        local ox, oz = _v.x + d[2] * i * 0.3, _v.z + d[1] * i * 0.3
+        local bVine = false
+        for _, nUp in ipairs({1.55, 1.05, 0.65, 0.30}) do
+          for _, tRes in ipairs(api.physics.SphereSweep(nPhys, V:new(ox - d[1] * 2.5, _v.y + nUp, oz - d[2] * 2.5),
+            V:new(ox + d[1] * 2.5, _v.y + nUp, oz + d[2] * 2.5), 0.16, nFlags, 8) or {}) do
+            local bOk, sName = pcall(function()
+              return tWorld.placement:GetPartResourceName(tWorld.scenery_puppets:EntityIDToPlacementID(tRes.nEntityID))
+            end)
+            bVine = bVine or (bOk and type(sName) == "string" and string.lower(sName) == string.lower(_v.n))
+          end
+        end
+        if bVine then
+          nHit = nHit + 1
+          local vRes = WalkingCamera.SweepAndSlide(nPhys, V:new(ox - d[1] * 2.5, _v.y + 1.55, oz - d[2] * 2.5),
+            V:new(ox + d[1] * 2.5, _v.y + 1.55, oz + d[2] * 2.5), nFlags, 0.15, 4)
+          local nPast = (vRes:GetX() - ox) * d[1] + (vRes:GetZ() - oz) * d[2]
+          if nPast < 2.45 then
+            nStopped = nStopped + 1
+          end
+        end
+      end
+    end
+    return nHit, nStopped
+  end
+
+  local StepVine = function()
+    if s.au.vines == nil then
+      s.au.vines = {}
+      local vCam = api.world.GetWorldAPIs().CameraModeManager:GetPosYPRZoom()
+      for i, sName in ipairs(c_tVineParts) do
+        -- 30 m up, so nothing but the vine can stop the sweep
+        local v = {n = sName, x = vCam:GetX() + 6.0 + i * 8.0, y = vCam:GetY() + 30.0, z = vCam:GetZ()}
+        s.au.vines[i] = v
+        VinePacket(0x20, v)
+      end
+      return
+    end
+    if s.nStageTime < 3.0 then
+      return
+    end
+    local bAllHit = true
+    for _, v in ipairs(s.au.vines) do
+      v.nHit, v.nStopped = ScanVine(v)
+      bAllHit = bAllHit and v.nHit > 0
+    end
+    if not bAllHit and s.nStageTime < 15.0 then
+      return
+    end
+    for _, v in ipairs(s.au.vines) do
+      Record("vine_walk_through", v.nHit > 0 and v.nStopped == 0, string.format(
+        "%s lines touching it=%d (want > 0) stopped=%d (want 0) at %s", v.n, v.nHit, v.nStopped, Fmt(v)))
+      VinePacket(0x21, v, true)
+    end
+    SetStage("au_hat_inject")
   end
 
   local StepHatInject = function()
@@ -282,6 +606,9 @@ Plan.Register = function(ctx)
 
   return {
     au_walk = StepWalk,
+    au_door = StepDoor,
+    au_fac_door = StepFacDoor,
+    au_vine = StepVine,
     au_hat_inject = StepHatInject,
     au_hat_check = StepHatCheck,
     au_label_setup = StepLabelSetup,

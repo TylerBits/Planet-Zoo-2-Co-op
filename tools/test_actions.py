@@ -2,8 +2,8 @@
 
 Verifies:
   1) Asymmetric crossfade blends (Start 0.14s, Gait 0.24s, Stop 0.34s, Swim 0.35s).
-  2) Living idle cycling (StandBaseIdle01 -> 02 -> 03), sprint fatigue (>10s sprint -> StandTiredIdle01),
-     weather posture (Rain -> StandWet / WalkWetBase), 180-deg pivot one-shot, and procedural banking/pitch lean.
+  2) Idle variants, fidgets and weather pose (Rain -> StandWet) only after 30 s without walking (camera turns allowed),
+     180-deg pivot one-shot, and procedural banking/pitch lean.
   3) Radial Emote Wheel state, whitelisted emotes (Cheer, Groove loop), move-cancel, and prop attachment + balloon pop.
   4) World object sitting (2-seat co-op bench auto-picks slot 1 when friend sits in slot 0!), picnic prop-aware clip,
      and auto-umbrella in rain.
@@ -149,20 +149,35 @@ assert(math.abs(Avatar.PickBlendTime("walk", "run") - 0.24) < 0.001, "gait blend
 assert(math.abs(Avatar.PickBlendTime("run", "idle") - 0.20) < 0.001, "stop blend should be 0.20s")
 assert(math.abs(Avatar.PickBlendTime("walk", "swim") - 0.35) < 0.001, "swim blend should be 0.35s")
 
--- 2) Living idles, sprint fatigue, weather posture, 180-deg pivot, procedural lean
+-- 2) 30 s idle delay, weather pose, 180-deg pivot, procedural lean
 local anim = Avatar.CreateAnimState("TMA", true)
--- Sprint for 11 seconds -> stop -> tired idle!
+-- Sprint for 11 seconds -> stop -> plain idle at once
 for _ = 1, 110 do Avatar.UpdateAnimation(anim, 77, 5.5, 0.1, false, "clear") end
-assert(anim.sState == "run" and anim.nSprintAccum >= 10.0)
+assert(anim.sState == "run")
 for _ = 1, 15 do Avatar.UpdateAnimation(anim, 77, 0.0, 0.1, false, "clear") end
-assert(anim.sState == "idle" and string.find(anim.sClip, "StandTiredIdle", 1, true), "expected tired idle, got " .. anim.sClip)
+assert(anim.sState == "idle" and anim.sClip == "TM$StandBaseIdle01", "expected plain idle after sprint, got " .. anim.sClip)
 
--- Weather rain switches idle -> StandWet and walk -> WalkWetBase
-anim.nTiredRemain = 0
-Avatar.UpdateAnimation(anim, 77, 0.0, 0.1, false, "rain")
-assert(anim.sClip == "TM$StandWet", "expected rain idle TM$StandWet, got " .. anim.sClip)
+-- Rain pose waits for 30 s without walking; camera turning (turn-step) neither restarts the wait nor stops the pose
+for _ = 1, 100 do Avatar.UpdateAnimation(anim, 77, 0.0, 0.1, false, "rain", false, false, 2.5) end
+for _ = 1, 170 do Avatar.UpdateAnimation(anim, 77, 0.0, 0.1, false, "rain") end
+assert(anim.sClip == "TM$StandBaseIdle01", "rain pose must not play before 30 s, got " .. anim.sClip)
+for _ = 1, 20 do Avatar.UpdateAnimation(anim, 77, 0.0, 0.1, false, "rain") end
+assert(anim.sClip == "TM$StandWet", "expected rain pose TM$StandWet after 30 s, got " .. anim.sClip)
+for _ = 1, 10 do Avatar.UpdateAnimation(anim, 77, 0.0, 0.1, false, "rain", false, false, 2.5) end
+assert(anim.sClip == "TM$StandWet", "camera turn must not stop the rain pose, got " .. anim.sClip)
 for _ = 1, 10 do Avatar.UpdateAnimation(anim, 77, 2.0, 0.1, false, "rain") end
-assert(anim.sClip == "TM$WalkWetBase", "expected rain walk TM$WalkWetBase, got " .. anim.sClip)
+assert(anim.sClip == "TM$WalkBase", "walking in rain must use normal walk, got " .. anim.sClip)
+for _ = 1, 20 do Avatar.UpdateAnimation(anim, 77, 0.0, 0.1, false, "rain") end
+assert(anim.sClip == "TM$StandBaseIdle01", "stopping again must restart the 30 s wait, got " .. anim.sClip)
+
+-- Clear weather: first fidget and idle variant only at 30 s, walking stops them
+calls = {}
+for _ = 1, 270 do Avatar.UpdateAnimation(anim, 77, 0.0, 0.1, false, "clear") end
+assert(count("QueueOneShot") == 0 and anim.sClip == "TM$StandBaseIdle01", "no fidget or idle variant before 30 s")
+for _ = 1, 20 do Avatar.UpdateAnimation(anim, 77, 0.0, 0.1, false, "clear") end
+assert(count("QueueOneShot") == 1 and anim.sClip == "TM$StandBaseIdle02", "fidget and idle variant must start at 30 s")
+Avatar.UpdateAnimation(anim, 77, 2.0, 0.1, false, "clear")
+assert(count("CancelOneShot") == 1 and anim.sClip == "TM$WalkBase", "walking must stop the fidget at once")
 
 -- 180-deg pivot one-shot
 calls = {}
@@ -293,7 +308,7 @@ assert(aState.sActiveProp == nil and ownAnim.tProp == nil, "snow must NOT auto-e
 pState.sWeather = "clear"
 
 -- 5b) Exhibit animations: walking up to an exhibit does NOT highlight/prompt or animate immediately,
---     but going idle beside an exhibit (>= 4.5 s) smoothly blends (0.45 s) into Watch Exhibit and exits on move!
+--     but going idle beside an exhibit (>= 30 s) smoothly blends (0.45 s) into Watch Exhibit and exits on move!
 Actions.Reset()
 Actions.Install()
 ownAnim.sState = "idle"
@@ -307,12 +322,12 @@ bMoveKeyDown = true
 for _ = 1, 10 do Actions.Update(0.2, true) end
 assert(aState.tHovered == nil, "walking up to exhibit must NOT show hover prompt/highlight")
 assert(aState.sExhibitIdleKind == nil and ownAnim.sOverrideSuffix == nil, "walking near exhibit must NOT play exhibit idle")
--- Stop and stand idle for 4.0 s: still not triggered yet
+-- Stop and stand idle for 29 s: still not triggered yet
 bMoveKeyDown = false
-for _ = 1, 20 do Actions.Update(0.2, true) end
+for _ = 1, 145 do Actions.Update(0.2, true) end
 assert(aState.sExhibitIdleKind == nil and ownAnim.sOverrideSuffix == nil, "brief pause beside exhibit must wait for idle delay")
--- Cross 4.5 s stationary idle threshold -> smoothly blends into $StandWatchExhibit (0.45 s) & syncs to friend
-for _ = 1, 4 do Actions.Update(0.2, true) end
+-- Cross 30 s stationary idle threshold -> smoothly blends into $StandWatchExhibit (0.45 s) & syncs to friend
+for _ = 1, 7 do Actions.Update(0.2, true) end
 assert(aState.sExhibitIdleKind == "exhibit" and ownAnim.sOverrideSuffix == "$StandWatchExhibit",
   "standing idle beside exhibit must smoothly play $StandWatchExhibit, got " .. tostring(ownAnim.sOverrideSuffix))
 local exAnimCall = lastCall("SetBaseAnimation")
@@ -537,6 +552,52 @@ do
   nearbySpatialHits = {}
   partResourceNames = {}
   entityPosMap = {}
+end
+
+-- Facility door index: entity IDs climb with every park loaded in one game session (live 2026-11-30: the park's first
+-- entity was 172324 and its doors 224542..226610), so the scan must find the park's ID range wherever it starts.
+do
+  local tr, savedHas, savedPar, savedMG = tWorldAPIs.transform, tWorldAPIs.transform.HasTransform,
+    tWorldAPIs.transform.GetParent, tWorldAPIs.motiongraph
+  local savedCM, savedIs = api.componentmanager, api.entity.IsFeatureProvidedByEntity
+  local nShift = 0
+  tr.HasTransform = function(_, id)
+    return id == 172324 + nShift or id == 215000 + nShift or id == 224000 + nShift or id == 226610 + nShift
+  end
+  tr.GetParent = function(_, id) return id == 226610 + nShift and 224000 + nShift or nil end
+  api.componentmanager = {LookupFeatureID = function(sName) return sName end}
+  api.entity.IsFeatureProvidedByEntity = function(id, sFeat)
+    return (sFeat == "motiongraph" and id == 226610 + nShift) or (sFeat == "facility" and id == 224000 + nShift)
+  end
+  tWorldAPIs.motiongraph = {GetDataStreamValue = function() return 1.0 end}
+  for _, n in ipairs({0, 900000, -172000}) do
+    nShift = n
+    partResourceNames[224000 + n] = "FAC_Staff_StaffCentre_Small"
+    entityPosMap[226610 + n], entityPosMap[224000 + n] = {50, 0, 50, 0}, {50, 0, 55, 0}
+    Actions.Reset()
+    local tNear = Actions.FacilityDoorsNear(50, 0, 50, 3.0)
+    assert(#tNear == 1 and tNear[1].nEntityID == 226610 + n, "facility door at ID " .. (226610 + n) .. " must be indexed")
+    assert(#Actions.FacilityDoorsNear(50, 0, 50, 3.0) == 1, "rescan of the same park must keep the door")
+    -- A default shell's wall is solid behind its door: opening must register a portal along the doorway.
+    local tDoor = {kind = "door", sStyle = "facility", nEntityID = 226610 + n, x = 50, y = 0, z = 50}
+    local sKey = "door_" .. (226610 + n)
+    assert(Actions.TriggerInteraction(tDoor), "facility door must toggle")
+    local tP = pState.tOpenPortals[sKey]
+    assert(tP ~= nil and math.abs(tP.rx) == 1 and tP.rz == 0 and tP.fx == 0 and math.abs(tP.fz) == 1 and tP.nHalfW == 0.55,
+      "open facility door must register a portal along its doorway")
+    Actions.TriggerInteraction(tDoor)
+    assert(pState.tOpenPortals[sKey] == nil, "closed facility door must drop its portal")
+    Actions.TriggerInteraction(tDoor)
+    local fnHas = tr.HasTransform
+    tr.HasTransform = function() return false end
+    Actions.Update(0.016, true)
+    tr.HasTransform = fnHas
+    assert(pState.tOpenPortals[sKey] == nil and Actions.GetDoorRecord(226610 + n) == nil,
+      "demolished facility must drop its open door's portal")
+  end
+  Actions.Reset()
+  tr.HasTransform, tr.GetParent, tWorldAPIs.motiongraph = savedHas, savedPar, savedMG
+  api.componentmanager, api.entity.IsFeatureProvidedByEntity = savedCM, savedIs
 end
 
 return "ok: AAA locomotion & player actions"

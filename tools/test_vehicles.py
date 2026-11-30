@@ -877,6 +877,43 @@ local tSmallDoor = {gx = 10, gy = 0, gz = 20, fx = 0, fz = 1, rx = 1, rz = 0, nH
 assert(Vehicles.IsVehicleInPortalCorridor({x = 10, y = 0, z = 19.0, fx = 0, fz = 1}, tSmallDoor) == false,
   "small 1 m single door must NOT allow vehicle pass-through")
 
+-- Path railings: while we drive, each closed piece away from the chassis gets two "Building" capsules; gone pieces and
+-- leaving the driver seat destroy them; a piece inside the chassis is never spawned.
+do
+  local vst = Vehicles.GetState()
+  local savedSeat, savedVeh, savedGet = vst.nLocalSeat, vst.nVehicle, Presence.GetClosedRailingPieces
+  local tr = api.world.GetWorldAPIs().transform:CalculateWorldTransform(vehId)
+  local vPos = tr:GetPos()
+  local px, py, pz = vPos:GetX(), vPos:GetY(), vPos:GetZ()
+  local tPieces = {near = {x = px, y = py, z = pz, yaw = 0}, far = {x = px + 8, y = py, z = pz + 8, yaw = 1}}
+  Presence.GetClosedRailingPieces = function() return tPieces end
+  local tCompiled
+  api.entity.CompilePrefab = function(t, sName) tCompiled = t return sName end
+  local Count = function(sName)
+    local n = 0
+    for _, c in ipairs(calls) do
+      if c.name == sName and (sName ~= "InstantiatePrefab" or c.args[1] == "PZ2CoopRailCollider") then n = n + 1 end
+    end
+    return n
+  end
+  vst.nLocalSeat, vst.nVehicle = 1, vehId
+  calls = {}
+  Vehicles.Update(0.3, true)
+  assert(Count("InstantiatePrefab") == 2, "far railing piece needs 2 capsules, chassis piece none, got " .. Count("InstantiatePrefab"))
+  assert(tCompiled.Components.PhysicsRigidBody.ClassificationName == "Building", "capsule must be solid to cars like walls")
+  Vehicles.Update(0.3, true)
+  assert(Count("InstantiatePrefab") == 2, "existing pieces must not be spawned again")
+  tPieces = {}
+  Vehicles.Update(0.3, true)
+  assert(Count("DestroyEntity") == 2, "pieces out of range must be destroyed, got " .. Count("DestroyEntity"))
+  tPieces = {far = {x = px + 8, y = py, z = pz + 8, yaw = 1}}
+  Vehicles.Update(0.3, true)
+  vst.nLocalSeat = nil
+  Vehicles.Update(0.05, true)
+  assert(Count("DestroyEntity") == 4 and vst.tRailBodies == nil, "leaving the driver seat must remove every capsule")
+  vst.nLocalSeat, vst.nVehicle, Presence.GetClosedRailingPieces = savedSeat, savedVeh, savedGet
+end
+
 print("ok: 4-seat research vehicle tests passed")
 """
 
