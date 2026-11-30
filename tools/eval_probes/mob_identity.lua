@@ -1,4 +1,4 @@
--- Eval probe: persistent identity of staff and habitat animals (MOB_SYNC_PLAN step 1). Read-only.
+-- Eval probe: persistent identity of staff and habitat animals (mob mirror, docs/ARCHITECTURE.md section 3F). Read-only.
 --   python tools/test_live_game.py --eval-file tools/eval_probes/mob_identity.lua --warm --keep-open
 local w = api.world.GetWorldAPIs()
 local st, an, dh = w.staff, w.animals, w.animalsDataHelpers
