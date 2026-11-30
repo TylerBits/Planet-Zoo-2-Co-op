@@ -110,6 +110,12 @@ to their calibrated seat anchors.
 - Poses (Channel 1, every 0.1 s, at most 24 rows): `{k = "mobs", a = rows}`, row = `[handle, x, y, z (cm), forward xyz, up xyz (x1000),
   inside a staff building (0/1)]`; unchanged rows are re-sent every 2 s.
 - A staff fire (`0x30 k = "staff", op = "fire"`) carries `h` = that handle.
+- Park visitors (`pz2coop.visitorsync.lua`, solo-verified; host -> guest, a host ignores both):
+  - Roster (Channel 0, about every 5 s): `{k = "crowd", n = serial, p = part, c = parts (max 8), t = visitors in the park, x, z, r =
+    area the list is complete for (m), a = rows}`, at most 50 rows per part and 200 visitors; row = `[handle, age (0 child, 1 teen,
+    2 adult), gender (0 male, 1 female), name key, x, y, z (cm), yaw (mrad)]`. Bound by key, else by age and gender (rule 3).
+  - Poses: field `v` of the `k = "mobs"` packet, at most 40 rows `[handle, x, y, z (cm), yaw (mrad)]`; moved ones only, every one again
+    after 2 s.
 
 ### `ACTION_DELETE_SPATIAL` (Channel 0 — JSON, protocol v2)
 Protocol v1 packed this as a fixed 24-byte struct (asset hash, x/y/z cm, radius mm), which silently dropped

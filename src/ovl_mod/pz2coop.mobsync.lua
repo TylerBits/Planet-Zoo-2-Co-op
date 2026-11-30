@@ -4,7 +4,8 @@
 --           hx, hy, hz (habitat anchor, cm)}. The handle is only a label for the stream: the guest finds its own copy by
 --           key (GUIDs and names come with the shared save), else the nearest unmatched one of that species / type.
 --   poses   host -> guest, unreliable 0x31 {k="mobs", a=rows}; row = {handle, x, y, z (cm), forward xyz, up xyz (x1000),
---           inside a staff building (1/0)}. One packet per 0.1 s: the DLL keeps only the newest 0x31 per 50 ms.
+--           inside a staff building (1/0)}. One packet per 0.1 s: the DLL keeps only the newest 0x31 per 50 ms, so the
+--           park visitors travel in the same packet (field v, PZ2Coop.VisitorSync).
 --   animals keep their own AI. The host pose is laid over the visual entity every frame (the engine rewrites it from the
 --           simulation every frame, so this never reaches the simulation) and navigationrequests:TravelTo makes the body
 --           walk along underneath, which gives the right gait.
@@ -33,6 +34,7 @@ local Bridge = require("PZ2Coop.Bridge")
 local BuildSync = require("PZ2Coop.BuildSync")
 local StaffSync = require("PZ2Coop.StaffSync")
 local AnimalSync = require("PZ2Coop.AnimalSync")
+local VisitorSync = require("PZ2Coop.VisitorSync")
 
 local MobSync = module(...)
 
@@ -296,8 +298,9 @@ local HostUpdate = function(_nDt)
         end
       end
     end
-    if #a > 0 then
-      Bridge.SendPacket(c_nPosePacket, nil, {k = "mobs", a = a})
+    local v = VisitorSync.TakeRows()
+    if #a > 0 or v ~= nil then
+      Bridge.SendPacket(c_nPosePacket, nil, {k = "mobs", a = a, v = v})
     end
   end
   s.nRosterTimer = s.nRosterTimer + _nDt
@@ -872,6 +875,7 @@ MobSync.OnPacket = function(_tMsg)
     if IsGuest() and s.bMirror then
       OnPoses(d)
     end
+    VisitorSync.OnRows(d.v)
     return true
   end
   return false

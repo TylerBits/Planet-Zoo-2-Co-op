@@ -94,6 +94,7 @@ local stubs = {
     IsApplying = function() return applying end,
     SendPacket = function(n, _, d) table.insert(packets, {n = n, d = d}) end,
   },
+  ["PZ2Coop.VisitorSync"] = {TakeRows = function() return visitorRows end, OnRows = function(v) visitorRx = v end},
   ["PZ2Coop.BuildSync"] = {Count = function() end, GetTool = function() return "Select" end},
   ["PZ2Coop.StaffSync"] = {
     IsKnown = function(e) return staff[e] ~= nil end, GetType = function(e) return staff[e] and staff[e].type end,
@@ -277,6 +278,15 @@ def main() -> int:
     # roster larger than one packet
     big = host.eval("function(M) local t = {} for i = 1, 130 do t[i] = {i} end local n = 0 for _, p in ipairs(M.PackRoster(t)) do n = n + #p.a end return #M.PackRoster(t) * 1000 + n end")(h.Mob)
     assert big == 3130, big
+
+    # park visitors travel in the pose packet, even when no animal or staff row is due
+    host.execute("visitorRows = {{7, 1, 2, 3, 4}}")
+    host.execute("animals, staff = {}, {}")
+    h.tick(2)
+    poses = [p for p in drain(host) if p[0] == 0x31]
+    assert poses and poses[-1][1]["v"] == [[7, 1, 2, 3, 4]], poses
+    send(guest, [poses[-1]])
+    assert to_py(g.visitorRx) == [[7, 1, 2, 3, 4]]
 
     # 5) leaving gives everything back
     g.connected = False

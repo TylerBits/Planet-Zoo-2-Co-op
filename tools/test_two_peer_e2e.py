@@ -36,6 +36,7 @@ MODULE_FILES = {
     "PZ2Coop.StaffSync": "pz2coop.staffsync.lua",
     "PZ2Coop.AnimalSync": "pz2coop.animalsync.lua",
     "PZ2Coop.MobSync": "pz2coop.mobsync.lua",
+    "PZ2Coop.VisitorSync": "pz2coop.visitorsync.lua",
     "PZ2Coop.ResearchSync": "pz2coop.researchsync.lua",
     "PZ2Coop.CareerSync": "pz2coop.careersync.lua",
     "PZ2Coop.Avatar": "pz2coop.avatar.lua",
