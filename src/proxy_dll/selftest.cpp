@@ -1,4 +1,5 @@
 // Runtime checks for the pure logic in the proxy (run via `ctest` or directly).
+#include "coop_prefs.hpp"
 #include "file_bridge.hpp"
 #include "peer_hub.hpp"
 #include "ipc_bridge.hpp"
@@ -50,6 +51,39 @@ int main(int argc, char** argv) {
     check(!pz2::decodeRoomCode("zzzzzz"), "value above 32 bits rejected");
     check(!pz2::decodeRoomCode("abc"), "short code rejected");
     check(!pz2::decodeRoomCode("ab$def"), "non-Base62 char rejected");
+
+    // Ban list and streamer mode: survive a save, odd lines never become a ban.
+    {
+        pz2::CoopPrefs prefs;
+        check(prefs.ban(76561197960265728ULL, "Sam the\nban 5 builder") && prefs.ban(7, "") && prefs.ban(7, "again"), "ban");
+        check(!prefs.ban(0, "nobody") && prefs.bans.size() == 2, "no id or a repeat adds no ban");
+        prefs.streamer = prefs.hudCode = true;
+        pz2::CoopPrefs back = pz2::CoopPrefs::parse(prefs.serialize());
+        check(back.bans.size() == 2 && back.isBanned(76561197960265728ULL) && back.bans[0].name == "Sam the ban 5 builder" &&
+                  back.isBanned(7) && !back.isBanned(5) && back.streamer && back.hudCode,
+              "prefs round-trip; a name cannot add a ban");
+        check(back.unban(7) && !back.unban(7) && !back.isBanned(7), "unban");
+        back = pz2::CoopPrefs::parse("ban\nban \nban x y\nban 12x y\nban 99999999999999999999 z\nnope\r\nstreamer\r\nban 8 Z\r\n");
+        check(back.bans.size() == 1 && back.bans[0].id == 8 && back.bans[0].name == "Z" && back.streamer && !back.hudCode,
+              "bad prefs lines ignored, CRLF accepted");
+        for (std::uint64_t i = 100; back.bans.size() < pz2::CoopPrefs::kMaxBans; ++i) {
+            back.ban(i, "n");
+        }
+        check(!back.ban(5, "late") && back.ban(8, "known"), "full ban list refuses new bans");
+
+        // Role on joining: guest, unless a Steam friend or made builder before (and not made a guest since).
+        pz2::CoopPrefs roles;
+        check(!roles.joinsAsBuilder(5, false) && roles.joinsAsBuilder(5, true), "strangers join as guests, friends as builders");
+        check(roles.setBuilder(5, true) && !roles.setBuilder(5, true) && !roles.setBuilder(0, true) && !roles.setBuilder(6, false),
+              "only a new choice changes the builders");
+        roles.ban(5, "x");
+        roles = pz2::CoopPrefs::parse(roles.serialize());
+        check(roles.joinsAsBuilder(5, false) && !roles.joinsAsBuilder(6, false) && roles.isBanned(5), "builders survive a save");
+        check(roles.setBuilder(5, false) && !pz2::CoopPrefs::parse(roles.serialize()).joinsAsBuilder(5, false),
+              "a player made a guest again joins as a guest");
+        roles = pz2::CoopPrefs::parse("builder\nbuilder \nbuilder 0\nbuilder 7x\nbuilder 7 x\nban 8 builder 9\nbuilder 10\r\n");
+        check(roles.builders == std::vector<std::uint64_t>{10} && roles.bans.size() == 1, "bad builder lines ignored");
+    }
 
     // RFC 6455 section 1.3 example.
     check(pz2::websocketAcceptKey("dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", "websocket accept key");

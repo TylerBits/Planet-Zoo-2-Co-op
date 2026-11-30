@@ -36,6 +36,11 @@ namespace pz2 {
 //                                    ("3 rx_save.bin {}" = the host's park save is ready to load)
 inline constexpr wchar_t kFileBridgeDirName[] = L"PZ2Coop";
 
+// Folder of PlanetZoo2.exe.
+std::filesystem::path gameDir();
+// Readers never see a half-written file: write a temp file, then rename over the target.
+bool writeFileAtomic(const std::filesystem::path& path, std::string_view data);
+
 struct LuaLine {
     std::uint8_t type = 0;
     std::string file; // empty when "-"

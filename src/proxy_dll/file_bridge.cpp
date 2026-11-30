@@ -2,6 +2,8 @@
 
 #include "diag.hpp"
 
+#include <windows.h>
+
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -49,7 +51,14 @@ bool readFile(const fs::path& path, std::uintmax_t cap, std::string& out) {
     return static_cast<std::uintmax_t>(in.gcount()) == size;
 }
 
-// Readers never see a half-written file: write a temp file, then rename over the target.
+} // namespace
+
+fs::path gameDir() {
+    wchar_t path[MAX_PATH] = {};
+    const DWORD len = GetModuleFileNameW(nullptr, path, MAX_PATH);
+    return fs::path(std::wstring(path, len)).parent_path();
+}
+
 bool writeFileAtomic(const fs::path& path, std::string_view data) {
     fs::path tmp = path;
     tmp += L".tmp";
@@ -67,6 +76,8 @@ bool writeFileAtomic(const fs::path& path, std::string_view data) {
     fs::rename(tmp, path, ec);
     return !ec;
 }
+
+namespace {
 
 // One message per line; valid JSON never needs a raw CR/LF, so they are blanked.
 void appendLine(std::string& buffer, std::string_view line) {

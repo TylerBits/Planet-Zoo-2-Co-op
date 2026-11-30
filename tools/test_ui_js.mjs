@@ -108,13 +108,15 @@ const helpersCode = [
     extractFn(coopSrc, 'isGuestWorld'),
     extractFn(coopSrc, 'coopMenuValue'),
     extractFn(coopSrc, 'statusOf'),
+    extractFn(coopSrc, 'hudRoomCode'),
+    extractFn(coopSrc, 'playersOf'),
     extractFn(joinSrc, 'joinPill'),
     extractFn(wheelSrc, 'parseEmoteState'),
     extractFn(wheelSrc, 'polarSegmentIndex'),
-    'return { literal, parseCoopState, isGuestWorld, coopMenuValue, statusOf, joinPill, parseEmoteState, polarSegmentIndex };',
+    'return { hudRoomCode, playersOf, literal, parseCoopState, isGuestWorld, coopMenuValue, statusOf, joinPill, parseEmoteState, polarSegmentIndex };',
 ].join('\n');
 
-const { literal, parseCoopState, isGuestWorld, coopMenuValue, statusOf, joinPill, parseEmoteState, polarSegmentIndex } = new Function(helpersCode)();
+const { hudRoomCode, playersOf, literal, parseCoopState, isGuestWorld, coopMenuValue, statusOf, joinPill, parseEmoteState, polarSegmentIndex } = new Function(helpersCode)();
 
 // 4. Test browseritemsdatabase_patch.js + browserutils_patch.js unlock logic (Sandbox vs Franchise, Outpost vs AcousticMonitor)
 const isVehFnSrc = extractFn(browserItemsPatch, 'isPz2CoopResearchVehicleItem');
@@ -147,6 +149,22 @@ assert.equal(polarSegmentIndex(-100, 0, 8).index, 6, '9 o-clock must map to segm
 assert.equal(polarSegmentIndex(-100, -100, 8).index, 7, 'NW must map to segment 7');
 
 assert.equal(literal('Co-op | [test]'), '[STRING_LITERAL:Value=|Co-op  test|]');
+assert.equal(literal('<b>&lt;'), '[STRING_LITERAL:Value=|blt;|]', 'player names must not become markup in dialogs');
+const streaming = { role: 'host', streamer: true, hudCode: true, code: 'PZ-abc123' };
+assert.equal(hudRoomCode(JSON.stringify(streaming)), 'PZ-abc123');
+for (const off of [{ streamer: false }, { hudCode: false }, { role: 'client' }, { code: undefined }]) {
+    assert.equal(hudRoomCode(JSON.stringify({ ...streaming, ...off })), '', `HUD code must be hidden for ${JSON.stringify(off)}`);
+}
+assert.equal(hudRoomCode(undefined), '');
+assert.deepEqual(playersOf({ role: 'host', selfId: '1', self: 'A' }).map((p) => p.role), ['host']);
+assert.deepEqual(playersOf({ role: 'client', selfId: '1', partnerId: '2' }).map((p) => [p.id, p.role]), [['2', 'host'], ['1', 'viewer']]);
+assert.equal(playersOf({ role: 'host', players: [{ slot: 0 }, { slot: 1 }] }).length, 2);
+assert.match(statusOf({ role: 'client', phase: 'joined', partner: 'Al', players: [{ me: true, role: 'viewer' }] }).text, /Al's zoo as a guest/);
+assert.match(statusOf({ role: 'host', connected: true, players: [{ me: true }, {}, {}] }).text, /2 friends/);
+for (const part of ['setrole', 'kick', 'ban', 'unban', 'streamer', 'hudcode', 'DialogContainer', 'ToggleSwitch', 'StatItem']) {
+    assert.ok(coopSrc.includes(part), `CoopMenu must use ${part}`);
+}
+assert.match(pausePatch, /RoomCodeHud/, 'PauseMenuModule patch must mount the HUD room code');
 assert.deepEqual(parseCoopState(''), {});
 assert.deepEqual(parseCoopState('{bad'), {});
 assert.equal(coopMenuValue(JSON.stringify({ role: 'host', connected: true })), '[STRING_LITERAL:Value=|Playing|]');

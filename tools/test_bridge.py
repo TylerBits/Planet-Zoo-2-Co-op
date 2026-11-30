@@ -118,6 +118,21 @@ assert(from(1, 0x20, {}) and from(1, 0x12, {k = "session", op = "speed"}) and fr
 assert(not from(3, 0x20, {}) and not from(3, 0x30, {k = "staff"}) and not from(3, 0x12, {k = "session", op = "speed"}) and
   not from(3, 0x13, {k = "vpose"}), "viewer allowed to change the zoo")
 assert(from(3, 0x10, {}) and from(3, 0x12, {k = "action"}) and from(3, 0x12, {group = "TM"}), "viewer not seen")
+-- The host's own list arrives as an event; a changed own role is announced once.
+state.sRole = "host"
+pump({sKind = "event", tData = {event = "players", self = 0, list = {{slot = 0, role = "host", id = "9", name = "H"},
+  {slot = 1, role = "viewer", id = "8", name = "B"}}}})
+local tHostList, nHostSelf = Bridge.GetPlayers()
+assert(nHostSelf == 0 and tHostList[1] ~= nil and tHostList[1].sRole == "viewer", "host does not know its own players")
+assert(not from(1, 0x20, {}), "host accepts edits of a viewer")
+local function list(sRole)
+  return packet(4, {self = 1, list = {{slot = 0, role = "host", id = "9", name = "H"}, {slot = 1, role = sRole, id = "8", name = "B"}}})
+end
+tGot = {}
+pump(list("builder"), list("builder"), list("viewer"))
+assert(#tGot == 1 and tGot[1].tData.event == "role_changed" and tGot[1].tData.role == "viewer", "role change not announced once")
+pump({sKind = "event", tData = {event = "prefs", streamer = true, hud_code = false, bans = {{id = "7", name = "V"}}}})
+assert(Bridge.GetSession().bStreamer and not Bridge.GetSession().bHudCode and #Bridge.GetSession().tBans == 1, "prefs not taken")
 -- the DLL's "<type>@<slot>" line through the real receive path
 local sIn = "33@3 - {}\n33 - {}\n"
 sIn = sIn .. string.rep("\n", (8 - #sIn % 8) % 8)

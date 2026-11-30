@@ -130,16 +130,6 @@
 .JoinFriends_footer > * + * {
   margin-left: 0.5555555556rem;
 }
-.JoinFriends_empty {
-  display: flex;
-  flex-direction: column;
-  padding: 0.8333333333rem 0rem;
-}
-.JoinFriends_emptyTitle {
-  font-size: 1.2222222222rem;
-  font-weight: bold;
-  margin-bottom: 0.2777777778rem;
-}
 .CoopMenu_row.JoinFriends_muted {
   opacity: 0.6;
 }
