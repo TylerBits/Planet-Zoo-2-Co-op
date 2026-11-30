@@ -41,7 +41,9 @@ META_RE = re.compile(r"AUTOTEST_META (.*)$")
 TIMING_RE = re.compile(r"AUTOTEST_TIMING (.*)$")
 SIGNATURE_RE = re.compile(r"(error|fail|warn|crash|exception|timed out|dropped|refused)", re.IGNORECASE)
 FAST_BOOT_ARGS = ["-nointro", "-skipScenarioIntro", "-disablehelppopup", "-skipComms"]
-CASE_PLANS = ("mirror_place", "build_water", "build_water_career")  # plans whose module honours ,case.<name>
+CASE_PLANS = ("mirror_place", "build_water", "build_water_career", "avatar_ui")  # plans whose module honours ,case.<name>
+# Plans that load the game's flat Sandbox zoo, not PZ2Coop_Baseline.bin (the user's own, changing zoo).
+FLAT_PLANS = ("mirror_place", "build_water")
 QUIT_PLANS = ("session_ledger", "quit_probe")  # plans that end with api.game.Quit: the exit itself is checked
 HOT_LOGIC_MAX = 14 * 1024  # leaves room for the wrapper inside the 16 KB eval bridge
 HOT_LOGIC_FORBIDDEN = (r"\bapi\s*\.", r"RegisterReceiver", r"\brequire\b", r"\bundo\b", r"\bcoroutine\b")
@@ -320,6 +322,8 @@ def build_trigger(plan: str, run_id: str, coop_dir: pathlib.Path, stop_on_fail: 
         except ValueError as exc:
             sys.exit(f"[live_test] cannot read chunk count from test_path.bin: {exc}")
         trigger += f",expref.{exp_ref}"
+    if plan in FLAT_PLANS:
+        trigger += ",flat"
     if case:
         trigger += f",case.{case}"
     if hot:
@@ -693,7 +697,8 @@ def main() -> int:
             if not ok:
                 all_plans_ok = False
                 break
-            warm = left_open
+            # the next plan may need the other zoo: then it must start cold
+            warm = left_open and (is_last or (plan in FLAT_PLANS) == (plans[idx + 1] in FLAT_PLANS))
     finally:
         if not args.keep_open:
             kill_game()

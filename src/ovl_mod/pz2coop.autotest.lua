@@ -197,7 +197,10 @@ local StepMenu = function()
           nextWorld:SetIsCareerExport(false)
         end
         local pls = tEnv:RequireInterface("Interfaces.IParkLoadSaveManager")
-        local bOkLoad, sLoadErr = pls:RequestLoadParkFromFile(c_sTestZoo)
+        local bOkLoad, sLoadErr = false, nil
+        if not s.bFlat then
+          bOkLoad, sLoadErr = pls:RequestLoadParkFromFile(c_sTestZoo)
+        end
         if not bOkLoad then
           return pls:RequestLoadParkFromFile(c_sFlatZoo)
         end
@@ -266,12 +269,13 @@ Autotest.Start = function(_sPlan)
     return
   end
   s.bActive = true
-  -- Trigger "<plan>,run.<run_id>[,expref.<n>][,case.<name>][,hot][,stopfail]" (tools/test_live_game.py).
+  -- Trigger "<plan>,run.<run_id>[,expref.<n>][,case.<name>][,hot][,flat][,stopfail]" (tools/test_live_game.py).
   local sTrigger = tostring(_sPlan or "full")
   s.sPlan = string.match(sTrigger, "^([^,]+)") or "full"
   s.sRunId = string.match(sTrigger, ",run%.([%w_-]+)") or "none"
   s.nExpRef = tonumber(string.match(sTrigger, ",expref%.(%d+)") or "")
   s.sCase = string.match(sTrigger, ",case%.([%w_]+)")
+  s.bFlat = string.find(sTrigger, ",flat", 1, true) ~= nil -- load the flat zoo, not the user's test zoo
   s.bStopOnFail = string.find(sTrigger, ",stopfail", 1, true) ~= nil
   -- Hot = reused game state (--warm), a single case or hot-swapped logic: never proof for the verify stamp.
   s.bHot = s.sCase ~= nil or string.find(sTrigger, ",hot", 1, true) ~= nil

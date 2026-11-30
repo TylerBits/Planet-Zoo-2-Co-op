@@ -39,6 +39,12 @@ Every run in this step prints `hot=1` in AUTOTEST_META and leaves the stamp alon
 - Delegate long runs + log triage to the `pz2-tester` subagent; it returns a <= 30-line report with the verbatim
   `AUTOTEST_CHECK` lines.
 
+- After ONE failed run, stop rerunning the plan: probe the open game (`--eval-file`, 1-5 s each) until the cause is
+  known. Run a full plan again only after a code change. Baseline A/B (is it my change?) at most once.
+- `avatar_ui` cases: `door`, `fac_door`, `vine`, `hat`, `label`. `mirror_place` and `build_water` always load the flat
+  zoo (`FLAT_PLANS`), other Sandbox plans the user's test zoo.
+- Print line ranges, `git diff --stat` and only FAIL / PASS lines; never whole diffs or recursive greps of `build/`.
+
 ## 4. Cold proof (mints the stamp)
 `python tools/dev_cycle.py --plan mirror_place` (kill, build DLL if needed, install, full plan, cold). Only an
 ALL PASSED cold run of the full plan writes `build/verify_stamp.json`; the runner prints `ALL PASSED (stamp

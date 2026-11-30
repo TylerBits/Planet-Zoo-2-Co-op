@@ -258,6 +258,8 @@ def test_hot_runs_never_stamp():
     coop = pathlib.Path(tempfile.mkdtemp(prefix="pz2coop_trig_"))
     try:
         assert live.build_trigger("full", "r1", coop, False) == "full,run.r1"
+        assert live.build_trigger("build_water", "r1", coop, False) == "build_water,run.r1,flat"
+        assert vg.required_plans(["src/ovl_mod/pz2coop.actions.lua"]) == ["avatar_ui"]
         assert live.build_trigger("full", "r1", coop, True, "mp_path_undo", True) == \
             "full,run.r1,case.mp_path_undo,hot,stopfail"
     finally:
