@@ -19,6 +19,10 @@ lives in `src/ovl_mod/pz2coop.regionsync_logic.lua` and is covered by `tools/tes
 retail snapshot replay) and the mutation check (`tools/test_assertion_quality.py`). Reproduce a bug here first when
 it can be expressed offline.
 
+## Zoo choice
+Empty zoo needed: flat Sandbox zoo (add the plan to `FLAT_PLANS`), never a Career zoo (user rule). Content needed:
+the user's test zoo `PZ2Coop_Baseline.bin` (default). Career saves: only for `*_career` plans.
+
 ## Fixtures
 `mirror_place` needs `<game>\PZ2Coop\test_path.bin` (a path blueprint) and `test_aquarium.bin`. Make the path
 one once: host, draw one path, wait ~2 s, then `python tools/test_live_game.py --save-path-fixture` (newest
