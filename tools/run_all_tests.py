@@ -6,7 +6,7 @@ Runs every offline verification check in one command with zero human interventio
   2. C++ DLL selftest (build/proxy_dll/Release/pz2coop_selftest.exe)
   3. DLL vs Python UI overlay byte-for-byte check (test_ui_overlay.py)
   4. All Lua unit & integration tests (buildsync, regionsync, presence, menujoin, watersync,
-     staffsync, notifications, two-peer E2E wire simulator)
+     staffsync, notifications, two-peer and four-peer E2E wire simulators)
   5. Headless Node.js UI check (test_ui_js.mjs)
   6. Distribution & security invariants (CLAUDE.md rule 8: no Spacewar 480, no Frontier files in zip)
   7. Verification gate (verify_gate.py, live-runner stamp/nonce/build-hash checks, fixture chunk parser)
@@ -117,6 +117,7 @@ def main() -> int:
         ("4-seat vehicles", [py, "tools/test_vehicles.py"]),
         ("notifications", [py, "tools/test_notifications.py"]),
         ("two-peer E2E wire", [py, "tools/test_two_peer_e2e.py"]),
+        ("four-peer E2E wire", [py, "tools/test_four_peer_e2e.py"]),
         ("ui JS headless", [shutil.which("node"), "tools/test_ui_js.mjs"] if shutil.which("node") else None),
         ("verify gate + live stamp", [py, "tools/test_verify_gate.py"]),
         ("mutation smoke check", [py, "tools/test_assertion_quality.py"]),
