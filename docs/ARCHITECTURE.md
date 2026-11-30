@@ -66,3 +66,44 @@ Never send entity IDs as identity.
 - Sync only in offline/local parks (Sandbox, Challenge, Career); Franchise disables all hooks (`managers.pz2coopmanager.lua`).
 - No DLC/content unlocking, no ownership checks bypassed.
 - Received data never chooses a local path: incoming files go to fixed names (`rx_save.bin`, `rx_<n>.bin`) in `<game>\PZ2Coop\`.
+
+## 5. Setup-era notes (moved from `AGENTS.md`, historical)
+
+### Repository structure
+
+```
+
+PZ2-Coop/
+├── CLAUDE.md                        # Master instructions for Claude Code
+├── docs/
+│   ├── ARCHITECTURE.md              # IPC, Threading, and Sync Architecture
+│   ├── NETWORK_PROTOCOL.md          # Binary packet layouts & Steam P2P channels
+│   └── LUA_EXTRACTION_GUIDE.md      # cobra-tools + unluac pipeline spec
+├── tools/
+│   ├── cobra-tools/                 # OpenNaja .ovl unpacker/repacker
+│   ├── unluac.jar                   # Lua bytecode decompiler
+│   └── extract_all_lua.py           # Automated .ovl -> readable .lua pipeline
+├── decompiled_lua/
+│   └── vanilla/                     # Extracted & decompiled PZ2 scripts (post-install)
+└── src/
+├── proxy_dll/                   # CMake C++20 version.dll + Steamworks P2P + IPC Server
+│   ├── CMakeLists.txt
+│   ├── version.def
+│   ├── dllmain.cpp
+│   ├── spsc_queue.hpp
+│   ├── steam_p2p.hpp
+│   ├── steam_p2p.cpp
+│   ├── ipc_bridge.hpp
+│   └── ipc_bridge.cpp
+└── ovl_mod/                     # ACSE-compatible Lua scripts & UI WebSocket bridge
+
+```
+
+### Two-stage execution workflow (Pre-Install vs. Post-Install)
+- **Stage A (Pre-Install Ready — Execute Immediately):**
+  1. Build the complete C++20 `src/proxy_dll/` project (CMake, all 17 `version.dll` System32 exports, `steam_api64.dll` dynamic resolver, Lobby Base62 room-code generator, SPSC lock-free queues, and Localhost WebSocket / Named Pipe IPC server).
+  2. Build `tools/extract_all_lua.py` that automatically detects the *Planet Zoo 2* Steam installation path, unpacks `.ovl` archives via `cobra-tools`, checks for the `\x1bLua` bytecode header, and decompiles `.luac` files via `unluac.jar`.
+- **Stage B (Post-Install — Execute Once Game Files Exist):**
+  1. Run `tools/extract_all_lua.py` against `\Win64\ovldata\`.
+  2. Audit `./decompiled_lua/vanilla/` and generate `docs/LUA_API_MAP.md` with exact file paths and function signatures.
+  3. Generate `src/ovl_mod/` Lua hooks for Save/Load handshakes, Blueprint/Clipboard sync, Path/Terrain tool parameters, and Finance/Animal dispatchers.

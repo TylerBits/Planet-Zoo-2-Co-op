@@ -77,6 +77,16 @@ def run_cmd(cmd: list[str], full: bool = False) -> tuple[bool, str]:
     return res.returncode == 0, summary
 
 
+def selftest_command(exe: pathlib.Path, py: str) -> list[str] | None:
+    """The built selftest; build_dll.py (build + selftest) when a C++ source is newer; None when never built."""
+    if not exe.is_file():
+        return None
+    sources = [p for p in (ROOT / "src" / "proxy_dll").iterdir() if p.suffix in (".cpp", ".hpp")]
+    if max(p.stat().st_mtime for p in sources) > exe.stat().st_mtime:
+        return [py, "tools/build_dll.py"]
+    return [str(exe)]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Offline test & invariant runner")
     parser.add_argument("--quiet", action="store_true", help="only failures plus one summary line")
@@ -87,7 +97,7 @@ def main() -> int:
 
     checks: list[tuple[str, object]] = [
         ("lua syntax", check_lua_syntax),
-        ("cpp selftest", [str(selftest)] if selftest.is_file() else None),
+        ("cpp selftest", selftest_command(selftest, py)),
         ("ui overlay (DLL vs Py)", [py, "tools/test_ui_overlay.py"]),
         ("bridge ring", [py, "tools/test_bridge.py"]),
         ("buildsync", [py, "tools/test_buildsync.py"]),
@@ -135,7 +145,9 @@ def main() -> int:
     if failures == 0:
         sys.path.insert(0, str(ROOT / "tools"))
         import verify_gate  # noqa: E402 - only after ALL PASSED
-        verify_gate.write_offline_stamp(ROOT)
+        cpp_dirty = any(r.startswith("src/proxy_dll/") for r in verify_gate.dirty_production_files(ROOT))
+        if selftest.is_file() or not cpp_dirty:  # changed C++ without a selftest run is not proven
+            verify_gate.write_offline_stamp(ROOT)
     if quiet:
         print(f"PASS: {ran}/{ran}" if failures == 0 else f"FAIL: {failures}/{ran}")
     else:

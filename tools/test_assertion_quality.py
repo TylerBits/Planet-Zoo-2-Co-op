@@ -36,6 +36,9 @@ MUTANTS = [
     ("hot run stamped", GATE,
      'if (meta or {}).get("hot") == "1":',
      "if False:", "test_hot_runs_never_stamp"),
+    ("offline-only file allowed without an offline run", GATE,
+     "if not plans and offline_stamp_ok(root):",
+     "if not plans:", "test_offline_only_files"),
 ]
 
 

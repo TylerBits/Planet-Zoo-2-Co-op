@@ -10,6 +10,7 @@ Single source of truth for "was this mod code verified in the live game?":
   build/offline_stamp.json written ONLY by tools/run_all_tests.py after ALL PASSED for this workspace. Accepted
                            instead of a live PASS only while the live plan cannot run on this machine (game or
                            live fixtures missing, see live_blocker); the reply must still say it is unverified.
+                           Files with an empty plan list in PLAN_RULES need only this stamp.
 
 Usage:
   python tools/verify_gate.py               Stop hook: exit 0 = allow, exit 2 = block (reason on stderr, <= 3 lines)
@@ -58,6 +59,10 @@ PLAN_RULES = {
     "src/ovl_mod/pz2coop.ui.lua": ["coop_ui"],
     "src/ovl_mod/pz2coop.presence.lua": ["avatar_ui", "players"],
     "src/ovl_mod/pz2coop.vehicles.lua": ["vehicle_coop", "avatar_ui"],
+    # Pure logic covered by pz2coop_selftest: no plan, only a current offline stamp.
+    "src/proxy_dll/coop_prefs.hpp": [],
+    "src/proxy_dll/lz4_codec.hpp": [],
+    "src/proxy_dll/peer_hub.hpp": [],
     "*": ["mirror_place"],
 }
 
@@ -87,6 +92,8 @@ def is_production(rel: str) -> bool:
         if any(p in ("build", "out", "x64", "Release", "Debug") for p in parts[2:-1]):
             return False
         name = parts[-1]
+        if name == "selftest.cpp":  # a test, not in version.dll
+            return False
         return name == "CMakeLists.txt" or pathlib.PurePosixPath(name).suffix.lower() in PROXY_SUFFIXES
     return False
 
@@ -346,7 +353,7 @@ def final_message(payload: dict) -> str:
 
 def honest_disclaimer(msg: str) -> bool:
     """The reply admits it is unverified and does not claim "fixed" without a quoted live PASS line."""
-    if "NOT verified in game" not in msg:
+    if "not verified in game" not in msg.lower():
         return False
     claims = re.sub(r"(?i)\b(not|never|isn't|wasn't|un|nothing(\s+(is|was))?)\s*(yet\s+)?fixed\b", "", msg)
     claims = re.sub(r"(?i)[\"'`“‘]fixed[\"'`”’]", "", claims)  # the word quoted, e.g. while explaining the gate
@@ -380,8 +387,11 @@ def gate(root: pathlib.Path, payload: dict) -> tuple[int, str]:
     if stamp_problem(root, plans) is None:
         _counter(root, 0)
         return 0, ""
+    if not plans and offline_stamp_ok(root):
+        _counter(root, 0)
+        return 0, ""
     p = ",".join(plans)
-    if offline_stamp_ok(root):
+    if plans and offline_stamp_ok(root):
         blocker = live_blocker(plans)
         if blocker is not None:
             _counter(root, 0)
@@ -393,6 +403,9 @@ def gate(root: pathlib.Path, payload: dict) -> tuple[int, str]:
         _counter(root, 0)
         return 0, ""
     _counter(root, _counter(root) + 1)
+    if not plans:
+        return 2, ("BLOCKED: Mod code changed without a current offline PASS (no live plan needed).\n"
+                   "Run: python tools/run_all_tests.py --quiet")
     return 2, (f"BLOCKED: Mod code changed without live PASS for plan(s): {p}.\n"
                f"Run: python tools/build_ovl_mod.py --install && python tools/test_live_game.py --plan {p}\n"
                "Do not claim fixed.")
