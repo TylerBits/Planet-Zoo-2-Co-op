@@ -22,6 +22,8 @@ FILES = {
     "src/ovl_mod/pz2coop.bridge.lua": "-- bridge\n",
     "src/ovl_mod/pz2coop.autotest.lua": "-- autotest\n",
     "src/proxy_dll/dllmain.cpp": "// dll\n",
+    "src/proxy_dll/coop_prefs.hpp": "// prefs\n",
+    "src/proxy_dll/selftest.cpp": "// selftest\n",
     "tools/build_ovl_mod.py": "# build\n",
     "tools/test_live_game.py": "# live\n",
     "docs/notes.md": "notes\n",
@@ -167,9 +169,30 @@ def test_honest_reply_passes_first_stop():
         edit(r, "src/ovl_mod/pz2coop.regionsync.lua")
         for msg in ("Planning only. Offline only, NOT verified in game.",
                     "Nothing is fixed: offline only, NOT verified in game.",
+                    "**Not verified in game:** the join rule.",
                     'The gate counts the word "fixed" as a claim. NOT verified in game.'):
             assert not blocked(r, {"last_assistant_message": msg}), msg
         assert blocked(r, {"last_assistant_message": "Path sync is fixed. NOT verified in game."})
+
+
+def test_offline_only_files():
+    with repo() as r:
+        edit(r, "src/proxy_dll/selftest.cpp")
+        assert vg.dirty_production_files(r) == [] and not blocked(r)  # a test, not shipped
+        edit(r, "src/proxy_dll/coop_prefs.hpp")
+        assert vg.required_plans(vg.dirty_production_files(r)) == []
+        assert blocked(r)  # no offline run yet
+        vg.write_offline_stamp(r)
+        assert not blocked(r)
+        edit(r, "src/proxy_dll/coop_prefs.hpp")  # changed after the offline run
+        assert blocked(r)
+        edit(r, "src/proxy_dll/dllmain.cpp")  # together with an unlisted file: the live plan is needed
+        vg.write_offline_stamp(r)
+        saved, vg.live_blocker = vg.live_blocker, lambda plans, game_dir=None: None
+        try:
+            assert vg.required_plans(vg.dirty_production_files(r)) == ["mirror_place"] and blocked(r)
+        finally:
+            vg.live_blocker = saved
 
 
 def test_live_runner_refuses_stale_or_foreign_runs():

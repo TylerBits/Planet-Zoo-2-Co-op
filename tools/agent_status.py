@@ -45,7 +45,7 @@ def stamp_summary(root: pathlib.Path) -> list[str]:
     problem = verify_gate.stamp_problem(root, plans)
     offline = "ok" if verify_gate.offline_stamp_ok(root) else "stale/missing"
     return [f"mod: {len(dirty)} dirty production file(s): {shown}",
-            f"stamp: {'VALID' if problem is None else problem} for plan(s) {','.join(plans)}; offline stamp {offline}"]
+            f"stamp: {'VALID' if problem is None else problem} for plan(s) {','.join(plans) or '(none, offline only)'}; offline stamp {offline}"]
 
 
 def autotest_lines(limit: int = 10) -> list[str]:

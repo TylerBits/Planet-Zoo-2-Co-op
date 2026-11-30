@@ -19,6 +19,9 @@ lives in `src/ovl_mod/pz2coop.regionsync_logic.lua` and is covered by `tools/tes
 retail snapshot replay) and the mutation check (`tools/test_assertion_quality.py`). Reproduce a bug here first when
 it can be expressed offline.
 
+**Stop here when the change needs no game** (AGENTS.md rule 10, "Test level by change"). `agent_status.py` then shows
+`plan(s) (none, offline only)`. `run_all_tests.py` rebuilds the C++ selftest by itself when a C++ source is newer.
+
 ## Zoo choice
 Empty zoo needed: flat Sandbox zoo (add the plan to `FLAT_PLANS`), never a Career zoo (user rule). Content needed:
 the user's test zoo `PZ2Coop_Baseline.bin` (default). Career saves: only for `*_career` plans.
@@ -53,7 +56,9 @@ Every run in this step prints `hot=1` in AUTOTEST_META and leaves the stamp alon
 `python tools/dev_cycle.py --plan mirror_place` (kill, build DLL if needed, install, full plan, cold). Only an
 ALL PASSED cold run of the full plan writes `build/verify_stamp.json`; the runner prints `ALL PASSED (stamp
 written)`. Quote the `AUTOTEST_CHECK ... PASS` lines in the reply (AGENTS.md rule 10). In a batch
-(`--plan a,b`) only the first plan runs cold; run the required plan alone or first.
+(`--plan a,b`) only plans that boot the game are cold and stamped. For several required plans loop over them: one
+`--plan` per call with `taskkill` before each, log to `build/live_<plan>.log`, print only `FAIL|ALL PASSED`.
+Run only the plans the Stop hook names for this session, once, at the end of the batch.
 No live PASS? Say "offline only, NOT verified in game". Never loosen an assertion to get a PASS.
 
 ## Reading a FAIL
