@@ -492,12 +492,12 @@ Plan.Register = function(ctx)
   local SetFriendSeat = function(_nSeat)
     local st = Vehicles().GetState()
     for i = 1, 4 do
-      if st.tSeats[i] ~= nil and st.tSeats[i].peer == "friend" then
+      if st.tSeats[i] ~= nil and st.tSeats[i].peer == 0 then
         st.tSeats[i] = nil
       end
     end
     if _nSeat ~= nil then
-      st.tSeats[_nSeat] = {peer = "friend", name = "Mirror"}
+      st.tSeats[_nSeat] = {peer = 0, name = "Mirror"}
     end
   end
 

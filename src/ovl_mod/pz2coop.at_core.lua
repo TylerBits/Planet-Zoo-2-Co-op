@@ -104,11 +104,11 @@ local StepPresence = function()
     return
   end
   local bOwnReady = tPres and tPres.tOwnBody and tPres.tOwnBody.nAvatar ~= nil
-  local bFriendData = tPres and tPres.tFriendAvatarData ~= nil
-  local bFriendReady = tPres and tPres.tFriendBody and tPres.tFriendBody.nAvatar ~= nil
+  local bFriendData = tPres and tPres.tPlayers[0] and tPres.tPlayers[0].tFriendAvatarData ~= nil
+  local bFriendReady = tPres and tPres.tPlayers[0] and tPres.tPlayers[0].tFriendBody and tPres.tPlayers[0].tFriendBody.nAvatar ~= nil
   if (bOwnReady and bFriendReady) or s.nStageTime >= 12.0 then
     local bOwnAnim = tPres and tPres.tOwnBody and tPres.tOwnBody.tAnim and tPres.tOwnBody.tAnim.bAnimated == true
-    local bFriendAnim = tPres and tPres.tFriendBody and tPres.tFriendBody.tAnim and tPres.tFriendBody.tAnim.bAnimated == true
+    local bFriendAnim = tPres and tPres.tPlayers[0] and tPres.tPlayers[0].tFriendBody and tPres.tPlayers[0].tFriendBody.tAnim and tPres.tPlayers[0].tFriendBody.tAnim.bAnimated == true
     Record("presence_avatars", bFriendData and (bOwnReady or bFriendReady),
       string.format("own=%s(anim=%s) friendData=%s friendAvatar=%s(anim=%s)",
         tostring(bOwnReady), tostring(bOwnAnim), tostring(bFriendData), tostring(bFriendReady), tostring(bFriendAnim)))
@@ -163,7 +163,7 @@ local StepPresenceAnim = function()
   local tPres = rawget(global, "__PZ2CoopPresenceState")
   local p = s.tAnimProbe
   local tOwn = tPres and tPres.tOwnBody
-  local tFriend = tPres and tPres.tFriendBody
+  local tFriend = tPres and tPres.tPlayers[0] and tPres.tPlayers[0].tFriendBody
   if p == nil or tOwn == nil or tOwn.nAvatar == nil or tOwn.tAnim == nil then
     Record("avatar_animations", false, "own avatar disappeared during anim test")
     SetStage("test_presence_done")

@@ -389,12 +389,13 @@ Bridge.GetVersionMismatch = function()
   return s.sVersionMismatch
 end
 
-Bridge.GetCachedPeerAvatar = function()
-  return s.tPeerAvatar
+-- Newest avatar packet of each remote player: slot -> table (unvalidated).
+Bridge.GetCachedPeerAvatars = function()
+  return s.tPeerAvatars or {}
 end
 
 Bridge.ClearCachedPeerAvatar = function()
-  s.tPeerAvatar = nil
+  s.tPeerAvatars = nil
 end
 
 Bridge.IsApplying = function()
@@ -639,7 +640,7 @@ local TrackSession = function(_tEvent)
   elseif sEvent == "peer_disconnected" then
     DropHeldIn("peer disconnected")
     s.bPeerConnected = false
-    s.tPeerAvatar = nil
+    s.tPeerAvatars = nil
     s.sVersionMismatch = nil
     s.sHostMode = nil
     s.sHostScenario = nil
@@ -653,7 +654,7 @@ local TrackSession = function(_tEvent)
     s.tPlayers, s.nSelfSlot = nil, nil
     s.bLoopback = false
     s.bPeerConnected = false
-    s.tPeerAvatar = nil
+    s.tPeerAvatars = nil
     s.sRole = "none"
     s.sVersionMismatch = nil
     s.sHostMode = nil
@@ -726,12 +727,37 @@ local SetPlayers = function(_tData)
       tPlayers[t.slot] = {nSlot = t.slot, sRole = t.role, sId = tostring(t.id), sName = tostring(t.name)}
     end
   end
+  for nSlot in pairs(s.tPeerAvatars or {}) do
+    local tOld = s.tPlayers and s.tPlayers[nSlot]
+    if nSlot ~= 0 and (tPlayers[nSlot] == nil or (tOld ~= nil and tOld.sId ~= tPlayers[nSlot].sId)) then
+      s.tPeerAvatars[nSlot] = nil -- left, or the slot has a new owner
+    end
+  end
   s.tPlayers = tPlayers
   s.nSelfSlot = tonumber(_tData.self)
 end
 
 Bridge.GetPlayers = function()
   return s.tPlayers or {}, s.nSelfSlot
+end
+
+-- False once the player list no longer has this slot, or gives it to another Steam ID.
+Bridge.IsPlayerHere = function(_nSlot, _sId)
+  local tPlayers = s.tPlayers or {}
+  if _nSlot == 0 or s.bLoopback or next(tPlayers) == nil then
+    return true
+  end
+  local t = tPlayers[_nSlot]
+  return t ~= nil and (_sId == nil or t.sId == _sId)
+end
+
+Bridge.GetPlayerName = function(_nSlot)
+  local t = s.tPlayers and s.tPlayers[_nSlot]
+  if t ~= nil and t.sName ~= "" and t.sName ~= "nil" then
+    return t.sName
+  end
+  local sPartner = Bridge.GetSession().sPartner
+  return sPartner ~= "" and sPartner or nil
 end
 
 local c_tHostKinds = {roster = true, crowd = true, mobs = true}
@@ -829,7 +855,8 @@ Bridge.Pump = function(_nDeltaTime)
     elseif tMsg.nType == c_nPresenceAvatar and type(tMsg.tData) == "table" and tMsg.tData.k == nil and type(tMsg.tData.group) == "string" then
       -- Cache the peer's avatar look across environment transitions (main menu join, park load, resync)
       -- so the host's player model is never lost while the guest is loading the zoo.
-      s.tPeerAvatar = tMsg.tData
+      s.tPeerAvatars = s.tPeerAvatars or {}
+      s.tPeerAvatars[tMsg.nSender or 0] = tMsg.tData
     elseif tMsg.nType == c_nSaveLoadCommit and (s.sRole == "client" or s.bLoopback) then
       -- The host's edits from here on belong to the zoo being loaded, not to the one still open. A newer save
       -- (Resync) already holds whatever was waiting for the previous one.

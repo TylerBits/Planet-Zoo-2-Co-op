@@ -259,7 +259,7 @@ def test_hot_runs_never_stamp():
     try:
         assert live.build_trigger("full", "r1", coop, False) == "full,run.r1"
         assert live.build_trigger("build_water", "r1", coop, False) == "build_water,run.r1,flat"
-        assert vg.required_plans(["src/ovl_mod/pz2coop.actions.lua"]) == ["avatar_ui"]
+        assert vg.required_plans(["src/ovl_mod/pz2coop.actions.lua"]) == ["avatar_ui", "players"]
         assert live.build_trigger("full", "r1", coop, True, "mp_path_undo", True) == \
             "full,run.r1,case.mp_path_undo,hot,stopfail"
     finally:

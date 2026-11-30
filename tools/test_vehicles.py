@@ -795,7 +795,7 @@ assert(Vehicles.OnPacket({nType = 0x13, tData = {k = "vpose", x = 120.0, y = 0.0
 calls = {}
 Vehicles.Update(0.05, true)
 assert(lastCall("SetTransform") ~= nil, "remote driver 0x13 pose must move vehicle transform")
-assert(pState.tVehicleFriendOverride ~= nil and pState.tVehicleFriendOverride.seat == 1 and pState.tVehicleFriendOverride.clip == "$OnRideSitIdle",
+assert(pState.tPlayers[0].tVehicleFriendOverride ~= nil and pState.tPlayers[0].tVehicleFriendOverride.seat == 1 and pState.tPlayers[0].tVehicleFriendOverride.clip == "$OnRideSitIdle",
   "friend seat override must be updated with $OnRideSitIdle")
 -- VEH-05: incoming headlight toggles apply only while the friend occupies Seat 1.
 local bLightsBefore = Vehicles.GetState().bHeadlightsOn == true
@@ -816,7 +816,7 @@ assert(Vehicles.GetLocalSeat() == 3, "client must yield to next free seat on sim
 
 -- OnPeerDisconnected clears friend seat & override
 Vehicles.OnPeerDisconnected()
-assert(pState.tVehicleFriendOverride == nil and Vehicles.GetState().tSeats[2] == nil, "disconnect must clear friend seat")
+assert(pState.tPlayers[0].tVehicleFriendOverride == nil and Vehicles.GetState().tSeats[2] == nil, "disconnect must clear friend seat")
 DriveVehicleUIMode.TransitionOut(driveSelf)
 uiMode = "WalkingCamera"
 
@@ -847,6 +847,45 @@ for _, p in ipairs(packets) do
   if p.n == 0x13 and p.d.k == "vpose" then bSawPose = true end
 end
 assert(bSawSeat and bSawLights and bSawPose, "OnPeerConnected must sync seat, headlights, and driver pose")
+
+-- Several remote players: seats by slot, only the driver moves the vehicle, seat race goes to the lower slot
+DriveVehicleUIMode.TransitionOut(driveSelf)
+uiMode = "WalkingCamera"
+do
+  local vs = Vehicles.GetState()
+  local Seat = function(n, nSeat) Vehicles.OnPacket({nType = 0x12, nSender = n, tData = {k = "vehicle", op = "seat", seat = nSeat}}) end
+  local VPose = function(n, x) Vehicles.OnPacket({nType = 0x13, nSender = n, tData = {k = "vpose", x = x, y = 0, z = 0, yaw = 0,
+    pitch = 0, roll = 0, spd = 1, steer = 0}}) end
+  Seat(2, 1) Seat(3, 3)
+  assert(vs.tSeats[1].peer == 2 and vs.tSeats[3].peer == 3, "seats are held by player slot")
+  VPose(2, 50) VPose(3, 90)
+  assert(vs.tRemotePose.x == 50, "a passenger's pose must not move the vehicle")
+  Vehicles.Update(0.05, true)
+  assert(pState.tPlayers[2].tVehicleFriendOverride.seat == 1 and pState.tPlayers[3].tVehicleFriendOverride.seat == 3,
+    "each seated player gets its own seat pose")
+  Seat(3, 0)
+  Vehicles.Update(0.05, true)
+  assert(vs.tSeats[1].peer == 2 and vs.tSeats[3] == nil and vs.tRemotePose ~= nil and
+    pState.tPlayers[3].tVehicleFriendOverride == nil and pState.tPlayers[2].tVehicleFriendOverride ~= nil,
+    "a passenger leaving must not stop the driver")
+  Bridge.IsPlayerHere = function(n) return n ~= 2 end
+  Vehicles.Update(0.05, true)
+  assert(vs.tSeats[1] == nil and vs.tRemotePose == nil, "a player who left the lobby frees the seat")
+  Bridge.IsPlayerHere = nil
+  for _, t in ipairs({{"client", 2, 3, 2}, {"client", 3, 2, 3}, {"host", 0, 1, 2}}) do
+    role = t[1]
+    Bridge.GetPlayers = function() return {}, t[2] end
+    DriveVehicleUIMode.TransitionIn(driveSelf, {nVehicle = vehId, nSeat = 2, bThirdPersonCamera = true})
+    Seat(t[3], 2)
+    assert(Vehicles.GetLocalSeat() == t[4] and vs.tSeats[2].peer == (t[4] == 2 and "local" or t[3]),
+      t[1] .. " slot " .. t[2] .. " against " .. t[3] .. ": seat " .. tostring(Vehicles.GetLocalSeat()))
+    DriveVehicleUIMode.TransitionOut(driveSelf)
+    uiMode = "WalkingCamera"
+    Vehicles.OnPeerDisconnected()
+  end
+  Bridge.GetPlayers = nil
+  role = "host"
+end
 
 -- Directional auto-open for guest doors: must open when facing entrance, NOT when driving past parallel.
 local tDoor = {gx = 10, gy = 0, gz = 20, fx = 0, fz = 1, rx = 1, rz = 0, nHalfW = 1.50}

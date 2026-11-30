@@ -34,6 +34,7 @@ local c_tPlans = {
   vehicle_bounds  = { mod = "PZ2Coop.AT_Vehicle_Bounds",  entry = "vb_setup",           needsMenu = false, needsHost = false, loopback = false },
   vehicle_coop    = { mod = "PZ2Coop.AT_Vehicle_Coop",    entry = "vc_setup",           needsMenu = false, needsHost = true,  loopback = true  },
   avatar_ui       = { mod = "PZ2Coop.AT_Avatar_UI",       entry = "au_walk",            needsMenu = false, needsHost = true,  loopback = true  },
+  players         = { mod = "PZ2Coop.AT_Players",         entry = "pl_start",           needsMenu = false, needsHost = true,  loopback = true  },
   session_ledger  = { mod = "PZ2Coop.AT_Session_Ledger",  entry = "sl_speed",           needsMenu = false, needsHost = true,  loopback = true  },
   animal_staff    = { mod = "PZ2Coop.AT_Animal_Staff",    entry = "as_staff",           needsMenu = false, needsHost = true,  loopback = true  },
   animal_career   = { mod = "PZ2Coop.AT_Animal_Staff",    entry = "ac_add",             needsMenu = false, needsHost = true,  loopback = true,  career = "CAREER_0_Career_Zoo_01_01" },
