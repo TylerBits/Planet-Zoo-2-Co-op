@@ -142,6 +142,103 @@ Plan.Register = function(ctx)
       BodyReady(1) and BodyReady(2) and BodyReady(0), string.format("slot3 entity alive=%s label=%s | slot0 %s slot1 %s slot2 %s",
       tostring(bStill), tostring(Presence().GetLabelPos(3) ~= nil), tostring(BodyReady(0)), tostring(BodyReady(1)),
       tostring(BodyReady(2))))
+    pcall(require("Editors.Shared.BaseUIMode").SetNewMode, "Select")
+    SetStage("pl_gate_build")
+  end
+
+  -- One habitat gate, several players: the game counts open requests, so each player may hold exactly one.
+  -- Builds the gate with gate_probe's setup stage (it uses an existing gate when the zoo has one).
+  local tGateSetup = require("PZ2Coop.AT_Gate_Probe").Register({s = s, Log = ctx.Log, Record = Record, Finish = ctx.Finish,
+    SetStage = function(_sStage)
+      SetStage(_sStage == "gp_open" and "pl_gate" or _sStage)
+    end})
+
+  local GateOpen = function()
+    local bOk, n = pcall(function()
+      return api.world.GetWorldAPIs().motiongraph:GetDataStreamValue(api.entity.FindEntityByName("GateModel", s.gp.nGateID),
+        "GateOpen", "Gate")
+    end)
+    if not bOk or n == nil then
+      return nil
+    end
+    return n >= 0.5
+  end
+
+  local SendGate = function(_nSlot, _bOpen)
+    local v = s.gp.vPos
+    Actions().OnPacket({nType = 0x12, nSender = _nSlot, tData = {k = "action", op = "gate", open = _bOpen,
+      x = math.floor(v:GetX() * 100 + 0.5), y = math.floor(v:GetY() * 100 + 0.5), z = math.floor(v:GetZ() * 100 + 0.5)}})
+  end
+
+  local WalkThrough = function() -- metres walked of 3.2 straight through the gate
+    local Vector3 = require("Vector3")
+    local WalkingCamera = require("Components.Cameras.WalkingCamera")
+    local v, f = s.gp.vPos, s.gp.vF
+    local n = math.sqrt(f:GetX() ^ 2 + f:GetZ() ^ 2)
+    local fx, fz = f:GetX() / n, f:GetZ() / n
+    local vA = Vector3:new(v:GetX() - fx * 1.6, v:GetY() + 1.55, v:GetZ() - fz * 1.6)
+    local vB = Vector3:new(v:GetX() + fx * 1.6, v:GetY() + 1.55, v:GetZ() + fz * 1.6)
+    local r = WalkingCamera.SweepAndSlide(api.entity.FindEntityByName("MainPhysicsWorld"), vA, vB,
+      WalkingCamera.GetCollisionFlags(true), 0.15, 4)
+    return (r:GetX() - vA:GetX()) * fx + (r:GetZ() - vA:GetZ()) * fz
+  end
+
+  -- Each step runs, waits 3.5 s, then its result goes into pl.g[name].
+  local tGateSteps = {
+    {"start", function() end},
+    {"open12", function() SendGate(1, true) SendGate(2, true) end},
+    {"close1", function() SendGate(1, false) end},
+    {"close2", function() SendGate(2, false) end},
+    {"reopen", function() -- our own request; a player who never opened it must not take it away
+      s.pl.Drain()
+      api.world.GetWorldAPIs().attractions:RequestHabitatGateOpen(s.gp.nGateID)
+    end},
+    {"foreign", function() SendGate(1, false) end},
+    {"ownclose", function() api.world.GetWorldAPIs().attractions:ReleaseHabitatGateOpenRequest(s.gp.nGateID) end},
+    {"open3", function() s.pl.Drain() SendGate(3, true) end},
+    {"leave3", function()
+      local Bridge = require("PZ2Coop.Bridge")
+      s.pl.fnHere = Bridge.IsPlayerHere
+      Bridge.IsPlayerHere = function(_n, ...)
+        return _n ~= 3 and s.pl.fnHere(_n, ...)
+      end
+    end},
+  }
+
+  local StepGate = function()
+    local pl = s.pl
+    if pl.g == nil then
+      pl.g, pl.i, pl.nAt = {}, 0, -10
+      pl.Drain = function() -- a leaked request from one case must not fail the next
+        if GateOpen() then
+          api.world.GetWorldAPIs().attractions:ReleaseHabitatGateOpenRequest(s.gp.nGateID)
+        end
+      end
+    end
+    if s.nStageTime - pl.nAt < 3.5 then
+      return
+    end
+    local tStep = tGateSteps[pl.i]
+    if tStep ~= nil then
+      local bOk, nWalk = pcall(WalkThrough)
+      pl.g[tStep[1]] = {open = GateOpen(), walk = bOk and nWalk or -1}
+    end
+    pl.i, pl.nAt = pl.i + 1, s.nStageTime
+    if tGateSteps[pl.i] ~= nil then
+      tGateSteps[pl.i][2]()
+      return
+    end
+    require("PZ2Coop.Bridge").IsPlayerHere = pl.fnHere
+    local g = pl.g
+    Record("pl_gate_shared", g.start.open == false and g.open12.open == true and g.close1.open == true and g.close2.open == false,
+      string.format("start=%s open12=%s close1=%s close2=%s", tostring(g.start.open), tostring(g.open12.open),
+      tostring(g.close1.open), tostring(g.close2.open)))
+    Record("pl_gate_foreign_close", g.reopen.open == true and g.foreign.open == true and g.ownclose.open == false,
+      string.format("ours=%s afterForeignClose=%s afterOurClose=%s", tostring(g.reopen.open), tostring(g.foreign.open),
+      tostring(g.ownclose.open)))
+    Record("pl_gate_leave", g.open3.open == true and g.leave3.open == false and g.open3.walk >= 3.1 and g.leave3.walk < 2.0,
+      string.format("open=%s walk=%.2f/3.20 | afterLeave open=%s walk=%.2f/3.20", tostring(g.open3.open), g.open3.walk,
+      tostring(g.leave3.open), g.leave3.walk))
     SetStage("pl_cleanup")
   end
 
@@ -150,6 +247,10 @@ Plan.Register = function(ctx)
       s.pl.bCleaned = true
       pcall(require("Editors.Shared.BaseUIMode").SetNewMode, "Select")
     elseif s.nStageTime >= 6.0 then -- the made-up players time out
+      local Bridge = require("PZ2Coop.Bridge")
+      Bridge.SetLoopback(false) -- the branch a real session takes
+      local bOk, bHere = pcall(Bridge.IsPlayerHere, 2)
+      Record("pl_here_without_loopback", bOk and bHere == true, tostring(bHere))
       SetStage("cleanup")
     end
   end
@@ -158,6 +259,8 @@ Plan.Register = function(ctx)
     pl_start = StepStart,
     pl_seat = StepSeat,
     pl_leave = StepLeave,
+    pl_gate_build = tGateSetup.gp_setup,
+    pl_gate = StepGate,
     pl_cleanup = StepCleanup,
   }
 end

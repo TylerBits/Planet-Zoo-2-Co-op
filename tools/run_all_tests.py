@@ -27,6 +27,10 @@ import zipfile
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
+LUA_BUILTINS = ("next", "pairs", "ipairs", "pcall", "xpcall", "tostring", "tonumber", "type", "select", "error", "assert",
+                "rawget", "rawset", "setmetatable", "getmetatable", "unpack", "load", "loadstring", "require")
+
+
 def check_lua_syntax() -> tuple[bool, str]:
     import lupa
 
@@ -34,7 +38,13 @@ def check_lua_syntax() -> tuple[bool, str]:
     loader = rt.eval("function(s, n) return assert(load(s, n)) end")
     files = sorted((ROOT / "src" / "ovl_mod").glob("*.lua"))
     for p in files:
-        loader(p.read_text(encoding="utf-8"), p.name)
+        src = p.read_text(encoding="utf-8")
+        loader(src, p.name)
+        # module() hides the globals: a built-in that is called but not captured with "local x = global.x" is nil in game.
+        code = re.sub(r'"(?:\.|[^"\\n])*"|--[^\n]*', "", src)
+        for name in LUA_BUILTINS:
+            if re.search(rf"(?<![\w.:]){name}\(", code) and not re.search(rf"\blocal {name}\b", src):
+                return False, f"{p.name}: calls {name}() without a local for it"
     return True, f"{len(files)} Lua files ok"
 
 

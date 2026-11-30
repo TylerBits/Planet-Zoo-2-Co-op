@@ -702,9 +702,32 @@ local StepOneFriendSeat = function(_nDt, _nSlot, _tFriend)
   end
 end
 
+-- The game counts open requests per gate, so each player holds at most one request and gives back only its own.
+local SetFriendGate = function(_nSlot, _tFriend, _nGate, _tPos)
+  if _tFriend.nGate == _nGate then
+    return
+  end
+  local tWorld = WorldAPIs()
+  local attractions = tWorld ~= nil and tWorld.attractions or nil
+  local nOld = _tFriend.nGate
+  _tFriend.nGate = _nGate
+  if attractions ~= nil then
+    if nOld ~= nil and tWorld.transform:HasTransform(nOld) then
+      pcall(attractions.ReleaseHabitatGateOpenRequest, attractions, nOld)
+    end
+    if _nGate ~= nil then
+      pcall(attractions.RequestHabitatGateOpen, attractions, _nGate)
+    end
+  end
+  Presence.SetOpenGatePos("remote" .. _nSlot, _tPos)
+  Presence.SetRemoteOpenGate(_nGate, _nSlot)
+end
+
 local StepFriendSeat = function(_nDt)
+  local bOnline = Bridge.IsPeerConnected() or Bridge.IsLoopback()
   for nSlot, tFriend in pairs(s.tFriends) do
-    if Bridge.IsPlayerHere ~= nil and not Bridge.IsPlayerHere(nSlot) then
+    if not bOnline or (Bridge.IsPlayerHere ~= nil and not Bridge.IsPlayerHere(nSlot)) then
+      SetFriendGate(nSlot, tFriend, nil)
       s.tFriends[nSlot] = nil
     else
       StepOneFriendSeat(_nDt, nSlot, tFriend)
@@ -2050,15 +2073,6 @@ local AddEmotePrompt = function()
 end
 
 -- ---- remote friend action application (trust boundary: whitelists only!) -------------------------
-local IsGateHeldByOther = function(_nGate, _nSlot)
-  for nSlot, t in pairs(s.tFriends) do
-    if nSlot ~= _nSlot and t.nGate == _nGate then
-      return true
-    end
-  end
-  return false
-end
-
 local ApplyFriendAction = function(_tData, _nSlot)
   local tBody = Presence.GetFriendBody(_nSlot)
   local tFriend = GetFriend(_nSlot)
@@ -2262,33 +2276,9 @@ local ApplyFriendAction = function(_tData, _nSlot)
       end
       if nBestGate ~= nil and not (Presence.IsAquariumStaffDoorEntity ~= nil and Presence.IsAquariumStaffDoorEntity(nBestGate)) then
         if _tData.open == true then
-          if tFriend.nGate ~= nil and tFriend.nGate ~= nBestGate and not IsGateHeldByOther(tFriend.nGate, _nSlot) and
-            attractions.ReleaseHabitatGateOpenRequest ~= nil then
-            attractions:ReleaseHabitatGateOpenRequest(tFriend.nGate)
-          end
-          tFriend.nGate = nBestGate
-          if Presence.SetOpenGatePos ~= nil then
-            Presence.SetOpenGatePos("remote" .. _nSlot, {x = gx, y = gy, z = gz})
-          end
-          if Presence.SetRemoteOpenGate ~= nil then
-            Presence.SetRemoteOpenGate(nBestGate, _nSlot)
-          end
-          if attractions.RequestHabitatGateOpen ~= nil then
-            attractions:RequestHabitatGateOpen(nBestGate)
-          end
-        else
-          if attractions.ReleaseHabitatGateOpenRequest ~= nil and not IsGateHeldByOther(nBestGate, _nSlot) then
-            attractions:ReleaseHabitatGateOpenRequest(nBestGate)
-          end
-          if tFriend.nGate == nBestGate then
-            tFriend.nGate = nil
-          end
-          if Presence.SetOpenGatePos ~= nil then
-            Presence.SetOpenGatePos("remote" .. _nSlot, nil)
-          end
-          if Presence.SetRemoteOpenGate ~= nil then
-            Presence.SetRemoteOpenGate(tFriend.nGate, _nSlot)
-          end
+          SetFriendGate(_nSlot, tFriend, nBestGate, {x = gx, y = gy, z = gz})
+        elseif tFriend.nGate == nBestGate then
+          SetFriendGate(_nSlot, tFriend, nil)
         end
       end
     end)

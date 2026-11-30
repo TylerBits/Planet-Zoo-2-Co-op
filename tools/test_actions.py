@@ -568,6 +568,30 @@ do
   assert(tF[2].sProp == "prop_balloon" and tF[3].sProp == nil, "a prop belongs to its sender")
   Actions.OnPacket({nType = 0x12, nSender = 2, tData = {k = "action", op = "clear"}})
   assert(tF[3].tSeat ~= nil, "one player standing up must not stand the other up")
+  -- Gate open requests are counted by the game: one per player, given back by that player only.
+  local tW, nHeld = tWorldAPIs, 0
+  local savedA, savedFpi, savedTr = tW.attractions, tW.FirstPersonInteraction, tW.transform.CalculateWorldTransform
+  tW.attractions = {RequestHabitatGateOpen = function(_, id) assert(id == 700) nHeld = nHeld + 1 end,
+    ReleaseHabitatGateOpenRequest = function(_, id) assert(id == 700) nHeld = nHeld - 1 end}
+  tW.FirstPersonInteraction = {tEntities = {[701] = {sType = "HabitatGate", nParentEntityID = 700}}}
+  tW.transform.CalculateWorldTransform = function() return {GetPos = function() return vec(0, 0, 0) end} end
+  local Gate = function(n, b) Actions.OnPacket({nType = 0x12, nSender = n, tData = {k = "action", op = "gate", open = b, x = 0, y = 0, z = 0}}) end
+  Gate(2, false)
+  assert(nHeld == 0, "closing a gate one never opened must release nothing")
+  Gate(2, true) Gate(2, true) Gate(3, true)
+  assert(nHeld == 2, "one request per player, got " .. nHeld)
+  Gate(2, false)
+  assert(nHeld == 1, "the other player still holds the gate, got " .. nHeld)
+  Bridge.IsPlayerHere = function(n) return n ~= 3 end
+  Actions.Update(0.016, true)
+  assert(nHeld == 0, "a player who leaves gives the gate back, got " .. nHeld)
+  Bridge.IsPlayerHere = nil
+  Gate(2, true)
+  Bridge.IsPeerConnected = function() return false end
+  Actions.Update(0.016, true)
+  Bridge.IsPeerConnected = function() return true end
+  assert(nHeld == 0, "the end of the session gives gates back, got " .. nHeld)
+  tW.attractions, tW.FirstPersonInteraction, tW.transform.CalculateWorldTransform = savedA, savedFpi, savedTr
   Actions.Reset()
 end
 
