@@ -52,7 +52,7 @@ PLAN_RULES = {
     "src/ovl_mod/pz2coop.staffsync.lua": ["animal_staff"],
     "src/ovl_mod/pz2coop.mobsync.lua": ["mob_sync"],
     "src/ovl_mod/pz2coop.visitorsync.lua": ["visitor_sync"],
-    "src/proxy_dll/steam_p2p.cpp": ["session_ledger"],
+    "src/proxy_dll/steam_p2p.cpp": ["session_ledger", "host_stress"],
     "src/ovl_mod/pz2coop.avatar.lua": ["avatar_ui"],
     "src/ovl_mod/pz2coop.presence.lua": ["avatar_ui"],
     "src/ovl_mod/pz2coop.vehicles.lua": ["vehicle_coop", "avatar_ui"],

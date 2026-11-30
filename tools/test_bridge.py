@@ -95,6 +95,40 @@ Bridge.ReleaseEdits()
 local sOut = table.concat(state.tOutLines, "|")
 local nPose, nSave, nEdit = string.find(sOut, "pose"), string.find(sOut, "save.bin"), string.find(sOut, '"h"')
 assert(nPose and nSave and nEdit and nPose < nSave and nSave < nEdit, "edit did not follow the save: " .. sOut)
+-- Player list and roles: forged host messages and a viewer's edits never reach the game.
+local tGot = {}
+state.tHeldIn = nil
+Bridge.SetHandler(function(m) table.insert(tGot, m) end)
+pump(packet(4, {self = 2, list = {{slot = 0, role = "host", id = "9", name = "H"}, {slot = 1, role = "builder", id = "8", name = "B"},
+  {slot = 3, role = "viewer", id = "7", name = "V"}}}))
+local tPlayers, nSelf = Bridge.GetPlayers()
+assert(nSelf == 2 and tPlayers[3].sRole == "viewer" and tPlayers[1].sName == "B" and #tGot == 0, "player list not taken")
+local function from(nSender, nType, tData)
+  local n = #tGot
+  local m = packet(nType, tData)
+  m.nSender = nSender
+  pump(m)
+  return #tGot > n
+end
+assert(from(0, 0x30, {k = "roster"}) and from(0, 0x12, {k = "session", op = "host_left_world"}), "host message refused")
+assert(not from(1, 0x30, {k = "roster"}) and not from(1, 0x30, {k = "crowd"}) and not from(1, 0x31, {k = "mobs"}) and
+  not from(1, 0x12, {k = "session", op = "host_left_world"}) and not from(1, 0x12, {k = "session", op = "rep"}),
+  "forged host message accepted")
+assert(from(1, 0x20, {}) and from(1, 0x12, {k = "session", op = "speed"}) and from(1, 0x30, {k = "staff"}), "builder refused")
+assert(not from(3, 0x20, {}) and not from(3, 0x30, {k = "staff"}) and not from(3, 0x12, {k = "session", op = "speed"}) and
+  not from(3, 0x13, {k = "vpose"}), "viewer allowed to change the zoo")
+assert(from(3, 0x10, {}) and from(3, 0x12, {k = "action"}) and from(3, 0x12, {group = "TM"}), "viewer not seen")
+-- the DLL's "<type>@<slot>" line through the real receive path
+local sIn = "33@3 - {}\n33 - {}\n"
+sIn = sIn .. string.rep("\n", (8 - #sIn % 8) % 8)
+for k = 0, #sIn // 8 - 1 do
+  local v = 0
+  for n = 8, 1, -1 do v = v * 256 + string.byte(sIn, k * 8 + n) end
+  t[16 + 8192 + 1 + t[11] % 8192] = v
+  t[11] = t[11] + 1
+end
+local tRx = Bridge.Receive()
+assert(#tRx == 2 and tRx[1].nType == 33 and tRx[1].nSender == 3 and tRx[2].nSender == 0, "sender not parsed")
 return "ok: " .. N .. " lines (" .. #text .. " bytes) through a 65536 byte ring"
 """
 

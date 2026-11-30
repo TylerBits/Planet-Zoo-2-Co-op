@@ -15,6 +15,7 @@ enum class PacketType : std::uint8_t {
     HANDSHAKE_HELLO = 0x01,
     SAVE_CHUNK_DATA = 0x02,
     SAVE_LOAD_COMMIT = 0x03,
+    PLAYER_LIST = 0x04, // host -> guest JSON: {"self":slot,"list":[{slot,id,name,role}]}
     CURSOR_TRANSFORM_20HZ = 0x10,
     LEDGER_SYNC_1HZ = 0x11,
     PRESENCE_AVATAR = 0x12, // JSON avatar look, actions (k="action"), & reliable vehicle events (k="vehicle")
@@ -32,8 +33,11 @@ struct PacketHeader {
     std::uint8_t version;       // kProtocolVersion
     PacketType type;
     std::uint16_t flags;        // bit 0: LZ4 compressed
-    std::uint32_t sequence;     // monotonic per sender
+    std::uint32_t sequence;     // unreliable packets: monotonic per connection
     std::uint32_t payload_size; // bytes following the header
+    std::uint32_t op;           // edits: place in the host's order (0 = none / not from the host yet)
+    std::uint8_t sender;        // player slot, stamped by the host (0 = host); a guest's own value is ignored
+    std::uint8_t reserved[3];
 };
 
 struct CursorTransformPayload {
@@ -52,13 +56,14 @@ struct LedgerSyncPayload {
 };
 #pragma pack(pop)
 
-static_assert(sizeof(PacketHeader) == 16);
+static_assert(sizeof(PacketHeader) == 24);
 static_assert(sizeof(CursorTransformPayload) == 36);
 static_assert(sizeof(LedgerSyncPayload) == 20);
 
 inline constexpr std::uint32_t kPacketMagic = 0x505A3243; // 'PZ2C'
 // v2: ACTION_DELETE_SPATIAL carries JSON (part name, peer-owned flag) instead of a fixed struct.
-inline constexpr std::uint8_t kProtocolVersion = 0x02;
+// v3: sender slot + edit order in the header, player list; the host relays and checks what guests send.
+inline constexpr std::uint8_t kProtocolVersion = 0x03;
 inline constexpr std::uint16_t kFlagLz4 = 0x0001;
 inline constexpr std::uint32_t kMaxPacketSize = 512 * 1024; // Steam's max reliable message size
 inline constexpr std::uint32_t kMaxPayloadSize = kMaxPacketSize - sizeof(PacketHeader);
@@ -68,6 +73,7 @@ constexpr bool isKnownPacketType(std::uint8_t t) {
     case PacketType::HANDSHAKE_HELLO:
     case PacketType::SAVE_CHUNK_DATA:
     case PacketType::SAVE_LOAD_COMMIT:
+    case PacketType::PLAYER_LIST:
     case PacketType::CURSOR_TRANSFORM_20HZ:
     case PacketType::LEDGER_SYNC_1HZ:
     case PacketType::PRESENCE_AVATAR:
@@ -89,9 +95,10 @@ constexpr bool isUnreliable(PacketType t) {
            t == PacketType::VEHICLE_POSE_20HZ || t == PacketType::ANIMAL_WAYPOINT_10HZ;
 }
 
-// Only the host may originate these (host-authoritative save + ledger).
+// Only the host may originate these (host-authoritative save, ledger, player list, animal / staff / visitor poses).
 constexpr bool isHostOnly(PacketType t) {
-    return t == PacketType::SAVE_CHUNK_DATA || t == PacketType::SAVE_LOAD_COMMIT || t == PacketType::LEDGER_SYNC_1HZ;
+    return t == PacketType::SAVE_CHUNK_DATA || t == PacketType::SAVE_LOAD_COMMIT || t == PacketType::PLAYER_LIST ||
+           t == PacketType::LEDGER_SYNC_1HZ || t == PacketType::ANIMAL_WAYPOINT_10HZ;
 }
 
 // Player actions: dropped on the way out while g_IsApplyingRemoteAction is set.

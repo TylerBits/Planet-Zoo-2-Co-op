@@ -1,7 +1,7 @@
 #include "steam_p2p.hpp"
 
 #include "diag.hpp"
-#include "lz4_codec.hpp"
+#include "peer_hub.hpp"
 #include "spsc_queue.hpp"
 #include "vehicle_patch.hpp"
 
@@ -511,6 +511,9 @@ std::optional<std::uint64_t> parseU64(const std::string& text) {
 
 using Clock = std::chrono::steady_clock;
 
+// shortcut: the DLL handles kMaxPlayers, the game's Lua still holds one friend; raise once it has a player table.
+constexpr int kLobbyPlayers = 2;
+
 class Session {
 public:
     [[noreturn]] void run() {
@@ -553,10 +556,11 @@ public:
         }
         drainOutgoing();
         if (ready_) {
-            flushReliable();
+            hub_.flushReliable();
+            closeDropped();
         }
         if (ready_ && now >= nextUnreliableFlush_) {
-            flushUnreliable(); // Channel 1 runs at 40 Hz so 20 Hz presence poses don't alias/stutter.
+            hub_.flushUnreliable(); // Channel 1 runs at 40 Hz so 20 Hz presence poses don't alias/stutter.
             nextUnreliableFlush_ = now + 25ms;
         }
     }
@@ -605,6 +609,19 @@ private:
                 return;
             }
             emit(R"({"event":"invited","id":")" + std::to_string(*friendId) + "\"}");
+        } else if (cmd == "set_role" || cmd == "kick") {
+            const auto slot = parseU64(jsonGetString(json, "slot"));
+            const PeerHub::Peer* p = role_ == Role::Host && slot ? hub_.peer(static_cast<std::size_t>(*slot)) : nullptr;
+            const std::string want = jsonGetString(json, "role");
+            if (p == nullptr || (cmd == "set_role" && want != "builder" && want != "viewer")) {
+                emitError("invalid_player");
+            } else if (cmd == "kick") {
+                dropped_.push_back({p->conn, "removed by the host"});
+                closeDropped();
+            } else {
+                hub_.setRole(static_cast<std::size_t>(*slot), want == "viewer" ? PeerRole::Viewer : PeerRole::Builder);
+                sendPlayerList();
+            }
         } else if (cmd == "veh_bounds") {
             const bool remove = jsonGetString(json, "remove") == "1";
             pz2::setVehicleForcedBoundariesRemoved(remove);
@@ -672,8 +689,8 @@ private:
         if (api_.user && api_.GetSteamID) {
             ids.push_back(api_.GetSteamID(api_.user));
         }
-        if (peer_ != 0) {
-            ids.push_back(peer_);
+        if (partnerId() != 0) {
+            ids.push_back(partnerId());
         }
         for (const Entry& e : list) {
             ids.push_back(e.id);
@@ -719,7 +736,7 @@ private:
     }
 
     void startHost() {
-        call_ = api_.CreateLobby(api_.matchmaking, lobbyType_, 2);
+        call_ = api_.CreateLobby(api_.matchmaking, lobbyType_, kLobbyPlayers);
         if (call_ == 0) {
             emitError("create_lobby_failed");
             return;
@@ -753,11 +770,16 @@ private:
         if (!ready_) {
             return;
         }
-        if (conn_ != 0) {
-            api_.CloseConnection(api_.sockets, conn_, steam::kEndReasonAppGeneric, "left session", _linger);
+        for (std::size_t i = 0; i < kMaxPlayers; ++i) {
+            if (const PeerHub::Peer* p = hub_.peer(i)) {
+                api_.CloseConnection(api_.sockets, p->conn, steam::kEndReasonAppGeneric, "left session", _linger);
+            }
         }
-        if (acceptConn_ != 0) {
-            api_.CloseConnection(api_.sockets, acceptConn_, steam::kEndReasonAppGeneric, "left session", false);
+        if (hostConn_ != 0 && hub_.slotOf(hostConn_) < 0) {
+            api_.CloseConnection(api_.sockets, hostConn_, steam::kEndReasonAppGeneric, "left session", false);
+        }
+        for (const Joining& j : joining_) {
+            api_.CloseConnection(api_.sockets, j.conn, steam::kEndReasonAppGeneric, "left session", false);
         }
         if (listen_ != 0) {
             api_.CloseListenSocket(api_.sockets, listen_);
@@ -769,21 +791,61 @@ private:
         // lobby as soon as it resolves because role_ is None by then.
         role_ = Role::None;
         lobby_ = 0;
-        peer_ = 0;
+        hostId_ = 0;
         listen_ = 0;
-        conn_ = 0;
-        acceptConn_ = 0;
-        connected_ = false;
-        for (auto& p : pendingUnreliable_) {
-            p.clear();
+        hostConn_ = 0;
+        joining_.clear();
+        dropped_.clear();
+        hub_.reset(false);
+    }
+
+    // The player shown as the partner: the host for a guest, the first guest for a host.
+    std::uint64_t partnerId() const {
+        if (role_ != Role::Host) {
+            return hostId_;
         }
-        reliableBacklog_.clear();
+        for (std::size_t i = 1; i < kMaxPlayers; ++i) {
+            if (const PeerHub::Peer* p = hub_.peer(i)) {
+                return p->steamId;
+            }
+        }
+        return 0;
+    }
+
+    // Host: who is in the room, to every guest (with its own slot) and to our own game.
+    void sendPlayerList() {
+        if (role_ != Role::Host) {
+            return;
+        }
+        std::string list = R"({"slot":0,"role":"host","id":")" +
+                           std::to_string(api_.user && api_.GetSteamID ? api_.GetSteamID(api_.user) : 0) + R"(","name":)" +
+                           jsonQuote(api_.friends && api_.GetPersonaName ? api_.GetPersonaName(api_.friends) : "") + "}";
+        for (std::size_t i = 1; i < kMaxPlayers; ++i) {
+            if (const PeerHub::Peer* p = hub_.peer(i)) {
+                list += R"(,{"slot":)" + std::to_string(i) + R"(,"role":")" +
+                        (p->role == PeerRole::Viewer ? "viewer" : "builder") + R"(","id":")" + std::to_string(p->steamId) +
+                        R"(","name":)" +
+                        jsonQuote(api_.friends && api_.GetFriendPersonaName
+                                      ? api_.GetFriendPersonaName(api_.friends, p->steamId)
+                                      : "") +
+                        "}";
+            }
+        }
+        const std::string tail = R"(,"list":[)" + list + "]}";
+        for (std::size_t i = 1; i < kMaxPlayers; ++i) {
+            if (hub_.peer(i) != nullptr) {
+                const std::string json = R"({"self":)" + std::to_string(i) + tail;
+                hub_.sendTo(i, PacketType::PLAYER_LIST, reinterpret_cast<const std::uint8_t*>(json.data()),
+                            static_cast<std::uint32_t>(json.size()));
+            }
+        }
+        emit(R"({"event":"players","self":0)" + tail);
     }
 
     void emitStatus() {
         const char* role = role_ == Role::Host ? "host" : role_ == Role::Client ? "client" : "none";
         std::string json = std::string(R"({"event":"status","steam_ready":)") + (ready_ ? "true" : "false") +
-                           R"(,"role":")" + role + R"(","connected":)" + (connected_ ? "true" : "false") +
+                           R"(,"role":")" + role + R"(","connected":)" + (hub_.count() != 0 ? "true" : "false") +
                            R"(,"pending":)" + (pending_ != Pending::None ? "true" : "false") + R"(,"privacy":")" +
                            (lobbyType_ == steam::kLobbyTypePublic ? "public" : "friends") + "\"";
         if (lobby_ != 0) {
@@ -795,15 +857,20 @@ private:
         if (ready_ && api_.user && api_.GetSteamID) {
             json += R"(,"self_id":")" + std::to_string(api_.GetSteamID(api_.user)) + "\"";
         }
-        if (peer_ != 0) {
-            json += R"(,"partner_id":")" + std::to_string(peer_) + "\"";
+        const std::uint64_t partner = partnerId();
+        if (partner != 0) {
+            json += R"(,"partner_id":")" + std::to_string(partner) + "\"";
         }
-        if (ready_ && peer_ != 0 && api_.friends && api_.GetFriendPersonaName) {
-            json += R"(,"partner_name":)" + jsonQuote(api_.GetFriendPersonaName(api_.friends, peer_));
+        if (ready_ && partner != 0 && api_.friends && api_.GetFriendPersonaName) {
+            json += R"(,"partner_name":)" + jsonQuote(api_.GetFriendPersonaName(api_.friends, partner));
         }
         steam::RealTimeStatus rt{};
-        if (connected_ && api_.GetConnectionRealTimeStatus &&
-            api_.GetConnectionRealTimeStatus(api_.sockets, conn_, &rt, 0, nullptr) == steam::kResultOK) {
+        const PeerHub::Peer* shown = nullptr;
+        for (std::size_t i = 0; i < kMaxPlayers && shown == nullptr; ++i) {
+            shown = hub_.peer(i);
+        }
+        if (shown != nullptr && api_.GetConnectionRealTimeStatus &&
+            api_.GetConnectionRealTimeStatus(api_.sockets, shown->conn, &rt, 0, nullptr) == steam::kResultOK) {
             json += R"(,"ping":)" + std::to_string(rt.ping);
         }
         json += "}";
@@ -845,6 +912,7 @@ private:
                 return;
             }
             lobby_ = result.lobby;
+            hub_.reset(true);
             const auto option = statusCallbackOption();
             listen_ = api_.CreateListenSocketP2P(api_.sockets, steam::kVirtualPort, 1, &option);
             if (listen_ == 0) {
@@ -872,14 +940,15 @@ private:
             return;
         }
         lobby_ = result.lobby;
+        hub_.reset(false);
         steam::SteamNetworkingIdentity host{};
         host.type = steam::kIdentityTypeSteamID;
         host.size = sizeof(std::uint64_t);
         host.u.steamID64 = api_.GetLobbyOwner(api_.matchmaking, lobby_);
-        peer_ = host.u.steamID64;
+        hostId_ = host.u.steamID64;
         const auto option = statusCallbackOption();
-        conn_ = api_.ConnectP2P(api_.sockets, &host, steam::kVirtualPort, 1, &option);
-        if (conn_ == 0) {
+        hostConn_ = api_.ConnectP2P(api_.sockets, &host, steam::kVirtualPort, 1, &option);
+        if (hostConn_ == 0) {
             leave();
             emitError("connect_failed");
             return;
@@ -909,26 +978,17 @@ private:
         for (const StatusEvent& e : events) {
             switch (e.state) {
             case steam::kStateConnecting:
-                // Host side: an incoming connection. Only one peer, and it must be in our lobby.
-                if (role_ == Role::Host && e.conn != conn_ && e.conn != acceptConn_) {
-                    if (conn_ == 0 && acceptConn_ == 0) {
-                        acceptConn_ = e.conn;
-                        acceptRemote_ = e.remoteSteamId;
-                        acceptDeadline_ = now + std::chrono::seconds(5);
+                // Host side: an incoming connection; its player must be in our lobby.
+                if (role_ == Role::Host && hub_.slotOf(e.conn) < 0 && findJoining(e.conn) == joining_.end()) {
+                    if (hub_.count() + joining_.size() + 1 < static_cast<std::size_t>(kLobbyPlayers)) {
+                        joining_.push_back({e.conn, e.remoteSteamId, now + std::chrono::seconds(5), false});
                     } else {
                         api_.CloseConnection(api_.sockets, e.conn, steam::kEndReasonAppGeneric, "session full", false);
                     }
                 }
                 break;
             case steam::kStateConnected:
-                if (e.conn == conn_ && !connected_) {
-                    connected_ = true;
-                    sendSeq_ = 0;
-                    lastRecvSeq_.fill(0);
-                    reliableBacklog_.clear();
-                    sendPacket(PacketType::HANDSHAKE_HELLO, nullptr, 0);
-                    emit(R"({"event":"peer_connected"})");
-                }
+                onConnected(e.conn);
                 break;
             case steam::kStateClosedByPeer:
             case steam::kStateProblemDetectedLocally:
@@ -936,25 +996,7 @@ private:
                 diagLog("steam: connection closed (" +
                         std::string(e.state == steam::kStateClosedByPeer ? "by peer" : "problem detected locally") +
                         ") reason=" + std::to_string(e.endReason) + " " + e.endDebug);
-                if (e.conn == acceptConn_) {
-                    acceptConn_ = 0;
-                }
-                if (e.conn == conn_) {
-                    const bool wasConnected = connected_;
-                    conn_ = 0;
-                    connected_ = false;
-                    if (role_ == Role::Host) {
-                        peer_ = 0; // the room stays open for someone else
-                    }
-                    reliableBacklog_.clear();
-                    emit(R"({"event":"peer_disconnected"})");
-                    // A guest has no reconnect: without leaving, its UI would show "Joining..." forever.
-                    if (role_ == Role::Client) {
-                        leave();
-                        emit(R"({"event":"left"})");
-                        emitError(wasConnected ? "connection_lost" : "connect_failed");
-                    }
-                }
+                onClosed(e.conn);
                 break;
             default:
                 break;
@@ -963,175 +1005,152 @@ private:
 
         // The joiner's lobby membership can reach us slightly after its connect request,
         // so membership is re-checked for a few seconds before rejecting.
-        if (acceptConn_ != 0) {
-            if (isLobbyMember(acceptRemote_)) {
-                if (api_.AcceptConnection(api_.sockets, acceptConn_) == steam::kResultOK) {
-                    conn_ = acceptConn_;
-                    peer_ = acceptRemote_;
-                } else {
-                    api_.CloseConnection(api_.sockets, acceptConn_, steam::kEndReasonAppGeneric, "accept failed", false);
-                }
-                acceptConn_ = 0;
-            } else if (now >= acceptDeadline_) {
-                api_.CloseConnection(api_.sockets, acceptConn_, steam::kEndReasonAppGeneric, "not a lobby member", false);
-                acceptConn_ = 0;
+        for (auto j = joining_.begin(); j != joining_.end();) {
+            const char* refuse = nullptr;
+            if (j->accepted) {
+                // waiting for Steam to report it connected
+            } else if (isLobbyMember(j->steamId)) {
+                j->accepted = api_.AcceptConnection(api_.sockets, j->conn) == steam::kResultOK;
+                refuse = j->accepted ? nullptr : "accept failed";
+            } else if (now >= j->deadline) {
+                refuse = "not a lobby member";
             }
+            if (refuse != nullptr) {
+                api_.CloseConnection(api_.sockets, j->conn, steam::kEndReasonAppGeneric, refuse, false);
+                j = joining_.erase(j);
+            } else {
+                ++j;
+            }
+        }
+    }
+
+    struct Joining {
+        steam::HSteamNetConnection conn;
+        std::uint64_t steamId;
+        Clock::time_point deadline;
+        bool accepted;
+    };
+
+    std::vector<Joining>::iterator findJoining(steam::HSteamNetConnection conn) {
+        return std::find_if(joining_.begin(), joining_.end(), [conn](const Joining& j) { return j.conn == conn; });
+    }
+
+    void onConnected(steam::HSteamNetConnection conn) {
+        if (hub_.slotOf(conn) >= 0) {
+            return;
+        }
+        std::uint64_t steamId = hostId_;
+        if (role_ == Role::Host) {
+            const auto j = findJoining(conn);
+            if (j == joining_.end()) {
+                return;
+            }
+            steamId = j->steamId;
+            joining_.erase(j);
+        } else if (conn != hostConn_) {
+            return;
+        }
+        const int slot = hub_.addPeer(conn, steamId, static_cast<std::size_t>(kLobbyPlayers));
+        if (slot < 0) {
+            api_.CloseConnection(api_.sockets, conn, steam::kEndReasonAppGeneric, "session full", false);
+            return;
+        }
+        hub_.sendTo(static_cast<std::size_t>(slot), PacketType::HANDSHAKE_HELLO, nullptr, 0);
+        sendPlayerList();
+        emit(R"({"event":"peer_connected"})");
+    }
+
+    void onClosed(steam::HSteamNetConnection conn) {
+        if (const auto j = findJoining(conn); j != joining_.end()) {
+            joining_.erase(j);
+            return;
+        }
+        const bool wasPeer = hub_.slotOf(conn) >= 0;
+        if (!wasPeer && (role_ != Role::Client || conn != hostConn_)) {
+            return;
+        }
+        hub_.removePeer(conn);
+        emit(R"({"event":"peer_disconnected"})");
+        // A guest has no reconnect: without leaving, its UI would show "Joining..." forever. A host's room stays open.
+        if (role_ == Role::Client) {
+            const bool mismatch = versionMismatch_;
+            versionMismatch_ = false;
+            hostConn_ = 0;
+            leave();
+            emit(R"({"event":"left"})");
+            emitError(wasPeer && !mismatch ? "connection_lost" : "connect_failed");
+        } else {
+            sendPlayerList();
+        }
+    }
+
+    // Connections the hub or the host gave up on; closed here, outside the hub's own loops.
+    void closeDropped() {
+        while (!dropped_.empty()) {
+            const auto [conn, why] = dropped_.back();
+            dropped_.pop_back();
+            diagLog(std::string("steam: closing a connection: ") + why);
+            versionMismatch_ = std::strcmp(why, "mod version mismatch") == 0;
+            api_.CloseConnection(api_.sockets, conn, steam::kEndReasonAppGeneric, why, true);
+            onClosed(conn);
         }
     }
 
     // ---- packets ----------------------------------------------------------------------------
     void receive() {
         // While the game is not reading, messages are left in Steam's own receive queue.
-        if (!g_incoming.flush() || !connected_) {
+        if (!g_incoming.flush()) {
             return;
         }
-        std::array<steam::SteamNetworkingMessage*, 64> msgs{};
-        const int count = api_.ReceiveMessagesOnConnection(api_.sockets, conn_, msgs.data(), static_cast<int>(msgs.size()));
-        for (int i = 0; i < count; ++i) {
-            handleIncoming(static_cast<const std::uint8_t*>(msgs[static_cast<std::size_t>(i)]->data),
-                           msgs[static_cast<std::size_t>(i)]->size);
-            api_.ReleaseMessage(msgs[static_cast<std::size_t>(i)]);
-        }
-    }
-
-    // Everything from the wire is untrusted: validate before it reaches the game.
-    void handleIncoming(const std::uint8_t* data, std::int32_t size) {
-        if (data == nullptr || size < static_cast<std::int32_t>(sizeof(PacketHeader))) {
-            return;
-        }
-        PacketHeader header{};
-        std::memcpy(&header, data, sizeof(header));
-        const auto payloadSize = static_cast<std::uint32_t>(size) - static_cast<std::uint32_t>(sizeof(PacketHeader));
-        const auto typeByte = static_cast<std::uint8_t>(header.type);
-        if (header.magic != kPacketMagic || header.version != kProtocolVersion || (header.flags & ~kFlagLz4) != 0 ||
-            header.payload_size != payloadSize || !isKnownPacketType(typeByte)) {
-            return;
-        }
-        const PacketType type = header.type;
-        if (isHostOnly(type) && role_ != Role::Client) {
-            return; // only the host sends these, so only a client accepts them
-        }
-        if (isUnreliable(type)) {
-            if (header.sequence <= lastRecvSeq_[typeByte]) {
-                return; // stale/out-of-order unreliable update
+        for (std::size_t slot = 0; slot < kMaxPlayers; ++slot) {
+            const PeerHub::Peer* p = hub_.peer(slot);
+            if (p == nullptr) {
+                continue;
             }
-            lastRecvSeq_[typeByte] = header.sequence;
-        }
-        const std::uint8_t* bodyPtr = data + sizeof(PacketHeader);
-        std::uint32_t bodySize = payloadSize;
-        std::vector<std::uint8_t> decompressed;
-        if ((header.flags & kFlagLz4) != 0) {
-            auto plain = lz4DecompressPayload(bodyPtr, bodySize, kMaxPayloadSize);
-            if (!plain) {
-                diagLog("steam: dropped malformed LZ4 packet type " + std::to_string(typeByte));
-                return;
+            const steam::HSteamNetConnection conn = p->conn;
+            std::array<steam::SteamNetworkingMessage*, 64> msgs{};
+            const int count = api_.ReceiveMessagesOnConnection(api_.sockets, conn, msgs.data(), static_cast<int>(msgs.size()));
+            for (int i = 0; i < count; ++i) {
+                const auto* m = msgs[static_cast<std::size_t>(i)];
+                if (m->size > 0) {
+                    hub_.receive(conn, static_cast<const std::uint8_t*>(m->data), static_cast<std::size_t>(m->size));
+                }
+                api_.ReleaseMessage(msgs[static_cast<std::size_t>(i)]);
             }
-            decompressed = std::move(*plain);
-            bodyPtr = decompressed.data();
-            bodySize = static_cast<std::uint32_t>(decompressed.size());
         }
-        const std::uint32_t fixed = fixedPayloadSize(type);
-        if (fixed != 0 && fixed != bodySize) {
-            return;
-        }
-        NetMessage msg{MsgKind::Packet, std::vector<std::uint8_t>(1 + bodySize)};
-        msg.data[0] = typeByte;
-        if (bodySize != 0) {
-            std::memcpy(msg.data.data() + 1, bodyPtr, bodySize);
-        }
-        g_incoming.push(std::move(msg));
+        closeDropped();
     }
 
     void drainOutgoing() {
         while (auto msg = g_OutgoingQueue.pop()) {
             if (msg->kind == MsgKind::Json) {
                 handleCommand(std::string_view(reinterpret_cast<const char*>(msg->data.data()), msg->data.size()));
-            } else if (ready_ && connected_) {
-                queuePacket(std::move(msg->data));
+            } else if (ready_ && hub_.count() != 0) {
+                hub_.sendLocal(std::move(msg->data));
             }
             // No peer yet: local actions are simply dropped.
         }
     }
 
-    void queuePacket(std::vector<std::uint8_t>&& data) {
-        if (data.empty() || !isKnownPacketType(data[0]) || data.size() - 1 > kMaxPayloadSize) {
-            return;
+    SendResult sendRaw(steam::HSteamNetConnection conn, const std::uint8_t* data, std::uint32_t size, bool reliable) {
+        const std::int32_t result = api_.SendMessageToConnection(
+            api_.sockets, conn, data, size, reliable ? steam::kSendReliable : steam::kSendUnreliableNoNagle, nullptr);
+        if (result == steam::kResultLimitExceeded) {
+            return SendResult::Full;
         }
-        const auto type = static_cast<PacketType>(data[0]);
-        const auto payloadSize = static_cast<std::uint32_t>(data.size() - 1);
-        const std::uint32_t fixed = fixedPayloadSize(type);
-        if ((fixed != 0 && fixed != payloadSize) || (isHostOnly(type) && role_ != Role::Host)) {
-            return;
-        }
-        if (isUnreliable(type)) {
-            pendingUnreliable_[data[0]] = std::move(data);
-        } else {
-            reliableBacklog_.push_back(frame(type, data.data() + 1, payloadSize));
-            flushReliable();
-        }
-    }
-
-    // Steam rejects reliable sends with LimitExceeded once its send buffer is full (e.g. while a
-    // park save streams); those packets wait here, in order, instead of being lost.
-    void flushReliable() {
-        while (connected_ && !reliableBacklog_.empty()) {
-            const auto& buffer = reliableBacklog_.front();
-            const std::int32_t result = api_.SendMessageToConnection(
-                api_.sockets, conn_, buffer.data(), static_cast<std::uint32_t>(buffer.size()), steam::kSendReliable, nullptr);
-            if (result == steam::kResultLimitExceeded) {
-                return;
-            }
-            if (result != steam::kResultOK) {
-                debugLog("SendMessageToConnection failed (reliable)");
-            }
-            reliableBacklog_.pop_front();
-        }
-    }
-
-    void flushUnreliable() {
-        for (auto& data : pendingUnreliable_) {
-            if (!data.empty()) {
-                if (connected_) {
-                    sendPacket(static_cast<PacketType>(data[0]), data.data() + 1, static_cast<std::uint32_t>(data.size() - 1));
-                }
-                data.clear();
-            }
-        }
-    }
-
-    std::vector<std::uint8_t> frame(PacketType type, const std::uint8_t* payload, std::uint32_t payloadSize) {
-        std::uint16_t flags = 0;
-        const std::uint8_t* wirePtr = payload;
-        std::uint32_t wireSize = payloadSize;
-        std::vector<std::uint8_t> compressed;
-        // LZ4-compress larger reliable payloads (save chunks, blueprints, area regions) when smaller on the wire.
-        if (!isUnreliable(type) && payload != nullptr && payloadSize >= 256) {
-            if (auto lz4 = lz4CompressPayload(payload, payloadSize)) {
-                if (lz4->size() <= kMaxPayloadSize) {
-                    compressed = std::move(*lz4);
-                    wirePtr = compressed.data();
-                    wireSize = static_cast<std::uint32_t>(compressed.size());
-                    flags = kFlagLz4;
-                }
-            }
-        }
-        const PacketHeader header{kPacketMagic, kProtocolVersion, type, flags, ++sendSeq_, wireSize};
-        std::vector<std::uint8_t> buffer(sizeof(header) + wireSize);
-        std::memcpy(buffer.data(), &header, sizeof(header));
-        if (wireSize != 0) {
-            std::memcpy(buffer.data() + sizeof(header), wirePtr, wireSize);
-        }
-        return buffer;
-    }
-
-    void sendPacket(PacketType type, const std::uint8_t* payload, std::uint32_t payloadSize) {
-        const std::vector<std::uint8_t> buffer = frame(type, payload, payloadSize);
-        const int flags = isUnreliable(type) ? steam::kSendUnreliableNoNagle : steam::kSendReliable;
-        const std::int32_t result = api_.SendMessageToConnection(api_.sockets, conn_, buffer.data(),
-                                                                 static_cast<std::uint32_t>(buffer.size()), flags, nullptr);
         if (result != steam::kResultOK) {
             debugLog("SendMessageToConnection failed");
         }
+        return result == steam::kResultOK ? SendResult::Ok : SendResult::Failed;
+    }
+
+    void deliverToGame(PacketType type, std::uint8_t sender, const std::uint8_t* body, std::uint32_t size) {
+        NetMessage msg{MsgKind::Packet, std::vector<std::uint8_t>(1 + size), sender};
+        msg.data[0] = static_cast<std::uint8_t>(type);
+        if (size != 0) {
+            std::memcpy(msg.data.data() + 1, body, size);
+        }
+        g_incoming.push(std::move(msg));
     }
 
     steam::Api api_;
@@ -1142,21 +1161,23 @@ private:
     Pending pending_ = Pending::None;
     steam::SteamAPICall_t call_ = 0;
     std::uint64_t lobby_ = 0;
-    std::uint64_t peer_ = 0; // the other player's SteamID (host: accepted joiner, client: lobby owner)
+    std::uint64_t hostId_ = 0; // client: the lobby owner
     std::int32_t lobbyType_ = steam::kLobbyTypeFriendsOnly;
     std::unordered_set<std::uint64_t> avatarsSent_;
     steam::HSteamListenSocket listen_ = 0;
-    steam::HSteamNetConnection conn_ = 0;
-    bool connected_ = false;
-
-    steam::HSteamNetConnection acceptConn_ = 0;
-    std::uint64_t acceptRemote_ = 0;
-    Clock::time_point acceptDeadline_{};
-
-    std::uint32_t sendSeq_ = 0;
-    std::array<std::uint32_t, 256> lastRecvSeq_{};
-    std::array<std::vector<std::uint8_t>, 256> pendingUnreliable_{};
-    std::deque<std::vector<std::uint8_t>> reliableBacklog_;
+    steam::HSteamNetConnection hostConn_ = 0; // client: the connection to the host, also before it is up
+    std::vector<Joining> joining_;
+    std::vector<std::pair<steam::HSteamNetConnection, const char*>> dropped_;
+    bool versionMismatch_ = false;
+    PeerHub hub_{{
+        [this](PeerHub::Conn conn, const std::uint8_t* data, std::uint32_t size, bool reliable) {
+            return sendRaw(conn, data, size, reliable);
+        },
+        [this](PacketType type, std::uint8_t sender, const std::uint8_t* body, std::uint32_t size) {
+            deliverToGame(type, sender, body, size);
+        },
+        [this](PeerHub::Conn conn, const char* why) { dropped_.push_back({conn, why}); },
+    }};
 };
 
 void stepSessionFromMainThread() {

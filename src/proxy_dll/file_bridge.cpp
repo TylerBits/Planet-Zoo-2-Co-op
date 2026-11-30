@@ -536,6 +536,9 @@ void FileBridge::forward(const NetMessage& msg) {
     }
     const std::uint8_t typeByte = msg.data[0];
     const auto type = static_cast<PacketType>(typeByte);
+    // "<type>@<slot>" names the guest it came from; a plain type came from the host.
+    const std::string at = msg.sender != 0 ? "@" + std::to_string(msg.sender) : std::string();
+    const std::string typeText = std::to_string(typeByte) + at;
     const std::uint8_t* payload = msg.data.data() + 1;
     const std::size_t size = msg.data.size() - 1;
     std::string line;
@@ -555,7 +558,7 @@ void FileBridge::forward(const NetMessage& msg) {
     case PacketType::HANDSHAKE_HELLO: {
         // C++ connect hello is 0 bytes ("1 - {}"); Lua sends JSON metadata (mode, scenario, diff, wild, ver).
         if (size == 0) {
-            line = "1 - {}";
+            line = "1" + at + " - {}";
             break;
         }
         constexpr std::size_t kMaxHelloJson = 2048;
@@ -571,7 +574,7 @@ void FileBridge::forward(const NetMessage& msg) {
                 return;
             }
         }
-        line = "1 - " + std::string(body);
+        line = "1" + at + " - " + std::string(body);
         break;
     }
     default:
@@ -580,7 +583,7 @@ void FileBridge::forward(const NetMessage& msg) {
             if (json.empty()) {
                 return;
             }
-            line = std::to_string(typeByte) + " - " + json;
+            line = typeText + " - " + json;
         } else {
             const std::string_view body(reinterpret_cast<const char*>(payload), size);
             const std::size_t split = body.find('\0');
@@ -595,7 +598,7 @@ void FileBridge::forward(const NetMessage& msg) {
                     return;
                 }
             }
-            line = std::to_string(typeByte) + " " + rxFile + " " + std::string(json);
+            line = typeText + " " + rxFile + " " + std::string(json);
         }
         break;
     }
