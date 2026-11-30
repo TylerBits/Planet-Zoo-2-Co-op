@@ -37,6 +37,7 @@ local c_sEnginePrefix = "/run/PZ2Coop/"
 -- Solo test mode (Bridge.SetLoopback): mirror offset and a cap so a leaking echo cannot loop forever.
 local c_nLoopOffsetCm = 5000 -- 50 m: wider than the prefab aquariums (29 m)
 local c_nLoopLimit = 200
+local c_nPlayerList = 0x04
 local c_nHandshakeHello, c_nSaveChunkData, c_nSaveLoadCommit, c_nCursor, c_nLedgerSync, c_nPresenceAvatar, c_nVehiclePose =
   0x01, 0x02, 0x03, 0x10, 0x11, 0x12, 0x13
 local c_sModVersion = "0.5.0-beta.1"
@@ -485,12 +486,14 @@ Bridge.Receive = function()
         table.insert(tOut, {sKind = "event", tData = tData})
       end
     elseif sLine ~= "" then
-      local sType, sFile, sJson = string.match(sLine, "^(%d+) (%S+) (.*)$")
+      -- "<type>@<slot>": the guest it came from, as stamped by the host; a plain type is the host's own.
+      local sType, sSender, sFile, sJson = string.match(sLine, "^(%d+)@?(%d*) (%S+) (.*)$")
       local tData = sJson and Decode(sJson)
       if tData ~= nil then
         table.insert(tOut, {
           sKind = "packet",
           nType = tonumber(sType),
+          nSender = tonumber(sSender) or 0,
           sFile = sFile ~= "-" and (c_sEnginePrefix .. sFile) or nil,
           tData = tData,
         })
@@ -629,6 +632,8 @@ local TrackSession = function(_tEvent)
     s.sRole = "client"
     tSession.sError = nil
     tSession.tZoo = nil
+  elseif sEvent == "players" then
+    SetPlayers(_tEvent)
   elseif sEvent == "peer_connected" then
     s.bPeerConnected = true
   elseif sEvent == "peer_disconnected" then
@@ -645,6 +650,7 @@ local TrackSession = function(_tEvent)
     tSession.tZoo = nil
   elseif sEvent == "left" then
     DropHeldIn("left the session")
+    s.tPlayers, s.nSelfSlot = nil, nil
     s.bLoopback = false
     s.bPeerConnected = false
     s.tPeerAvatar = nil
@@ -712,6 +718,44 @@ Bridge.IsSyncedPark = function()
   return s.bSyncedPark == true
 end
 
+-- ---- players and roles (the host's DLL checks packet types; kinds inside the JSON are checked here) ------------
+local SetPlayers = function(_tData)
+  local tPlayers = {}
+  for _, t in ipairs(type(_tData.list) == "table" and _tData.list or {}) do
+    if type(t) == "table" and type(t.slot) == "number" and type(t.role) == "string" then
+      tPlayers[t.slot] = {nSlot = t.slot, sRole = t.role, sId = tostring(t.id), sName = tostring(t.name)}
+    end
+  end
+  s.tPlayers = tPlayers
+  s.nSelfSlot = tonumber(_tData.self)
+end
+
+Bridge.GetPlayers = function()
+  return s.tPlayers or {}, s.nSelfSlot
+end
+
+local c_tHostKinds = {roster = true, crowd = true, mobs = true}
+local c_tHostSessionOps = {rep = true, host_left_world = true}
+local c_tViewerKinds = {action = true, vehicle = true, avatar_req = true}
+
+-- A guest's packet that only the host may send, or that its role does not allow, is dropped.
+local IsAllowedFromSender = function(_tMsg)
+  local nSender = _tMsg.nSender
+  if nSender == nil or nSender == 0 then
+    return true -- the host, or a solo-test loopback
+  end
+  local d = type(_tMsg.tData) == "table" and _tMsg.tData or {}
+  if c_tHostKinds[d.k] or (d.k == "session" and c_tHostSessionOps[d.op]) then
+    return false
+  end
+  local tPlayer = s.tPlayers and s.tPlayers[nSender]
+  if tPlayer ~= nil and tPlayer.sRole == "viewer" then
+    return _tMsg.nType == c_nHandshakeHello or _tMsg.nType == c_nCursor or
+      (_tMsg.nType == c_nPresenceAvatar and (d.k == nil or c_tViewerKinds[d.k] == true))
+  end
+  return true
+end
+
 -- Called every frame by the background task spawned in database.pz2coopluadatabase.lua.
 Bridge.Pump = function(_nDeltaTime)
   local tMessages = Bridge.Update(_nDeltaTime)
@@ -743,11 +787,19 @@ Bridge.Pump = function(_nDeltaTime)
     end
   end
   for _, tMsg in ipairs(tMessages) do
-    local bHold = s.tHeldIn ~= nil and tMsg.sKind == "packet" and IsZooEdit(tMsg.nType, tMsg.tData)
-    if bHold then
+    local bRefused = tMsg.sKind == "packet" and not IsAllowedFromSender(tMsg)
+    local bHold = not bRefused and s.tHeldIn ~= nil and tMsg.sKind == "packet" and IsZooEdit(tMsg.nType, tMsg.tData)
+    if bRefused then
+      s.nRefused = (s.nRefused or 0) + 1
+      if s.nRefused <= 20 then
+        Bridge.Log("refused packet type " .. tostring(tMsg.nType) .. " from player " .. tostring(tMsg.nSender))
+      end
+    elseif bHold then
       table.insert(s.tHeldIn, tMsg)
     elseif tMsg.sKind == "event" then
       TrackSession(tMsg.tData)
+    elseif tMsg.nType == c_nPlayerList then
+      SetPlayers(tMsg.tData)
     elseif tMsg.nType == c_nHandshakeHello and type(tMsg.tData) == "table" then
       if type(tMsg.tData.mode) == "string" and c_tAllowedModes[tMsg.tData.mode] then
         s.sHostMode = tMsg.tData.mode
@@ -791,7 +843,7 @@ Bridge.Pump = function(_nDeltaTime)
         s.sMenuLoad = tMsg.sFile
       end
     end
-    if s.fnHandler ~= nil and not bHold then
+    if s.fnHandler ~= nil and not bHold and not bRefused and tMsg.nType ~= c_nPlayerList then
       s.fnHandler(tMsg)
     end
   end

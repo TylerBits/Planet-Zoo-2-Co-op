@@ -1,7 +1,7 @@
 # Wire Protocol & Steamworks P2P Specification (`docs/NETWORK_PROTOCOL.md`)
 
 ## 0. Status
-Protocol `kProtocolVersion = 0x02`. Core packets (`0x02`/`0x03`, `0x11`, `0x20`, `0x21`, `0x22` paths) crossed two real PCs on 2026-11-25; newer sync modules are offline-tested / solo-verified. Feature claims: `docs/HANDOFF.md`.
+Protocol `kProtocolVersion = 0x03` (not compatible with the released 0x02; another version is disconnected). v3 is offline-tested and solo-regressed only, NOT verified between two PCs. Core packets (`0x02`/`0x03`, `0x11`, `0x20`, `0x21`, `0x22` paths) crossed two real PCs on 2026-11-25; newer sync modules are offline-tested / solo-verified. Feature claims: `docs/HANDOFF.md`.
 
 | Tag | Packets |
 |---|---|
@@ -27,7 +27,7 @@ To allow effortless joining without manual IP configuration:
 - Decoding reconstructs the full 64-bit `CSteamID` and calls `SteamMatchmaking()->JoinLobby(lobbySteamID)`.
 
 ## 3. Packet Header Structure (C++20 `pragma pack(1)`)
-All packets transmitted across `ISteamNetworkingSockets` begin with a fixed 16-byte binary header:
+All packets transmitted across `ISteamNetworkingSockets` begin with a fixed 24-byte binary header:
 
 ```cpp
 #pragma pack(push, 1)
@@ -35,6 +35,7 @@ enum class PacketType : uint8_t {
     HANDSHAKE_HELLO       = 0x01,
     SAVE_CHUNK_DATA       = 0x02,
     SAVE_LOAD_COMMIT      = 0x03,
+    PLAYER_LIST           = 0x04,
     CURSOR_TRANSFORM_20HZ = 0x10,
     LEDGER_SYNC_1HZ       = 0x11,
     PRESENCE_AVATAR       = 0x12,
@@ -49,15 +50,28 @@ enum class PacketType : uint8_t {
 
 struct PacketHeader {
     uint32_t   magic;          // Always 0x505A3243 ('PZ2C')
-    uint8_t    version;        // Protocol version (0x02)
+    uint8_t    version;        // Protocol version (0x03)
     PacketType type;           // PacketType enum
     uint16_t   flags;          // Bit 0: LZ4 Compressed
-    uint32_t   sequence;       // Monotonic packet sequence number
+    uint32_t   sequence;       // Unreliable packets: monotonic per connection
     uint32_t   payload_size;   // Uncompressed/compressed byte count following header
+    uint32_t   op;             // Edits: place in the host's order (0 = none)
+    uint8_t    sender;         // Player slot stamped by the host (0 = host); a guest's own value is ignored
+    uint8_t    reserved[3];
 };
 #pragma pack(pop)
 
 ```
+
+### Lobby, relay and roles (`src/proxy_dll/peer_hub.hpp`) `[IMPLEMENTED]` (offline-tested; lobby size is still 2)
+- Every guest is connected to the host only. The host stamps `sender` from the connection, checks the sender's role, and
+  forwards to the other guests. `0x01` is never forwarded. Host-only types: `0x02 0x03 0x04 0x11 0x31`.
+- `PLAYER_LIST` (`0x04`, host -> guest): `{self, list = [{slot, role = "host" | "builder" | "viewer", id, name}]}`.
+- A viewer may send `0x01 0x10 0x12`. Kinds inside JSON that only the host may send (`roster`, `crowd`, `mobs`, session
+  `rep` / `host_left_world`) are refused by the receiving Lua (`pz2coop.bridge.lua`).
+- Host commands: `{"cmd":"set_role","slot":"1","role":"viewer"}`, `{"cmd":"kick","slot":"1"}`. No UI yet; no ban list.
+- A guest more than 64 MB behind on edits is disconnected; a park save does not count.
+- `kLobbyPlayers` in `steam_p2p.cpp` stays 2 until the game's Lua has a player table.
 
 ## 4. Core Payload Schemas
 

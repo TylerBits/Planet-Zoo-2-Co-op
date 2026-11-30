@@ -85,6 +85,7 @@ enum class MsgKind : std::uint8_t {
 struct NetMessage {
     MsgKind kind = MsgKind::Packet;
     std::vector<std::uint8_t> data;
+    std::uint8_t sender = 0; // incoming packets: player slot (0 = host)
 };
 
 // Steam thread -> IPC thread (remote packets + status events for the game UI/Lua).

@@ -1,5 +1,6 @@
 // Runtime checks for the pure logic in the proxy (run via `ctest` or directly).
 #include "file_bridge.hpp"
+#include "peer_hub.hpp"
 #include "ipc_bridge.hpp"
 #include "lz4_codec.hpp"
 #include "mem_bridge.hpp"
@@ -75,6 +76,217 @@ int main(int argc, char** argv) {
               "jsonQuote keeps a character that starts before the cap");
         const std::string after = std::string(64, 'x') + eAcute;
         check(pz2::jsonQuote(after.c_str()) == "\"" + std::string(64, 'x') + "\"", "jsonQuote cuts at the cap");
+    }
+
+    // A whole lobby in memory: one host, three guests, each guest connected to the host only.
+    {
+        struct Got {
+            pz2::PacketType type;
+            int sender;
+            std::string body;
+        };
+        struct Node {
+            std::vector<Got> got;
+            std::vector<std::pair<std::uint32_t, std::string>> dropped;
+            std::vector<std::vector<std::uint8_t>> wire; // frames sent by this node, for op/sender checks
+            bool full = false;
+            std::unique_ptr<pz2::PeerHub> hub;
+        };
+        Node host;
+        std::array<Node, 3> guests;
+        const auto deliverTo = [](Node& n) {
+            return [&n](pz2::PacketType t, std::uint8_t s, const std::uint8_t* b, std::uint32_t size) {
+                n.got.push_back({t, s, std::string(reinterpret_cast<const char*>(b), size)});
+            };
+        };
+        const auto dropFrom = [](Node& n) {
+            return [&n](std::uint32_t c, const char* why) { n.dropped.push_back({c, why}); };
+        };
+        // Connection 100 + i is guest i seen from the host; every guest sees the host as connection 1.
+        host.hub = std::make_unique<pz2::PeerHub>(pz2::PeerHub::Callbacks{
+            [&](std::uint32_t c, const std::uint8_t* d, std::uint32_t size, bool) {
+                Node& g = guests[c - 100];
+                if (g.full) {
+                    return pz2::SendResult::Full;
+                }
+                host.wire.emplace_back(d, d + size);
+                if (g.hub) {
+                    g.hub->receive(1, d, size);
+                }
+                return pz2::SendResult::Ok;
+            },
+            deliverTo(host), dropFrom(host)});
+        host.hub->reset(true);
+        for (std::size_t i = 0; i < guests.size(); ++i) {
+            Node& g = guests[i];
+            g.hub = std::make_unique<pz2::PeerHub>(pz2::PeerHub::Callbacks{
+                [&host, i](std::uint32_t, const std::uint8_t* d, std::uint32_t size, bool) {
+                    host.hub->receive(100 + static_cast<std::uint32_t>(i), d, size);
+                    return pz2::SendResult::Ok;
+                },
+                deliverTo(g), dropFrom(g)});
+            g.hub->reset(false);
+            check(g.hub->addPeer(1, 900) == 0, "a guest's only peer is the host in slot 0");
+            check(host.hub->addPeer(100 + static_cast<std::uint32_t>(i), 1000 + i) == static_cast<int>(i) + 1, "guest slot");
+        }
+        check(host.hub->addPeer(200, 1, 4) == -1, "lobby limit refuses a fifth player");
+        const auto bytes = [](pz2::PacketType t, std::string_view body) {
+            std::vector<std::uint8_t> v{static_cast<std::uint8_t>(t)};
+            v.insert(v.end(), body.begin(), body.end());
+            return v;
+        };
+        const auto clear = [&] {
+            host.got.clear();
+            host.wire.clear();
+            host.dropped.clear();
+            for (Node& g : guests) {
+                g.got.clear();
+                g.dropped.clear();
+            }
+        };
+        const auto headerOf = [](const std::vector<std::uint8_t>& f) {
+            pz2::PacketHeader h{};
+            std::memcpy(&h, f.data(), sizeof(h));
+            return h;
+        };
+        using T = pz2::PacketType;
+
+        // A builder's edit reaches the host and the other guests, stamped with its slot, not the sender itself.
+        guests[0].hub->sendLocal(bytes(T::ACTION_PLACE_OBJECT, "{\"a\":1}"));
+        check(host.got.size() == 1 && host.got[0].sender == 1 && host.got[0].body == "{\"a\":1}", "host gets the edit");
+        check(guests[0].got.empty() && guests[1].got.size() == 1 && guests[2].got.size() == 1 && guests[1].got[0].sender == 1 &&
+                  guests[2].got[0].body == "{\"a\":1}",
+              "edit relayed to the other guests only");
+        check(headerOf(host.wire[0]).op == 1 && headerOf(host.wire[1]).op == 1, "one edit has one place in the order");
+        host.hub->sendLocal(bytes(T::ACTION_DELETE_SPATIAL, "{}"));
+        check(headerOf(host.wire.back()).op == 2 && headerOf(host.wire.back()).sender == 0, "host edit is next in the order");
+        clear();
+
+        // A big edit survives relaying (compressed once on each hop).
+        const std::string big(100 * 1024, 'B');
+        guests[1].hub->sendLocal(bytes(T::ACTION_PATH_STAMP, big));
+        check(host.got.size() == 1 && guests[0].got.size() == 1 && guests[0].got[0].body == big, "compressed edit relayed intact");
+        clear();
+
+        // Forged frames: a guest claiming to be the host, and host-only types from a guest.
+        const auto forge = [](T type, std::uint8_t sender, std::uint8_t version, std::uint32_t seq) {
+            pz2::PacketHeader h{};
+            h.magic = pz2::kPacketMagic;
+            h.version = version;
+            h.type = type;
+            h.sequence = seq;
+            h.payload_size = 2;
+            h.op = 77;
+            h.sender = sender;
+            std::vector<std::uint8_t> f(sizeof(h) + 2);
+            std::memcpy(f.data(), &h, sizeof(h));
+            f[sizeof(h)] = '{';
+            f[sizeof(h) + 1] = '}';
+            return f;
+        };
+        auto f = forge(T::PRESENCE_AVATAR, 0, pz2::kProtocolVersion, 1);
+        host.hub->receive(100, f.data(), f.size());
+        check(host.got.size() == 1 && host.got[0].sender == 1 && guests[1].got.size() == 1 && guests[1].got[0].sender == 1,
+              "a guest cannot pose as the host");
+        clear();
+        for (const T t : {T::SAVE_CHUNK_DATA, T::SAVE_LOAD_COMMIT, T::PLAYER_LIST, T::LEDGER_SYNC_1HZ, T::ANIMAL_WAYPOINT_10HZ}) {
+            f = forge(t, 0, pz2::kProtocolVersion, 1);
+            host.hub->receive(100, f.data(), f.size());
+            guests[0].hub->sendLocal(bytes(t, "{}"));
+        }
+        check(host.got.empty() && guests[1].got.empty(), "host-only types from a guest are refused");
+        f = forge(T::PLAYER_LIST, 2, pz2::kProtocolVersion, 1);
+        guests[0].hub->receive(1, f.data(), f.size());
+        f = forge(T::PRESENCE_AVATAR, 200, pz2::kProtocolVersion, 1);
+        guests[0].hub->receive(1, f.data(), f.size());
+        check(guests[0].got.empty(), "a guest refuses host-only types of another player and slots out of range");
+        host.hub->receive(555, f.data(), f.size());
+        check(host.got.empty(), "unknown connection ignored");
+        for (std::size_t n = 0; n < f.size(); ++n) {
+            host.hub->receive(100, f.data(), n);
+        }
+        check(host.got.empty(), "truncated frames ignored");
+
+        // Viewer: may be seen and emote, may not build; takes effect at once and is per guest.
+        check(host.hub->setRole(2, pz2::PeerRole::Viewer) && !host.hub->setRole(0, pz2::PeerRole::Viewer) &&
+                  !host.hub->setRole(9, pz2::PeerRole::Viewer) && !guests[0].hub->setRole(0, pz2::PeerRole::Viewer),
+              "only the host sets roles of connected guests");
+        for (const T t : {T::ACTION_PLACE_OBJECT, T::ACTION_DELETE_SPATIAL, T::ACTION_PATH_STAMP, T::ACTION_TERRAIN_STROKE,
+                          T::ACTION_ANIMAL_EVENT, T::VEHICLE_POSE_20HZ}) {
+            guests[1].hub->sendLocal(bytes(t, "{}"));
+        }
+        guests[1].hub->flushUnreliable();
+        check(host.got.empty() && guests[0].got.empty() && guests[2].got.empty(), "a viewer cannot edit or drive");
+        guests[1].hub->sendLocal(bytes(T::PRESENCE_AVATAR, "{}"));
+        check(host.got.size() == 1 && guests[0].got.size() == 1, "a viewer is still seen");
+        guests[0].hub->sendLocal(bytes(T::ACTION_PLACE_OBJECT, "{}"));
+        check(host.got.size() == 2 && guests[1].got.size() == 1, "builders still build, viewers still receive");
+        host.hub->setRole(2, pz2::PeerRole::Builder);
+        clear();
+
+        // Hello is between two games; poses of two players never hide each other; an old pose is dropped.
+        guests[0].hub->sendLocal(bytes(T::HANDSHAKE_HELLO, "{}"));
+        check(host.got.size() == 1 && guests[1].got.empty(), "hello is not relayed");
+        clear();
+        const std::string pose(sizeof(pz2::CursorTransformPayload), 'p');
+        guests[0].hub->sendLocal(bytes(T::CURSOR_TRANSFORM_20HZ, "short"));
+        guests[0].hub->sendLocal(bytes(T::CURSOR_TRANSFORM_20HZ, pose));
+        guests[1].hub->sendLocal(bytes(T::CURSOR_TRANSFORM_20HZ, pose));
+        guests[0].hub->flushUnreliable();
+        guests[1].hub->flushUnreliable();
+        check(host.got.size() == 2 && guests[2].got.size() == 2 && guests[2].got[0].sender == 1 && guests[2].got[1].sender == 2,
+              "poses of two guests both arrive");
+        const auto stale = host.wire.front();
+        guests[1].got.clear();
+        guests[1].hub->receive(1, stale.data(), stale.size());
+        check(guests[1].got.empty(), "a repeated pose is dropped");
+        clear();
+
+        // A guest that stops reading: the others go on, its edits wait in order, its poses are skipped.
+        guests[2].full = true;
+        for (int i = 0; i < 50; ++i) {
+            host.hub->sendLocal(bytes(T::ACTION_PLACE_OBJECT, "{\"n\":" + std::to_string(i) + "}"));
+        }
+        host.hub->sendLocal(bytes(T::CURSOR_TRANSFORM_20HZ, pose));
+        host.hub->flushUnreliable();
+        check(guests[0].got.size() == 51 && guests[2].got.empty(), "a slow guest does not hold up the others");
+        guests[2].full = false;
+        host.hub->flushReliable();
+        check(guests[2].got.size() == 50 && guests[2].got[0].body == "{\"n\":0}" && guests[2].got[49].body == "{\"n\":49}",
+              "a slow guest catches up in order");
+        guests[2].full = true;
+        std::string noise(400 * 1024, '\0');
+        std::uint32_t rng = 1;
+        for (char& c : noise) {
+            rng = rng * 1664525u + 1013904223u;
+            c = static_cast<char>(rng >> 24);
+        }
+        clear();
+        for (int i = 0; i < 400 && host.dropped.empty(); ++i) {
+            host.hub->sendLocal(bytes(T::ACTION_PLACE_OBJECT, noise));
+        }
+        check(host.dropped.size() == 1 && host.dropped[0].first == 102 && host.dropped[0].second == "too far behind",
+              "a guest hopelessly behind is dropped, once");
+        host.hub->removePeer(102);
+        check(host.hub->count() == 2 && host.hub->addPeer(102, 1002) == 3, "its slot is free again");
+        guests[2].full = false;
+        clear();
+
+        // A park save alone never counts as being behind.
+        guests[2].full = true;
+        for (int i = 0; i < 400; ++i) {
+            host.hub->sendLocal(bytes(T::SAVE_CHUNK_DATA, noise));
+        }
+        check(host.dropped.empty(), "a long park save does not drop the guest");
+        guests[2].full = false;
+        clear();
+
+        // Another protocol version is told apart from garbage and dropped.
+        f = forge(T::HANDSHAKE_HELLO, 0, 0x02, 1);
+        host.hub->receive(100, f.data(), f.size());
+        host.hub->receive(100, f.data(), f.size());
+        check(host.dropped.size() == 1 && host.dropped[0].second == "mod version mismatch" && host.got.empty(),
+              "another mod version is dropped once");
     }
 
     // A full queue keeps the rest in order instead of losing it.
@@ -217,6 +429,7 @@ int main(int argc, char** argv) {
         const std::string place = std::string("\x20{\"g\":1}") + '\0' + "BLUEPRINT";
         bridge.forward({pz2::MsgKind::Packet, std::vector<std::uint8_t>(place.begin(), place.end())});
         bridge.forward({pz2::MsgKind::Json, std::vector<std::uint8_t>{'{', '}'}});
+        bridge.forward({pz2::MsgKind::Packet, std::vector<std::uint8_t>{0x21, '{', '}'}, 3});
         bridge.poll([](bool, std::string_view) {}, t0 + std::chrono::milliseconds(50));
         // 100 attachments waiting while the player holds a blueprint: none may take another one's file.
         {
@@ -237,7 +450,7 @@ int main(int argc, char** argv) {
                          "\n{\"event\":\"save_progress\",\"got\":1,\"total\":3,\"bytes\":262144}"
                          "\n{\"event\":\"save_progress\",\"got\":2,\"total\":3,\"bytes\":524288}"
                          "\n{\"event\":\"save_progress\",\"got\":3,\"total\":3,\"bytes\":614400}"
-                         "\n3 rx_save.bin {}\n32 rx_0.bin {\"g\":1}\n{}\n#end\n",
+                         "\n3 rx_save.bin {}\n32 rx_0.bin {\"g\":1}\n{}\n33@3 - {}\n#end\n",
               "in file contents (delete arrives with its part name, save progress per chunk)");
         check(fs::file_size(dir / "rx_save.bin", ec) == 600 * 1024 && readText(dir / "rx_0.bin") == "BLUEPRINT",
               "save + attachment written");
