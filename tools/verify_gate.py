@@ -49,6 +49,7 @@ PLAN_RULES = {
     "src/ovl_mod/managers.pz2coopmanager.lua": ["session_ledger"],
     "src/ovl_mod/pz2coop.animalsync.lua": ["animal_staff", "animal_career", "animal_aquarium_career"],
     "src/ovl_mod/pz2coop.staffsync.lua": ["animal_staff"],
+    "src/ovl_mod/pz2coop.mobsync.lua": ["mob_sync"],
     "src/proxy_dll/steam_p2p.cpp": ["session_ledger"],
     "src/ovl_mod/pz2coop.avatar.lua": ["avatar_ui"],
     "src/ovl_mod/pz2coop.presence.lua": ["avatar_ui"],

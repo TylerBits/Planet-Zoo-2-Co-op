@@ -8,8 +8,7 @@
 --     macro:  tracks animalsDataHelpers:GetAllAnimalEntities(AnimalListType_Habitat) with deterministic SyncUUIDs
 --             (species + creation index), syncing contraceptive toggles (animals:SetUsingContraceptive) and removals
 --             (animals:RemoveAnimal) via 0x30 {k="animal", op="contraceptive"|"remove", ...}.
---     0x31:   host broadcasts periodic ANIMAL_WAYPOINT_10HZ snapshots ({k="waypoints", a={{id,s,x,y,z},...}})
---             so clients keep dynamic SyncUUID -> entityID bindings synchronized across peers.
+--     Positions, SyncUUID bindings and missing / extra animals on the guest: PZ2Coop.MobSync (roster + 0x31).
 local global = _G
 local api = global.api
 local string = global.string
@@ -31,14 +30,12 @@ local BuildSync = require("PZ2Coop.BuildSync")
 local AnimalSync = module(...)
 
 local c_nAnimalEventPacket = 0x30
-local c_nWaypointPacket = 0x31
 local c_nStartupIgnore = 5.0
 local c_nSearchRadiusM = 4.0
 local c_nEchoRadiusCm = 400
 local c_nEchoWindow = 10.0
 local c_nHabitatPollInterval = 0.5
-local c_nWaypointInterval = 0.5
-local c_nMaxWaypointsPerPacket = 24
+local c_nRecentLocal = 60.0
 local c_nHabitatAnchorCm = 1000 -- habitat entity positions match across peers; 10 m absorbs float drift
 local c_nLogLimit = 300
 
@@ -49,7 +46,6 @@ local s = {
   nClock = 0,
   nStartedAt = 0,
   nHabitatTimer = 0,
-  nWaypointTimer = 0,
   nSeq = 0,
   nLogs = 0,
   fnAddedReceiver = nil,
@@ -58,7 +54,10 @@ local s = {
   tExhibitAnimals = {}, -- nAnimalID -> {nExhibitID, sSpecies, x, y, z (cm)}
   tHabitatKnown = {}, -- nEntityID -> {sSyncId, sSpecies, bContra, x, y, z (cm)}
   tBySyncId = {}, -- sSyncId -> nEntityID
-  tRequestedReconcile = {}, -- sSyncId -> true (avoid duplicate catch-up spawns from 0x31)
+  bGuestMirror = false, -- MobSync: births and deaths are the host's, never sent from here
+  tNotMine = {}, -- nEntityID -> true (born / died in the guest's own simulation)
+  tRemoving = {}, -- nEntityID -> true (removed by us, may stay listed for a poll: not a new animal)
+  tRemoteAdds = {}, -- nEntityID -> friend's SyncUUID / true (spawned by us, not listed by the engine yet)
 }
 
 local Log = function(_s)
@@ -331,7 +330,7 @@ local Job_ApplyExhibitRemove = function(_tData)
   end
 end
 
--- ---- habitat animals (SyncUUID + macro events + 0x31 waypoints) ------------------------------------------
+-- ---- habitat animals (SyncUUID + macro events) ------------------------------------------
 local ListHabitatAnimals = function()
   local tWorld = api.world.GetWorldAPIs()
   local dh = tWorld and tWorld.animalsDataHelpers
@@ -345,6 +344,18 @@ local ListHabitatAnimals = function()
     return nil, tWorld
   end
   return tAll, tWorld
+end
+
+-- Where an animal is seen: its own entity keeps a stale position, its visual entity walks.
+local AnimalPosCm = function(_animals, _nEntityID)
+  local bOk, nVis = pcall(function() return _animals:GetAnimalVisual(_nEntityID) end)
+  if bOk and type(nVis) == "number" then
+    local x, y, z = EntityPosCm(nVis)
+    if x ~= nil then
+      return x, y, z
+    end
+  end
+  return EntityPosCm(_nEntityID)
 end
 
 local FindHabitatAnimal = function(_sSyncId, _sSpecies, _xCm, _yCm, _zCm)
@@ -362,7 +373,7 @@ local FindHabitatAnimal = function(_sSyncId, _sSpecies, _xCm, _yCm, _zCm)
   for _, nEntityID in ipairs(tAll) do
     local bSpOk, sSp = pcall(tWorld.animals.GetSpecies, tWorld.animals, nEntityID)
     if bSpOk and sSp == _sSpecies then
-      local ax, ay, az = EntityPosCm(nEntityID)
+      local ax, ay, az = AnimalPosCm(tWorld.animals, nEntityID)
       if ax ~= nil then
         local dx, dy, dz = ax - _xCm, ay - _yCm, az - _zCm
         local d2 = dx * dx + dy * dy + dz * dz
@@ -391,9 +402,8 @@ local ReadAnimalGenderAge = function(_animals, _nEntityID)
     end
   end)
   pcall(function()
-    if _animals.IsJuvenile ~= nil then
-      nAge = _animals:IsJuvenile(_nEntityID) == true and 0 or 1
-    end
+    -- Retail has no animals:IsJuvenile (every newborn was sent as an adult); animalinfopopup.lua compares this.
+    nAge = _animals:GetAgeStatus(_nEntityID) == _animals.Juvenile and 0 or 1
   end)
   return nGender, nAge
 end
@@ -503,6 +513,14 @@ local PollHabitatAnimals = function()
     return
   end
 
+  for nEntityID in pairs(s.tRemoving) do
+    if tCurrent[nEntityID] then
+      tCurrent[nEntityID] = nil
+    else
+      s.tRemoving[nEntityID] = nil
+    end
+  end
+
   -- Removed habitat animals
   for nEntityID, tInfo in pairs(s.tHabitatKnown) do
     if not tCurrent[nEntityID] then
@@ -510,7 +528,10 @@ local PollHabitatAnimals = function()
       if s.tBySyncId[tInfo.sSyncId] == nEntityID then
         s.tBySyncId[tInfo.sSyncId] = nil
       end
-      if s.bSending and not Bridge.IsApplying() and not IsRemoteEcho("hab_rem:" .. tInfo.sSpecies, tInfo.x, tInfo.y, tInfo.z) then
+      local bNotMine = s.bGuestMirror and s.tNotMine[nEntityID]
+      s.tNotMine[nEntityID] = nil
+      if s.bSending and not bNotMine and not Bridge.IsApplying() and
+        not IsRemoteEcho("hab_rem:" .. tInfo.sSpecies, tInfo.x, tInfo.y, tInfo.z) then
         BuildSync.Count("sent animal remove")
         Bridge.SendPacket(c_nAnimalEventPacket, nil, {
           k = "animal",
@@ -541,12 +562,18 @@ local PollHabitatAnimals = function()
           return animals.IsUsingContraceptive and animals:IsUsingContraceptive(nEntityID) == true or false
         end)
         s.nSeq = s.nSeq + 1
-        local sSyncId = string.format("%s_%d", sSp, s.nSeq)
+        local xRemote = s.tRemoteAdds[nEntityID] -- the friend's SyncUUID for it, or true
+        s.tRemoteAdds[nEntityID] = nil
+        local sSyncId = type(xRemote) == "string" and xRemote or string.format("%s_%d", sSp, s.nSeq)
         s.tHabitatKnown[nEntityID] = {sSyncId = sSyncId, sSpecies = sSp, bContra = bCOk and bContra == true,
           x = ax, y = ay, z = az}
         s.tBySyncId[sSyncId] = nEntityID
-        local bEcho = TakeRemoteEcho("hab_add:" .. sSp, hx, hy, hz)
-        if s.bSending and not Bridge.IsApplying() and not bEcho then
+        local bEcho = TakeRemoteEcho("hab_add:" .. sSp, hx, hy, hz) or xRemote ~= nil
+        local bNotMine = s.bGuestMirror and s.tNotMine[nEntityID]
+        if not bEcho and not bNotMine then
+          s.tHabitatKnown[nEntityID].nLocalAt = s.nClock
+        end
+        if s.bSending and not bNotMine and not Bridge.IsApplying() and not bEcho then
           local nGender, nAge = ReadAnimalGenderAge(animals, nEntityID)
           BuildSync.Count("sent animal add")
           Log(string.format("local habitat animal add %s (id %s) at (%.1f,%.1f,%.1f) habitat %s at (%.1f,%.1f,%.1f)",
@@ -595,60 +622,7 @@ local PollHabitatAnimals = function()
   end
 end
 
--- Host broadcasts compact 0x31 animal waypoint / identity sync so clients maintain SyncUUID mappings.
-local SendWaypointsIfHost = function()
-  if Bridge.GetRole() ~= "host" or not (Bridge.IsPeerConnected() or Bridge.IsLoopback()) then
-    return
-  end
-  local tList = setmetatable({}, api.json and api.json.GetArrayMetatable and api.json.GetArrayMetatable() or nil)
-  local nCount = 0
-  for _, tInfo in pairs(s.tHabitatKnown) do
-    nCount = nCount + 1
-    if nCount > c_nMaxWaypointsPerPacket then
-      break
-    end
-    table.insert(tList, {id = tInfo.sSyncId, s = tInfo.sSpecies, x = tInfo.x, y = tInfo.y, z = tInfo.z})
-  end
-  if nCount > 0 then
-    Bridge.SendPacket(c_nWaypointPacket, nil, {k = "waypoints", a = tList})
-  end
-end
-
-local Job_ApplyHabitatAnimal -- forward declaration for waypoint catch-up
-
-local ApplyWaypoints = function(_tData)
-  if type(_tData.a) ~= "table" then
-    return
-  end
-  for i = 1, math.min(#_tData.a, c_nMaxWaypointsPerPacket) do
-    local tEntry = _tData.a[i]
-    if type(tEntry) == "table" and IsSafeSyncId(tEntry.id) and IsSafeSpecies(tEntry.s) and
-      IsFinite(tEntry.x) and IsFinite(tEntry.y) and IsFinite(tEntry.z) then
-      local nTarget = FindHabitatAnimal(tEntry.id, tEntry.s, tEntry.x, tEntry.y, tEntry.z)
-      if nTarget ~= nil then
-        local tKnown = s.tHabitatKnown[nTarget]
-        if tKnown ~= nil and tKnown.sSyncId ~= tEntry.id then
-          if s.tBySyncId[tKnown.sSyncId] == nTarget then
-            s.tBySyncId[tKnown.sSyncId] = nil
-          end
-          tKnown.sSyncId = tEntry.id
-          s.tBySyncId[tEntry.id] = nTarget
-        end
-        -- Identity binding only. Never AttemptRequestToTransportAnimalToPosition here: that is vanilla's player
-        -- "move animal" order (animalmovementeditmode.lua:765) which boxes the animal for staff transport; firing
-        -- it on every 0.5 s waypoint kept animals in an endless crate open/close loop (ANI-02).
-      elseif Bridge.GetRole() == "client" and not s.tRequestedReconcile[tEntry.id] then
-        -- Client is missing a habitat animal that exists on the host: catch-up spawn it once.
-        s.tRequestedReconcile[tEntry.id] = true
-        local tAdd = {k = "animal", op = "add", id = tEntry.id, s = tEntry.s, g = tEntry.g or 0, age = tEntry.age or 1,
-          x = tEntry.x, y = tEntry.y, z = tEntry.z}
-        BuildSync.QueueJob(function() Job_ApplyHabitatAnimal(tAdd) end)
-      end
-    end
-  end
-end
-
-Job_ApplyHabitatAnimal = function(_tData)
+local Job_ApplyHabitatAnimal = function(_tData)
   if not IsSafeSpecies(_tData.s) then
     return
   end
@@ -704,10 +678,10 @@ Job_ApplyHabitatAnimal = function(_tData)
     if bOk then
       local nEnt = type(tRes) == "table" and (tRes.animalEntityID or tRes.nEntityID or tRes.entityID) or nil
       local sSyncId = IsSafeSyncId(_tData.id) and _tData.id or nil
-      if nEnt ~= nil and sSyncId ~= nil then
-        s.tHabitatKnown[nEnt] = {sSyncId = sSyncId, sSpecies = _tData.s, bContra = false,
-          x = _tData.x, y = _tData.y, z = _tData.z}
-        s.tBySyncId[sSyncId] = nEnt
+      if nEnt ~= nil then
+        -- Tracked by the poll once the engine lists it. Tracking it here made the next poll take the not yet listed
+        -- animal for a removed one and send that removal back to its owner (live: mob_sync).
+        s.tRemoteAdds[nEnt] = sSyncId or true
       end
       BuildSync.Count("applied animal add")
       Log(string.format("remote habitat animal add %s into habitat %s", _tData.s, tostring(nHabEntityID)))
@@ -748,10 +722,41 @@ Job_ApplyHabitatAnimal = function(_tData)
         s.tBySyncId[tInfo.sSyncId] = nil
       end
       s.tHabitatKnown[nTarget] = nil
+      s.tRemoving[nTarget] = true
       BuildSync.Count("applied animal remove")
     end
   end
 end
+
+-- Removes one exact animal here only (MobSync: the host does not have it); nothing is sent.
+local Job_RemoveLocal = function(_nEntityID)
+  local tInfo = s.tHabitatKnown[_nEntityID]
+  if tInfo == nil then
+    return
+  end
+  if s.tBySyncId[tInfo.sSyncId] == _nEntityID then
+    s.tBySyncId[tInfo.sSyncId] = nil
+  end
+  s.tHabitatKnown[_nEntityID] = nil
+  s.tRemoving[_nEntityID] = true
+  local animals = api.world.GetWorldAPIs().animals
+  Bridge.BeginApply()
+  local bOk, sError = pcall(animals.RemoveAnimal, animals, _nEntityID)
+  Bridge.EndApply()
+  if not bOk then
+    Log("local animal removal failed: " .. tostring(sError))
+  end
+end
+
+local OnBornOrDied = function(_tMessages)
+  for _, tMessage in ipairs(type(_tMessages) == "table" and _tMessages or {}) do
+    if type(tMessage) == "table" and tMessage.nAnimalID ~= nil and s.bGuestMirror then
+      s.tNotMine[tMessage.nAnimalID] = true
+    end
+  end
+end
+
+local c_tLifeMessages = {"MsgType_AnimalBornMessage", "MsgType_AnimalDiedMessage"}
 
 -- ---- module API ------------------------------------------------------------------------------------------
 AnimalSync.Install = function()
@@ -761,7 +766,6 @@ AnimalSync.Install = function()
   s.nStartedAt = s.nClock
   s.bHabitatSeeded = false
   s.nHabitatTimer = 0
-  s.nWaypointTimer = 0
   s.tRecentRemote = {}
   s.tExhibitAnimals = {}
   s.tHabitatKnown = {}
@@ -786,11 +790,23 @@ AnimalSync.Install = function()
     end
     api.messaging.RegisterReceiver(nRemMsg, s.fnRemovedReceiver)
   end
+  for _, sName in ipairs(c_tLifeMessages) do
+    if api.messaging[sName] ~= nil then
+      api.messaging.RegisterReceiver(api.messaging[sName], OnBornOrDied)
+    end
+  end
   s.bInstalled = true
   Log("installed")
 end
 
 AnimalSync.Uninstall = function()
+  if s.bInstalled then
+    for _, sName in ipairs(c_tLifeMessages) do
+      if api.messaging[sName] ~= nil then
+        api.messaging.UnregisterReceiver(api.messaging[sName], OnBornOrDied)
+      end
+    end
+  end
   if s.fnAddedReceiver ~= nil then
     api.messaging.UnregisterReceiver(api.messaging.MsgType_ExhibitAnimalAddedMessage, s.fnAddedReceiver)
     s.fnAddedReceiver = nil
@@ -807,7 +823,9 @@ AnimalSync.ResetSnapshot = function()
   s.tExhibitAnimals = {}
   s.tHabitatKnown = {}
   s.tBySyncId = {}
-  s.tRequestedReconcile = {}
+  s.tNotMine = {}
+  s.tRemoving = {}
+  s.tRemoteAdds = {}
   s.bHabitatSeeded = false
   s.nStartedAt = s.nClock
 end
@@ -831,15 +849,60 @@ AnimalSync.Update = function(_nDt, _bSending)
     s.nHabitatTimer = 0
     pcall(PollHabitatAnimals)
   end
-  s.nWaypointTimer = s.nWaypointTimer + _nDt
-  if s.nWaypointTimer >= c_nWaypointInterval then
-    s.nWaypointTimer = 0
-    pcall(SendWaypointsIfHost)
-  end
 end
 
 AnimalSync.IsSeeded = function()
   return s.bHabitatSeeded
+end
+
+AnimalSync.SetGuestMirror = function(_bOn)
+  s.bGuestMirror = _bOn == true
+  s.tNotMine = {}
+end
+
+AnimalSync.IsTracked = function(_nEntityID)
+  return s.tHabitatKnown[_nEntityID] ~= nil
+end
+
+AnimalSync.GetSyncId = function(_nEntityID)
+  return s.tHabitatKnown[_nEntityID] and s.tHabitatKnown[_nEntityID].sSyncId or nil
+end
+
+-- The host's SyncUUID for this player's copy, so contraceptive / remove events reach the right animal.
+AnimalSync.BindSyncId = function(_nEntityID, _sSyncId)
+  local tInfo = s.tHabitatKnown[_nEntityID]
+  if tInfo == nil or not IsSafeSyncId(_sSyncId) or tInfo.sSyncId == _sSyncId then
+    return
+  end
+  if s.tBySyncId[tInfo.sSyncId] == _nEntityID then
+    s.tBySyncId[tInfo.sSyncId] = nil
+  end
+  local nOther = s.tBySyncId[_sSyncId]
+  if nOther ~= nil and s.tHabitatKnown[nOther] ~= nil then
+    s.nSeq = s.nSeq + 1
+    s.tHabitatKnown[nOther].sSyncId = string.format("%s_x%d", s.tHabitatKnown[nOther].sSpecies, s.nSeq)
+    s.tBySyncId[s.tHabitatKnown[nOther].sSyncId] = nOther
+  end
+  tInfo.sSyncId = _sSyncId
+  s.tBySyncId[_sSyncId] = _nEntityID
+end
+
+-- Added by this player a moment ago: the host may not have it yet.
+AnimalSync.IsRecentLocal = function(_nEntityID)
+  local tInfo = s.tHabitatKnown[_nEntityID]
+  return tInfo ~= nil and tInfo.nLocalAt ~= nil and s.nClock - tInfo.nLocalAt < c_nRecentLocal
+end
+
+-- gender, age (0 juvenile, 1 adult), habitat anchor x, y, z (cm, nil without a habitat).
+AnimalSync.Describe = function(_nEntityID)
+  local animals = api.world.GetWorldAPIs().animals
+  local nGender, nAge = ReadAnimalGenderAge(animals, _nEntityID)
+  local hx, hy, hz = EntityPosCm(AssignedHabitat(animals, _nEntityID))
+  return nGender, nAge, hx, hy, hz
+end
+
+AnimalSync.RemoveLocal = function(_nEntityID)
+  BuildSync.QueueJob(function() Job_RemoveLocal(_nEntityID) end)
 end
 
 AnimalSync.HasSyncId = function(_sSyncId)
@@ -847,10 +910,6 @@ AnimalSync.HasSyncId = function(_sSyncId)
 end
 
 AnimalSync.OnPacket = function(_tMsg)
-  if _tMsg.nType == c_nWaypointPacket and type(_tMsg.tData) == "table" and _tMsg.tData.k == "waypoints" then
-    pcall(ApplyWaypoints, _tMsg.tData)
-    return true
-  end
   if _tMsg.nType ~= c_nAnimalEventPacket or type(_tMsg.tData) ~= "table" then
     return false
   end

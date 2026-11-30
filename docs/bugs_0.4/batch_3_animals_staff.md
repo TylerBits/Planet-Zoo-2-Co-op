@@ -34,11 +34,12 @@
     - Inspect vanilla crate delivery/unpack handling in `decompiled_lua/vanilla/` before patching.
   - **Status (2026-11-29): root cause fixed, offline only, NOT verified in game.** The guest's 0x31 handler called `animals:AttemptRequestToTransportAnimalToPosition` on every 0.5 s waypoint when an animal sat > 12 m from the host's copy. That is vanilla's player "move animal" order (`editors.animal.animalmovementeditmode.lua:765`), which boxes the animal for staff transport; its `IsBoxed` guard is not a real API (vanilla: `IsAnimalBoxed`), so it fired every time. Removed: waypoints only bind SyncUUIDs now (`tools/test_animalsync.py` check 8 fails on the old code).
 
-- [ ] **[ANI-03] [High] Animal Locations Do Not Sync Up (Career Mode)**
+- [~] **[ANI-03] [High] Animal Locations Do Not Sync Up (Career Mode)**
   - **Observed:** Animal world positions diverge between Host and Guest when tested in Career Mode.
   - **Investigation targets:**
     - Check `SyncUUID` matching in `pz2coop.animalsync.lua` for pre-existing Career park animals (animals loaded from the Career baseline save vs. newly purchased animals) and verify `0x31` (`ANIMAL_WAYPOINT_10HZ`) is active in Career Mode.
   - **Status (2026-11-29): deferred (agreed with the user: cosmetic, high cost).** Nothing syncs animal movement: each peer's animal AI walks on its own, and the only "correction" was the transport order removed for ANI-02. A fix needs a host-authoritative position correction that does not box the animal, tested in a park with animals (see "Test park" below).
+  - **Status (2026-11-30): implemented, live solo (`mob_sync`), 2-PC untested.** Host-authoritative mirror, `docs/MOB_SYNC_PLAN.md`. Found on the way and fixed: a friend's applied animal add could be sent back as a removal (registered before the engine listed it); newborns were sent as adults; a guest's own births / deaths were sent to the host.
 
 - [~] **[ANI-05] [Medium] Animal Objects Do Not Sync Up (Career Mode)**
   - **Observed:** Animal-related objects (habitat items/props/shelters/feeders or animal-linked objects) fail to sync in Career Mode.
@@ -51,7 +52,7 @@
   - **Investigation targets:**
     - Check `0x30` staff hire/fire wire serialization in C++ + Lua (remember Lesson: never trust loopback alone-verify `0x30` JSON packing/unpacking across `steam_p2p.cpp` / `file_bridge.cpp`).
     - Check whether staff position/workzone/assignment sync is missing or failing to match pre-existing staff on the remote peer.
-  - **Status (2026-11-29): fire fixed (live), hire send path live-proven.** Firing only marks the staff member fired; it walks out and its destroyed message did not come within 12 s, so the friend's copy kept working. StaffSync now polls `staff:WasStaffMemberFired` (vanilla, `staffinfopopup.lua:96`) every 0.5 s. Live plan `animal_staff` (solo loopback): `as_staff_hire_send` and `as_staff_fire_send` PASS; before the fix `as_staff_fire_send` FAILed (`mirrorAlive=true`). The 0x30 staff JSON goes through the same generic C++ path as every other JSON packet (`steam_p2p.cpp` frames payloads unchanged). Still open: relocating staff (pick up / drop), patrol zones, and staff walking positions (each peer's AI) are not synced.
+  - **Status (2026-11-29): fire fixed (live), hire send path live-proven.** Firing only marks the staff member fired; it walks out and its destroyed message did not come within 12 s, so the friend's copy kept working. StaffSync now polls `staff:WasStaffMemberFired` (vanilla, `staffinfopopup.lua:96`) every 0.5 s. Live plan `animal_staff` (solo loopback): `as_staff_hire_send` and `as_staff_fire_send` PASS; before the fix `as_staff_fire_send` FAILed (`mirrorAlive=true`). The 0x30 staff JSON goes through the same generic C++ path as every other JSON packet (`steam_p2p.cpp` frames payloads unchanged). Staff positions: mirrored since 2026-11-30 (live solo `mob_sync`, 2-PC untested). Still open: relocating staff (pick up / drop) and patrol zones are not synced.
 
 ---
 

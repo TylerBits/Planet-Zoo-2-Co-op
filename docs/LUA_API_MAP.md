@@ -271,6 +271,13 @@ Actions seen: `animals:AttemptToSendToTradeCentre`, `animals:RemoveAnimal`, `ani
 `exhibits:AddAnimalToExhibit`, `exhibits:AddColonyAnimalToExhibit`, `exhibits:AttemptToSendToTradeCentre`,
 `exhibits:SetExhibitAnimalUsingContraceptiveUsingUID`, `exhibits:RequestExhibitAnimalSpawnerPreviewSpawn`.
 Market purchase is not called from Lua directly; it surfaces as `MsgType_AnimalPurchasedMessage`.
+Retail-verified 2026-11-30 (`mob_sync`): `animals:EntityIDToAnimalGUID` (UUID kept in the save), `animals:GetAnimalVisual` (the walking
+entity; its transform is rewritten from the simulation every frame, so `transform:SetTransform` on it only changes what is drawn),
+`animals:GetAgeStatus` against `animals.Juvenile` (there is no `IsJuvenile`), `staff:GetStaffRawName`, `staff:IsAtStaffBuilding`,
+`navigationrequests:TravelTo(visual, pos, false, navigationworld:GetNavigationModeFilter("Default"),
+navigationworld:GetAreaCostsFilterID("Default"))`, `CancelTravelTo`, `GetNavigationStatus` (1 travelling, 2 arrived, 3 failed),
+`SetDesiredLocomotionState(visual, "Normal" | "Fast")`, `ResetDesiredLocomotionState`. Park settings setters:
+`Helpers.ParkSettingsData.GetSettingDataFromID(tSettings.X).fnApply(tWorldAPIs, nil, value)`.
 
 ## 9. Events / messaging — `api.messaging`
 `RegisterReceiver(msgType, fn)`, `UnregisterReceiver`, `RegisterGlobalReceiver`, `UnregisterGlobalReceiver`,

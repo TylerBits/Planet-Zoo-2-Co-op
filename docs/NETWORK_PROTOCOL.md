@@ -5,7 +5,7 @@ Protocol `kProtocolVersion = 0x02`. Core packets (`0x02`/`0x03`, `0x11`, `0x20`,
 
 | Tag | Packets |
 |---|---|
-| `[IMPLEMENTED]` | `0x01` hello (mod version + host game mode `Sandbox`/`Challenge`), `0x02`/`0x03` save transfer (**with LZ4 `kFlagLz4` block compression**), `0x11` ledger (cash + game speed + time of day), `0x20` place (groups, loose parts), `0x21` delete, `0x22` area sync (paths + water add/remove), **`0x23` terrain strokes** (batched brush dabs: push/pull, flatten, chisel, smooth, roughen, terrace, gradient, attract, curl, sharpen, paint, autopaint), **`0x30` staff hire/fire, exhibit add/remove, habitat animal contraceptive/remove, & research tier unlocks**, **`0x31` habitat animal waypoints/SyncUUID sync**, `0x10` presence (camera pose + walk mode), `0x12` presence avatar + **whitelisted player actions (`k = "action"`: emotes, props, sitting, world interactions)** + **4-seat vehicle events (`k = "vehicle"`: seat/swap, headlights, recall, respawn)**, **`0x13` 20 Hz driver vehicle pose (`VEHICLE_POSE_20HZ`)** |
+| `[IMPLEMENTED]` | `0x01` hello (mod version + host game mode `Sandbox`/`Challenge`), `0x02`/`0x03` save transfer (**with LZ4 `kFlagLz4` block compression**), `0x11` ledger (cash + game speed + time of day), `0x20` place (groups, loose parts), `0x21` delete, `0x22` area sync (paths + water add/remove), **`0x23` terrain strokes** (batched brush dabs: push/pull, flatten, chisel, smooth, roughen, terrace, gradient, attract, curl, sharpen, paint, autopaint), **`0x30` staff hire/fire, exhibit add/remove, habitat animal contraceptive/remove, & research tier unlocks**, **`0x30 k="roster"` + `0x31` staff & animal mirror**, `0x10` presence (camera pose + walk mode), `0x12` presence avatar + **whitelisted player actions (`k = "action"`: emotes, props, sitting, world interactions)** + **4-seat vehicle events (`k = "vehicle"`: seat/swap, headlights, recall, respawn)**, **`0x13` 20 Hz driver vehicle pose (`VEHICLE_POSE_20HZ`)** |
 | `[OFF]` | `0x22` fence payloads: sent, but receiver ignores them (`c_bApplyFences`) |
 | `[PLANNED]` | Conservation credits setter (no engine API found) |
 
@@ -18,7 +18,7 @@ written only to fixed names (`rx_<n>.bin`, `rx_save.bin`) in `<game>\PZ2Coop\`.
 | Virtual Channel | Send Flags | Purpose | Max Frequency |
 | :--- | :--- | :--- | :--- |
 | **Channel 0 (Reliable)** | `k_nSteamNetworkingSend_Reliable` | Save handshake, group/scenery place+delete, path/water area sync, terrain strokes, animal/staff/research/avatar/action/vehicle events. | Event-driven |
-| **Channel 1 (Unreliable)** | `k_nSteamNetworkingSend_UnreliableNoNagle` | 1 Hz host ledger (`0x11`), 20 Hz presence (`0x10`), 20 Hz vehicle pose (`0x13`), 10 Hz animal waypoints (`0x31`). | 20 Hz |
+| **Channel 1 (Unreliable)** | `k_nSteamNetworkingSend_UnreliableNoNagle` | 1 Hz host ledger (`0x11`), 20 Hz presence (`0x10`), 20 Hz vehicle pose (`0x13`), 10 Hz staff & animal poses (`0x31`). | 20 Hz |
 
 ## 2. Room Code Encoding (Base62 `CSteamID`)
 To allow effortless joining without manual IP configuration:
@@ -99,6 +99,17 @@ Sent by `src/ovl_mod/pz2coop.vehicles.lua` at 20 Hz while the local player occup
 Vehicle: `{k = "vpose", x, y, z, yaw, pitch, roll, spd, steer}`. Non-driving peers validate finite bounds, ignore if
 they are currently driving, and smoothly interpolate the vehicle's world transform while locking seated passenger avatars
 to their calibrated seat anchors.
+
+### Staff & animal mirror `0x30 k="roster"` / `0x31 k="mobs"` (host -> guest) `[IMPLEMENTED]` (solo-verified)
+`src/ovl_mod/pz2coop.mobsync.lua`. A host ignores both.
+- Roster (Channel 0, about every 5 s): `{k = "roster", n = serial, p = part, c = parts, a = rows}`, at most 60 rows per part;
+  row = `[handle, kind (1 animal, 2 staff), key (animal GUID / staff name), species or staff type, animal SyncUUID, x, y, z (cm),
+  gender, age (0 juvenile), hx, hy, hz (habitat anchor, cm)]`. `handle` is an opaque label; the guest binds it by key, else to the
+  nearest unmatched animal / staff member of that species / type (rule 3). Only a complete roster without bad rows may create
+  missing ones (after 8 s) or remove extra ones (after 20 s and 4 rosters).
+- Poses (Channel 1, every 0.1 s, at most 24 rows): `{k = "mobs", a = rows}`, row = `[handle, x, y, z (cm), forward xyz, up xyz (x1000),
+  inside a staff building (0/1)]`; unchanged rows are re-sent every 2 s.
+- A staff fire (`0x30 k = "staff", op = "fire"`) carries `h` = that handle.
 
 ### `ACTION_DELETE_SPATIAL` (Channel 0 — JSON, protocol v2)
 Protocol v1 packed this as a fixed 24-byte struct (asset hash, x/y/z cm, radius mm), which silently dropped

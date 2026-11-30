@@ -35,6 +35,7 @@ local c_nEchoWindow = 10.0
 local c_nEchoRadiusCm = 250 -- 2.5 m
 local c_nLogLimit = 300
 local c_nFirePollInterval = 0.5
+local c_nRecentLocal = 60.0
 
 -- Vanilla staff prefab types (helpers.staffutils.lua:34). Trust boundary: only these may be spawned.
 local c_tValidTypes = {
@@ -215,6 +216,7 @@ local EmitHire = function(_nEntityID)
   s.nSeq = s.nSeq + 1
   local sSyncId = string.format("%s_%d_%d_%d_%d", sType, x, y, z, s.nSeq)
   RegisterKnown(_nEntityID, sType, x, y, z, sSyncId, false)
+  s.tKnown[_nEntityID].nLocalAt = s.nClock
   if not s.bSending then
     return
   end
@@ -252,6 +254,8 @@ local EmitFire = function(_nEntityID)
     op = "fire",
     t = tInfo.sType,
     id = tInfo.sSyncId,
+    h = Bridge.GetRole() == "client" and s.fnToHost and s.fnToHost(_nEntityID) or
+      (Bridge.GetRole() == "host" and _nEntityID or nil),
     x = x,
     y = y,
     z = z,
@@ -354,6 +358,16 @@ local FindStaffToFire = function(_tData)
       return nExact
     end
   end
+  -- h = the host's handle (MobSync): its own entity on the host, the matched copy on the guest.
+  if IsFinite(_tData.h) and not Bridge.IsLoopback() then
+    local nHandled = _tData.h
+    if Bridge.GetRole() == "client" then
+      nHandled = s.fnToLocal and s.fnToLocal(_tData.h) or nil
+    end
+    if nHandled ~= nil and s.tKnown[nHandled] ~= nil and s.tKnown[nHandled].sType == _tData.t and IsStaffAlive(nHandled) then
+      return nHandled
+    end
+  end
   local bOk, tAll = pcall(function()
     return api.world.GetWorldAPIs().staff:GetAllStaffEntities()
   end)
@@ -405,6 +419,26 @@ local Job_ApplyFire = function(_tData)
   s.tKnown[nTarget] = nil
   BuildSync.Count("applied staff fire")
   Log("remote staff fire " .. tostring(_tData.t) .. " entity " .. tostring(nTarget))
+end
+
+-- Fires one exact staff member here only (MobSync: the host does not have it); nothing is sent.
+local Job_RemoveLocal = function(_nEntityID)
+  if s.tKnown[_nEntityID] == nil or not IsStaffAlive(_nEntityID) then
+    return
+  end
+  local sSyncId = s.tKnown[_nEntityID].sSyncId
+  if sSyncId ~= nil and s.tBySyncId[sSyncId] == _nEntityID then
+    s.tBySyncId[sSyncId] = nil
+  end
+  s.tKnown[_nEntityID] = nil
+  Bridge.BeginApply()
+  local bOk, sError = pcall(function()
+    api.world.GetWorldAPIs().staff:FireStaffMember(_nEntityID)
+  end)
+  Bridge.EndApply()
+  if not bOk then
+    Log("local staff removal failed: " .. tostring(sError))
+  end
 end
 
 -- ---- module API ------------------------------------------------------------------------------------------
@@ -517,6 +551,28 @@ end
 
 StaffSync.IsSeeded = function()
   return s.bSeeded
+end
+
+StaffSync.IsKnown = function(_nEntityID)
+  return s.tKnown[_nEntityID] ~= nil
+end
+
+StaffSync.GetType = function(_nEntityID)
+  return s.tKnown[_nEntityID] and s.tKnown[_nEntityID].sType or nil
+end
+
+-- Hired by this player a moment ago: the host may not have it yet.
+StaffSync.IsRecentLocal = function(_nEntityID)
+  local tInfo = s.tKnown[_nEntityID]
+  return tInfo ~= nil and tInfo.nLocalAt ~= nil and s.nClock - tInfo.nLocalAt < c_nRecentLocal
+end
+
+StaffSync.SetHandles = function(_fnToLocal, _fnToHost)
+  s.fnToLocal, s.fnToHost = _fnToLocal, _fnToHost
+end
+
+StaffSync.RemoveLocal = function(_nEntityID)
+  BuildSync.QueueJob(function() Job_RemoveLocal(_nEntityID) end)
 end
 
 StaffSync.HasSyncId = function(_sSyncId)
