@@ -10,6 +10,8 @@
 #include "ui_overlay.hpp"
 #include "vehicle_patch.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -26,6 +28,14 @@ int g_failures = 0;
 void check(bool ok, const char* what) {
     if (!ok) {
         std::printf("FAIL: %s\n", what);
+        ++g_failures;
+    }
+}
+
+// A flaw of docs/FOUR_PLAYER_PLAN.md that is still open. Once it is repaired this fails: turn it into check() then.
+void knownFailure(bool ok, const char* what) {
+    if (ok) {
+        std::printf("FAIL: no longer a known failure: %s\n", what);
         ++g_failures;
     }
 }
@@ -313,6 +323,32 @@ int main(int argc, char** argv) {
         }
         check(host.dropped.empty(), "a long park save does not drop the guest");
         guests[2].full = false;
+        clear();
+
+        // B1: a park save meant for one guest, from Lua's line to the wire as drainOutgoing sends it.
+        {
+            namespace fs = std::filesystem;
+            const fs::path dir = fs::temp_directory_path() / "pz2coop_selftest_b1";
+            std::error_code ec;
+            fs::remove_all(dir, ec);
+            pz2::FileBridge bridge;
+            check(bridge.open(dir), "b1: bridge opens");
+            std::ofstream(dir / "save.bin", std::ios::binary) << "PARK";
+            bridge.ingestFromLua("{\"cmd\":\"hello\",\"sid\":\"b1\"}\n2 save.bin {\"to\":[2]}\n",
+                                 [&](bool text, std::string_view d) {
+                                     if (!text) {
+                                         host.hub->sendLocal(std::vector<std::uint8_t>(d.begin(), d.end()));
+                                     }
+                                 },
+                                 pz2::FileBridge::Clock::now());
+            host.hub->flushReliable();
+            const auto saves = [](const Node& g) {
+                return std::count_if(g.got.begin(), g.got.end(), [](const Got& m) { return m.type == T::SAVE_LOAD_COMMIT; });
+            };
+            check(saves(guests[1]) == 1, "b1: the chosen guest gets the save");
+            knownFailure(saves(guests[0]) == 0 && saves(guests[2]) == 0, "B1: a save for one guest reaches every guest");
+            fs::remove_all(dir, ec);
+        }
         clear();
 
         // Another protocol version is told apart from garbage and dropped.

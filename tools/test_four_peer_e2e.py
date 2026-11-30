@@ -1,0 +1,892 @@
+#!/usr/bin/env python3
+"""Four-peer wire simulator (run: python tools/test_four_peer_e2e.py [-v] [case ...]).
+
+One host VM and three guest VMs with the real mod Lua, including the real bridge (only its ring to the DLL is replaced).
+The Wire class stands in for the DLL and Steam and relays as src/proxy_dll/peer_hub.hpp does: it stamps the sender, checks
+type and role, skips the sender and never relays 0x01. Each guest has its own delay; order is kept within one connection,
+packets of different guests may overtake each other. All randomness is seeded.
+
+CASES must pass. KNOWN_FAILURES hold the flaws of docs/FOUR_PLAYER_PLAN.md: each must raise Flaw (any other error is a
+real failure). When one no longer raises Flaw this test fails: move that case to CASES in the same commit as the repair.
+"""
+import json
+import pathlib
+import random
+import re
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from test_two_peer_e2e import HOST_ONLY, make_peer, py_to_lua  # noqa: E402
+
+TICK = 0.1
+VIEWER_MAY_SEND = {0x01, 0x10, 0x12}  # mayGuestSend (peer_hub.hpp)
+PREFIX = "/run/PZ2Coop/"
+NAMES = ["Host", "Ann", "Bob", "Cid"]
+LINE = re.compile(r"^(\d+) (\S+) (.*)$", re.S)
+
+# Runs inside PEER_HARNESS (its locals are visible): a zoo with loose parts, path chunks and ground heights, an editor
+# that can be busy or refuse, blueprint files, and park save / load that take time.
+WORLD = r"""
+state.parts, state.chunks, state.heights, state.files = {}, {}, {}, {}
+state.editorBusy, state.editorRefuse, state.stealUndo, state.previewFrames = false, false, false, 0
+state.loadDelay, state.saveTicks, state.loadTicks, state.reloads = 0, 3, 5, 0
+inbox = {}
+local c_nPartEntity = 1000000
+local loadedBlueprint, pendingLoad = nil, nil
+
+local function newId() state.nextId = state.nextId + 1 return state.nextId end
+local function fire(sType, tMessages)
+  for _, fn in ipairs(receivers[sType] or {}) do fn(tMessages) end
+end
+local function firePath(t)
+  fire("MsgType_SpatialVolumeChangedMessage", {{sType = "SpatialDatabase", nFlags = 1,
+    vAABBMin = vec(t.x0, 0, t.z0), vAABBMax = vec(t.x1, 0.2, t.z1)}})
+end
+
+-- undo hierarchy: collects operations, the commit runs them
+local hierarchyMT = {}
+hierarchyMT.__index = hierarchyMT
+for _, name in ipairs({"EditExistingPart", "EditExistingParts", "DestroyExistingPart", "DestroyExistingParts",
+    "SetPerformTerrainModificationsModifyVolumes", "BeginVolumeModificationsBlock", "EndVolumeModificationsBlock"}) do
+  hierarchyMT[name] = function() end
+end
+hierarchyMT.GetTerrainEditOperation = function(self) return self end
+hierarchyMT.GetFullUndoChangeList = function(self) return self end
+hierarchyMT.IsLoadedBlueprintReadyForEditing = function()
+  if state.loadDelay > 0 then
+    state.loadDelay = state.loadDelay - 1
+    return false
+  end
+  return true
+end
+hierarchyMT.CreateCompositeObject = function()
+  return {Destroy = function() end, SetCompositeOriginToOBBCentre = function() end,
+    GetPosition = function() return vec(0, 0, 0) end, SetTransform = function() end}
+end
+hierarchyMT.AddBlueprintToCompositeObject = function(self)
+  local bp = loadedBlueprint
+  table.insert(self.ops, function()
+    for _, c in pairs(bp.chunks) do
+      state.chunks[newId()] = {x0 = c.x0, x1 = c.x1, z0 = c.z0, z1 = c.z1, tag = c.tag}
+      firePath(c)
+    end
+  end)
+end
+local function newHierarchy() return setmetatable({ops = {}}, hierarchyMT) end
+local function runOps(h)
+  local ops = h.ops
+  h.ops = {}
+  for _, fn in ipairs(ops) do fn() end
+end
+tWorldAPIs.editors.CreateUndoOperationsHierarchy = newHierarchy
+tWorldAPIs.editors.CreateTerrainUndoOperationsHierarchy = newHierarchy
+local fnCommit = api.undo.CommitPreview
+api.undo.CommitPreview = function(t)
+  if type(activePreview) == "table" and activePreview.ops then runOps(activePreview) end
+  return fnCommit(t)
+end
+api.undo.IsPreviewingChangeList = function() return state.previewFrames > 0 end
+api.undo.GetCommitFailReasons = function() return {} end
+api.undo.CanUndo = function() return false end
+api.undo.CanRedo = function() return false end
+api.messaging.UnregisterReceiver = function(n, fn)
+  for i, f in ipairs(receivers[n] or {}) do
+    if f == fn then
+      table.remove(receivers[n], i)
+      return
+    end
+  end
+end
+
+-- loose parts
+local function commitPart(id) fire("MsgType_PlacementPartCommittedMessage", {{nPlacementPartID = id}}) end
+tWorldAPIs.placement.GetPartResourceName = function(_, id) return state.parts[id] and state.parts[id].name end
+tWorldAPIs.scenery_group.CalculateBuildingGroupAABB = function() error("not a group") end
+tWorldAPIs.scenery_puppets = {
+  PlacementIDToEntityID = function(_, id) return state.parts[id] and id + c_nPartEntity end,
+  EntityIDToPlacementID = function(_, e) return state.parts[e - c_nPartEntity] and e - c_nPartEntity or nil end,
+}
+local fnWorldTransform = tWorldAPIs.transform.CalculateWorldTransform
+tWorldAPIs.transform.CalculateWorldTransform = function(self, e)
+  local p = type(e) == "number" and state.parts[e - c_nPartEntity] or nil
+  if p == nil then return fnWorldTransform(self, e) end
+  return {GetPos = function() return p.pos end,
+    GetOr = function() return {ToYawPitchRoll = function() return vec(0, 0, 0) end} end}
+end
+tWorldAPIs.spatial.Flag_Scenery = 4
+local fnSphere = tWorldAPIs.spatial.SphereQuery
+tWorldAPIs.spatial.SphereQuery = function(self, v, r, nFlags, ...)
+  local hits = (nFlags & 2) ~= 0 and fnSphere(self, v, r, 2, ...) or {}
+  if (nFlags & 4) ~= 0 then
+    for id, p in pairs(state.parts) do
+      local dx, dy, dz = p.pos:GetX() - v:GetX(), p.pos:GetY() - v:GetY(), p.pos:GetZ() - v:GetZ()
+      if dx * dx + dy * dy + dz * dz <= r * r then table.insert(hits, id + c_nPartEntity) end
+    end
+  end
+  return hits
+end
+local editHelper = stubs["Editors.Scenery.SceneryEditHelper"]
+editHelper.Yielding_CreateNewPart_Scenery = function(clh, name)
+  local pos = vec(0, 0, 0)
+  table.insert(clh.ops, function()
+    local id = newId()
+    state.parts[id] = {name = name, pos = pos}
+    commitPart(id)
+  end)
+  return {SetTransform = function(_, t) pos = t.pos end, SetScale = function() end}
+end
+editHelper.NonYielding_AddPartToDestroyIntoCompositeObject = function(clh, _, id)
+  table.insert(clh.ops, function()
+    state.parts[id] = nil
+    commitPart(id)
+  end)
+end
+editHelper.Yielding_DestroyCompositeContents = function() end
+
+-- the open editor (editors.shared.baseeditmode.lua: runs a requested change, commits, then calls postWait)
+editMode = {
+  HasRequestedChange = function() return state.editorBusy end,
+  RequestUndoOperation = function(_, fn, _, post)
+    local h = newHierarchy()
+    editMode.co = coroutine.create(function()
+      fn(h)
+      if state.editorRefuse then return end
+      runOps(h)
+      if post then post() end
+    end)
+    assert(coroutine.resume(editMode.co))
+    return true
+  end,
+}
+tWorldAPIs.ModeHelperComponent.GetCurrentMode = function() return editMode end
+
+-- path chunks; a chunk entity is its own volume and its own selectable ancestor
+tWorldAPIs.spatial.GetShapeAABB = function(_, id)
+  local c = state.chunks[id]
+  if c then return vec(c.x0, 0, c.z0), vec(c.x1, 0.2, c.z1) end
+end
+tWorldAPIs.spatial.CylinderQuery = function(_, a, _, r, nFlag)
+  local hits = {}
+  if nFlag == 1 then
+    for id, c in pairs(state.chunks) do
+      if c.x0 <= a:GetX() + r and c.x1 >= a:GetX() - r and c.z0 <= a:GetZ() + r and c.z1 >= a:GetZ() - r then
+        table.insert(hits, id)
+      end
+    end
+    table.sort(hits)
+  end
+  return hits
+end
+tWorldAPIs.PlayerInteractionHandler = {HasParentEntityID = function() return false end,
+  HasPlayerInteractionHandlerComponent = function() return true end}
+tWorldAPIs.volumes = {GetVolumeIDFromEntityID = function(_, id) return state.chunks[id] and 1 or nil end,
+  IsPool = function() return false end}
+tWorldAPIs.editors.CreateMultiSelection = function()
+  return {list = {}, SelectionCategory_PathVolumeChunks = 7, SetCanSelectPathVolumeChunks = function() end,
+    GetSelectableAncestor = function(_, id) return state.chunks[id] and id or nil end,
+    AddEntity = function(self, id) table.insert(self.list, id) end,
+    CountCategory = function(self) return #self.list end,
+    GetPathVolumeChunkEntity = function(self, i) return self.list[i] end}
+end
+tWorldAPIs.gameterrain.SetTerrainEditOpCollisionFlags = function() end
+tWorldAPIs.gameterrain.SetTerrainEditOpGridRenderingEnabled = function() end
+tWorldAPIs.gameterrain.CheckLakesMode_Off = 0
+tWorldAPIs.gameterrain.CheckLakesMode_WhenTerrainCollisionEnabled = 2
+stubs["Editors.Scenery.Utils.SceneryUtils"] = {StartDeletePathVolumeChunks = function(h, _, ms)
+  local list = ms.list
+  table.insert(h.ops, 1, function()
+    for _, id in ipairs(list) do
+      local c = state.chunks[id]
+      state.chunks[id] = nil
+      if c then firePath(c) end
+    end
+  end)
+end}
+tWorldAPIs.worldserialisation = {CreateSaveSelection = function()
+  return {ids = {}, AddEntityID = function(self, id) table.insert(self.ids, id) end}
+end}
+local function baseName(sPath) return (string.gsub(sPath, "^.*/", "")) end
+parkLoadSaveManager.SaveBlueprintToFile = function(_, sPath, selection)
+  local tChunks = {}
+  for _, id in ipairs(selection.ids) do table.insert(tChunks, state.chunks[id]) end
+  state.files[baseName(sPath)] = PY_JSON_DUMPS({chunks = tChunks})
+  return true
+end
+parkLoadSaveManager.LoadBlueprintFromFile = function(_, sPath)
+  local sJson = state.files[baseName(sPath)]
+  if sJson == nil then return false, "no file " .. sPath end
+  loadedBlueprint = PY_JSON_LOADS(sJson)
+  -- The player starts a preview just before the commit (which follows one frame after the load).
+  if state.stealUndo then state.previewFrames = 2 end
+  return true
+end
+
+-- ground heights: only the cell under the brush centre
+local function cell(v) return math.floor(v:GetX() + 0.5) .. "," .. math.floor(v:GetZ() + 0.5) end
+local gt = tWorldAPIs.gameterrain
+gt.AddPushPullWithLakeSupportToChangeList = function(_, clh, _, _, vPos, _, nIntensity)
+  table.insert(clh.ops, function() state.heights[cell(vPos)] = (state.heights[cell(vPos)] or 0) + nIntensity end)
+end
+gt.AddPlaneFlattenWithLakeSupportToChangeList = function(_, clh, _, vPos, _, nIntensity, _, vOrigin)
+  table.insert(clh.ops, function()
+    local h = state.heights[cell(vPos)] or 0
+    state.heights[cell(vPos)] = h + (vOrigin:GetY() - h) * nIntensity
+  end)
+end
+stubs["Editors.Terrain.TerrainEditMode"] = {TransitionIn = function(self) self.GameTerrainAPI = gt end,
+  TransitionOut = function() end, Advance = function() end}
+
+-- park save and load
+local function worldJson()
+  local t = {parts = {}, chunks = {}, heights = {}}
+  for _, p in pairs(state.parts) do
+    table.insert(t.parts, {name = p.name, x = p.pos:GetX(), y = p.pos:GetY(), z = p.pos:GetZ()})
+  end
+  for _, c in pairs(state.chunks) do table.insert(t.chunks, c) end
+  for k, h in pairs(state.heights) do t.heights[k] = h end
+  return PY_JSON_DUMPS(t)
+end
+parkLoadSaveManager.SaveParkToFile = function(_, sPath)
+  call("SaveParkToFile", sPath)
+  local sJson = worldJson()
+  for _ = 1, state.saveTicks do coroutine.yield() end -- vanilla yields until the file is written (LUA_API_MAP.md)
+  state.files[baseName(sPath) .. ".bin"] = sJson
+  return true, "ok"
+end
+parkLoadSaveManager.RequestLoadParkFromFile = function(_, sPath)
+  pendingLoad = {sJson = state.files[baseName(sPath)], nTicks = state.loadTicks}
+  return true, "ok"
+end
+
+-- test side
+function inboxAdd(sKind, nType, nSender, sFile, sJson)
+  table.insert(inbox, {sKind = sKind, nType = nType, nSender = nSender, sFile = sFile, tData = PY_JSON_LOADS(sJson)})
+end
+function putFile(sName, sContent) state.files[sName] = sContent end
+function getFile(sName) return state.files[sName] end
+function worldState() return worldJson() end
+function drainLines()
+  local s = __PZ2CoopBridgeState
+  local out = s.tOutLines
+  s.tOutLines = {}
+  return out
+end
+
+-- one frame: the bridge pump (background task), then the park's manager while a park is up
+function frame()
+  state.previewFrames = math.max(0, state.previewFrames - 1)
+  Bridge.Pump(0.1)
+  if pendingLoad ~= nil then
+    if mgr ~= nil then
+      mgr:Shutdown()
+      mgr = nil
+    end
+    pendingLoad.nTicks = pendingLoad.nTicks - 1
+    if pendingLoad.nTicks > 0 then return end
+    local t = PY_JSON_LOADS(pendingLoad.sJson)
+    pendingLoad = nil
+    state.parts, state.chunks, state.heights = {}, {}, {}
+    for _, p in pairs(t.parts) do state.parts[newId()] = {name = p.name, pos = vec(p.x, p.y, p.z)} end
+    for _, c in pairs(t.chunks) do state.chunks[newId()] = c end
+    for k, h in pairs(t.heights) do state.heights[k] = h end
+    state.reloads = state.reloads + 1
+    mgr = setmetatable({}, {__index = ManagerMod})
+    mgr:Init({}, tEnv)
+  end
+  mgr:Advance(0.1)
+  local co = editMode.co
+  if co ~= nil and coroutine.status(co) == "suspended" then assert(coroutine.resume(co)) end
+end
+
+-- the player's own edits
+function placePart(name, x, y, z)
+  local id = newId()
+  state.parts[id] = {name = name, pos = vec(x, y, z)}
+  commitPart(id)
+end
+function movePart(name, x, y, z)
+  for id, p in pairs(state.parts) do
+    if p.name == name then
+      newHierarchy():EditExistingPart(id)
+      p.pos = vec(x, y, z)
+      commitPart(id)
+      return
+    end
+  end
+  error("no part " .. name)
+end
+function drawPath(x0, x1, z0, z1, tag)
+  for id, c in pairs(state.chunks) do
+    if c.x0 >= x0 and c.x1 <= x1 and c.z0 >= z0 and c.z1 <= z1 then state.chunks[id] = nil end
+  end
+  local c = {x0 = x0, x1 = x1, z0 = z0, z1 = z1, tag = tag}
+  state.chunks[newId()] = c
+  api.undo.PreviewChangeList({})
+  api.undo.CommitPreview()
+  firePath(c)
+end
+local brush = nil
+function releaseBrush() brush.bMouseHeld = false end
+function dab(sOp, x, z, n, bHold)
+  brush = {}
+  require("Editors.Terrain.TerrainEditMode").TransitionIn(brush)
+  brush.bMouseHeld = true
+  local h = newHierarchy()
+  if sOp == "push" then
+    brush.GameTerrainAPI:AddPushPullWithLakeSupportToChangeList(h, nil, nil, vec(x, 0, z), 4, n, 0)
+  else
+    brush.GameTerrainAPI:AddPlaneFlattenWithLakeSupportToChangeList(h, nil, vec(x, 0, z), 4, 1, vec(0, 1, 0), vec(x, n, z), 0)
+  end
+  runOps(h)
+  brush.bMouseHeld = bHold == true
+end
+"""
+
+
+class Flaw(Exception):
+    """The flaw a KNOWN_FAILURES case exists for was seen."""
+
+
+def flaw_unless(ok, what):
+    if not ok:
+        raise Flaw(what)
+
+
+class Peer:
+    def __init__(self, slot):
+        self.slot = slot
+        self.rt = make_peer("host" if slot == 0 else "client", "TM", extra=WORLD, real_bridge=True)
+        self.g = self.rt.globals()
+        self.logs = []
+        self.g.Bridge.Update = self.rt.eval("function() local t = inbox inbox = {} return t end")
+        # Animals, staff and visitors have their own tests and no world here.
+        self.rt.execute('for _, m in ipairs({"MobSync", "VisitorSync"}) do require("PZ2Coop." .. m).Update = function() end end')
+
+    def event(self, /, **data):
+        self.g.inboxAdd("event", None, None, None, json.dumps(data))
+
+    def packet(self, sender, ptype, body, blob, rx):
+        sfile = None
+        if blob is not None:
+            self.g.putFile(rx, blob)
+            sfile = PREFIX + rx
+        self.g.inboxAdd("packet", ptype, sender, sfile, body)
+
+    def world(self):
+        """Comparable zoo content: lists sorted, numbers rounded."""
+        raw = json.loads(self.g.worldState())
+
+        def rows(v):
+            plain = [{k: n if isinstance(n, str) else round(float(n), 3) for k, n in r.items()}
+                     for r in (v if isinstance(v, list) else [])]
+            return sorted(json.dumps(r, sort_keys=True) for r in plain)
+        heights = {k: round(float(v), 3) for k, v in sorted(raw["heights"].items())} if isinstance(raw["heights"], dict) else {}
+        return {"parts": rows(raw["parts"]), "chunks": rows(raw["chunks"]), "heights": {k: v for k, v in heights.items() if v}}
+
+    def part_spots(self, name):
+        return sorted((p["x"], p["z"]) for p in map(json.loads, self.world()["parts"]) if p["name"] == name)
+
+    def path_tags(self):
+        return sorted(c["tag"] for c in map(json.loads, self.world()["chunks"]))
+
+    def logged(self, text):
+        return any(text in line for line in self.logs)
+
+
+class Wire:
+    """The host's DLL, the guests' DLLs and Steam between them."""
+
+    def __init__(self, delays=(0.1, 0.1, 0.1), seed=1, jitter=0.0):
+        self.rng = random.Random(seed)
+        self.delays = {i + 1: d for i, d in enumerate(delays)}
+        self.jitter = jitter
+        self.now = 0.0
+        self.peers = [Peer(i) for i in range(4)]
+        self.roles = {}  # connected guests: slot -> "builder" / "viewer"
+        self.links = {}  # (from, to) -> [(due, sender, type, body, blob)], in order
+        self.sent = []  # (slot, type, data) as each game sent it
+        self.got = []  # (slot, sender, type, data) as each game received it
+        self.rx = 0
+        for p in self.peers:
+            for _ in range(60):  # past the startup windows
+                p.g.frame()
+            self.drain(p, send=False)
+
+    @property
+    def host(self):
+        return self.peers[0]
+
+    def put(self, frm, to, sender, ptype, body, blob=None):
+        link = self.links.setdefault((frm, to), [])
+        due = self.now + self.delays[frm or to] + self.rng.uniform(0, self.jitter)
+        if link:
+            due = max(due, link[-1][0])
+        link.append((due, sender, ptype, body, blob))
+
+    def player_list(self):
+        rows = [{"slot": 0, "role": "host", "id": "1000", "name": NAMES[0]}]
+        rows += [{"slot": s, "role": r, "id": str(1000 + s), "name": NAMES[s]} for s, r in sorted(self.roles.items())]
+        for s in self.roles:
+            self.put(0, s, 0, 0x04, json.dumps({"self": s, "list": rows}))
+        self.host.event(event="players", self=0, list=rows)
+
+    def connect(self, slot, role="builder"):  # steam_p2p.cpp onConnected, both ends
+        if not self.roles:
+            self.host.event(event="room_code", code="TEST00")
+        self.roles[slot] = role
+        guest = self.peers[slot]
+        guest.event(event="lobby_joined")
+        guest.event(event="peer_connected")
+        self.put(0, slot, 0, 0x01, "{}")
+        self.player_list()
+        self.host.event(event="peer_connected")
+
+    def disconnect(self, slot):  # steam_p2p.cpp onClosed, both ends
+        del self.roles[slot]
+        self.links.pop((0, slot), None)
+        self.links.pop((slot, 0), None)
+        self.host.event(event="peer_disconnected")
+        self.player_list()
+        self.peers[slot].event(event="peer_disconnected")
+        self.peers[slot].event(event="left")
+
+    def deliver(self, to, sender, ptype, body, blob):
+        self.got.append((to, sender, ptype, json.loads(body)))
+        if ptype == 0x02:
+            if blob is not None:  # the DLL assembles the chunks and hands over the load commit
+                self.peers[to].packet(sender, 0x03, "{}", blob, "rx_save.bin")
+            return
+        self.rx += 1
+        self.peers[to].packet(sender, ptype, body, blob, f"rx_{self.rx}.bin")
+
+    def host_receive(self, slot, ptype, body, blob):  # PeerHub::receive on the host
+        if slot not in self.roles or ptype in HOST_ONLY or (self.roles[slot] == "viewer" and ptype not in VIEWER_MAY_SEND):
+            return
+        if ptype != 0x01:
+            for other in self.roles:
+                if other != slot:
+                    self.put(0, other, slot, ptype, body, blob)
+        self.deliver(0, slot, ptype, body, blob)
+
+    def drain(self, p, send=True):
+        for line in list(p.g.drainLines().values()):
+            if line.startswith("{"):
+                cmd = json.loads(line)
+                if cmd.get("cmd") == "diag":
+                    p.logs.append(cmd["msg"])
+                continue
+            m = LINE.match(line)
+            assert m, f"bad bridge line {line!r}"
+            if not send:
+                continue
+            ptype, sfile, body = int(m[1]), m[2], m[3]
+            blob = None if sfile == "-" else p.g.getFile(sfile)
+            assert sfile == "-" or blob is not None, f"attachment {sfile} missing"
+            self.sent.append((p.slot, ptype, json.loads(body)))
+            if p.slot == 0:
+                for s in self.roles:
+                    self.put(0, s, 0, ptype, body, blob)  # sendLocal: everyone connected
+            elif p.slot in self.roles and ptype not in HOST_ONLY:  # a guest's own DLL refuses host-only types too
+                self.put(p.slot, 0, p.slot, ptype, body, blob)
+
+    def step(self, seconds):
+        for _ in range(round(seconds / TICK)):
+            self.now += TICK
+            due = []
+            for key, link in self.links.items():
+                n = 0
+                while n < len(link) and link[n][0] <= self.now + 1e-9:
+                    n += 1
+                due += [(item[0], key, i, item) for i, item in enumerate(link[:n])]
+                del link[:n]
+            for _, (frm, to), _, (_, sender, ptype, body, blob) in sorted(due, key=lambda d: d[:3]):
+                if to == 0:
+                    self.host_receive(frm, ptype, body, blob)
+                else:
+                    self.deliver(to, sender, ptype, body, blob)
+            for p in self.peers:
+                p.g.frame()
+                self.drain(p)
+
+    def online(self):
+        return [self.host] + [self.peers[s] for s in sorted(self.roles)]
+
+    def assert_same(self, what):
+        want = self.host.world()
+        for p in self.online()[1:]:
+            assert p.world() == want, f"{what}: {NAMES[p.slot]} has {p.world()}, host has {want}"
+
+    def edits_sent(self, slot, ptype):
+        return [d for s, t, d in self.sent if s == slot and t == ptype]
+
+    def assert_no_errors(self):
+        for p in self.peers:
+            bad = [line for line in p.logs if "job failed" in line or line.startswith("error in") or "detector error" in line]
+            assert not bad, f"{NAMES[p.slot]}: {bad[:3]}"
+
+
+def session(slots=(1, 2, 3), **kw):
+    """Everyone in, every join's save loaded, nothing in flight."""
+    w = Wire(**kw)
+    for s in slots:
+        w.connect(s)
+        w.step(9)  # a reloaded park ignores path changes for 5 s
+    w.assert_same("after the joins")
+    w.assert_no_errors()
+    for s in slots:
+        assert w.peers[s].g.state["reloads"] >= 1, f"{NAMES[s]} never loaded the host's zoo"
+    w.sent.clear()
+    w.got.clear()
+    return w
+
+
+# ---- cases that must pass -------------------------------------------------------------------------------------------
+def case_relay():
+    """Every player's part, path and dab reach the three others once; nobody echoes."""
+    w = session()
+    for i, p in enumerate(w.peers):
+        p.g.placePart(f"rock_{i}", 10 + 20 * i, 0, 0)
+        p.g.drawPath(10 + 20 * i, 14 + 20 * i, 50, 52, f"path_{i}")
+        p.g.dab("push", 10 + 20 * i, 90, 1)
+    w.step(12)
+    w.assert_same("relay")
+    w.assert_no_errors()
+    assert len(w.host.world()["parts"]) == 4 and len(w.host.world()["chunks"]) == 4, w.host.world()
+    assert len(w.host.world()["heights"]) == 4, w.host.world()
+    for slot in range(4):
+        for ptype in (0x20, 0x22, 0x23):
+            assert len(w.edits_sent(slot, ptype)) == 1, f"{NAMES[slot]} sent {w.edits_sent(slot, ptype)}"
+        senders = [(s, t) for to, s, t, _ in w.got if to == slot and t in (0x20, 0x22, 0x23)]
+        want = [(s, t) for s in range(4) if s != slot for t in (0x20, 0x22, 0x23)]
+        assert sorted(senders) == want, f"{NAMES[slot]} got {senders}"
+
+
+def case_hub_rules():
+    """Host-only types from a guest and a viewer's edits go nowhere; 0x01 is not relayed."""
+    w = session()
+    for ptype in sorted(HOST_ONLY):
+        w.put(1, 0, 1, ptype, "{}")
+    w.put(1, 0, 1, 0x01, "{}")
+    w.step(1)
+    from_1 = [(to, t) for to, s, t, _ in w.got if s == 1 and (t in HOST_ONLY or t == 0x01)]
+    assert from_1 == [(0, 0x01)], from_1
+    w.roles[2] = "viewer"
+    w.player_list()
+    w.step(1)
+    w.peers[2].g.placePart("viewer_rock", 5, 0, 5)
+    w.step(4)
+    assert w.edits_sent(2, 0x20), "the viewer's game sent nothing to refuse"
+    assert not any(s == 2 and t == 0x20 for _, s, t, _ in w.got), "a viewer's edit was delivered"
+    assert all(p.part_spots("viewer_rock") == [] for p in (w.host, w.peers[1], w.peers[3]))
+
+
+def case_orders():
+    """Order holds within a connection, guests overtake each other, and separate edits still converge (several seeds)."""
+    overtook = False
+    for seed in range(3):
+        w = session(delays=(0.1, 0.5, 1.2), seed=seed, jitter=0.6)
+        for n in range(4):
+            for s in (3, 2, 1):
+                w.peers[s].g.placePart(f"p{s}_{n}", 100 * s + 5 * n, 0, 0)
+            w.step(0.4)
+        w.step(25)
+        w.assert_same(f"seed {seed}")
+        w.assert_no_errors()
+        order = [d["n"] for to, _, t, d in w.got if to == 0 and t == 0x20]
+        assert len(order) == 12, order
+        for s in (1, 2, 3):
+            assert [n for n in order if n.startswith(f"p{s}_")] == [f"p{s}_{n}" for n in range(4)], order
+        overtook = overtook or order.index("p1_1") < order.index("p3_0")
+    assert overtook, "no packet of one guest ever overtook another guest's earlier one"
+
+
+def case_controls():
+    """The steps the known failures use converge when the trigger is missing."""
+    w = session()
+    a, b = w.peers[1], w.peers[2]
+    a.g.drawPath(0, 4, 0, 2, "A")
+    w.step(8)
+    b.g.drawPath(0, 4, 0, 2, "B")
+    w.step(8)
+    w.assert_same("path edits one after the other")
+    assert w.host.path_tags() == ["B"], w.host.path_tags()
+    a.g.dab("push", 0, 90, 2)
+    w.step(4)
+    b.g.dab("flatten", 0, 90, 1)
+    w.step(4)
+    w.assert_same("dabs one after the other")
+    assert w.host.world()["heights"] == {"0,90": 1.0}, w.host.world()
+    a.g.placePart("bench", 30, 0, 30)
+    w.step(14)
+    a.g.movePart("bench", 33, 0, 30)
+    w.step(14)
+    b.g.movePart("bench", 36, 0, 30)
+    w.step(8)
+    w.assert_same("moves one after the other")
+    assert w.host.part_spots("bench") == [(36, 30)], w.host.part_spots("bench")
+    w.peers[3].g.state["editorBusy"] = True
+    a.g.placePart("short_wait", 60, 0, 30)
+    w.step(20)
+    w.peers[3].g.state["editorBusy"] = False
+    w.step(5)
+    w.assert_same("an editor busy for 20 s")
+    w.assert_no_errors()
+
+
+# ---- the flaws (docs/FOUR_PLAYER_PLAN.md) ------------------------------------------------------------------------------
+def flaw_a2():
+    """Two guests redraw the same path at the same time."""
+    w = session(delays=(0.2, 0.2, 0.2))
+    w.peers[1].g.drawPath(0, 4, 0, 2, "A")
+    w.peers[2].g.drawPath(0, 4, 0, 2, "B")
+    w.step(15)
+    w.assert_no_errors()
+    tags = [p.path_tags() for p in w.peers]
+    assert all(t in (["A"], ["B"]) for t in tags), f"not the swap this case is about: {tags}"
+    flaw_unless(len({t[0] for t in tags}) == 1, f"paths ended swapped: {tags}")
+
+
+def flaw_a3():
+    """Two guests push and flatten the same ground at the same time."""
+    w = session(delays=(0.2, 0.2, 0.2))
+    w.peers[1].g.dab("push", 0, 90, 2)
+    w.peers[2].g.dab("flatten", 0, 90, 1)
+    w.step(10)
+    w.assert_no_errors()
+    for to in range(4):
+        assert sum(1 for t, _, p, _ in w.got if t == to and p == 0x23) == (1 if to in (1, 2) else 2), "a dab did not arrive"
+    heights = [p.world()["heights"].get("0,90") for p in w.peers]
+    flaw_unless(len(set(heights)) == 1, f"ground heights differ: {heights}")
+
+
+def flaw_a4():
+    """Two guests move the same object at the same time."""
+    w = session(delays=(0.2, 0.2, 0.2))
+    w.host.g.placePart("bench", 30, 0, 30)
+    w.step(14)
+    w.assert_same("before the moves")
+    w.peers[1].g.movePart("bench", 33, 0, 30)
+    w.peers[2].g.movePart("bench", 30, 0, 33)
+    w.step(15)
+    w.assert_no_errors()
+    spots = [p.part_spots("bench") for p in w.peers]
+    assert all(spots), f"the bench vanished: {spots}"
+    flaw_unless(all(len(s) == 1 for s in spots), f"copies of one moved object: {spots}")
+
+
+def flaw_a5_editor_busy():
+    """A guest's editor is busy for 40 s while a part arrives."""
+    w = session()
+    slow = w.peers[3]
+    slow.g.state["editorBusy"] = True
+    w.peers[1].g.placePart("rock", 10, 0, 10)
+    w.step(40)
+    slow.g.state["editorBusy"] = False
+    w.step(10)
+    w.assert_no_errors()
+    assert w.host.part_spots("rock") and w.peers[2].part_spots("rock"), "the part did not reach the others"
+    if not slow.part_spots("rock"):
+        assert slow.logged("no idle editor for 30"), slow.logs[-5:]
+    flaw_unless(slow.part_spots("rock"), "part given up after 30 s without an idle editor")
+
+
+def flaw_a5_refused():
+    """A guest's editor refuses a part once and would accept it a moment later."""
+    w = session()
+    slow = w.peers[3]
+    slow.g.state["editorRefuse"] = True
+    w.peers[1].g.placePart("rock", 10, 0, 10)
+    w.step(4)
+    slow.g.state["editorRefuse"] = False
+    w.step(10)
+    w.assert_no_errors()
+    assert w.host.part_spots("rock"), "the part did not reach the host"
+    if not slow.part_spots("rock"):
+        assert slow.logged("refused by the active editor"), slow.logs[-5:]
+    flaw_unless(slow.part_spots("rock"), "part given up after one editor refusal")
+
+
+def flaw_a5_undo_retries():
+    """The undo system is taken at each commit of a path for a while, then free."""
+    w = session()
+    slow = w.peers[3]
+    slow.g.state["stealUndo"] = True
+    w.peers[1].g.drawPath(0, 4, 0, 2, "A")
+    w.step(60)
+    slow.g.state["stealUndo"] = False
+    w.step(10)
+    w.assert_no_errors()
+    assert w.host.path_tags() == ["A"], "the path did not reach the host"
+    if not slow.path_tags():
+        assert slow.logged("remote action dropped after 100 retries"), slow.logs[-5:]
+    flaw_unless(slow.path_tags() == ["A"], "path given up after 100 undo retries")
+
+
+def _path_beside_remote_part(x0):
+    w = session()
+    w.peers[1].g.placePart("rock", 10, 0, 10)
+    for _ in range(50):
+        w.step(TICK)
+        if w.peers[2].part_spots("rock"):
+            break
+    assert w.peers[2].part_spots("rock"), "the part did not reach the guest"
+    w.step(1)  # past the 0.5 s in which commits still count as the replay's own
+    w.peers[2].g.drawPath(x0, x0 + 4, 9, 11, "own")
+    w.step(8)
+    w.assert_no_errors()
+    assert w.peers[2].path_tags() == ["own"]
+    return all(p.path_tags() == ["own"] for p in w.peers)
+
+
+def flaw_a8():
+    """A guest draws a path beside a part it received a second ago."""
+    assert _path_beside_remote_part(30), "control: a path 18 m away did not reach the others"
+    flaw_unless(_path_beside_remote_part(9), "the player's own path within 2 m and 3 s of a remote part was never sent")
+
+
+def flaw_a9():
+    """A guest places a part while a remote path's blueprint is still loading there."""
+    w = session()
+    slow = w.peers[2]
+    slow.g.state["loadDelay"] = 30
+    w.peers[1].g.drawPath(0, 4, 0, 2, "A")
+    for _ in range(50):
+        w.step(TICK)
+        if slow.g.Bridge.IsApplying():
+            break
+    assert slow.g.Bridge.IsApplying() and slow.g.state["loadDelay"] > 5, "no long remote apply to build in"
+    slow.g.placePart("own_rock", 80, 0, 80)
+    w.step(10)
+    w.assert_no_errors()
+    assert slow.path_tags() == ["A"] and slow.part_spots("own_rock"), "the remote path or the own part is missing locally"
+    if not w.edits_sent(2, 0x20):
+        assert slow.logged("(own_rock) came from the remote player, not sent back"), slow.logs[-5:]
+    flaw_unless(all(p.part_spots("own_rock") for p in w.peers), "a part placed during a remote apply was never sent")
+
+
+def flaw_b2():
+    """A builder's edit still waits on the host when the host saves for a joiner."""
+    w = session(slots=(1, 2))
+    w.host.g.state["editorBusy"] = True
+    w.peers[1].g.placePart("rock", 10, 0, 10)
+    w.step(3)
+    assert w.host.part_spots("rock") == [] and w.peers[2].part_spots("rock"), "the edit is not waiting on the host only"
+    w.connect(3)
+    w.step(8)
+    w.host.g.state["editorBusy"] = False
+    w.step(10)
+    w.assert_no_errors()
+    assert w.peers[3].g.state["reloads"] == 1, "the joiner did not load the zoo once"
+    assert w.host.part_spots("rock"), "the host never applied the edit"
+    flaw_unless(w.peers[3].part_spots("rock"), "an edit of another builder is neither in the joiner's save nor replayed")
+
+
+def flaw_b3():
+    """A second guest joins while the save for the first one is being written."""
+    w = session(slots=(1,))
+    w.host.g.state["saveTicks"] = 40
+    w.connect(2)
+    w.step(1.5)  # the save for guest 2 has its content, its file is not ready
+    w.peers[1].g.placePart("rock", 10, 0, 10)
+    w.step(1.5)
+    assert w.host.part_spots("rock"), "the edit did not reach the host during the save"
+    w.connect(3)
+    w.step(20)
+    w.assert_no_errors()
+    saves = sum(1 for c in w.host.g.calls.values() if c["name"] == "SaveParkToFile") - 1  # minus guest 1's own join
+    assert w.peers[3].g.state["reloads"] >= 1, "the second joiner got no save at all"
+    flaw_unless(w.peers[3].part_spots("rock"),
+                f"the second joiner only got the save taken before it connected ({saves} save for 2 joins)")
+
+
+def flaw_b4():
+    """One of two guests leaves."""
+    w = session(slots=(1, 2))
+    s = w.host.g["__PZ2CoopBridgeState"]
+    w.host.event(event="status", role="host", connected=True, partner_name=NAMES[1])  # emitStatus names one guest only
+    w.step(TICK)
+    assert s["bPeerConnected"] and s["tPeerAvatars"][1] and s["tPeerAvatars"][2], "both guests' looks are not known"
+    w.disconnect(2)
+    w.step(TICK)  # one frame: the remaining guest's look is sent again soon after
+    wrong = []
+    if not s["bPeerConnected"]:
+        wrong.append("bPeerConnected is false with Ann still there")
+    if s["tPeerAvatars"] is None or s["tPeerAvatars"][1] is None:
+        wrong.append("Ann's look is cleared")
+    texts = [p["tEntry"]["sNotificationString"] for p in w.host.g.popouts.values()]
+    left = [t for t in texts if "left" in t]
+    assert len(left) == 1, texts
+    if "Bob" not in left[0]:
+        wrong.append(f"the notice does not name Bob: {left[0]!r}")
+    flaw_unless(not wrong, "; ".join(wrong))
+
+
+def flaw_b5():
+    """The host's brush is down when the save for a joiner is taken: the dab is in the save and is also sent afterwards."""
+    w = session(slots=(1,))
+    w.connect(3)
+    w.host.g.dab("push", 0, 90, 1, True)
+    w.step(1)
+    w.host.g.releaseBrush()
+    w.step(15)
+    w.assert_no_errors()
+    assert w.peers[3].g.state["reloads"] == 1 and w.edits_sent(0, 0x23), "no join, or the dab was not sent"
+    heights = [p.world()["heights"].get("0,90") for p in (w.host, w.peers[3])]
+    assert heights[0] == 1, heights
+    flaw_unless(heights[1] == 1, f"a dab already in the save was applied again: host and joiner have {heights}")
+
+
+def flaw_b6():
+    """One of two riders leaves the session."""
+    w = session(slots=(1, 2))
+    w.peers[1].g.Bridge.SendPacket(0x12, None, py_to_lua(w.peers[1].rt, {"k": "vehicle", "op": "seat", "seat": 2}))
+    w.peers[2].g.Bridge.SendPacket(0x12, None, py_to_lua(w.peers[2].rt, {"k": "vehicle", "op": "seat", "seat": 1}))
+    w.step(1)
+    seats = w.host.g["__PZ2CoopVehiclesState"]["tSeats"]
+    assert seats[2] and seats[2]["peer"] == 1 and seats[1] and seats[1]["peer"] == 2, "riders not seated on the host"
+    w.disconnect(1)
+    w.step(0.5)
+    seats = w.host.g["__PZ2CoopVehiclesState"]["tSeats"]
+    assert seats[2] is None, "the leaver keeps its seat"
+    flaw_unless(seats[1] and seats[1]["peer"] == 2, "the remaining rider (the driver) lost its seat")
+
+
+CASES = [case_relay, case_hub_rules, case_orders, case_controls]
+KNOWN_FAILURES = [flaw_a2, flaw_a3, flaw_a4, flaw_a5_editor_busy, flaw_a5_refused, flaw_a5_undo_retries, flaw_a8, flaw_a9,
+                  flaw_b2, flaw_b3, flaw_b4, flaw_b5, flaw_b6]
+
+
+def verdict(fn, known):
+    """(problem or None, note) of one case."""
+    try:
+        fn()
+    except Flaw as e:
+        return (None, f"known failure: {e}") if known else (str(e), "")
+    except Exception as e:  # noqa: BLE001 - any other error is a real failure, also in a known-failure case
+        return f"{type(e).__name__}: {e}", ""
+    return ("no longer fails: move it from KNOWN_FAILURES to CASES", "") if known else (None, "ok")
+
+
+def main() -> int:
+    only = [a for a in sys.argv[1:] if not a.startswith("-")]
+    failed = 0
+    for fn in CASES + KNOWN_FAILURES:
+        if only and fn.__name__ not in only:
+            continue
+        problem, note = verdict(fn, fn in KNOWN_FAILURES)
+        if problem:
+            failed += 1
+            print(f"FAIL {fn.__name__}: {problem}")
+        elif "-v" in sys.argv:
+            print(f"{fn.__name__}: {note}")
+    if failed:
+        return 1
+    if only:
+        print("ok: " + " ".join(only))
+        return 0
+    print(f"ok: four-peer E2E ({len(CASES)} cases pass, {len(KNOWN_FAILURES)} known failures still fail as recorded)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

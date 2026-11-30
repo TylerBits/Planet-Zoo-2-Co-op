@@ -5,7 +5,7 @@ Spins up TWO completely independent Lua VMs (Host and Guest), each running the r
 (Bridge, BuildSync, RegionSync, WaterSync, StaffSync, Presence, PZ2CoopManager), connected over a
 simulated Steam P2P wire that enforces:
   - real JSON serialization + deserialization on every packet (catching non-serializable tables/keys),
-  - host-only enforcement (0x02, 0x03, 0x11 dropped if sent by guest),
+  - host-only enforcement (0x02, 0x03, 0x04, 0x11, 0x31 dropped if sent by guest),
   - echo-guard enforcement (CLAUDE.md rule 2: packets >= 0x20 dropped while applying),
   - zero echo loops across both peers.
 
@@ -47,7 +47,7 @@ MODULE_FILES = {
     "Managers.PZ2CoopManager": "managers.pz2coopmanager.lua",
 }
 
-HOST_ONLY = {0x02, 0x03, 0x11}
+HOST_ONLY = {0x02, 0x03, 0x04, 0x11, 0x31}  # docs/NETWORK_PROTOCOL.md section 3
 
 
 def lua_to_py(val):
@@ -413,6 +413,7 @@ local stubs = {
   },
 }
 
+-- @EXTRA@
 local loaded = {}
 require = function(name)
   if stubs[name] then return stubs[name] end
@@ -430,12 +431,16 @@ require = function(name)
 end
 
 Bridge = require("PZ2Coop.Bridge")
-Bridge.Log = function(s) table.insert(log, s) end
+if not PEER_REAL_BRIDGE then
+  Bridge.Log = function(s) table.insert(log, s) end
+end
 Bridge.Open()
-Bridge.SendPacket = function(nType, sFile, tData)
-  if nType >= 0x20 and Bridge.IsApplying() then return false end
-  table.insert(outbox, {nType = nType, sFile = sFile, json = PY_JSON_DUMPS(tData or {})})
-  return true
+if not PEER_REAL_BRIDGE then
+  Bridge.SendPacket = function(nType, sFile, tData)
+    if nType >= 0x20 and Bridge.IsApplying() then return false end
+    table.insert(outbox, {nType = nType, sFile = sFile, json = PY_JSON_DUMPS(tData or {})})
+    return true
+  end
 end
 
 ManagerMod = require("Managers.PZ2CoopManager")
@@ -559,7 +564,8 @@ end
 """
 
 
-def make_peer(role: str, group: str, mode: str = "Sandbox", scenario=None, diff=None, wild: bool = False, dlc_blocked: bool = False):
+def make_peer(role: str, group: str, mode: str = "Sandbox", scenario=None, diff=None, wild: bool = False, dlc_blocked: bool = False,
+              extra: str = "", real_bridge: bool = False):
     rt = lupa.LuaRuntime()
     sources = rt.table()
     for mod_name, filename in MODULE_FILES.items():
@@ -573,7 +579,8 @@ def make_peer(role: str, group: str, mode: str = "Sandbox", scenario=None, diff=
     rt.globals().PEER_DLC_BLOCKED = dlc_blocked
     rt.globals().PY_JSON_DUMPS = lambda t: json.dumps(lua_to_py(t))
     rt.globals().PY_JSON_LOADS = lambda s: py_to_lua(rt, json.loads(s))
-    rt.execute(PEER_HARNESS)
+    rt.globals().PEER_REAL_BRIDGE = real_bridge
+    rt.execute(PEER_HARNESS.replace("-- @EXTRA@", extra))
     return rt
 
 
