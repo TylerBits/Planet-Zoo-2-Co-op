@@ -329,6 +329,19 @@ end
 BuildSync.OnPacket({nType = 0x20, tData = {k = "bp", id = 42, x = 0, y = 0, z = 0, yaw = 0 / 0, pitch = 0, roll = 0}})
 for _ = 1, 20 do BuildSync.Update(0.1, true) end
 assert(loaded == nil and has("not in the local database"), "bad premade id loaded something")
+-- a part the loaded zoo already holds is not placed again when it was replayed after a join; a live one is, and so is
+-- a replayed one that is missing
+created = nil
+BuildSync.OnPacket({nType = 0x20, bReplay = true, tData = {k = "p", n = "pl_rock_01", x = 10300, y = 200, z = -3100}})
+for _ = 1, 10 do BuildSync.Update(0.1, true) end
+assert(created == nil and has("is already in the loaded zoo"), "replayed duplicate placed")
+BuildSync.OnPacket({nType = 0x20, bReplay = true, tData = {k = "p", n = "pl_rock_01", x = 10900, y = 200, z = -3100}})
+for _ = 1, 10 do BuildSync.Update(0.1, true) end
+assert(created and created.name == "pl_rock_01", "replayed missing part not placed")
+created = nil
+BuildSync.OnPacket({nType = 0x20, tData = {k = "p", n = "pl_rock_01", x = 10300, y = 200, z = -3100}})
+for _ = 1, 10 do BuildSync.Update(0.1, true) end
+assert(created and created.name == "pl_rock_01", "live part treated as a replay")
 -- While a blueprint tool is open a remote place waits; a delete inside its footprint must wait behind it, a delete
 -- elsewhere must not (plan build_queue: the overtaking delete left the building standing)
 BPM.Init(mode)

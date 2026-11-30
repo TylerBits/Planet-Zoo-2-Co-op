@@ -30,6 +30,7 @@ local c_nInData = c_nOutData + c_nRing
 local c_nFlushInterval = 0.025
 local c_nHeartbeat = 1.0
 local c_nMaxPendingLines = 4000
+local c_nJoinHoldTimeout = 300.0 -- s a guest keeps the host's edits while the host's zoo loads
 -- ponytail: engine-side file APIs (SaveParkToFile, blueprints) take paths whose root is still unverified;
 -- version.dll's diag.log records the real path the first time one is used.
 local c_sEnginePrefix = "/run/PZ2Coop/"
@@ -231,6 +232,26 @@ Bridge.Log = function(_sMessage)
   Bridge.SendCommand("diag", {msg = (string.gsub(tostring(_sMessage), "[\"\\]", "'"))})
 end
 
+-- Edits that change the zoo itself. Periodic host state (poses, rosters) is always replaced by a newer one.
+local IsZooEdit = function(_nType, _tData)
+  return _nType >= 0x20 and _nType ~= 0x31 and
+    not (type(_tData) == "table" and (_tData.k == "roster" or _tData.k == "crowd"))
+end
+
+-- Host, while its zoo is being saved for a joining guest: own edits wait and leave right after the save, so the guest
+-- gets them after it starts loading that save. An edit the save already holds is skipped there (bReplay).
+Bridge.HoldEdits = function()
+  s.tHeldOut = s.tHeldOut or {}
+end
+
+Bridge.ReleaseEdits = function()
+  local tHeld = s.tHeldOut
+  s.tHeldOut = nil
+  for _, t in ipairs(tHeld or {}) do
+    Bridge.SendPacket(t.nType, t.sFile, t.tData)
+  end
+end
+
 -- CLAUDE.md rule 2: player actions (type >= 0x20) are never sent while a remote action is replayed.
 Bridge.SendPacket = function(_nType, _sFile, _tData)
   if s.sSid == nil then
@@ -238,6 +259,10 @@ Bridge.SendPacket = function(_nType, _sFile, _tData)
   end
   if _nType >= 0x20 and s.bApplying then
     return false
+  end
+  if s.tHeldOut ~= nil and IsZooEdit(_nType, _tData) then
+    table.insert(s.tHeldOut, {nType = _nType, sFile = _sFile, tData = _tData})
+    return true
   end
   Queue(string.format("%d %s %s", _nType, _sFile or "-", Encode(_tData)))
   -- Solo test mode: the packet also comes back as if a friend sent it, so the receive path runs without a
@@ -569,6 +594,17 @@ end
 -- The park manager registers while a park is loaded; nil = messages are only logged.
 Bridge.SetHandler = function(_fnHandler)
   s.fnHandler = _fnHandler
+  if _fnHandler ~= nil and s.tHeldIn ~= nil then
+    s.bHeldInReady = true -- the host's zoo is up; Pump hands the waiting edits over
+  end
+end
+
+local DropHeldIn = function(_sWhy)
+  if s.tHeldIn ~= nil and #s.tHeldIn > 0 then
+    Bridge.Log("join: " .. #s.tHeldIn .. " waiting edit(s) dropped (" .. _sWhy .. ")")
+  end
+  s.tHeldIn = nil
+  s.bHeldInReady = false
 end
 
 -- Details for the co-op screen (pz2coop.ui.lua); role/connected stay in s.sRole / s.bPeerConnected.
@@ -596,6 +632,7 @@ local TrackSession = function(_tEvent)
   elseif sEvent == "peer_connected" then
     s.bPeerConnected = true
   elseif sEvent == "peer_disconnected" then
+    DropHeldIn("peer disconnected")
     s.bPeerConnected = false
     s.tPeerAvatar = nil
     s.sVersionMismatch = nil
@@ -607,6 +644,7 @@ local TrackSession = function(_tEvent)
     tSession.nPing = nil
     tSession.tZoo = nil
   elseif sEvent == "left" then
+    DropHeldIn("left the session")
     s.bLoopback = false
     s.bPeerConnected = false
     s.tPeerAvatar = nil
@@ -687,8 +725,28 @@ Bridge.Pump = function(_nDeltaTime)
     s.bAnnounced = true
     Bridge.Log("Lua bridge connected (codec ok, table claimed)")
   end
+  if s.tHeldIn ~= nil then
+    s.nHeldInAge = s.nHeldInAge + _nDeltaTime
+    if s.bHeldInReady and s.fnHandler ~= nil then
+      local tHeld = s.tHeldIn
+      s.tHeldIn = nil
+      s.bHeldInReady = false
+      if #tHeld > 0 then
+        Bridge.Log("join: zoo is up, applying " .. #tHeld .. " edit(s) received while it loaded")
+      end
+      for _, tMsg in ipairs(tHeld) do
+        tMsg.bReplay = true
+        s.fnHandler(tMsg)
+      end
+    elseif s.nHeldInAge > c_nJoinHoldTimeout then
+      DropHeldIn("the zoo did not load in " .. c_nJoinHoldTimeout .. " s")
+    end
+  end
   for _, tMsg in ipairs(tMessages) do
-    if tMsg.sKind == "event" then
+    local bHold = s.tHeldIn ~= nil and tMsg.sKind == "packet" and IsZooEdit(tMsg.nType, tMsg.tData)
+    if bHold then
+      table.insert(s.tHeldIn, tMsg)
+    elseif tMsg.sKind == "event" then
       TrackSession(tMsg.tData)
     elseif tMsg.nType == c_nHandshakeHello and type(tMsg.tData) == "table" then
       if type(tMsg.tData.mode) == "string" and c_tAllowedModes[tMsg.tData.mode] then
@@ -720,15 +778,20 @@ Bridge.Pump = function(_nDeltaTime)
       -- Cache the peer's avatar look across environment transitions (main menu join, park load, resync)
       -- so the host's player model is never lost while the guest is loading the zoo.
       s.tPeerAvatar = tMsg.tData
-    elseif tMsg.nType == c_nSaveLoadCommit and s.sRole == "client" then
+    elseif tMsg.nType == c_nSaveLoadCommit and (s.sRole == "client" or s.bLoopback) then
+      -- The host's edits from here on belong to the zoo being loaded, not to the one still open. A newer save
+      -- (Resync) already holds whatever was waiting for the previous one.
+      s.tHeldIn = {}
+      s.nHeldInAge = 0
+      s.bHeldInReady = false
       local tZoo = Session().tZoo or {nGot = 0, nTotal = 0, nBytes = 0}
       tZoo.bReceived = true
       Session().tZoo = tZoo
-      if s.fnHandler == nil and tMsg.sFile ~= nil then
+      if s.fnHandler == nil and tMsg.sFile ~= nil and s.sRole == "client" then
         s.sMenuLoad = tMsg.sFile
       end
     end
-    if s.fnHandler ~= nil then
+    if s.fnHandler ~= nil and not bHold then
       s.fnHandler(tMsg)
     end
   end

@@ -175,6 +175,7 @@ PZ2CoopManager.Shutdown = function(self)
   end
   s_tHostRep = nil
   Bridge.SetHandler(nil)
+  Bridge.ReleaseEdits() -- a save job dies with this manager
   self.nAutoBaselineTimer = nil
   self.nReturnToMenuTimer = nil
   for nType, fnReceiver in pairs(self.tReceivers) do
@@ -641,13 +642,13 @@ PZ2CoopManager._SendBaseline = function(self)
   end
   self.saveJob = coroutine.create(function()
     local parkLoadSaveManager = api.game.GetEnvironment():RequireInterface("Interfaces.IParkLoadSaveManager")
+    Bridge.HoldEdits()
     local bOk, sResult = parkLoadSaveManager:SaveParkToFile(Bridge.GetPrefix() .. c_sBaselineName, false, true)
     Bridge.Log("baseline save ok=" .. tostring(bOk) .. " result=" .. tostring(sResult))
-    if not bOk then
-      return
+    if bOk then
+      Bridge.SendPacket(c_nSaveChunkData, c_sBaselineName .. ".bin", {})
+      self.bLedgerDirty = true
     end
-    Bridge.SendPacket(c_nSaveChunkData, c_sBaselineName .. ".bin", {})
-    self.bLedgerDirty = true
   end)
 end
 
@@ -661,6 +662,9 @@ PZ2CoopManager._UpdateSaveJob = function(self)
     self.saveJob = nil
   elseif coroutine.status(self.saveJob) == "dead" then
     self.saveJob = nil
+  end
+  if self.saveJob == nil then
+    Bridge.ReleaseEdits() -- after the save packet; also when saving failed
   end
 end
 
