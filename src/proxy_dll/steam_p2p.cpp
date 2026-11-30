@@ -1,6 +1,8 @@
 #include "steam_p2p.hpp"
 
+#include "coop_prefs.hpp"
 #include "diag.hpp"
+#include "file_bridge.hpp"
 #include "peer_hub.hpp"
 #include "spsc_queue.hpp"
 #include "vehicle_patch.hpp"
@@ -15,6 +17,8 @@
 #include <cstddef>
 #include <cstring>
 #include <deque>
+#include <fstream>
+#include <iterator>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -181,6 +185,8 @@ constexpr std::int32_t kStateConnected = 3;
 constexpr std::int32_t kStateClosedByPeer = 4;
 constexpr std::int32_t kStateProblemDetectedLocally = 5;
 constexpr int kEndReasonAppGeneric = 1000;
+constexpr int kEndReasonKicked = 1001; // application range: tells the guest why the host closed it
+constexpr int kEndReasonBanned = 1002;
 constexpr int kVirtualPort = 0;
 
 #pragma pack(push, 1)
@@ -317,6 +323,7 @@ struct Api {
     int (*GetFriendCount)(void*, int) = nullptr;
     std::uint64_t (*GetFriendByIndex)(void*, int, int) = nullptr;
     const char* (*GetFriendPersonaName)(void*, std::uint64_t) = nullptr;
+    bool (*HasFriend)(void*, std::uint64_t, int) = nullptr;
     int (*GetFriendPersonaState)(void*, std::uint64_t) = nullptr;
     bool (*GetFriendGamePlayed)(void*, std::uint64_t, FriendGameInfo*) = nullptr;
     bool (*InviteUserToLobby)(void*, std::uint64_t, std::uint64_t) = nullptr;
@@ -377,6 +384,7 @@ bool resolve(Api& api) {
     load(api.GetFriendCount, "SteamAPI_ISteamFriends_GetFriendCount");
     load(api.GetFriendByIndex, "SteamAPI_ISteamFriends_GetFriendByIndex");
     load(api.GetFriendPersonaName, "SteamAPI_ISteamFriends_GetFriendPersonaName");
+    load(api.HasFriend, "SteamAPI_ISteamFriends_HasFriend");
     load(api.GetFriendPersonaState, "SteamAPI_ISteamFriends_GetFriendPersonaState");
     load(api.GetFriendGamePlayed, "SteamAPI_ISteamFriends_GetFriendGamePlayed");
     load(api.InviteUserToLobby, "SteamAPI_ISteamMatchmaking_InviteUserToLobby");
@@ -444,7 +452,7 @@ NetProducer g_incoming{g_IncomingQueue}; // Steam side only, under g_steamMutex
 void emit(const std::string& json) {
     // Session events go to diag.log (routine status/friends polls excepted) so a stuck UI can be traced.
     if (json.find(R"("event":"status")") == std::string::npos && json.find(R"("event":"friends")") == std::string::npos &&
-        json.find(R"("event":"avatar")") == std::string::npos) {
+        json.find(R"("event":"avatar")") == std::string::npos && json.find(R"("event":"prefs")") == std::string::npos) {
         diagLog("steam: event " + json);
     }
     NetMessage msg{MsgKind::Json, std::vector<std::uint8_t>(json.begin(), json.end())};
@@ -514,8 +522,21 @@ using Clock = std::chrono::steady_clock;
 // shortcut: the DLL handles kMaxPlayers, the game's Lua still holds one friend; raise once it has a player table.
 constexpr int kLobbyPlayers = 2;
 
+constexpr const char* kWhyKicked = "removed by the host";
+constexpr const char* kWhyBanned = "banned by the host";
+
+// "kicked" / "banned" for a connection the host ended on purpose, else nullptr.
+const char* removalOf(int endReason) {
+    return endReason == steam::kEndReasonKicked ? "kicked" : endReason == steam::kEndReasonBanned ? "banned" : nullptr;
+}
+
 class Session {
 public:
+    Session() {
+        std::ifstream in(prefsPath(), std::ios::binary);
+        prefs_ = CoopPrefs::parse(std::string(std::istreambuf_iterator<char>(in), {}));
+    }
+
     [[noreturn]] void run() {
         using namespace std::chrono_literals;
         for (;;) {
@@ -573,7 +594,7 @@ private:
     // ---- control commands from the UI -------------------------------------------------------
     void handleCommand(std::string_view json) {
         const std::string cmd = jsonGetString(json, "cmd");
-        if (cmd != "status" && cmd != "friends") {
+        if (cmd != "status" && cmd != "friends" && cmd != "prefs") {
             diagLog("steam: cmd " + std::string(json) + (ready_ ? "" : " (steam not ready)"));
         }
         if (cmd == "status") {
@@ -609,18 +630,48 @@ private:
                 return;
             }
             emit(R"({"event":"invited","id":")" + std::to_string(*friendId) + "\"}");
-        } else if (cmd == "set_role" || cmd == "kick") {
-            const auto slot = parseU64(jsonGetString(json, "slot"));
-            const PeerHub::Peer* p = role_ == Role::Host && slot ? hub_.peer(static_cast<std::size_t>(*slot)) : nullptr;
+        } else if (cmd == "set_role" || cmd == "kick" || cmd == "ban") {
+            // By Steam ID: a slot may have a new owner by the time the host confirms.
+            const auto id = parseU64(jsonGetString(json, "id"));
+            const int slot = role_ == Role::Host && id ? slotOfPlayer(*id) : -1;
             const std::string want = jsonGetString(json, "role");
-            if (p == nullptr || (cmd == "set_role" && want != "builder" && want != "viewer")) {
+            if (slot < 0 || (cmd == "set_role" && want != "builder" && want != "viewer")) {
                 emitError("invalid_player");
-            } else if (cmd == "kick") {
-                dropped_.push_back({p->conn, "removed by the host"});
-                closeDropped();
-            } else {
-                hub_.setRole(static_cast<std::size_t>(*slot), want == "viewer" ? PeerRole::Viewer : PeerRole::Builder);
+            } else if (cmd == "set_role") {
+                hub_.setRole(static_cast<std::size_t>(slot), want == "viewer" ? PeerRole::Viewer : PeerRole::Builder);
                 sendPlayerList();
+                if (prefs_.setBuilder(*id, want == "builder")) {
+                    savePrefs();
+                }
+            } else {
+                const bool ban = cmd == "ban";
+                const char* name = api_.friends && api_.GetFriendPersonaName ? api_.GetFriendPersonaName(api_.friends, *id) : nullptr;
+                const bool added = ban && prefs_.ban(*id, name ? name : "");
+                dropped_.push_back({hub_.peer(static_cast<std::size_t>(slot))->conn, ban ? kWhyBanned : kWhyKicked});
+                closeDropped();
+                if (added) {
+                    savePrefs();
+                } else if (ban) {
+                    emitError("ban_list_full");
+                }
+            }
+        } else if (cmd == "unban") {
+            const auto id = parseU64(jsonGetString(json, "id"));
+            if (id && prefs_.unban(*id)) {
+                savePrefs();
+            }
+        } else if (cmd == "prefs") {
+            const CoopPrefs before = prefs_;
+            const auto set = [&](const char* key, bool& value) {
+                const std::string text = jsonGetString(json, key);
+                value = text.empty() ? value : text == "1";
+            };
+            set("streamer", prefs_.streamer);
+            set("hud_code", prefs_.hudCode);
+            if (before.streamer != prefs_.streamer || before.hudCode != prefs_.hudCode) {
+                savePrefs();
+            } else {
+                emitPrefs();
             }
         } else if (cmd == "veh_bounds") {
             const bool remove = jsonGetString(json, "remove") == "1";
@@ -689,8 +740,13 @@ private:
         if (api_.user && api_.GetSteamID) {
             ids.push_back(api_.GetSteamID(api_.user));
         }
-        if (partnerId() != 0) {
-            ids.push_back(partnerId());
+        if (role_ == Role::Client && hostId_ != 0) {
+            ids.push_back(hostId_);
+        }
+        for (std::size_t i = 1; i < kMaxPlayers; ++i) {
+            if (const PeerHub::Peer* p = hub_.peer(i)) {
+                ids.push_back(p->steamId);
+            }
         }
         for (const Entry& e : list) {
             ids.push_back(e.id);
@@ -799,6 +855,35 @@ private:
         hub_.reset(false);
     }
 
+    static std::filesystem::path prefsPath() { return gameDir() / kFileBridgeDirName / L"coop_prefs.txt"; }
+
+    void savePrefs() {
+        if (!writeFileAtomic(prefsPath(), prefs_.serialize())) {
+            emitError("prefs_not_saved");
+        }
+        emitPrefs();
+    }
+
+    void emitPrefs() {
+        std::string json = std::string(R"({"event":"prefs","streamer":)") + (prefs_.streamer ? "true" : "false") +
+                           R"(,"hud_code":)" + (prefs_.hudCode ? "true" : "false") + R"(,"bans":[)";
+        for (std::size_t i = 0; i < prefs_.bans.size(); ++i) {
+            json += std::string(i ? "," : "") + R"({"id":")" + std::to_string(prefs_.bans[i].id) + R"(","name":)" +
+                    jsonQuote(prefs_.bans[i].name.c_str()) + "}";
+        }
+        emit(json + "]}");
+    }
+
+    // Slot of a connected guest, -1 if not here.
+    int slotOfPlayer(std::uint64_t steamId) const {
+        for (std::size_t i = 1; i < kMaxPlayers; ++i) {
+            if (const PeerHub::Peer* p = hub_.peer(i); p != nullptr && p->steamId == steamId) {
+                return static_cast<int>(i);
+            }
+        }
+        return -1;
+    }
+
     // The player shown as the partner: the host for a guest, the first guest for a host.
     std::uint64_t partnerId() const {
         if (role_ != Role::Host) {
@@ -847,7 +932,8 @@ private:
         std::string json = std::string(R"({"event":"status","steam_ready":)") + (ready_ ? "true" : "false") +
                            R"(,"role":")" + role + R"(","connected":)" + (hub_.count() != 0 ? "true" : "false") +
                            R"(,"pending":)" + (pending_ != Pending::None ? "true" : "false") + R"(,"privacy":")" +
-                           (lobbyType_ == steam::kLobbyTypePublic ? "public" : "friends") + "\"";
+                           (lobbyType_ == steam::kLobbyTypePublic ? "public" : "friends") + R"(","max_players":)" +
+                           std::to_string(kLobbyPlayers);
         if (lobby_ != 0) {
             json += R"(,"room_code":")" + encodeRoomCode(lobby_) + "\"";
         }
@@ -980,7 +1066,10 @@ private:
             case steam::kStateConnecting:
                 // Host side: an incoming connection; its player must be in our lobby.
                 if (role_ == Role::Host && hub_.slotOf(e.conn) < 0 && findJoining(e.conn) == joining_.end()) {
-                    if (hub_.count() + joining_.size() + 1 < static_cast<std::size_t>(kLobbyPlayers)) {
+                    if (prefs_.isBanned(e.remoteSteamId)) {
+                        diagLog("steam: refused a banned player");
+                        api_.CloseConnection(api_.sockets, e.conn, steam::kEndReasonBanned, kWhyBanned, false);
+                    } else if (hub_.count() + joining_.size() + 1 < static_cast<std::size_t>(kLobbyPlayers)) {
                         joining_.push_back({e.conn, e.remoteSteamId, now + std::chrono::seconds(5), false});
                     } else {
                         api_.CloseConnection(api_.sockets, e.conn, steam::kEndReasonAppGeneric, "session full", false);
@@ -996,7 +1085,8 @@ private:
                 diagLog("steam: connection closed (" +
                         std::string(e.state == steam::kStateClosedByPeer ? "by peer" : "problem detected locally") +
                         ") reason=" + std::to_string(e.endReason) + " " + e.endDebug);
-                onClosed(e.conn);
+                // Only the host removes players: a guest's own reason means nothing to it.
+                onClosed(e.conn, role_ == Role::Client ? removalOf(e.endReason) : nullptr);
                 break;
             default:
                 break;
@@ -1055,12 +1145,21 @@ private:
             api_.CloseConnection(api_.sockets, conn, steam::kEndReasonAppGeneric, "session full", false);
             return;
         }
+        if (role_ == Role::Host) {
+            const bool steamFriend =
+                api_.friends && api_.HasFriend && api_.HasFriend(api_.friends, steamId, steam::kFriendFlagImmediate);
+            const bool builder = prefs_.joinsAsBuilder(steamId, steamFriend);
+            hub_.setRole(static_cast<std::size_t>(slot), builder ? PeerRole::Builder : PeerRole::Viewer);
+            diagLog(std::string("steam: player joins as ") + (builder ? "builder" : "guest") +
+                    (steamFriend ? " (Steam friend)" : ""));
+        }
         hub_.sendTo(static_cast<std::size_t>(slot), PacketType::HANDSHAKE_HELLO, nullptr, 0);
         sendPlayerList();
         emit(R"({"event":"peer_connected"})");
     }
 
-    void onClosed(steam::HSteamNetConnection conn) {
+    // removal: "kicked" / "banned" when the host ended it on purpose.
+    void onClosed(steam::HSteamNetConnection conn, const char* removal = nullptr) {
         if (const auto j = findJoining(conn); j != joining_.end()) {
             joining_.erase(j);
             return;
@@ -1070,7 +1169,7 @@ private:
             return;
         }
         hub_.removePeer(conn);
-        emit(R"({"event":"peer_disconnected"})");
+        emit(R"({"event":"peer_disconnected")" + (removal ? std::string(R"(,"reason":")") + removal + "\"}" : std::string("}")));
         // A guest has no reconnect: without leaving, its UI would show "Joining..." forever. A host's room stays open.
         if (role_ == Role::Client) {
             const bool mismatch = versionMismatch_;
@@ -1078,7 +1177,7 @@ private:
             hostConn_ = 0;
             leave();
             emit(R"({"event":"left"})");
-            emitError(wasPeer && !mismatch ? "connection_lost" : "connect_failed");
+            emitError(removal != nullptr ? removal : wasPeer && !mismatch ? "connection_lost" : "connect_failed");
         } else {
             sendPlayerList();
         }
@@ -1091,8 +1190,11 @@ private:
             dropped_.pop_back();
             diagLog(std::string("steam: closing a connection: ") + why);
             versionMismatch_ = std::strcmp(why, "mod version mismatch") == 0;
-            api_.CloseConnection(api_.sockets, conn, steam::kEndReasonAppGeneric, why, true);
-            onClosed(conn);
+            const int reason = std::strcmp(why, kWhyKicked) == 0   ? steam::kEndReasonKicked
+                               : std::strcmp(why, kWhyBanned) == 0 ? steam::kEndReasonBanned
+                                                                   : steam::kEndReasonAppGeneric;
+            api_.CloseConnection(api_.sockets, conn, reason, why, true);
+            onClosed(conn, removalOf(reason));
         }
     }
 
@@ -1169,6 +1271,7 @@ private:
     std::vector<Joining> joining_;
     std::vector<std::pair<steam::HSteamNetConnection, const char*>> dropped_;
     bool versionMismatch_ = false;
+    CoopPrefs prefs_; // the host's bans, builders and streamer mode, loaded once
     PeerHub hub_{{
         [this](PeerHub::Conn conn, const std::uint8_t* data, std::uint32_t size, bool reliable) {
             return sendRaw(conn, data, size, reliable);

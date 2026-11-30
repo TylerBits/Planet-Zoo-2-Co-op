@@ -556,11 +556,21 @@ PZ2CoopManager._OnSessionEvent = function(self, _tEvent)
     self:_ClearHostOverrides()
     self.bMismatchNotified = false
     SaveGuard.SyncAutosaveState()
+    local sRemoved = _tEvent.reason == "banned" and "banned" or (_tEvent.reason == "kicked" and "removed" or nil)
+    local sRemovedSelf = sRemoved ~= nil and Bridge.GetRole() == "client" and ("The host " .. sRemoved .. " you") or nil
     if Bridge.IsGuestWorld() and not Bridge.IsLoopback() then
-      self:_Notify("Host left the co-op session — returning to main menu", "Red")
+      self:_Notify((sRemovedSelf or "Host left the co-op session") .. " — returning to main menu", "Red")
       self:_ScheduleReturnToMenu(2.0, "host disconnected")
+    elseif sRemovedSelf ~= nil then
+      self:_Notify(sRemovedSelf, "Red")
     else
-      self:_Notify(sName .. " left the co-op session", "Red")
+      self:_Notify(sName .. (sRemoved and (" was " .. sRemoved .. " from your zoo") or " left the co-op session"), "Red")
+    end
+  elseif sEvent == "role_changed" then
+    if _tEvent.role == "viewer" then
+      self:_Notify("The host made you a guest: your builds are not shared", "Red")
+    else
+      self:_Notify("The host made you a builder", "Green")
     end
   elseif sEvent == "left" then
     Vehicles.OnPeerDisconnected()

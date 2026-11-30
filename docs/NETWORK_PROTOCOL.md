@@ -69,7 +69,11 @@ struct PacketHeader {
 - `PLAYER_LIST` (`0x04`, host -> guest): `{self, list = [{slot, role = "host" | "builder" | "viewer", id, name}]}`.
 - A viewer may send `0x01 0x10 0x12`. Kinds inside JSON that only the host may send (`roster`, `crowd`, `mobs`, session
   `rep` / `host_left_world`) are refused by the receiving Lua (`pz2coop.bridge.lua`).
-- Host commands: `{"cmd":"set_role","slot":"1","role":"viewer"}`, `{"cmd":"kick","slot":"1"}`. No UI yet; no ban list.
+- A guest joins as `viewer`, unless it is a Steam friend of the host (`HasFriend`) or the host made it `builder` before
+  (kept in `coop_prefs.txt`; `set_role viewer` forgets it). A Steam friend made `viewer` is a `builder` again on rejoining.
+- Host commands by Steam ID (a slot may change owner meanwhile): `set_role`, `kick`, `ban`, `unban` (section 5). A kicked
+  or banned guest's connection is closed with reason 1001 / 1002, which its game shows. A banned Steam ID is refused before
+  it is accepted; Steam has no way to remove someone from the lobby itself, so a modified client could keep a lobby slot.
 - A guest more than 64 MB behind on edits is disconnected; a park save does not count.
 - The game's Lua keeps remote players by slot (presence, emotes / props / seats / gates, vehicle seats). `kLobbyPlayers` in
   `steam_p2p.cpp` stays 2 until edits carry a shared order and a 3-PC session has passed.
@@ -207,19 +211,25 @@ for the Esc-menu Co-op screen. There are no hotkeys any more.
 | `leave` | – | → `left` |
 | `privacy` | `type`: `friends` \| `public` | Sets the type for the next lobby, and live via `SetLobbyType` while hosting → `status` |
 | `invite` | `id` (decimal friend SteamID) | `InviteUserToLobby` → `invited` or `error invite_failed` |
+| `set_role` | `id` (decimal SteamID), `role`: `builder` \| `viewer` | Host only; `builder` is remembered for later sessions → `players` (and `prefs` if the saved list changed), or `error invalid_player` |
+| `kick` / `ban` | `id` | Host only: closes that guest's connection; `ban` also adds it to the ban list → `peer_disconnected`, `prefs` |
+| `unban` | `id` | → `prefs` |
+| `prefs` | `streamer?`, `hud_code?` (`"1"` / `"0"`) | Streamer mode; saved with the ban list in `<game>\PZ2Coop\coop_prefs.txt` → `prefs`. Without fields: only asks |
 | `status` | – | → `status` |
 | `friends` | `reset?` (`"1"`: resend all pictures, used once per Lua state) | → `friends`, then up to 8 `avatar` events for ids not sent yet |
 | `clipboard` | `text` (room-code characters only, ≤16) | Copies to the Windows clipboard (handled in `ipc_bridge.cpp`) |
 
 | Event `{"event":...}` | Fields |
 | :--- | :--- |
-| `status` | `steam_ready`, `role` (`none`/`host`/`client`), `connected`, `pending`, `privacy`, `room_code?`, `self_name?`, `self_id?`, `partner_name?`, `partner_id?`, `ping?` (ms) |
+| `status` | `steam_ready`, `role` (`none`/`host`/`client`), `connected`, `pending`, `privacy`, `room_code?`, `self_name?`, `self_id?`, `partner_name?`, `partner_id?`, `ping?` (ms), `max_players` |
+| `prefs` | `streamer`, `hud_code`, `bans`: up to 200 `{id, name}` |
+| `players` | Host only: same fields as `PLAYER_LIST` |
 | `friends` | `available` (ISteamFriends resolved), `list`: up to 40 online friends, each `{id, name, playing, lobby}`. `lobby` is non-empty when the friend is in a lobby of this game (= hosting/in a co-op room); those come first, then PZ2 players |
-| `room_code`, `lobby_joined`, `peer_connected`, `peer_disconnected`, `left` | as before. A guest whose connection closes also gets `left` + `error` (`connect_failed` before it was connected, `connection_lost` after): it has no reconnect |
+| `room_code`, `lobby_joined`, `peer_connected`, `peer_disconnected`, `left` | as before. `peer_disconnected` has `reason` (`kicked` / `banned`) when the host removed the player; a removed guest then gets that as its `error`. A guest whose connection closes also gets `left` + `error` (`connect_failed` before it was connected, `connection_lost` after): it has no reconnect |
 | `save_progress` | Guest only, one per received park-save chunk: `got`, `total` (chunks), `bytes` so far. Written by `file_bridge.cpp`; shown as "Step 3 of 3" on the Co-op screen |
 | `avatar` | `id`, `size` (32), `rgb`: base64 of size×size×3 bytes (Steam small avatar, alpha dropped). Lua stores it in data-store key `ui.pz2coopAv_<id>` as `"<size>:<rgb>"`; JS paints it on a canvas |
 | `invited` | `id` |
-| `error` | `code`: `steam_not_ready`, `already_in_session`, `invalid_room_code`, `create_lobby_failed`, `join_lobby_failed`, `listen_socket_failed`, `connect_failed`, `connection_lost`, `zoo_transfer_failed` (load commit without all chunks), `invite_failed`, `invalid_privacy`, `unknown_cmd` |
+| `error` | `code`: `steam_not_ready`, `already_in_session`, `invalid_room_code`, `create_lobby_failed`, `join_lobby_failed`, `listen_socket_failed`, `connect_failed`, `connection_lost`, `zoo_transfer_failed` (load commit without all chunks), `invite_failed`, `invalid_privacy`, `invalid_player`, `ban_list_full`, `prefs_not_saved`, `kicked`, `banned`, `unknown_cmd` |
 
 Persona names are user-controlled and pass through `jsonQuote` (escaped, ~64-byte cap); the UI shows them
 as plain text, never inside a localisation tag.

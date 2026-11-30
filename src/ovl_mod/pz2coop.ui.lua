@@ -15,6 +15,7 @@ local string = global.string
 local table = global.table
 local math = global.math
 local tostring = global.tostring
+local tonumber = global.tonumber
 local ipairs = global.ipairs
 local pairs = global.pairs
 local pcall = global.pcall
@@ -158,6 +159,21 @@ local StartJoin = function(_tArgs)
   Bridge.SendCommand("join", _tArgs)
 end
 
+local SendForPlayer = function(_sCmd, _sId)
+  if string.match(_sId or "", "^%d+$") then
+    Bridge.GetSession().sError = nil
+    Bridge.SendCommand(_sCmd, {id = _sId})
+  end
+end
+
+-- Kept by the DLL across game starts; also set here at once so the room code never shows for another moment.
+local SetPref = function(_sKey, _sField, _sArg)
+  if _sArg == "on" or _sArg == "off" then
+    Bridge.GetSession()[_sField] = _sArg == "on"
+    Bridge.SendCommand("prefs", {[_sKey] = _sArg == "on" and "1" or "0"})
+  end
+end
+
 -- Arguments come from the UI's text box, so each is checked before it reaches the DLL.
 local c_tCommands = {
   open = function()
@@ -230,22 +246,44 @@ local c_tCommands = {
     end
   end,
   -- Walking together & camera jump (pz2coop.presence.lua).
-  gotofriend = function()
+  gotofriend = function(_sArg)
     local Presence = GetPresence()
     if Presence ~= nil then
-      Presence.RequestGoToFriend()
+      Presence.RequestGoToFriend(tonumber(_sArg))
     end
   end,
-  viewfriend = function()
+  viewfriend = function(_sArg)
     local Presence = GetPresence()
     if Presence ~= nil and Presence.RequestViewFriend ~= nil then
-      Presence.RequestViewFriend()
+      Presence.RequestViewFriend(tonumber(_sArg))
     end
   end,
   resync = function()
     if Bridge.RequestResync ~= nil then
       Bridge.RequestResync()
     end
+  end,
+  -- Host only (the DLL checks): players are named by Steam ID, a slot may change owner while a dialog is open.
+  setrole = function(_sArg)
+    local sId, sRole = string.match(_sArg or "", "^(%d+):(%a+)$")
+    if sRole == "builder" or sRole == "viewer" then
+      Bridge.SendCommand("set_role", {id = sId, role = sRole})
+    end
+  end,
+  kick = function(_sArg)
+    SendForPlayer("kick", _sArg)
+  end,
+  ban = function(_sArg)
+    SendForPlayer("ban", _sArg)
+  end,
+  unban = function(_sArg)
+    SendForPlayer("unban", _sArg)
+  end,
+  streamer = function(_sArg)
+    SetPref("streamer", "bStreamer", _sArg)
+  end,
+  hudcode = function(_sArg)
+    SetPref("hud_code", "bHudCode", _sArg)
   end,
   copy = function()
     local sCode = Bridge.GetSession().sCode
@@ -413,6 +451,28 @@ end
 
 local c_tWaitPhases = {connecting = true, joining = true, waitzoo = true, download = true}
 
+-- Everybody in the room by slot, the host first.
+local BuildPlayers = function(_Presence)
+  local tOut = setmetatable({}, api.json.GetArrayMetatable())
+  local tPlayers, nSelf = Bridge.GetPlayers()
+  for nSlot = 0, 31 do
+    local t = tPlayers[nSlot]
+    if t ~= nil then
+      table.insert(tOut, {slot = nSlot, id = t.sId, name = t.sName, role = t.sRole, me = nSlot == nSelf,
+        pose = nSlot ~= nSelf and _Presence ~= nil and _Presence.HasFriend(nSlot) or nil})
+    end
+  end
+  return tOut
+end
+
+local BuildBans = function(_tSession)
+  local tOut = setmetatable({}, api.json.GetArrayMetatable())
+  for _, t in ipairs(_tSession.tBans or {}) do
+    table.insert(tOut, {id = tostring(t.id), name = tostring(t.name)})
+  end
+  return tOut
+end
+
 local BuildState = function()
   local tSession = Bridge.GetSession()
   local sRole = Bridge.GetRole()
@@ -443,7 +503,16 @@ local BuildState = function()
   local tZoo = tSession.tZoo
   local Presence = GetPresence()
   local Vehicles = GetVehicles()
+  -- Streamer mode: a hidden room code never reaches the UI (Copy reads it from the session).
+  local bStreamer = tSession.bStreamer == true
+  local bShowCode = not bStreamer or tSession.bHudCode == true
   return {
+    players = BuildPlayers(Presence),
+    maxPlayers = tSession.nMaxPlayers,
+    bans = s.bScreenOpen and BuildBans(tSession) or nil,
+    streamer = bStreamer,
+    hudCode = tSession.bHudCode == true,
+    hasCode = tSession.sCode ~= nil,
     friendPose = Presence ~= nil and Presence.HasFriend() or nil,
     hasVehicle = Vehicles ~= nil and Vehicles.HasVehicle ~= nil and Vehicles.HasVehicle() or nil,
     allowed = Bridge.IsSyncedPark(),
@@ -458,7 +527,7 @@ local BuildState = function()
     zooGot = tZoo and tZoo.nGot,
     zooTotal = tZoo and tZoo.nTotal,
     zooBytes = tZoo and tZoo.nBytes,
-    code = tSession.sCode,
+    code = bShowCode and tSession.sCode or nil,
     privacy = tSession.sPrivacy,
     self = tSession.sSelf,
     selfId = tSession.sSelfId,

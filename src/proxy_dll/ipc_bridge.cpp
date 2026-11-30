@@ -78,12 +78,6 @@ bool sendAll(SOCKET s, const char* data, std::size_t size) {
 }
 #endif
 
-std::filesystem::path gameDir() {
-    wchar_t path[MAX_PATH] = {};
-    const DWORD len = GetModuleFileNameW(nullptr, path, MAX_PATH);
-    return std::filesystem::path(std::wstring(path, len)).parent_path();
-}
-
 class IpcServer {
 public:
     [[noreturn]] void run() {

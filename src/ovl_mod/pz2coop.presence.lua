@@ -3612,8 +3612,8 @@ local AddSwitchPrompt = function()
 end
 
 -- ---- go to friend ------------------------------------------------------------------------------
-local GoToFriend = function()
-  local p = GetPlayer()
+local GoToFriend = function(_nSlot)
+  local p = GetPlayer(_nSlot)
   local t = p and p.tFriend
   if t == nil then
     Log("go to friend: no recent friend position")
@@ -3634,8 +3634,8 @@ local GoToFriend = function()
   Log(string.format("go to friend: walking from %.1f, %.1f, %.1f", vStart:GetX(), vStart:GetY(), vStart:GetZ()))
 end
 
-local ViewFriend = function()
-  local p = GetPlayer()
+local ViewFriend = function(_nSlot)
+  local p = GetPlayer(_nSlot)
   local t = p and p.tFriend
   if t == nil then
     Log("view friend: no recent friend position")
@@ -4019,11 +4019,11 @@ Presence.Update = function(_nDt, _bActive)
   end
   if s.bGoRequest then
     s.bGoRequest = false
-    GoToFriend()
+    GoToFriend(s.nRequestSlot)
   end
   if s.bViewRequest then
     s.bViewRequest = false
-    ViewFriend()
+    ViewFriend(s.nRequestSlot)
   end
   if not s.bPromptAdded then
     local bOk, bAdded = pcall(AddSwitchPrompt)
@@ -4170,16 +4170,19 @@ Presence.OnPacket = function(_tMsg)
   return true
 end
 
-Presence.RequestGoToFriend = function()
+-- _nSlot: player slot, nil = the first player with a pose.
+Presence.RequestGoToFriend = function(_nSlot)
+  s.nRequestSlot = _nSlot
   s.bGoRequest = true
 end
 
-Presence.RequestViewFriend = function()
+Presence.RequestViewFriend = function(_nSlot)
+  s.nRequestSlot = _nSlot
   s.bViewRequest = true
 end
 
-Presence.HasFriend = function()
-  local p = GetPlayer()
+Presence.HasFriend = function(_nSlot)
+  local p = GetPlayer(_nSlot)
   return p ~= nil and p.tFriend ~= nil
 end
 

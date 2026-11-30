@@ -55,6 +55,7 @@ PLAN_RULES = {
     "src/proxy_dll/steam_p2p.cpp": ["session_ledger", "host_stress"],
     "src/ovl_mod/pz2coop.actions.lua": ["avatar_ui", "players"],
     "src/ovl_mod/pz2coop.avatar.lua": ["avatar_ui"],
+    "src/ovl_mod/pz2coop.ui.lua": ["coop_ui"],
     "src/ovl_mod/pz2coop.presence.lua": ["avatar_ui", "players"],
     "src/ovl_mod/pz2coop.vehicles.lua": ["vehicle_coop", "avatar_ui"],
     "*": ["mirror_place"],

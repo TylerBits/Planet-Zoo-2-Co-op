@@ -426,6 +426,7 @@ Bridge.Flush = function(_bForce)
     s.bNeedHello = false
     table.insert(s.tOutLines, 1, Encode({cmd = "hello", sid = s.sSid}))
     table.insert(s.tOutLines, 2, Encode({cmd = "status"}))
+    table.insert(s.tOutLines, 3, Encode({cmd = "prefs"}))
   end
   if s.nDropped ~= nil and #s.tOutLines < c_nMaxPendingLines then
     local nDropped = s.nDropped
@@ -620,8 +621,30 @@ local Session = function()
   return s.tSession
 end
 
-local c_tQuietEvents = {status = true, friends = true, invited = true, avatar = true, save_progress = true,
+local c_tQuietEvents = {status = true, friends = true, prefs = true, invited = true, avatar = true, save_progress = true,
   hotkey_explore = true}
+
+local SetPlayers = function(_tData)
+  local tPlayers = {}
+  for _, t in ipairs(type(_tData.list) == "table" and _tData.list or {}) do
+    if type(t) == "table" and type(t.slot) == "number" and type(t.role) == "string" then
+      tPlayers[t.slot] = {nSlot = t.slot, sRole = t.role, sId = tostring(t.id), sName = tostring(t.name)}
+    end
+  end
+  for nSlot in pairs(s.tPeerAvatars or {}) do
+    local tOld = s.tPlayers and s.tPlayers[nSlot]
+    if nSlot ~= 0 and (tPlayers[nSlot] == nil or (tOld ~= nil and tOld.sId ~= tPlayers[nSlot].sId)) then
+      s.tPeerAvatars[nSlot] = nil -- left, or the slot has a new owner
+    end
+  end
+  local tOldSelf = s.tPlayers and s.tPlayers[s.nSelfSlot or -1]
+  s.tPlayers = tPlayers
+  s.nSelfSlot = tonumber(_tData.self)
+  local tSelf = tPlayers[s.nSelfSlot or -1]
+  if tOldSelf ~= nil and tSelf ~= nil and tOldSelf.nSlot == tSelf.nSlot and tOldSelf.sRole ~= tSelf.sRole and s.fnHandler ~= nil then
+    s.fnHandler({sKind = "event", tData = {event = "role_changed", role = tSelf.sRole}})
+  end
+end
 
 local TrackSession = function(_tEvent)
   local sEvent = _tEvent.event
@@ -678,6 +701,11 @@ local TrackSession = function(_tEvent)
     tSession.sPartnerId = _tEvent.partner_id
     tSession.nPing = _tEvent.ping
     tSession.bPending = _tEvent.pending == true
+    tSession.nMaxPlayers = tonumber(_tEvent.max_players)
+  elseif sEvent == "prefs" then
+    tSession.bStreamer = _tEvent.streamer == true
+    tSession.bHudCode = _tEvent.hud_code == true
+    tSession.tBans = type(_tEvent.bans) == "table" and _tEvent.bans or {}
   elseif sEvent == "friends" then
     tSession.bFriendsAvailable = _tEvent.available == true
     tSession.tFriends = type(_tEvent.list) == "table" and _tEvent.list or {}
@@ -721,23 +749,6 @@ Bridge.IsSyncedPark = function()
 end
 
 -- ---- players and roles (the host's DLL checks packet types; kinds inside the JSON are checked here) ------------
-local SetPlayers = function(_tData)
-  local tPlayers = {}
-  for _, t in ipairs(type(_tData.list) == "table" and _tData.list or {}) do
-    if type(t) == "table" and type(t.slot) == "number" and type(t.role) == "string" then
-      tPlayers[t.slot] = {nSlot = t.slot, sRole = t.role, sId = tostring(t.id), sName = tostring(t.name)}
-    end
-  end
-  for nSlot in pairs(s.tPeerAvatars or {}) do
-    local tOld = s.tPlayers and s.tPlayers[nSlot]
-    if nSlot ~= 0 and (tPlayers[nSlot] == nil or (tOld ~= nil and tOld.sId ~= tPlayers[nSlot].sId)) then
-      s.tPeerAvatars[nSlot] = nil -- left, or the slot has a new owner
-    end
-  end
-  s.tPlayers = tPlayers
-  s.nSelfSlot = tonumber(_tData.self)
-end
-
 Bridge.GetPlayers = function()
   return s.tPlayers or {}, s.nSelfSlot
 end

@@ -19,7 +19,7 @@ HARNESS = r"""
 sent, logs, calls, listeners = {}, {}, {}, {}
 local role, synced, menuLoad = "none", false, nil
 local hostMode, hostScenario, hostDiff, hostWild, guestWorld = "Sandbox", nil, nil, false, false
-local session = {tFriends = {}, tInvited = {}, tAvatars = {}}
+session = {tFriends = {}, tInvited = {}, tAvatars = {}}
 startEnv = {RequireInterface = function(_, sName)
   if sName == "Interfaces.INextWorldDataManager" then
     return {
@@ -34,7 +34,7 @@ end}
 local menuEnv = startEnv
 Bridge = {
   Log = function(s) table.insert(logs, s) end,
-  SendCommand = function(cmd, t) table.insert(sent, cmd .. (t and (":" .. tostring(t.lobby or t.code or t.reset)) or "")) end,
+  SendCommand = function(cmd, t) table.insert(sent, cmd .. (t and (":" .. tostring(t.lobby or t.code or t.reset or t.id or t.streamer or t.hud_code) .. (t.role or "")) or "")) end,
   GetRole = function() return role end,
   IsSyncedPark = function() return synced end,
   GetStartScreenEnvironment = function() return menuEnv end,
@@ -42,6 +42,7 @@ Bridge = {
   TakeMenuLoad = function() local f = menuLoad menuLoad = nil return f end,
   GetSession = function() return session end,
   IsPeerConnected = function() return false end,
+  GetPlayers = function() return {[0] = {sId = "9", sName = "H", sRole = "host"}, [2] = {sId = "8", sName = "B", sRole = "viewer"}}, 0 end,
   IsLoopback = function() return false end,
   GetHostGameMode = function() return hostMode end,
   GetHostScenarioCode = function() return hostScenario end,
@@ -66,7 +67,7 @@ function registerFrontend() return view:AddListener_Frontend_Resume() end
 api = {
   ui2 = {LoadOverlay = function() end, IsOverlayLoaded = function() return false end,
     GetDataStoreContext = function() return {} end, SetDataStoreElement = function() end},
-  json = {Stringify = function() return true, "{}" end, GetArrayMetatable = function() return {} end},
+  json = {Stringify = function(t) state = t return true, "{}" end, GetArrayMetatable = function() return {} end},
 }
 module = function() captured = {} return captured end
 local modules = {["PZ2Coop.Bridge"] = Bridge, ["UI.Controllers.FrontEndUI"] = FrontEndUI}
@@ -129,6 +130,27 @@ def main() -> int:
     calls = list(g.calls.values())
     check(calls == ["wild=true", "mode=ScenarioCareer", "scenario=Scenario_01", "diff=Hard", "load=/pz2coop/rx_career.bin"],
           f"ScenarioCareer host zoo loads with scenario/diff/wild metadata ({calls})")
+
+    # Player controls, bans and streamer mode.
+    g.session.sCode = "PZ-abc123"
+    for ev in ("setrole:8:viewer", "setrole:8:king", "setrole:x:viewer", "kick:8", "ban:8", "ban:8;x", "unban:8"):
+        UI.Update(1.0)
+        select("pz2coop_" + ev)
+    got = [s for s in sent() if s.split(":")[0] in ("set_role", "kick", "ban", "unban")]
+    check(got == ["set_role:8viewer", "kick:8", "ban:8", "unban:8"], f"player commands checked and sent ({got})")
+    UI.Update(1.0)
+    st = g.state
+    check(st.code == "PZ-abc123" and not st.streamer, "room code shown without streamer mode")
+    check([(p.slot, p.role, p.me) for p in st.players.values()] == [(0, "host", True), (2, "viewer", False)], "players by slot")
+    select("pz2coop_streamer:on")
+    UI.Update(1.0)
+    st = g.state
+    check("prefs:1" in sent() and st.streamer and st.code is None and st.hasCode, "streamer mode: hidden code never reaches the UI")
+    select("pz2coop_hudcode:on")
+    UI.Update(1.0)
+    check(g.state.code == "PZ-abc123" and g.state.hudCode, "streamer mode: code shown when chosen")
+    select("pz2coop_streamer:maybe")
+    check(sum(s.startswith("prefs") for s in sent()) == 2, "bad preference value refused")
 
     print("all passed" if not failures else f"{len(failures)} failed")
     return 1 if failures else 0
