@@ -36,7 +36,7 @@ local c_nScanInterval = 0.15 -- proximity scanner
 local c_nScanRadiusM = 3.4 -- spatial query radius covering standard props + wide transport/ride gates
 local c_nDoorAnimDur = 0.40 -- seconds to smoothly swing/slide modular scenery doors open or closed
 local c_nExhibitScanRadiusM = 3.2 -- idle exhibit viewing radius (never shows a hover popup)
-local c_nExhibitIdleDelay = 4.5 -- seconds standing completely idle near an exhibit before smoothly watching it
+local c_nExhibitIdleDelay = 30.0 -- seconds standing completely idle near an exhibit before smoothly watching it
 local c_nExhibitBlendIn = 0.45 -- smooth crossfade into exhibit watching idle
 local c_nExhibitBlendOut = 0.16 -- snappy crossfade out when moving away
 local c_nBenchSeatOffsetM = 0.45
@@ -1104,6 +1104,135 @@ local DriveHabitatGateAnim = function(_tWorld, _nGateId, _sMgVar, _bOpen)
   end
 end
 
+-- ---- facility doors (staff rooms etc.) ----------------------------------------------------------------------
+-- A facility's "Door" part-swap model plays vanilla FS_Facility_Door$FullOpen / $FullClose on its hinge bone
+-- through motion graph enum GateState (0 closed, 1 open; live-verified), so the frame never moves. The door has no
+-- spatial entry, no physics collider and no findable name, so an entity-ID scan indexes the motion graphs that
+-- report the "Gate" data stream and sit under a facility.
+-- IDs climb with every park loaded in one game session (a second park started at 172324), so the first scan looks
+-- for the park's lowest ID and later scans start there.
+-- shortcut: full entity-ID scan (~55k ids), rerun at most every c_nFacDoorRescanS while a
+-- facility is near; replace if an API from a facility to its part-swap children turns up.
+local c_nFacDoorRescanS = 5.0
+local c_nFacDoorHalfW = 0.55 -- closed-door collision slab half-width (doorway between the Flag_Building jambs)
+
+local RescanFacilityDoors = function()
+  local tWorld = WorldAPIs()
+  local trApi, mg = tWorld and tWorld.transform, tWorld and tWorld.motiongraph
+  s.nFacDoorScanAt = s.nClock or 0
+  if trApi == nil or trApi.HasTransform == nil or mg == nil or mg.GetDataStreamValue == nil then
+    return
+  end
+  local bF, nMGFeat = pcall(api.componentmanager.LookupFeatureID, "motiongraph")
+  local bG, nFacFeat = pcall(api.componentmanager.LookupFeatureID, "facility")
+  if not bF or not bG or nMGFeat == nil or nFacFeat == nil then
+    return
+  end
+  local tDoors, tLocked = {}, {}
+  local n = s.nFacScanFrom or 1
+  local nStop = s.nFacScanFrom ~= nil and n + 150000 or 3000000
+  local bFirst = true
+  while n <= nStop do
+    local bH, bHas = pcall(trApi.HasTransform, trApi, n)
+    if bH and bHas then
+      if bFirst then
+        bFirst = false
+        s.nFacScanFrom = n
+        nStop = n + 150000
+      end
+      nStop = math.max(nStop, n + 50000)
+      local bM, bMG = pcall(api.entity.IsFeatureProvidedByEntity, n, nMGFeat)
+      if bM and bMG then
+        local bV, nV = pcall(mg.GetDataStreamValue, mg, n, "GateClosed", "Gate")
+        if bV and type(nV) == "number" then
+          local nCur = n
+          for _ = 1, 3 do
+            local bP, nPar = pcall(trApi.GetParent, trApi, nCur)
+            if not bP or nPar == nil or nPar == nCur then
+              break
+            end
+            local bIs, bFac = pcall(api.entity.IsFeatureProvidedByEntity, nPar, nFacFeat)
+            if bIs and bFac then
+              -- Only facility parts (fac_*): habitat staff gates share this Gate motion graph but vanilla opens them.
+              local sFac = string.lower(ResolveEntityResourceName(tWorld, nPar) or "")
+              if string.find(sFac, "fac_", 1, true) == 1 then
+                tDoors[n] = nPar
+                -- Quarantine and animal trade centre doors stay shut: collision slab, but no open prompt.
+                if string.find(sFac, "quarantine", 1, true) ~= nil or string.find(sFac, "tradecentre", 1, true) ~= nil then
+                  tLocked[n] = true
+                end
+              end
+              break
+            end
+            nCur = nPar
+          end
+        end
+      end
+    end
+    n = n + 1
+  end
+  if bFirst then
+    s.nFacScanFrom = nil -- nothing found from the remembered start: search from 1 next time
+  end
+  s.tFacDoors = tDoors
+  s.tFacDoorLocked = tLocked
+end
+
+local EnsureFacilityDoors = function(_bAllowRescan)
+  if s.tFacDoors == nil or (_bAllowRescan and (s.nClock or 0) - (s.nFacDoorScanAt or -math.huge) >= c_nFacDoorRescanS) then
+    RescanFacilityDoors()
+  end
+  return s.tFacDoors or {}
+end
+
+-- Facility doors whose world origin is within _nR (horizontal) and 1.5 m (vertical) of (x, y, z):
+-- {nEntityID, gx, gy, gz, nYaw, rx, rz, d2, bLocked}. (rx, rz) runs along the doorway: the door model's own axes need not
+-- match it, so it is taken square to the facility-centre -> door offset (doors sit in an outer wall), falling back to
+-- the facility's right axis when the door is near the centre.
+local FacilityDoorsNear = function(_x, _y, _z, _nR)
+  local tOut = {}
+  local trApi = WorldAPIs().transform
+  for nMG, nFac in pairs(s.tFacDoors or {}) do
+    local bT, tr = pcall(trApi.CalculateWorldTransform, trApi, nMG)
+    local gx, gy, gz, nYaw = ExtractTransformPose(bT and tr or nil)
+    local bF, trF = pcall(trApi.CalculateWorldTransform, trApi, nFac)
+    local fx, _, fz, _, _, _, _, _, frx, frz = ExtractTransformPose(bF and trF or nil)
+    if gx == nil or fx == nil then
+      s.tFacDoors[nMG] = nil -- facility demolished
+    else
+      local ox, oz = gx - fx, gz - fz
+      local nOff = math.sqrt(ox * ox + oz * oz)
+      local rx, rz = frx, frz
+      if nOff > 1.0 then
+        rx, rz = oz / nOff, -ox / nOff
+      end
+      local d2 = (gx - _x) ^ 2 + (gz - _z) ^ 2
+      if d2 <= _nR * _nR and math.abs(gy - _y) <= 1.5 then
+        tOut[#tOut + 1] = {nEntityID = nMG, gx = gx, gy = gy, gz = gz, nYaw = nYaw, rx = rx, rz = rz, d2 = d2,
+          bLocked = s.tFacDoorLocked ~= nil and s.tFacDoorLocked[nMG] == true}
+      end
+    end
+  end
+  return tOut
+end
+
+-- Presence collision hook: slabs across the doorway of every closed facility door near the player's feet.
+-- Open/closed comes from the door's own GateOpen stream, so a door opened by anything else never stays solid.
+local ClosedFacilityDoorSlabs = function(_x, _feetY, _z)
+  local tSlabs = {}
+  local mg = WorldAPIs().motiongraph
+  for _, d in ipairs(FacilityDoorsNear(_x, _feetY, _z, 3.0)) do
+    local bV, nOpen = pcall(mg.GetDataStreamValue, mg, d.nEntityID, "GateOpen", "Gate")
+    local tRec = s.tOpenDoors and s.tOpenDoors[d.nEntityID]
+    local bOpen = (bV and type(nOpen) == "number" and nOpen >= 0.5) or (tRec ~= nil and tRec.bOpen)
+    if not bOpen then
+      tSlabs[#tSlabs + 1] = {d.gx - d.rx * c_nFacDoorHalfW, d.gz - d.rz * c_nFacDoorHalfW,
+        d.gx + d.rx * c_nFacDoorHalfW, d.gz + d.rz * c_nFacDoorHalfW}
+    end
+  end
+  return tSlabs
+end
+
 local ApplySceneryDoorPose = function(_tWorld, _tRec, _nT)
   local trApi = _tWorld and _tWorld.transform
   local nEased = Smoothstep(_nT)
@@ -1146,7 +1275,17 @@ local ApplySceneryDoorPose = function(_tWorld, _tRec, _nT)
       Quaternion.FromYawPitchRoll(Vector3:new(nNewYaw, _tRec.nPitch or 0, _tRec.nRoll or 0)),
       Vector3:new(nx, _tRec.gy, nz))
   end
-  local bOk = pcall(trApi.SetTransform, trApi, _tRec.nEntityID, trNew)
+  -- trNew is a world pose but SetTransform is parent-relative, and placed parts are parented (a new part can be
+  -- re-parented a few frames after it spawns, so read the parent every time).
+  local bOk, nParent = pcall(trApi.GetParent, trApi, _tRec.nEntityID)
+  if bOk and nParent ~= nil and nParent ~= _tRec.nEntityID then
+    bOk, trNew = pcall(function()
+      return trApi:CalculateWorldTransform(nParent):ToLocal(trNew)
+    end)
+  else
+    bOk = true
+  end
+  bOk = bOk and pcall(trApi.SetTransform, trApi, _tRec.nEntityID, trNew)
   if not bOk then
     _tRec.bHiddenFallback = true
     if _tWorld and _tWorld.model and _tWorld.model.SetHidden then
@@ -1267,6 +1406,7 @@ local SetDoorOpenState = function(_tTarget, _bOpen, _bRemote)
       sStyle = _tTarget.sStyle or "swing",
       sMgVar = _tTarget.sMgVar,
       bIsHabitatGate = _tTarget.bIsHabitatGate == true,
+      bMotionGraphDoor = _tTarget.sStyle == "facility",
       bAllowAcrylic = _tTarget.bAllowAcrylic == true,
       nHalfW = _tTarget.nHalfW or 0.75,
       nHalfDepth = _tTarget.nHalfDepth or 0.70,
@@ -1290,7 +1430,25 @@ local SetDoorOpenState = function(_tTarget, _bOpen, _bRemote)
   tRec.bOpen = bNextOpen
   tRec.nTarget = bNextOpen and 1.0 or 0.0
 
-  if tRec.bIsHabitatGate then
+  if tRec.bMotionGraphDoor then
+    local mg = tWorld and tWorld.motiongraph
+    if mg ~= nil and mg.SetVariable ~= nil then
+      pcall(mg.SetVariable, mg, nEnt, "GateState", bNextOpen and 1 or 0)
+    end
+    if bNextOpen then
+      -- A default facility shell's wall collider has no hole behind its door (custom shells do).
+      for _, d in ipairs(FacilityDoorsNear(tRec.gx, tRec.gy, tRec.gz, 0.5)) do
+        if d.nEntityID == nEnt then
+          tRec.rx, tRec.rz, tRec.fx, tRec.fz = d.rx, d.rz, -d.rz, d.rx
+          tRec.nHalfW = c_nFacDoorHalfW
+          RegisterDoorPortal(tRec, nil)
+        end
+      end
+    else
+      RegisterDoorPortal(tRec, nil)
+      s.tOpenDoors[nEnt] = nil
+    end
+  elseif tRec.bIsHabitatGate then
     DriveHabitatGateAnim(tWorld, nEnt, tRec.sMgVar, bNextOpen)
     RegisterDoorPortal(tRec, nil)
     if not bNextOpen then
@@ -1365,7 +1523,7 @@ local SetDoorOpenState = function(_tTarget, _bOpen, _bRemote)
     if tBody ~= nil and tBody.tAnim ~= nil and tBody.nAvatar ~= nil then
       Avatar.PlayOneShot(tBody.tAnim, tBody.nAvatar, "$StandInteractKioskNormalIn")
     end
-    local sWireKind = tRec.bIsHabitatGate and (tRec.sKind == "wide_gate" and "wide_gate" or "gate") or
+    local sWireKind = tRec.bMotionGraphDoor and "facility_door" or tRec.bIsHabitatGate and (tRec.sKind == "wide_gate" and "wide_gate" or "gate") or
       (tRec.sStyle == "shutter" and "shutter" or "scenery_door")
     SendAction({
       op = "door",
@@ -1378,6 +1536,17 @@ local SetDoorOpenState = function(_tTarget, _bOpen, _bRemote)
     Log((bNextOpen and "opened " or "closed ") .. sWireKind .. " (id=" .. tostring(nEnt) .. ")")
   end
   return true
+end
+
+-- Facility doors near (x, y, z) after a fresh index scan (autotest fac_door_*): {nEntityID, gx, gy, gz, rx, rz, d2}.
+Actions.FacilityDoorsNear = function(_x, _y, _z, _nR)
+  RescanFacilityDoors()
+  return FacilityDoorsNear(_x, _y, _z, _nR)
+end
+
+-- Read-only: the animated door record for an entity (autotest door_open_pose / door_close_pose).
+Actions.GetDoorRecord = function(_nEnt)
+  return s.tOpenDoors and s.tOpenDoors[_nEnt]
 end
 
 ToggleDoor = function(_tTarget, _bRemote)
@@ -1397,7 +1566,7 @@ local StepAnimatedDoors = function(_nDt)
   local tWorld = WorldAPIs()
   local tRemove = nil
   for nEnt, tRec in pairs(s.tOpenDoors) do
-    if not tRec.bIsHabitatGate then
+    if not tRec.bIsHabitatGate and not tRec.bMotionGraphDoor then
       local nTarget = tRec.nTarget or 0
       local nCur = tRec.nProgress or 0
       if math.abs(nTarget - nCur) > 1e-4 then
@@ -1411,6 +1580,12 @@ local StepAnimatedDoors = function(_nDt)
         ApplySceneryDoorPose(tWorld, tRec, nCur)
       end
       if not tRec.bOpen and (tRec.nProgress or 0) <= 1e-4 then
+        tRemove = tRemove or {}
+        table.insert(tRemove, nEnt)
+      end
+    elseif tRec.bMotionGraphDoor and tWorld ~= nil and tWorld.transform ~= nil and tWorld.transform.HasTransform ~= nil then
+      local bH, bHas = pcall(tWorld.transform.HasTransform, tWorld.transform, nEnt)
+      if bH and not bHas then -- facility demolished with its door open: drop the doorway portal
         tRemove = tRemove or {}
         table.insert(tRemove, nEnt)
       end
@@ -1432,7 +1607,12 @@ local RestoreAllDoors = function()
   end
   local tWorld = WorldAPIs()
   for nEnt, tRec in pairs(s.tOpenDoors) do
-    if tRec.bIsHabitatGate then
+    if tRec.bMotionGraphDoor then
+      local mg = tWorld and tWorld.motiongraph
+      if mg ~= nil and mg.SetVariable ~= nil then
+        pcall(mg.SetVariable, mg, nEnt, "GateState", 0)
+      end
+    elseif tRec.bIsHabitatGate then
       DriveHabitatGateAnim(tWorld, nEnt, tRec.sMgVar, false)
     else
       tRec.bOpen = false
@@ -1610,6 +1790,30 @@ local ScanNearbyInteraction = function()
             end
           end
         end
+      end
+    end
+  end
+  -- Facility doors (no spatial entry of their own): index them once a facility is near, then compete on distance.
+  local sp = tWorld.spatial
+  local bFacOk, tFacHits = pcall(sp.SphereQuery, sp, Vector3:new(px, py + 0.8, pz), 8.0, sp.Flag_Facility or 0, 0, 1)
+  if bFacOk and type(tFacHits) == "table" and #tFacHits > 0 then
+    EnsureFacilityDoors(true)
+    local nMaxR = c_tInteractionRange.door or 2.05
+    for _, d in ipairs(FacilityDoorsNear(px, py, pz, nMaxR)) do
+      local cdx, cdz = d.gx - px, d.gz - pz
+      local nCenterDist = math.sqrt(d.d2)
+      local bFacing = nCenterDist <= 0.95 or ((cdx * camFx + cdz * camFz) / nCenterDist) >= -0.05
+      if bFacing and not d.bLocked and d.d2 < nBestD2 then
+        nBestD2 = d.d2
+        local tRec = s.tOpenDoors and s.tOpenDoors[d.nEntityID]
+        tBest = {
+          kind = "door",
+          label = (tRec ~= nil and tRec.bOpen) and "Close Door" or "Open Door",
+          nEntityID = d.nEntityID,
+          x = d.gx, y = d.gy, z = d.gz, yaw = d.nYaw,
+          sStyle = "facility",
+          nHalfW = c_nFacDoorHalfW,
+        }
       end
     end
   end
@@ -1905,11 +2109,30 @@ local ApplyFriendAction = function(_tData)
       return
     end
     local sWireKind = _tData.kind
-    if sWireKind ~= "scenery_door" and sWireKind ~= "shutter" and sWireKind ~= "gate" and sWireKind ~= "wide_gate" then
+    if sWireKind ~= "scenery_door" and sWireKind ~= "shutter" and sWireKind ~= "gate" and sWireKind ~= "wide_gate" and
+      sWireKind ~= "facility_door" then
       return
     end
     if tBody ~= nil and tBody.tAnim ~= nil and tBody.nAvatar ~= nil then
       Avatar.PlayOneShot(tBody.tAnim, tBody.nAvatar, "$StandInteractKioskNormalIn")
+    end
+    if sWireKind == "facility_door" then
+      pcall(function()
+        local gx, gy, gz = _tData.x / 100, _tData.y / 100, _tData.z / 100
+        EnsureFacilityDoors(false)
+        local tNear = FacilityDoorsNear(gx, gy, gz, 1.0)
+        if #tNear == 0 then
+          EnsureFacilityDoors(true) -- friend's door may be on a facility placed since the last scan
+          tNear = FacilityDoorsNear(gx, gy, gz, 1.0)
+        end
+        table.sort(tNear, function(a, b) return a.d2 < b.d2 end)
+        local d = tNear[1]
+        if d ~= nil and not d.bLocked then
+          SetDoorOpenState({kind = "door", sStyle = "facility", nEntityID = d.nEntityID, x = d.gx, y = d.gy, z = d.gz},
+            _tData.open == true, true)
+        end
+      end)
+      return
     end
     pcall(function()
       local tWorld = WorldAPIs()
@@ -2099,6 +2322,9 @@ Actions.Install = function()
   if Presence.SetClosedDoorCheck ~= nil then
     Presence.SetClosedDoorCheck(HasClosedDoorAt)
   end
+  if Presence.SetClosedDoorSlabs ~= nil then
+    Presence.SetClosedDoorSlabs(ClosedFacilityDoorSlabs)
+  end
   Log("installed")
 end
 
@@ -2117,6 +2343,9 @@ Actions.Uninstall = function()
   end
   if Presence.SetClosedDoorCheck ~= nil then
     Presence.SetClosedDoorCheck(nil)
+  end
+  if Presence.SetClosedDoorSlabs ~= nil then
+    Presence.SetClosedDoorSlabs(nil)
   end
   s.bInstalled = false
 end
@@ -2139,6 +2368,8 @@ Actions.Reset = function()
   s.bPromptAdded = false
   s.tPopFx = {}
   s.tOpenDoors = {}
+  s.tFacDoors = nil -- entity ids are per park: rescan after a load
+  s.nFacScanFrom = nil
 end
 
 Actions.Update = function(_nDt, _bActive)
@@ -2275,7 +2506,7 @@ Actions.Update = function(_nDt, _bActive)
 
   -- Exhibit/aquarium/aviary watching animations ONLY play after the player genuinely goes idle beside them.
   local bCanExhibitIdle = not bMoved and tOwn ~= nil and tOwn.tAnim ~= nil and tOwn.nAvatar ~= nil and
-    tOwn.tAnim.sState == "idle" and (tOwn.tAnim.nSmoothSpeed or 0) < 0.15 and
+    tOwn.tAnim.sState ~= "swim" and (tOwn.tAnim.nRealSpeed or 0) < 0.30 and
     s.tActiveSeat == nil and s.sActiveLoopEmote == nil
   if bCanExhibitIdle then
     s.nExhibitIdleTimer = (s.nExhibitIdleTimer or 0) + (_nDt or 0)

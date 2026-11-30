@@ -963,6 +963,53 @@ end
 Presence.SetOpenGatePos("local", nil)
 tWorldAPIs.spatial, tWorldAPIs.habitatboundary = nil, nil
 
+-- Path railings (no physics collider): volume 7 = deck x 0..10, z 8..12 at y 10 with a railing on every outline
+-- edge; volume 8 = deck x 10..20 (joined at x = 10) without railing ("DUMMY"). Retail outline shape (probe 2026-11-30).
+local Outline = function(_x0, _x1, _sRail)
+  local tStyle = {sRailingOverrideType = _sRail}
+  return {
+    {vPos = vec(_x0, 10, 12), tEdgeStyle = tStyle}, {vPos = vec(_x1, 10, 12), tEdgeStyle = tStyle},
+    {vPos = vec(_x1, 10, 8), tEdgeStyle = tStyle}, {vPos = vec(_x0, 10, 8), tEdgeStyle = tStyle},
+  }
+end
+tWorldAPIs.spatial = {Flag_Path = 1, CylinderQuery = function() return {701, 702} end}
+tWorldAPIs.volumes = {
+  GetVolumeIDFromEntityID = function(_, e) return e == 701 and 7 or 8 end,
+  GetVolumeOutline = function(_, id)
+    return id == 7 and Outline(0, 10, "path_guest_pl_wroughtmetal_01_railing") or Outline(10, 20, "DUMMY")
+  end,
+  GetNavPartFromRay = function(_, vStart)
+    local x, z = vStart:GetX(), vStart:GetZ()
+    if x >= 0 and x <= 20 and z >= 8 and z <= 12 then return {IsGrounded = function() return true end}, vec(x, 10, z) end
+    return nil, nil
+  end,
+}
+local vRailSide = WalkingCamera.SweepAndSlide(1, vec(5, 11.55, 11.6), vec(5, 11.55, 12.6), 7, 0.15, 4)
+assert(vRailSide:GetZ() < 12.0, "path railing must block walking off the deck, got z=" .. tostring(vRailSide:GetZ()))
+local vRailIn = WalkingCamera.SweepAndSlide(1, vec(5, 11.55, 13.0), vec(5, 11.55, 11.8), 7, 0.15, 4)
+assert(vRailIn:GetZ() > 12.0, "path railing must block stepping onto the deck from outside, got z=" .. tostring(vRailIn:GetZ()))
+local vRailSlide = WalkingCamera.SweepAndSlide(1, vec(5, 11.55, 11.6), vec(6, 11.55, 12.6), 7, 0.15, 4)
+assert(vRailSlide:GetZ() < 12.0 and vRailSlide:GetX() > 5.9, "walker must slide along the railing, got x=" ..
+  tostring(vRailSlide:GetX()) .. " z=" .. tostring(vRailSlide:GetZ()))
+local vRailJoin = WalkingCamera.SweepAndSlide(1, vec(9.5, 11.55, 10), vec(10.5, 11.55, 10), 7, 0.15, 4)
+assert(vRailJoin:GetX() > 10.4, "chunk join edge (deck on both sides) must stay walkable, got x=" .. tostring(vRailJoin:GetX()))
+local vNoRail = WalkingCamera.SweepAndSlide(1, vec(15, 11.55, 11.6), vec(15, 11.55, 12.6), 7, 0.15, 4)
+assert(vNoRail:GetZ() > 12.5, "path edge without railing (DUMMY) must stay walkable, got z=" .. tostring(vNoRail:GetZ()))
+local vUnder = WalkingCamera.SweepAndSlide(1, vec(5, 8.55, 11.6), vec(5, 8.55, 12.6), 7, 0.15, 4)
+assert(vUnder:GetZ() > 12.5, "railing must not block walking under the deck, got z=" .. tostring(vUnder:GetZ()))
+-- Vehicle collider pieces: both sides (10 + 10) and the dead end at x = 0 (4) are closed, the join at x = 10 is open.
+local tOpenKeys, nPieces, nOpenKeys = {}, 0, 0
+for _, p in pairs(Presence.GetClosedRailingPieces(5, 10, 10, 30, tOpenKeys)) do
+  nPieces = nPieces + 1
+  assert(p.y == 10 and p.x < 9.9, "no collider on the join or the unrailed chunk, got x=" .. tostring(p.x))
+  if p.z == 12 then
+    assert(math.abs(math.abs(p.yaw) - math.pi / 2) < 1e-6, "piece must lie along the edge")
+  end
+end
+for _ in pairs(tOpenKeys) do nOpenKeys = nOpenKeys + 1 end
+assert(nPieces == 24 and nOpenKeys == 4, "want 24 closed + 4 open pieces, got " .. nPieces .. " + " .. nOpenKeys)
+tWorldAPIs.spatial, tWorldAPIs.volumes = nil, nil
+
 -- 10b) Opened habitat gate skips Flag_Building doorway slab in MainPhysicsWorld (vanilla RequestHabitatGateOpen
 -- leaves the barrier slab solid!) while keeping closed gates, side posts, and adjacent walls solid.
 do
@@ -1001,6 +1048,33 @@ do
   -- Gate CLOSED: slab blocks at z=20
   local vClosed = WalkingCamera.SweepAndSlide(1, vec(20, 11.55, 19.0), vec(20, 11.55, 21.0), 7, 0.15, 4)
   assert(vClosed:GetZ() < 20.0, "closed gate slab must block walking, got z=" .. tostring(vClosed:GetZ()))
+  -- Ivy/vine bodies never block (engine names come in either case); a wall hit behind the vine still does.
+  local savedPlace, savedPuppets, savedSlab = tWorldAPIs.placement, tWorldAPIs.scenery_puppets, api.physics.SphereSweep
+  local sPart = "x"
+  tWorldAPIs.scenery_puppets = {EntityIDToPlacementID = function(_, id) return id end}
+  tWorldAPIs.placement = {GetPartResourceName = function(_, id) return id == 92936 and sPart or "wall" end}
+  local VineWalk = function(_sName)
+    sPart = _sName
+    return WalkingCamera.SweepAndSlide(1, vec(20, 11.55, 19.0), vec(20, 11.55, 21.0), 7, 0.15, 4):GetZ()
+  end
+  for _, sVine in ipairs({"climber_ivy_common_bush_2x2m", "Climber_Liana_8m_01", "Tangled_Liana_01", "EX_Dec_Hanging_Vine_01"}) do
+    assert(math.abs(VineWalk(sVine) - 21.0) < 1e-4, sVine .. " must not block walking")
+  end
+  for _, sSolid in ipairs({"PL_Sign_02_Vine_01", "Tree_Broadleaf_Oak_01"}) do
+    assert(VineWalk(sSolid) < 20.0, sSolid .. " must stay solid")
+  end
+  api.physics.SphereSweep = function(...)
+    local tHits = savedSlab(...)
+    if tHits[1] ~= nil then
+      local tWall = {}
+      for k, v in pairs(tHits[1]) do tWall[k] = v end
+      tWall.nEntityID = 92937
+      tHits[2] = tWall
+    end
+    return tHits
+  end
+  assert(VineWalk("Climber_Ivy_Common_Bush_2x2m") < 20.0, "wall under ivy must stay solid")
+  tWorldAPIs.placement, tWorldAPIs.scenery_puppets, api.physics.SphereSweep = savedPlace, savedPuppets, savedSlab
   -- Gate OPENED: walking straight through front->back AND back->front passes cleanly!
   Presence.SetLocalOpenGate(7777)
   local vOpenFwd = WalkingCamera.SweepAndSlide(1, vec(20, 11.55, 19.0), vec(20, 11.55, 21.0), 7, 0.15, 4)

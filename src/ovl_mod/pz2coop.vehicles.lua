@@ -1228,6 +1228,97 @@ local StepVehiclePortalPassThrough = function(_nVehicle)
   end)
 end
 
+-- Path railings have no physics collider, and the car's physics body ignores transform writes (SetPosition made it
+-- jump back and forth, 2026-11-30). While we drive, short invisible kinematic capsules (components copied from vanilla
+-- firstpersoncollider.lua, class "Building" like walls) stand along the closed railing edges around the car, so the
+-- engine stops it natively. They exist only for the local driver and are destroyed when driving ends.
+local c_sRailPrefab = "PZ2CoopRailCollider"
+local c_nRailRange = 16.0     -- metres around the car (13.4 m/s top speed, refreshed every c_nRailRefresh)
+local c_nRailRefresh = 0.25
+local c_tRailHeights = {0.45, 0.90} -- capsule centres above the deck
+
+local DestroyRailColliders = function()
+  for _, t in pairs(s.tRailBodies or {}) do
+    for _, nId in ipairs(t) do
+      pcall(api.entity.DestroyEntity, nId)
+    end
+  end
+  s.tRailBodies = nil
+  s.tRailOpen = nil
+  s.nRailTimer = nil
+end
+
+local SpawnRailCollider = function(_p)
+  if s.oRailPrefab == nil then
+    s.oRailPrefab = api.entity.CompilePrefab({Components = {
+      Transform = {},
+      PhysicsCapsuleShape = {Length = 0.9, Radius = 0.15}, -- long axis = local Z, round caps add 0.15 per end
+      PhysicsRigidBody = {
+        ClassificationName = "Building", CollisionCallbackEnabled = false, CollisionEnabled = true,
+        DesiredSolverSubStepHz = 58, EstimateKinematicVelocity = true, Mass = 15, MaxAngularSpeed = -1,
+        MaxLinearSpeed = -1, MinKinematicMoveDistance = 0, PhysicsShapeEntity = ".", PhysicsShapeType = "Capsule",
+        PhysicsWorldEntity = "/MainPhysicsWorld", ShapeOffset = Vector3:new(0, 0, 0),
+        ShapeRotationOffset = Vector3:new(0, 0, 0), SpatialEnabled = true, StartEnabled = true,
+        StartKinematicallyDriven = true, SurfaceName = "Default",
+      },
+    }}, c_sRailPrefab)
+  end
+  local tIds = {}
+  for _, nH in ipairs(c_tRailHeights) do
+    local nId = api.entity.InstantiatePrefab(c_sRailPrefab, c_sRailPrefab, api.entity.CreateRequestCompletionToken(),
+      TransformQ.FromOrPos(Quaternion.FromYawPitchRoll(Vector3:new(_p.yaw, 0, 0)), Vector3:new(_p.x, _p.y + nH, _p.z)))
+    if nId ~= nil then
+      tIds[#tIds + 1] = nId
+    end
+  end
+  return tIds
+end
+
+local StepRailColliders = function(_nDt)
+  if s.nLocalSeat ~= 1 or s.nVehicle == nil or Presence.GetClosedRailingPieces == nil then
+    if s.tRailBodies ~= nil then
+      DestroyRailColliders()
+    end
+    return
+  end
+  s.nRailTimer = (s.nRailTimer or 0) - _nDt
+  if s.nRailTimer > 0 then
+    return
+  end
+  s.nRailTimer = c_nRailRefresh
+  local bOk, sErr = pcall(function()
+    local vx, vy, vz, fx, fz = ExtractPortalBasis(WorldAPIs().transform:CalculateWorldTransform(s.nVehicle))
+    if vx == nil then
+      return
+    end
+    s.tRailBodies = s.tRailBodies or {}
+    s.tRailOpen = s.tRailOpen or {}
+    local tPieces = Presence.GetClosedRailingPieces(vx, vy, vz, c_nRailRange, s.tRailOpen)
+    for sKey, t in pairs(s.tRailBodies) do
+      if tPieces[sKey] == nil then
+        for _, nId in ipairs(t) do
+          pcall(api.entity.DestroyEntity, nId)
+        end
+        s.tRailBodies[sKey] = nil
+      end
+    end
+    for sKey, p in pairs(tPieces) do
+      if s.tRailBodies[sKey] == nil then
+        -- Never spawn inside the chassis (the engine would throw the car out); retried once it has moved off.
+        local dx, dz = p.x - vx, p.z - vz
+        local nFwd, nLat = dx * fx + dz * fz, dx * fz - dz * fx
+        if math.abs(nFwd) > 2.6 or math.abs(nLat) > 1.6 then
+          s.tRailBodies[sKey] = SpawnRailCollider(p)
+        end
+      end
+    end
+  end)
+  if not bOk and not s.bRailErrLogged then
+    s.bRailErrLogged = true
+    Log("railing colliders failed: " .. tostring(sErr))
+  end
+end
+
 -- ---- closest-seat proximity prompt provider (called from Presence FPI wrap) ----------------------
 
 Vehicles.FindClosestSeatPrompt = function(_nVehicle, _px, _py, _pz)
@@ -1963,9 +2054,11 @@ local CheckExitClear = function(_oDriveSelf, _vEyePos)
     local nPhys = api.entity.FindEntityByName("MainPhysicsWorld")
     if nPhys ~= nil and api.physics ~= nil and api.physics.SphereSweep ~= nil then
       local nFlags = WalkingCamera.GetCollisionFlags(false)
-      local tRes = api.physics.SphereSweep(nPhys, vVehCenter, _vEyePos, nRadius, nFlags, 4)
-      if type(tRes) == "table" and #tRes > 0 then
-        return false
+      local tRes = api.physics.SphereSweep(nPhys, vVehCenter, _vEyePos, nRadius, nFlags, 32)
+      for _, tHit in ipairs(type(tRes) == "table" and tRes or {}) do
+        if not (Presence.IsVineEntity ~= nil and Presence.IsVineEntity(tHit.nEntityID)) then
+          return false
+        end
       end
     end
     if _oDriveSelf.voxelterrainAPI ~= nil and _oDriveSelf.cameraModeManager ~= nil then
@@ -2565,6 +2658,7 @@ Vehicles.Install = function()
 end
 
 Vehicles.Uninstall = function()
+  DestroyRailColliders()
   if Bridge.SendCommand ~= nil then
     Bridge.SendCommand("veh_bounds", {remove = "0"})
   end
@@ -2599,6 +2693,8 @@ Vehicles.Uninstall = function()
 end
 
 Vehicles.Reset = function()
+  DestroyRailColliders()
+  s.oRailPrefab = nil
   ReleaseAutoGate()
   RestoreVehicleIgnoredCollisions(s.nVehicle)
   ReleaseHeadlightDisableClaims()
@@ -2698,6 +2794,8 @@ Vehicles.Update = function(_nDt, _bActive)
       SendDriverPose()
     end
   end
+
+  StepRailColliders(nDt)
 
   -- Apply remote driver's interpolated vehicle pose, friend occupant avatar placement, & manual native headlights.
   StepDriverAvatarBuild(s.tDriveModeSelf, nDt)

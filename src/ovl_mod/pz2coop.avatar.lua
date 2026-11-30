@@ -2,9 +2,9 @@
 -- Implements AAA locomotion polish (docs/AAA_AVATAR_LOCOMOTION_PLAN.md Phases 1-2) and prop/emote hooks
 -- (docs/PLAYER_NPC_ACTIVITIES_PLAN.md):
 --   - Asymmetric velocity-aware crossfade blending (fast start 0.14s, smooth gait 0.24s, weighty stop 0.34s)
---   - Living idle cycling (StandBaseIdle01/02/03), bored fidgets (StandCheckPhone / WalkReactYawn) with instant
---     move-cancel, sprint fatigue (StandTiredIdle01..03 after >10s sprint), and walk cycle variety
---   - Weather-reactive idle/walk posture (Rain: StandWet/WalkWetBase, Snow: StandCold/WalkColdBase, Heat: StandReactHeat)
+--   - Idle cycling (StandBaseIdle01/02/03) and bored fidgets (StandCheckPhone / WalkReactYawn) after 30 s without
+--     walking/running (camera turns allowed), with instant move-cancel, and walk cycle variety
+--   - Weather-reactive idle pose after the same 30 s (Rain: StandWet, Snow: StandCold, Heat: StandReactHeat)
 --   - 180-degree pivot one-shots (WalkReactTurn180_L/R) on sharp movement reversals
 --   - Procedural corner banking (roll lean into turns) and acceleration/deceleration + swim pitch lean
 --   - Whitelisted hand-bone prop attachment (AttachPoint + bakedanimation:RequestAllBonesForCalculate)
@@ -63,13 +63,12 @@ local c_nBlendSwim = 0.35    -- Land <-> Swim
 local c_nBlendIdleCycle = 0.45
 local c_nBlendOverride = 0.22
 
--- Living idle / walk / fatigue / weather timings.
+-- Living idle / walk / weather timings.
+local c_nIdlePoseDelay = 30.0 -- seconds without walking/running before any idle variant, fidget or weather pose plays
 local c_nIdleCycleMin = 6.0
 local c_nIdleCycleMax = 12.0
 local c_nFidgetMin = 15.0
 local c_nFidgetMax = 25.0
-local c_nSprintFatigueThreshold = 10.0
-local c_nTiredDuration = 3.5
 local c_nWalkCycleInterval = 9.0
 local c_nPivotCooldown = 0.8
 
@@ -117,7 +116,6 @@ local c_tClipSuffix = {
 }
 
 local c_tIdleVariants = {"$StandBaseIdle01", "$StandBaseIdle02", "$StandBaseIdle03"}
-local c_tTiredVariants = {"$StandTiredIdle01", "$StandTiredIdle02", "$StandTiredIdle03"}
 local c_tWalkVariants = {"$WalkBase", "$WalkBaseVariant01", "$WalkBaseVariantL", "$WalkBaseVariantR"}
 local c_tBoredFidgets = {"$StandCheckPhone", "$WalkReactYawn"}
 
@@ -125,11 +123,6 @@ local c_tWeatherIdle = {
   rain = "$StandWet",
   snow = "$StandCold",
   heat = "$StandReactHeat",
-}
-local c_tWeatherWalk = {
-  rain = "$WalkWetBase",
-  snow = "$WalkColdBase",
-  heat = "$WalkReactHeat",
 }
 
 -- Part ordering & BoundingScaler values matching vanilla PeepBase / Peep_Avatar.
@@ -212,19 +205,16 @@ Avatar.CreateAnimState = function(_sGroup, _bAnimated, _tMeta, _sInitialClipSuff
     nStopTime = 0,
     nRate = 1.0,
     bErrorLogged = false,
-    -- Living idle / walk / fatigue / fidget state
+    -- Living idle / walk / fidget state (nNextIdleSwap / nNextFidget are nStationaryTime values)
     nClock = 0,
-    nIdleTimer = 0,
-    nNextIdleSwap = 8.0,
+    nRealSpeed = 0,
+    nNextIdleSwap = c_nIdlePoseDelay,
     nIdleVariantIdx = 1,
     nStationaryTime = 0,
-    nNextFidget = 18.0,
+    nNextFidget = c_nIdlePoseDelay,
     nFidgetIdx = 1,
     bOneShotActive = false,
     nOneShotUntil = 0,
-    nSprintAccum = 0,
-    bSprintFatigueArmed = false,
-    nTiredRemain = 0,
     nWalkTimer = 0,
     nWalkVariantIdx = 1,
     nLastPivotAt = -10.0,
@@ -792,26 +782,25 @@ local ResolveDesiredClip = function(_tAnim, _sState)
     return _tAnim.sGroup .. _tAnim.sOverrideSuffix
   end
   if _sState == "idle" then
-    if _tAnim.nTiredRemain > 0 then
-      local idx = ((_tAnim.nIdleVariantIdx - 1) % #c_tTiredVariants) + 1
-      return _tAnim.sGroup .. c_tTiredVariants[idx]
-    end
     local sW = c_tWeatherIdle[_tAnim.sWeather]
-    if sW ~= nil then
+    if sW ~= nil and _tAnim.nStationaryTime >= c_nIdlePoseDelay then
       return _tAnim.sGroup .. sW
     end
     return _tAnim.sGroup .. c_tIdleVariants[_tAnim.nIdleVariantIdx]
   elseif _sState == "walk" then
-    local sW = c_tWeatherWalk[_tAnim.sWeather]
-    if sW ~= nil then
-      return _tAnim.sGroup .. sW
-    end
     return _tAnim.sGroup .. c_tWalkVariants[_tAnim.nWalkVariantIdx]
   end
   return Avatar.GetClipName(_tAnim.sGroup, _sState)
 end
 
--- Advances smoothed speed, selects gait/swim/weather/fatigue/idle-variety clip with asymmetric crossfade & stride rate.
+local ResetIdlePose = function(_tAnim)
+  _tAnim.nStationaryTime = 0
+  _tAnim.nIdleVariantIdx = 1
+  _tAnim.nNextIdleSwap = c_nIdlePoseDelay
+  _tAnim.nNextFidget = c_nIdlePoseDelay
+end
+
+-- Advances smoothed speed, selects gait/swim/weather/idle-variety clip with asymmetric crossfade & stride rate.
 Avatar.UpdateAnimation = function(_tAnim, _nAvatarID, _nSpeed, _nDt, _bInWater, _sWeather, _bIsRemote, _bReverse, _nTurnRate)
   if _tAnim == nil or not _tAnim.bAnimated or _nAvatarID == nil then
     return
@@ -836,8 +825,16 @@ Avatar.UpdateAnimation = function(_tAnim, _nAvatarID, _nSpeed, _nDt, _bInWater, 
   if nRawSpeed > c_nMaxValidSpeed then
     nRawSpeed = 0
   end
+  -- Real movement only: the virtual turn-step speed below must not count, so camera turns never restart the wait.
+  _tAnim.nRealSpeed = nRawSpeed
+  if nRawSpeed < c_nWalkExit and _bInWater ~= true and _tAnim.sOverrideSuffix == nil then
+    _tAnim.nStationaryTime = _tAnim.nStationaryTime + nDt
+  else
+    ResetIdlePose(_tAnim)
+  end
   local bTurnStepping = false
-  if nRawSpeed < c_nWalkEnter and _bInWater ~= true and _tAnim.sOverrideSuffix == nil and
+  -- Turn-stepping would replace an active idle pose with WalkBase, so it stays off until the player walks again.
+  if _tAnim.nStationaryTime < c_nIdlePoseDelay and nRawSpeed < c_nWalkEnter and _bInWater ~= true and _tAnim.sOverrideSuffix == nil and
     type(_nTurnRate) == "number" and math.abs(_nTurnRate) >= c_nTurnStepMinRate then
     nRawSpeed = c_nTurnStepVirtualSpeed
     bTurnStepping = true
@@ -880,46 +877,18 @@ Avatar.UpdateAnimation = function(_tAnim, _nAvatarID, _nSpeed, _nDt, _bInWater, 
     sNextState = "walk"
   end
 
-  -- Track sprint duration for post-sprint fatigue, idle variety cycling, bored fidgets, and walk variety.
-  if sNextState == "run" then
-    _tAnim.nSprintAccum = (_tAnim.nSprintAccum or 0) + nDt
-    if _tAnim.nSprintAccum >= c_nSprintFatigueThreshold then
-      _tAnim.bSprintFatigueArmed = true
-    end
-    _tAnim.nTiredRemain = 0
-  elseif sNextState == "idle" then
-    if _tAnim.bSprintFatigueArmed then
-      _tAnim.bSprintFatigueArmed = false
-      _tAnim.nTiredRemain = c_nTiredDuration
-    end
-    _tAnim.nSprintAccum = 0
-    if _tAnim.nTiredRemain > 0 then
-      _tAnim.nTiredRemain = math.max(0, _tAnim.nTiredRemain - nDt)
-    end
-  else
-    _tAnim.nSprintAccum = math.max(0, (_tAnim.nSprintAccum or 0) - nDt * 2.0)
-    _tAnim.nTiredRemain = 0
-  end
-
+  -- Idle variety cycling and bored fidgets (both first due at c_nIdlePoseDelay), and walk variety.
   if sNextState == "idle" and _tAnim.sOverrideSuffix == nil then
-    _tAnim.nIdleTimer = (_tAnim.nIdleTimer or 0) + nDt
-    _tAnim.nStationaryTime = (_tAnim.nStationaryTime or 0) + nDt
-    if _tAnim.nIdleTimer >= (_tAnim.nNextIdleSwap or c_nIdleCycleMin) then
-      _tAnim.nIdleTimer = 0
+    if _tAnim.nStationaryTime >= _tAnim.nNextIdleSwap then
       _tAnim.nIdleVariantIdx = (_tAnim.nIdleVariantIdx % #c_tIdleVariants) + 1
-      _tAnim.nNextIdleSwap = c_nIdleCycleMin + ((_tAnim.nIdleVariantIdx * 2.3) % (c_nIdleCycleMax - c_nIdleCycleMin))
+      _tAnim.nNextIdleSwap = _tAnim.nStationaryTime + c_nIdleCycleMin + ((_tAnim.nIdleVariantIdx * 2.3) % (c_nIdleCycleMax - c_nIdleCycleMin))
     end
-    if _tAnim.nTiredRemain <= 0 and _tAnim.sWeather == "clear" and
-      _tAnim.nStationaryTime >= (_tAnim.nNextFidget or c_nFidgetMin) then
-      _tAnim.nStationaryTime = 0
+    if _tAnim.sWeather == "clear" and _tAnim.nStationaryTime >= _tAnim.nNextFidget then
       local sFidget = c_tBoredFidgets[_tAnim.nFidgetIdx]
       _tAnim.nFidgetIdx = (_tAnim.nFidgetIdx % #c_tBoredFidgets) + 1
-      _tAnim.nNextFidget = c_nFidgetMin + ((_tAnim.nFidgetIdx * 4.7) % (c_nFidgetMax - c_nFidgetMin))
+      _tAnim.nNextFidget = _tAnim.nStationaryTime + c_nFidgetMin + ((_tAnim.nFidgetIdx * 4.7) % (c_nFidgetMax - c_nFidgetMin))
       Avatar.PlayOneShot(_tAnim, _nAvatarID, sFidget)
     end
-  else
-    _tAnim.nIdleTimer = 0
-    _tAnim.nStationaryTime = 0
   end
 
   if sNextState == "walk" and _tAnim.sOverrideSuffix == nil then
@@ -966,8 +935,8 @@ Avatar.ResetAnimSpeed = function(_tAnim, _nAvatarID)
   _tAnim.nSmoothSpeed = 0
   _tAnim.nPrevSmoothSpeed = 0
   _tAnim.nStopTime = 0
-  _tAnim.nSprintAccum = 0
-  _tAnim.nTiredRemain = 0
+  _tAnim.nRealSpeed = 0
+  ResetIdlePose(_tAnim)
   _tAnim.nRoll, _tAnim.nRollVel = 0, 0
   _tAnim.nPitch, _tAnim.nPitchVel = 0, 0
   Avatar.ResetHeadLook(_tAnim)
