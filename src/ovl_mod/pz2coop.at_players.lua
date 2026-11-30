@@ -1,0 +1,163 @@
+-- Autotest plan module (loaded lazily by pz2coop.autotest.lua): several remote players at once (player table).
+-- Solo: three made-up players (slots 1..3) are fed through Presence.OnPacket / Actions.OnPacket exactly as the network
+-- path delivers them, with our own look; the loopback friend is slot 0. No network, so relay and roles are not covered.
+local global = _G
+local api = global.api
+local string = global.string
+local math = global.math
+local pcall = global.pcall
+local pairs = global.pairs
+local ipairs = global.ipairs
+local table = global.table
+local tostring = global.tostring
+local coroutine = global.coroutine
+local require = global.require
+local H = require("PZ2Coop.AT_Helpers")
+
+local Plan = module(...)
+
+Plan.Register = function(ctx)
+  local s, Record, SetStage = ctx.s, ctx.Record, ctx.SetStage
+  s.pl = nil -- per-run state (Register runs once per Autotest.Start)
+
+  local c_tSlots = {1, 2, 3}
+
+  local Presence = function()
+    return require("PZ2Coop.Presence")
+  end
+  local Actions = function()
+    return require("PZ2Coop.Actions")
+  end
+
+  local BodyPos = function(_nSlot)
+    local tB = Presence().GetFriendBody(_nSlot)
+    if tB == nil or tB.tParent == nil or tB.tParent.nId == nil then
+      return nil
+    end
+    local bOk, x, z = pcall(function()
+      local v = api.world.GetWorldAPIs().transform:CalculateWorldTransform(tB.tParent.nId):GetPos()
+      return v:GetX(), v:GetZ()
+    end)
+    return bOk and x or nil, z
+  end
+
+  local BodyReady = function(_nSlot)
+    local tB = Presence().GetFriendBody(_nSlot)
+    return tB ~= nil and tB.nAvatar ~= nil and tB.tAnim ~= nil and tB.co ~= nil and coroutine.status(tB.co) == "dead"
+  end
+
+  -- Called every step: each player stands 3 m from the next, unless it has stopped sending.
+  local Feed = function()
+    for _, n in ipairs(c_tSlots) do
+      if s.pl.tSilent[n] == nil then
+        local x, z = s.pl.x + n * 3.0, s.pl.z + 6.0
+        Presence().OnPacket({nType = 0x10, nSender = n, tData = {cx = x, cy = s.pl.y + 1.55, cz = z, px = x, py = s.pl.y,
+          pz = z, yaw = 0, pitch = 0, m = 1}})
+      end
+    end
+  end
+
+  local StepStart = function()
+    if s.pl == nil then
+      local vCam = api.world.GetWorldAPIs().CameraModeManager:GetPosYPRZoom()
+      local x, z = vCam:GetX(), vCam:GetZ()
+      s.pl = {x = x, z = z, y = H.RaycastGroundY(x, z, vCam:GetY()), tSilent = {}}
+      require("Editors.Shared.BaseUIMode").SetNewMode("WalkingCamera", {vStartingPos = vCam})
+      return
+    end
+    local tLook = Presence().GetFriendAvatarData(0)
+    if tLook ~= nil and not s.pl.bLooksSent then
+      s.pl.bLooksSent = true
+      for _, n in ipairs(c_tSlots) do
+        Presence().OnPacket({nType = 0x12, nSender = n, tData = tLook})
+      end
+    end
+    Feed()
+    local bReady = s.pl.bLooksSent and BodyReady(0)
+    for _, n in ipairs(c_tSlots) do
+      bReady = bReady and BodyReady(n)
+    end
+    if not bReady and s.nStageTime < 30.0 then
+      return
+    end
+    local tInfo, bOk, tSeen = {}, bReady == true, {}
+    for _, n in ipairs(c_tSlots) do
+      local tB = Presence().GetFriendBody(n)
+      local x, z = BodyPos(n)
+      local nOff = x and math.sqrt((x - s.pl.x - n * 3.0) ^ 2 + (z - s.pl.z - 6.0) ^ 2) or -1
+      bOk = bOk and x ~= nil and nOff < 0.3 and not tSeen[tB.nAvatar]
+      tSeen[tB and tB.nAvatar or 0] = true
+      tInfo[#tInfo + 1] = string.format("slot%d avatar=%s off=%.2fm", n, tostring(tB and tB.nAvatar), nOff)
+    end
+    Record("pl_body_per_player", bOk, table.concat(tInfo, " | ") .. string.format(" t=%.1fs", s.nStageTime))
+    local tPos, bLabels = {}, true
+    for _, n in ipairs(c_tSlots) do
+      local t = Presence().GetLabelPos(n)
+      bLabels = bLabels and t ~= nil and math.abs(t.x - s.pl.x - n * 3.0) < 0.3
+      tPos[#tPos + 1] = t and string.format("%.1f", t.x - s.pl.x) or "nil"
+    end
+    Record("pl_label_per_player", bLabels, "label x offsets " .. table.concat(tPos, ",") .. " (want 3,6,9)")
+    SetStage("pl_seat")
+  end
+
+  local StepSeat = function()
+    Feed()
+    local pl = s.pl
+    local nX, nZ = pl.x + 2 * 3.0 + 1.5, pl.z + 7.5
+    if not pl.bSat then
+      pl.bSat = true
+      Actions().OnPacket({nType = 0x12, nSender = 2, tData = {k = "action", op = "sit", id = "bench", immediate = true,
+        x = math.floor(nX * 100 + 0.5), y = math.floor(pl.y * 100 + 0.5), z = math.floor(nZ * 100 + 0.5), yaw = 0}})
+      return
+    end
+    if s.nStageTime < 2.0 then
+      return
+    end
+    local x2, z2 = BodyPos(2)
+    local x1, z1 = BodyPos(1)
+    local x3, z3 = BodyPos(3)
+    local Off = function(_x, _z, _wx, _wz)
+      return _x and math.sqrt((_x - _wx) ^ 2 + (_z - _wz) ^ 2) or -1
+    end
+    local o1, o2, o3 = Off(x1, z1, pl.x + 3.0, pl.z + 6.0), Off(x2, z2, nX, nZ), Off(x3, z3, pl.x + 9.0, pl.z + 6.0)
+    local tA2, tA3 = Presence().GetFriendBody(2).tAnim, Presence().GetFriendBody(3).tAnim
+    Record("pl_seat_one_player", o1 >= 0 and o1 < 0.3 and o2 >= 0 and o2 < 0.3 and o3 >= 0 and o3 < 0.3 and
+      tA2.sOverrideSuffix ~= nil and tA3.sOverrideSuffix == nil, string.format(
+      "seated slot2 off=%.2fm clip=%s | slot1 off=%.2fm | slot3 off=%.2fm clip=%s", o2, tostring(tA2.sOverrideSuffix), o1, o3,
+      tostring(tA3.sOverrideSuffix)))
+    Actions().OnPacket({nType = 0x12, nSender = 2, tData = {k = "action", op = "clear"}})
+    pl.tSilent[3] = true
+    pl.nGone = Presence().GetFriendBody(3).tParent.nId
+    SetStage("pl_leave")
+  end
+
+  local StepLeave = function()
+    Feed()
+    local pl = s.pl
+    local bStill = api.world.GetWorldAPIs().transform:HasTransform(pl.nGone) == true
+    if s.nStageTime < 5.5 or (bStill and s.nStageTime < 9.0) then
+      return
+    end
+    Record("pl_leave_one_player", not bStill and Presence().GetFriendBody(3) == nil and Presence().GetLabelPos(3) == nil and
+      BodyReady(1) and BodyReady(2) and BodyReady(0), string.format("slot3 entity alive=%s label=%s | slot0 %s slot1 %s slot2 %s",
+      tostring(bStill), tostring(Presence().GetLabelPos(3) ~= nil), tostring(BodyReady(0)), tostring(BodyReady(1)),
+      tostring(BodyReady(2))))
+    SetStage("pl_cleanup")
+  end
+
+  local StepCleanup = function()
+    if not s.pl.bCleaned then
+      s.pl.bCleaned = true
+      pcall(require("Editors.Shared.BaseUIMode").SetNewMode, "Select")
+    elseif s.nStageTime >= 6.0 then -- the made-up players time out
+      SetStage("cleanup")
+    end
+  end
+
+  return {
+    pl_start = StepStart,
+    pl_seat = StepSeat,
+    pl_leave = StepLeave,
+    pl_cleanup = StepCleanup,
+  }
+end

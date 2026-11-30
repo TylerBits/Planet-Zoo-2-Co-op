@@ -71,7 +71,8 @@ struct PacketHeader {
   `rep` / `host_left_world`) are refused by the receiving Lua (`pz2coop.bridge.lua`).
 - Host commands: `{"cmd":"set_role","slot":"1","role":"viewer"}`, `{"cmd":"kick","slot":"1"}`. No UI yet; no ban list.
 - A guest more than 64 MB behind on edits is disconnected; a park save does not count.
-- `kLobbyPlayers` in `steam_p2p.cpp` stays 2 until the game's Lua has a player table.
+- The game's Lua keeps remote players by slot (presence, emotes / props / seats / gates, vehicle seats). `kLobbyPlayers` in
+  `steam_p2p.cpp` stays 2 until edits carry a shared order and a 3-PC session has passed.
 
 ## 4. Core Payload Schemas
 

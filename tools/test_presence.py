@@ -274,7 +274,7 @@ assert(has("walking camera wrapped"), dump())
 pump(3)
 assert(has("first friend pose received (mode 0)"), dump())
 assert(has("sent own avatar (group TM)") and has("received friend avatar (group TM)"), dump())
-local fa = __PZ2CoopPresenceState.tFriendAvatarData
+local fa = __PZ2CoopPresenceState.tPlayers[0].tFriendAvatarData
 assert(fa and fa.actor == 2 and fa.voice == 1 and fa.variant == 3 and fa.skin == 4, "avatar fields lost")
 assert(fa.parts.Heads.custom.colours[1]:GetX() == 0.5 and fa.parts.Heads.custom.colours[2] == 222, "custom Vector3/int colour fixup failed")
 assert(fa.items and fa.items.Hats and fa.items.Hats.prefab == "Hat_Safari_01", "hat prefab lost")
@@ -291,9 +291,9 @@ mode = "Walking"
 camPos, camYPR = vec(5, 11.55, 5), vec(1.0, 0, 0)
 pump(30)
 local ring = spawn.args[2]
-local friendParent = __PZ2CoopPresenceState.tFriendBody and __PZ2CoopPresenceState.tFriendBody.tParent.nId
-local friendAvatar = __PZ2CoopPresenceState.tFriendBody and __PZ2CoopPresenceState.tFriendBody.nAvatar
-local friendAnim = __PZ2CoopPresenceState.tFriendBody and __PZ2CoopPresenceState.tFriendBody.tAnim
+local friendParent = __PZ2CoopPresenceState.tPlayers[0].tFriendBody and __PZ2CoopPresenceState.tPlayers[0].tFriendBody.tParent.nId
+local friendAvatar = __PZ2CoopPresenceState.tPlayers[0].tFriendBody and __PZ2CoopPresenceState.tPlayers[0].tFriendBody.nAvatar
+local friendAnim = __PZ2CoopPresenceState.tPlayers[0].tFriendBody and __PZ2CoopPresenceState.tPlayers[0].tFriendBody.tAnim
 assert(friendParent ~= nil and friendAvatar ~= nil, "friend avatar not built while walking:\n" .. dump())
 assert(friendAnim ~= nil and friendAnim.bAnimated == true and friendAnim.sState == "idle",
   "friend avatar must start animated in idle:\n" .. dump())
@@ -351,7 +351,7 @@ assert(hidden[friendAvatar] == false, "friend avatar must re-show when walking a
 assert(Presence.OnPacket({nType = 0x12, tData = {group = "Peep_Evil"}}) == true)
 assert(Presence.OnPacket({nType = 0x12, tData = {group = "TM", items = {Hats = {prefab = "../evil"}}}}) == true)
 assert(Presence.OnPacket({nType = 0x12, tData = {group = "TM", parts = {Head = {model = "a/b"}}}}) == true)
-assert(__PZ2CoopPresenceState.tFriendAvatarData == fa, "invalid avatar packet overwrote valid avatar")
+assert(__PZ2CoopPresenceState.tPlayers[0].tFriendAvatarData == fa, "invalid avatar packet overwrote valid avatar")
 assert(has("dropped friend avatar packet (invalid group)") and has("dropped friend avatar packet (invalid hat prefab)"), dump())
 
 -- 3) prompt bar: "Switch Camera" inserted once before Back, and "Crouch" removed from mouse + gamepad
@@ -1263,12 +1263,12 @@ Bridge.SendCommand = savedSendCommand
 Bridge.IsLoopback, Bridge.IsPeerConnected = savedLoopback, savedConnected
 
 Bridge.ClearCachedPeerAvatar()
-__PZ2CoopPresenceState.tFriendAvatarData = nil
+__PZ2CoopPresenceState.tPlayers = {}
 __PZ2CoopPresenceState.bAvatarSent = true
 -- Simulate receiving avatar packet into Bridge cache before Presence hydrates
-__PZ2CoopBridgeState.tPeerAvatar = {version = 6, group = "TM", actor = 2, parts = {}}
+__PZ2CoopBridgeState.tPeerAvatars = {[0] = {version = 6, group = "TM", actor = 2, parts = {}}}
 pump(2)
-assert(__PZ2CoopPresenceState.tFriendAvatarData ~= nil and __PZ2CoopPresenceState.tFriendAvatarData.group == "TM",
+assert(__PZ2CoopPresenceState.tPlayers[0].tFriendAvatarData ~= nil and __PZ2CoopPresenceState.tPlayers[0].tFriendAvatarData.group == "TM",
   "Presence did not hydrate friend avatar from Bridge cache")
 
 -- 11b) Constrained third-person & co-op friend head tracking (anatomical limits, front-orbit dead-zone, pivot math, friend sync)
@@ -1415,7 +1415,7 @@ do
     "one-shot must auto-expire while standing still so head-look resumes")
 
   -- Friend avatar receives 0x10 yaw + pitch (loopback mirror) and drives friend HeadRig transforms
-  local frB = __PZ2CoopPresenceState.tFriendBody
+  local frB = __PZ2CoopPresenceState.tPlayers[0].tFriendBody
   assert(frB and frB.tAnim and frB.tAnim.nHeadRig ~= nil and frB.tAnim.tHeadParts and #frB.tAnim.tHeadParts >= 2,
     "friend avatar missing HeadRig or headParts")
   local nFrHeadRig = frB.tAnim.nHeadRig
@@ -1613,6 +1613,58 @@ pump(1)
 assert(not Presence.HasFriend() and transforms[ring] == nil and transforms[friendParent] == nil and labels.data == nil,
   "friend not removed:\n" .. dump())
 assert(not has("error"), dump())
+
+-- 13) several remote players: own body, avatar and label per slot; one leaving takes only its own away
+do
+  local savedConnected = Bridge.IsPeerConnected
+  Bridge.IsPeerConnected = function() return true end
+  local P = __PZ2CoopPresenceState.tPlayers
+  local SetList = function(list)
+    __PZ2CoopBridgeState.tPlayers = {}
+    for n, t in pairs(list) do
+      __PZ2CoopBridgeState.tPlayers[n] = {nSlot = n, sRole = "builder", sId = t[1], sName = t[2]}
+    end
+    __PZ2CoopBridgeState.nSelfSlot = 1
+  end
+  local Pose = function(n, x)
+    Presence.OnPacket({nType = 0x10, nSender = n, tData = {cx = x, cy = 1.5, cz = 0, px = x, py = 0, pz = 0, yaw = 0, m = 1}})
+  end
+  SetList({[0] = {"h", "Host"}, [1] = {"me", "Me"}, [2] = {"b", "Bea"}, [3] = {"c", "Cem"}})
+  for _, n in ipairs({0, 2, 3}) do
+    Presence.OnPacket({nType = 0x12, nSender = n, tData = {version = 6, group = n == 2 and "AF" or "TM", actor = 2, parts = {}}})
+  end
+  for _ = 1, 30 do
+    for _, n in ipairs({0, 2, 3}) do Pose(n, 100 * n) end
+    Presence.Update(0.1, true)
+  end
+  local tSeen = {}
+  for _, n in ipairs({0, 2, 3}) do
+    local tB = Presence.GetFriendBody(n)
+    assert(tB ~= nil and tB.nAvatar ~= nil and not tSeen[tB.nAvatar], "player " .. n .. " needs its own avatar:" .. dump())
+    tSeen[tB.nAvatar] = true
+    assert(math.abs(transforms[tB.tParent.nId].pos:GetX() - 100 * n) < 0.5, "player " .. n .. " body is at another player's pose")
+  end
+  assert(Presence.GetFriendAvatarData(2).group == "AF" and Presence.GetFriendAvatarData(3).group == "TM", "looks mixed up")
+  local tNames = {}
+  for _, t in ipairs(labels.data) do tNames[t.sLabel] = t.vPos:GetX() end
+  assert(#labels.data == 3 and math.abs(tNames["[STRING_LITERAL:Value=|Bea|]"] - 200) < 0.5 and
+    math.abs(tNames["[STRING_LITERAL:Value=|Cem|]"] - 300) < 0.5, "one named label per player")
+  Presence.SetFriendSeatOverride({x = 250, y = 0, z = 0, yaw = 0}, 2)
+  for _ = 1, 5 do
+    for _, n in ipairs({0, 2, 3}) do Pose(n, 100 * n) end
+    Presence.Update(0.1, true)
+  end
+  assert(Presence.GetFriendPose(2).x > 220 and Presence.GetFriendPose(3).x < 301, "a seat must move only its own player")
+  local nBody3, nBody2 = Presence.GetFriendBody(3).tParent.nId, Presence.GetFriendBody(2).tParent.nId
+  SetList({[0] = {"h", "Host"}, [1] = {"me", "Me"}, [2] = {"b", "Bea"}, [3] = {"z", "Zoe"}}) -- slot 3 changed hands
+  Presence.Update(0.1, true)
+  assert(P[3] == nil and transforms[nBody3] == nil and transforms[nBody2] ~= nil and #labels.data == 2,
+    "only the player who left may be removed")
+  __PZ2CoopBridgeState.tPlayers, __PZ2CoopBridgeState.nSelfSlot = nil, nil
+  Bridge.IsPeerConnected = savedConnected
+  Presence.Update(0.1, false)
+  assert(not Presence.HasFriend() and labels.data == nil, "all players must go when the session ends")
+end
 return "ok: presence"
 """
 

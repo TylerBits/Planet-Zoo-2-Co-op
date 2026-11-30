@@ -198,7 +198,7 @@ local pState = rawget(_G, "__PZ2CoopPresenceState")
 local ownAnim = Avatar.CreateAnimState("TM", true)
 local friendAnim = Avatar.CreateAnimState("AF", true)
 pState.tOwnBody = {nAvatar = 101, tAnim = ownAnim}
-pState.tFriendBody = {nAvatar = 202, tAnim = friendAnim}
+pState.tPlayers[0] = {nSlot = 0, tFriendBody = {nAvatar = 202, tAnim = friendAnim}}
 Actions.Install()
 
 -- Emote wheel via B key (ToggleAlignToSuggestions) + PlayEmote (Cheer) + packet sent
@@ -292,7 +292,7 @@ assert(ownAnim.sOverrideSuffix == nil, "base override must clear back to locomot
 Actions.OnPacket({nType = 0x12, tData = {k = "action", op = "clear"}})
 assert(friendAnim.sOverrideSuffix == "$SitBenchOut", "friend stand-up must play $SitBenchOut, got " .. tostring(friendAnim.sOverrideSuffix))
 for _ = 1, 18 do Actions.Update(0.1, true) end
-assert(aState.tFriendSeat == nil and friendAnim.sOverrideSuffix == nil, "friend seat must clear after $SitBenchOut")
+assert(aState.tFriends[0].tSeat == nil and friendAnim.sOverrideSuffix == nil, "friend seat must clear after $SitBenchOut")
 playerPos = {10, 0, 10}
 playerYaw = 0
 
@@ -414,10 +414,10 @@ assert(Actions.OnPacket({nType = 0x12, tData = {k = "action", op = "holdhands", 
 assert(count("QueueOneShot") == 0 and count("Spawn") == 0, "untrusted action IDs must be dropped")
 local _, _, tCatInt = Actions.GetCatalog()
 assert(tCatInt.holdhands == nil, "holdhands interaction must be removed")
-pState.tFriend = {x = 10.2, y = 0, z = 10.2, yaw = 0, m = 2}
+pState.tPlayers[0].tFriend = {x = 10.2, y = 0, z = 10.2, yaw = 0, m = 2}
 Actions.Update(0.2, true)
 assert(aState.tHovered == nil, "standing next to friend must NOT show Hold Hands prompt")
-pState.tFriend = nil
+pState.tPlayers[0].tFriend = nil
 
 -- 7) Universal doors, paired double doors, shutters, wide transport gates, GlassTunnelGate & AquariumEntrance exclusion
 do
@@ -552,6 +552,23 @@ do
   nearbySpatialHits = {}
   partResourceNames = {}
   entityPosMap = {}
+end
+
+-- Two remote players: seats, props and gates are kept per player
+do
+  Actions.Reset()
+  local tSits = {{2, 1000}, {3, 1090}}
+  for _, t in ipairs(tSits) do
+    Actions.OnPacket({nType = 0x12, nSender = t[1], tData = {k = "action", op = "sit", id = "bench", x = t[2], y = 0, z = 0, yaw = 0,
+      immediate = true}})
+  end
+  local tF = aState.tFriends
+  assert(tF[2].tSeat.seatX == 10 and tF[3].tSeat.seatX == 10.9, "each player keeps its own seat")
+  Actions.OnPacket({nType = 0x12, nSender = 2, tData = {k = "action", op = "prop", id = "prop_balloon"}})
+  assert(tF[2].sProp == "prop_balloon" and tF[3].sProp == nil, "a prop belongs to its sender")
+  Actions.OnPacket({nType = 0x12, nSender = 2, tData = {k = "action", op = "clear"}})
+  assert(tF[3].tSeat ~= nil, "one player standing up must not stand the other up")
+  Actions.Reset()
 end
 
 -- Facility door index: entity IDs climb with every park loaded in one game session (live 2026-11-30: the park's first

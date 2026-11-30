@@ -112,7 +112,7 @@ if s == nil then
     nPhotoReturnSeat = nil,   -- preserved seat index while in PhotoUIMode
     bInPhotoFromVehicle = false,
     bThirdPerson = true,
-    tSeats = {},              -- [1..4] = {peer = "local"|"friend", name = string}
+    tSeats = {},              -- [1..4] = {peer = "local" | remote player slot, name = string}
     tHoveredPrompt = nil,     -- latest closest-seat prompt while walking near a vehicle
     tDriveModeSelf = nil,     -- live DriveVehicleUIMode instance while active
     tSeatCache = {},          -- nVehicle -> {driverLocal, eyeLocal}
@@ -1444,21 +1444,7 @@ local SyncOwnPassengerAvatar = function(_nVehicle)
   end)
 end
 
-local SyncFriendVehicleAvatar = function(_nVehicle)
-  if Presence.SetVehicleFriendOverride == nil then
-    return
-  end
-  local nFriendSeat = nil
-  for i = 1, 4 do
-    if s.tSeats[i] ~= nil and s.tSeats[i].peer == "friend" then
-      nFriendSeat = i
-      break
-    end
-  end
-  if nFriendSeat == nil or _nVehicle == nil then
-    Presence.SetVehicleFriendOverride(nil)
-    return
-  end
+local SyncOneFriendVehicleAvatar = function(_nVehicle, _nSlot, nFriendSeat)
   pcall(function()
     local tWorld = WorldAPIs()
     local trVeh = tWorld and tWorld.transform and tWorld.transform:CalculateWorldTransform(_nVehicle)
@@ -1487,11 +1473,31 @@ local SyncFriendVehicleAvatar = function(_nVehicle)
       seat = nFriendSeat,
       clip = c_sSitClip,
       bHidden = bRigShown,
-    })
-    if Presence.PlaceFriendLabelInVehicle ~= nil then
-      Presence.PlaceFriendLabelInVehicle()
-    end
+    }, _nSlot)
   end)
+end
+
+local SyncFriendVehicleAvatar = function(_nVehicle)
+  if Presence.SetVehicleFriendOverride == nil then
+    return
+  end
+  local tSeated = {}
+  for i = 1, 4 do
+    local tOcc = s.tSeats[i]
+    if tOcc ~= nil and tOcc.peer ~= "local" and _nVehicle ~= nil then
+      tSeated[tOcc.peer] = true
+      SyncOneFriendVehicleAvatar(_nVehicle, tOcc.peer, i)
+    end
+  end
+  for nSlot in pairs(s.tSeatedShown or {}) do
+    if not tSeated[nSlot] then
+      Presence.SetVehicleFriendOverride(nil, nSlot)
+    end
+  end
+  s.tSeatedShown = tSeated
+  if next(tSeated) ~= nil and Presence.PlaceFriendLabelInVehicle ~= nil then
+    Presence.PlaceFriendLabelInVehicle()
+  end
 end
 
 -- ---- seat swapping & camera transitions ----------------------------------------------------------
@@ -1734,8 +1740,9 @@ local DestroyFriendDriver = function(_sReason)
 end
 
 local StepFriendDriver = function(_nDt, _nVehicle)
-  local bFriendDrives = _nVehicle ~= nil and s.tSeats[1] ~= nil and s.tSeats[1].peer == "friend"
-  local tLook = bFriendDrives and Presence.GetFriendAvatarData ~= nil and Presence.GetFriendAvatarData() or nil
+  local bFriendDrives = _nVehicle ~= nil and s.tSeats[1] ~= nil and s.tSeats[1].peer ~= "local"
+  local tLook = bFriendDrives and Presence.GetFriendAvatarData ~= nil and
+    Presence.GetFriendAvatarData(s.tSeats[1].peer) or nil
   if not bFriendDrives or tLook == nil then
     DestroyFriendDriver(s.tFriendDriver ~= nil and "friend left driver seat" or nil)
     return
@@ -2747,7 +2754,11 @@ Vehicles.OnPeerConnected = function()
 end
 
 Vehicles.OnPeerDisconnected = function()
-  ClearPeerFromSeats("friend")
+  for i = 1, 4 do
+    if s.tSeats[i] ~= nil and s.tSeats[i].peer ~= "local" then
+      s.tSeats[i] = nil
+    end
+  end
   DestroyFriendDriver("peer disconnected")
   s.tRemotePose = nil
   s.tSmoothPose = nil
@@ -2799,6 +2810,15 @@ Vehicles.Update = function(_nDt, _bActive)
 
   -- Apply remote driver's interpolated vehicle pose, friend occupant avatar placement, & manual native headlights.
   StepDriverAvatarBuild(s.tDriveModeSelf, nDt)
+  for i = 1, 4 do
+    local tOcc = s.tSeats[i]
+    if tOcc ~= nil and tOcc.peer ~= "local" and Bridge.IsPlayerHere ~= nil and not Bridge.IsPlayerHere(tOcc.peer) then
+      s.tSeats[i] = nil -- that player left the lobby
+      if i == 1 then
+        s.tRemotePose, s.tSmoothPose = nil, nil
+      end
+    end
+  end
   StepFriendDriver(nDt, nVeh)
   if nVeh ~= nil then
     StepRemoteVehiclePose(nDt, nVeh)
@@ -2821,6 +2841,10 @@ Vehicles.OnPacket = function(_tMsg)
     if s.nLocalSeat == 1 then
       return true
     end
+    local tDriver = s.tSeats[1]
+    if tDriver ~= nil and tDriver.peer ~= "local" and tDriver.peer ~= (_tMsg.nSender or 0) then
+      return true -- only the driver moves the vehicle
+    end
     tPose.rxAt = s.nClock or 0
     s.tRemotePose = tPose
     return true
@@ -2836,31 +2860,42 @@ Vehicles.OnPacket = function(_tMsg)
       return true
     end
     local nVeh = DiscoverVehicleEntity()
+    local nSlot = _tMsg.nSender or 0
     if tEv.op == "seat" then
       if tEv.seat == 0 then
-        ClearPeerFromSeats("friend")
-        s.tRemotePose = nil
-        s.tSmoothPose = nil
+        if s.tSeats[1] == nil or s.tSeats[1].peer == nSlot then
+          s.tRemotePose = nil
+          s.tSmoothPose = nil
+        end
+        ClearPeerFromSeats(nSlot)
         if Presence.SetVehicleFriendOverride ~= nil then
-          Presence.SetVehicleFriendOverride(nil)
+          Presence.SetVehicleFriendOverride(nil, nSlot)
         end
         Log("friend exited vehicle")
       else
-        local tSession = Bridge.GetSession()
-        local sName = (tSession and tSession.sPartner and tSession.sPartner ~= "") and tSession.sPartner or "Friend"
-        -- If friend somehow claimed the seat we're in (simultaneous race), non-host yields to next free seat.
-        if s.nLocalSeat == tEv.seat and Bridge.GetRole() == "client" then
+        local sName = Bridge.GetPlayerName ~= nil and Bridge.GetPlayerName(nSlot) or "Friend"
+        -- If a player claimed the seat we're in (simultaneous race), the higher slot yields (the host is slot 0).
+        local nSelf = nil
+        if Bridge.GetPlayers ~= nil then
+          local _, nListed = Bridge.GetPlayers()
+          nSelf = nListed
+        end
+        local bYield = Bridge.GetRole() == "client" and (nSelf == nil or nSelf > nSlot)
+        local bKeep = s.nLocalSeat == tEv.seat and not bYield
+        if s.nLocalSeat == tEv.seat and bYield then
           local nNext = Vehicles.NextAvailableSeat(s.nLocalSeat, s.tSeats, "local")
           if nNext ~= nil then
             Vehicles.SwapToSeat(nNext)
           end
         end
-        AssignPeerToSeat("friend", tEv.seat, sName)
+        if not bKeep then -- the other side yields and announces its next seat
+          AssignPeerToSeat(nSlot, tEv.seat, sName)
+        end
         Log("friend entered seat " .. tostring(tEv.seat) .. " (" .. c_tSeatDefs[tEv.seat].label .. ")")
       end
     elseif tEv.op == "lights" then
       -- Only honour a toggle from the peer who occupies Seat 1 (Driver).
-      if s.tSeats[1] ~= nil and s.tSeats[1].peer == "friend" then
+      if s.tSeats[1] ~= nil and s.tSeats[1].peer == nSlot then
         ApplyHeadlights(tEv.on, nVeh)
       else
         Log("ignored headlight toggle from non-driver friend")

@@ -207,8 +207,7 @@ if s == nil then
     sExhibitIdleKind = nil,
     nExhibitIdleTimer = 0,
     tActiveSeat = nil, -- {kind, x, y, z, yaw, eyeHeight, slot}
-    sFriendProp = nil,
-    tFriendSeat = nil,
+    tFriends = {}, -- remote player slot -> {sProp, tSeat, nGate}
     nScanTimer = 0,
     tHovered = nil, -- {kind, label, nEntityID, x, y, z, yaw, grantProp}
     nHighlightId = nil,
@@ -329,6 +328,26 @@ local SeatIdleClip = function(_sKind, _sGroup, _sPropId, _nVariantIdx)
 end
 
 -- Computes exact (seatX, seatY, seatZ, seatYaw, entryX, entryY, entryZ, slot) for benches, chairs, and picnic tables.
+local GetFriend = function(_nSlot)
+  local t = s.tFriends[_nSlot]
+  if t == nil then
+    t = {}
+    s.tFriends[_nSlot] = t
+  end
+  return t
+end
+
+-- Is any other player sitting at this bench seat?
+local IsFriendSeatedAt = function(_x, _z)
+  for _, t in pairs(s.tFriends) do
+    local tSeat = t.tSeat
+    if tSeat ~= nil and ((tSeat.seatX or tSeat.x) - _x) ^ 2 + ((tSeat.seatZ or tSeat.z) - _z) ^ 2 < 0.36 then
+      return true
+    end
+  end
+  return false
+end
+
 local ComputeSeatGeometry = function(_sKind, _nX, _nY, _nZ, _nYaw, _nPlayerX, _nPlayerZ)
   local nYaw = _nYaw or 0
   local fx, fz = math.sin(nYaw), math.cos(nYaw)
@@ -341,15 +360,7 @@ local ComputeSeatGeometry = function(_sKind, _nX, _nY, _nZ, _nYaw, _nPlayerX, _n
   if _sKind == "bench" then
     local x0, z0 = _nX - rx * c_nBenchSeatOffsetM, _nZ - rz * c_nBenchSeatOffsetM
     local x1, z1 = _nX + rx * c_nBenchSeatOffsetM, _nZ + rz * c_nBenchSeatOffsetM
-    local bFriend0, bFriend1 = false, false
-    if s.tFriendSeat ~= nil then
-      local fsx = s.tFriendSeat.seatX or s.tFriendSeat.x
-      local fsz = s.tFriendSeat.seatZ or s.tFriendSeat.z
-      if fsx ~= nil and fsz ~= nil then
-        bFriend0 = ((fsx - x0) ^ 2 + (fsz - z0) ^ 2) < 0.36
-        bFriend1 = ((fsx - x1) ^ 2 + (fsz - z1) ^ 2) < 0.36
-      end
-    end
+    local bFriend0, bFriend1 = IsFriendSeatedAt(x0, z0), IsFriendSeatedAt(x1, z1)
     if bFriend0 and not bFriend1 then
       nSlot = 1
     elseif bFriend1 and not bFriend0 then
@@ -371,12 +382,9 @@ local ComputeSeatGeometry = function(_sKind, _nX, _nY, _nZ, _nYaw, _nPlayerX, _n
     local cx, cz = _nX + nSide * fx * c_nPicnicBenchDepthM, _nZ + nSide * fz * c_nPicnicBenchDepthM
     local x0, z0 = cx - rx * c_nBenchSeatOffsetM, cz - rz * c_nBenchSeatOffsetM
     local x1, z1 = cx + rx * c_nBenchSeatOffsetM, cz + rz * c_nBenchSeatOffsetM
-    if s.tFriendSeat ~= nil then
-      local fsx = s.tFriendSeat.seatX or s.tFriendSeat.x
-      local fsz = s.tFriendSeat.seatZ or s.tFriendSeat.z
-      if fsx ~= nil and fsz ~= nil and ((fsx - x0) ^ 2 + (fsz - z0) ^ 2) < 0.36 then
-        nSlot = 1
-      end
+    local bFriend0, bFriend1 = IsFriendSeatedAt(x0, z0), IsFriendSeatedAt(x1, z1)
+    if bFriend0 ~= bFriend1 then
+      nSlot = bFriend0 and 1 or 0
     elseif _nPlayerX ~= nil and _nPlayerZ ~= nil then
       local p0 = (_nPlayerX - x0) ^ 2 + (_nPlayerZ - z0) ^ 2
       local p1 = (_nPlayerX - x1) ^ 2 + (_nPlayerZ - z1) ^ 2
@@ -661,14 +669,14 @@ local StepOwnSeat = function(_nDt, _bMovePressed, _bActionPressed)
   end
 end
 
-local StepFriendSeat = function(_nDt)
-  local tF = s.tFriendSeat
+local StepOneFriendSeat = function(_nDt, _nSlot, _tFriend)
+  local tF = _tFriend.tSeat
   if tF == nil then
     return
   end
   local nDt = type(_nDt) == "number" and _nDt > 0 and math.min(_nDt, 0.1) or (1 / 60)
   local tInt = c_tInteractions[tF.kind]
-  local tBody = Presence.GetFriendBody()
+  local tBody = Presence.GetFriendBody(_nSlot)
   local sGroup = tBody ~= nil and tBody.tAnim ~= nil and tBody.tAnim.sGroup or "AM"
   tF.nPhaseTime = (tF.nPhaseTime or 0) + nDt
 
@@ -678,18 +686,28 @@ local StepFriendSeat = function(_nDt)
       tF.phase = "seated"
       tF.nPhaseTime = 0
       if tBody ~= nil and tBody.tAnim ~= nil and tBody.nAvatar ~= nil then
-        local sIdle = SeatIdleClip(tF.kind, sGroup, s.sFriendProp, 1)
+        local sIdle = SeatIdleClip(tF.kind, sGroup, _tFriend.sProp, 1)
         Avatar.SetBaseOverride(tBody.tAnim, tBody.nAvatar, sIdle, 0.22)
       end
     end
   elseif tF.phase == "exiting" then
     local nDur = tF.nExitDur or ClipDuration(tInt and tInt.exit, sGroup, 1.50)
     if tF.nPhaseTime >= math.max(0.20, nDur - 0.12) then
-      s.tFriendSeat = nil
-      Presence.SetFriendSeatOverride(nil)
+      _tFriend.tSeat = nil
+      Presence.SetFriendSeatOverride(nil, _nSlot)
       if tBody ~= nil and tBody.tAnim ~= nil and tBody.nAvatar ~= nil then
         Avatar.ClearBaseOverride(tBody.tAnim, tBody.nAvatar, 0.18)
       end
+    end
+  end
+end
+
+local StepFriendSeat = function(_nDt)
+  for nSlot, tFriend in pairs(s.tFriends) do
+    if Bridge.IsPlayerHere ~= nil and not Bridge.IsPlayerHere(nSlot) then
+      s.tFriends[nSlot] = nil
+    else
+      StepOneFriendSeat(_nDt, nSlot, tFriend)
     end
   end
 end
@@ -2032,18 +2050,28 @@ local AddEmotePrompt = function()
 end
 
 -- ---- remote friend action application (trust boundary: whitelists only!) -------------------------
-local ApplyFriendAction = function(_tData)
-  local tBody = Presence.GetFriendBody()
+local IsGateHeldByOther = function(_nGate, _nSlot)
+  for nSlot, t in pairs(s.tFriends) do
+    if nSlot ~= _nSlot and t.nGate == _nGate then
+      return true
+    end
+  end
+  return false
+end
+
+local ApplyFriendAction = function(_tData, _nSlot)
+  local tBody = Presence.GetFriendBody(_nSlot)
+  local tFriend = GetFriend(_nSlot)
   local sOp = _tData.op
   if sOp == "prop" then
     local sId = _tData.id
     if sId == "prop_clear" then
-      s.sFriendProp = nil
+      tFriend.sProp = nil
       if tBody ~= nil and tBody.tAnim ~= nil then
         Avatar.DetachProp(tBody.tAnim)
       end
     elseif c_tProps[sId] ~= nil then
-      s.sFriendProp = sId
+      tFriend.sProp = sId
       if tBody ~= nil and tBody.tAnim ~= nil and tBody.nAvatar ~= nil then
         local tP = c_tProps[sId]
         Avatar.AttachProp(tBody.tAnim, tBody.nAvatar, tP.prefab, tP.bone)
@@ -2054,8 +2082,8 @@ local ApplyFriendAction = function(_tData)
     if tE == nil then
       return
     end
-    s.tFriendSeat = nil
-    Presence.SetFriendSeatOverride(nil)
+    tFriend.tSeat = nil
+    Presence.SetFriendSeatOverride(nil, _nSlot)
     if tBody ~= nil and tBody.tAnim ~= nil and tBody.nAvatar ~= nil then
       local sClip = (_tData.moving == true and tE.walkClip) or tE.clip
       if tE.loop then
@@ -2074,7 +2102,7 @@ local ApplyFriendAction = function(_tData)
     local bImmediate = _tData.immediate == true
     local sGroup = tBody ~= nil and tBody.tAnim ~= nil and tBody.tAnim.sGroup or "AM"
     local sx, sy, sz = _tData.x / 100, _tData.y / 100, _tData.z / 100
-    s.tFriendSeat = {
+    tFriend.tSeat = {
       kind = _tData.id,
       phase = bImmediate and "seated" or "entering",
       nPhaseTime = 0,
@@ -2084,11 +2112,11 @@ local ApplyFriendAction = function(_tData)
       nEnterDur = ClipDuration(tInt.enter, sGroup, 1.80),
       nExitDur = ClipDuration(tInt.exit, sGroup, 1.50),
     }
-    Presence.SetFriendSeatOverride(s.tFriendSeat)
+    Presence.SetFriendSeatOverride(tFriend.tSeat, _nSlot)
     if tBody ~= nil and tBody.tAnim ~= nil and tBody.nAvatar ~= nil then
       Avatar.CancelOneShot(tBody.tAnim, tBody.nAvatar)
       if bImmediate or tInt.enter == nil then
-        local sIdle = SeatIdleClip(_tData.id, tBody.tAnim.sGroup, s.sFriendProp, 1)
+        local sIdle = SeatIdleClip(_tData.id, tBody.tAnim.sGroup, tFriend.sProp, 1)
         Avatar.SetBaseOverride(tBody.tAnim, tBody.nAvatar, sIdle, 0.22)
       else
         Avatar.SetBaseOverride(tBody.tAnim, tBody.nAvatar, tInt.enter, 0.18)
@@ -2234,37 +2262,38 @@ local ApplyFriendAction = function(_tData)
       end
       if nBestGate ~= nil and not (Presence.IsAquariumStaffDoorEntity ~= nil and Presence.IsAquariumStaffDoorEntity(nBestGate)) then
         if _tData.open == true then
-          if s.nRemoteOpenGate ~= nil and s.nRemoteOpenGate ~= nBestGate and attractions.ReleaseHabitatGateOpenRequest ~= nil then
-            attractions:ReleaseHabitatGateOpenRequest(s.nRemoteOpenGate)
+          if tFriend.nGate ~= nil and tFriend.nGate ~= nBestGate and not IsGateHeldByOther(tFriend.nGate, _nSlot) and
+            attractions.ReleaseHabitatGateOpenRequest ~= nil then
+            attractions:ReleaseHabitatGateOpenRequest(tFriend.nGate)
           end
-          s.nRemoteOpenGate = nBestGate
+          tFriend.nGate = nBestGate
           if Presence.SetOpenGatePos ~= nil then
-            Presence.SetOpenGatePos("remote", {x = gx, y = gy, z = gz})
+            Presence.SetOpenGatePos("remote" .. _nSlot, {x = gx, y = gy, z = gz})
           end
           if Presence.SetRemoteOpenGate ~= nil then
-            Presence.SetRemoteOpenGate(nBestGate)
+            Presence.SetRemoteOpenGate(nBestGate, _nSlot)
           end
           if attractions.RequestHabitatGateOpen ~= nil then
             attractions:RequestHabitatGateOpen(nBestGate)
           end
         else
-          if attractions.ReleaseHabitatGateOpenRequest ~= nil then
+          if attractions.ReleaseHabitatGateOpenRequest ~= nil and not IsGateHeldByOther(nBestGate, _nSlot) then
             attractions:ReleaseHabitatGateOpenRequest(nBestGate)
           end
-          if s.nRemoteOpenGate == nBestGate then
-            s.nRemoteOpenGate = nil
+          if tFriend.nGate == nBestGate then
+            tFriend.nGate = nil
           end
           if Presence.SetOpenGatePos ~= nil then
-            Presence.SetOpenGatePos("remote", nil)
+            Presence.SetOpenGatePos("remote" .. _nSlot, nil)
           end
           if Presence.SetRemoteOpenGate ~= nil then
-            Presence.SetRemoteOpenGate(s.nRemoteOpenGate)
+            Presence.SetRemoteOpenGate(tFriend.nGate, _nSlot)
           end
         end
       end
     end)
   elseif sOp == "clear" then
-    local tOld = s.tFriendSeat
+    local tOld = tFriend.tSeat
     local tInt = tOld ~= nil and c_tInteractions[tOld.kind] or nil
     if tOld ~= nil and tOld.phase ~= "exiting" and tInt ~= nil and tInt.exit ~= nil and
       tBody ~= nil and tBody.tAnim ~= nil and tBody.nAvatar ~= nil then
@@ -2274,8 +2303,8 @@ local ApplyFriendAction = function(_tData)
       Avatar.CancelOneShot(tBody.tAnim, tBody.nAvatar)
       Avatar.SetBaseOverride(tBody.tAnim, tBody.nAvatar, tInt.exit, 0.15)
     else
-      s.tFriendSeat = nil
-      Presence.SetFriendSeatOverride(nil)
+      tFriend.tSeat = nil
+      Presence.SetFriendSeatOverride(nil, _nSlot)
       if tBody ~= nil and tBody.tAnim ~= nil and tBody.nAvatar ~= nil then
         Avatar.ClearBaseOverride(tBody.tAnim, tBody.nAvatar, 0.18)
       end
@@ -2362,8 +2391,7 @@ Actions.Reset = function()
   s.sExhibitIdleKind = nil
   s.nExhibitIdleTimer = 0
   s.tActiveSeat = nil
-  s.sFriendProp = nil
-  s.tFriendSeat = nil
+  s.tFriends = {}
   s.tHovered = nil
   s.bPromptAdded = false
   s.tPopFx = {}
@@ -2438,11 +2466,10 @@ Actions.Update = function(_nDt, _bActive)
       Avatar.AttachProp(tOwn.tAnim, tOwn.nAvatar, tP.prefab, tP.bone)
     end
   end
-  local tFriendBody = Presence.GetFriendBody()
-  if tFriendBody ~= nil and tFriendBody.tAnim ~= nil and tFriendBody.nAvatar ~= nil and
-    s.sFriendProp ~= nil and tFriendBody.tAnim.tProp == nil then
-    local tP = c_tProps[s.sFriendProp]
-    if tP ~= nil then
+  for nSlot, tFriend in pairs(s.tFriends) do
+    local tP = tFriend.sProp ~= nil and c_tProps[tFriend.sProp] or nil
+    local tFriendBody = tP ~= nil and Presence.GetFriendBody(nSlot) or nil
+    if tFriendBody ~= nil and tFriendBody.tAnim ~= nil and tFriendBody.nAvatar ~= nil and tFriendBody.tAnim.tProp == nil then
       Avatar.AttachProp(tFriendBody.tAnim, tFriendBody.nAvatar, tP.prefab, tP.bone)
     end
   end
@@ -2543,7 +2570,7 @@ Actions.OnPacket = function(_tMsg)
   if _tMsg.nType ~= c_nActionPacket or type(_tMsg.tData) ~= "table" or _tMsg.tData.k ~= "action" then
     return false
   end
-  local bOk, sErr = pcall(ApplyFriendAction, _tMsg.tData)
+  local bOk, sErr = pcall(ApplyFriendAction, _tMsg.tData, _tMsg.nSender or 0)
   if not bOk then
     Log("friend action error: " .. tostring(sErr))
   end

@@ -128,14 +128,13 @@ if s == nil then
     nSendTimer = 0,
     nWeatherTimer = 0,
     sWeather = "clear",
-    tFriend = nil, -- newest pose {cx,cy,cz, px,py,pz, yaw, m, nAge, vx, vy, vz, nRxAt}
-    tShown = nil, -- smoothed pose actually drawn {x,y,z, yaw, ySmooth}
-    tFriendRing = nil,
-    tFriendAvatarData = nil, -- validated avatar table from packet 0x12
-    tFriendBody = nil, -- {tParent = spawn record, oAvatar, co, nAge, nAvatar, bHidden, tAnim}
-    tFriendPrev = nil, -- friend feet x/z last frame (for facing while walking)
-    nFriendBodyYaw = nil,
-    bFriendAvatarFailed = false,
+    -- Remote players by slot (tMsg.nSender; 0 = host or solo-test loopback):
+    --   tFriend newest pose {cx,cy,cz, px,py,pz, yaw, m, nAge, vx, vy, vz, nRxAt}, tShown smoothed pose actually drawn
+    --   {x,y,z, yaw, ySmooth}, tFriendRing, tFriendAvatarData validated avatar table from packet 0x12, tFriendBody
+    --   {tParent = spawn record, oAvatar, co, nAge, nAvatar, bHidden, tAnim}, tFriendPrev feet x/z last frame,
+    --   nFriendBodyYaw, bFriendAvatarFailed, tFriendSeatOverride, tVehicleFriendOverride {x, y, z, yaw, pitch, roll,
+    --   seat, clip, bHidden}, bFriendVehicleOverrideWasActive, tLabelPos, sId (Steam ID of the slot's owner)
+    tPlayers = {},
     sAvatarPeerKey = nil, -- last peer/loopback key we sent 0x12 to
     tOwnBody = nil, -- {tParent = spawn record, oAvatar, co, nAge, nAvatar, tAnim}
     tOwnPose = nil, -- set by the third-person camera wrap {x,y,z (feet), yaw, bHidden}
@@ -156,8 +155,6 @@ if s == nil then
     bThirdPerson = true,
     bGoRequest = false,
     bViewRequest = false,
-    bLabelShown = false,
-    bLoggedRx = false,
     bPromptAdded = false,
     bKeyErrorLogged = false,
     bWasPhotoMode = false,
@@ -175,17 +172,14 @@ if s == nil then
     nExploreDropUntil = 0,
     -- Open habitat gates & doors (local player + co-op friend + modular scenery doors) whose doorway collider lets the player pass
     nLocalOpenGate = nil,
-    nRemoteOpenGate = nil,
+    tRemoteOpenGates = {}, -- slot -> gate entity
     tOpenPortals = {},
     fnHasClosedDoorAt = nil,
     fnClosedDoorSlabs = nil, -- (x, feetY, z) -> {{ax, az, bx, bz}, ...}: closed doors that have no physics collider
     -- Hooks set by PZ2Coop.Actions & PZ2Coop.Vehicles (sitting, vehicle seats, arrival, emote wheel)
     tSeatOverride = nil, -- {x, y, z, yaw, eyeHeight}
-    tFriendSeatOverride = nil,
     tVehicleOwnOverride = nil, -- {x, y, z, yaw, pitch, roll, camYaw, camPitch, seat, clip, bHidden}
-    tVehicleFriendOverride = nil, -- {x, y, z, yaw, pitch, roll, seat, clip, bHidden}
     bOwnVehicleOverrideWasActive = false,
-    bFriendVehicleOverrideWasActive = false,
     fnVehiclePromptProvider = nil,
     fnOnAvatarSent = nil,
     fnOnGoArrival = nil,
@@ -193,6 +187,29 @@ if s == nil then
     fnIsWheelBlocking = nil,
   }
   rawset(global, "__PZ2CoopPresenceState", s)
+end
+
+-- Remote player record of a slot; _nSlot nil = the first one with a pose. _bCreate makes a missing record.
+local GetPlayer = function(_nSlot, _bCreate)
+  if _nSlot == nil then
+    local pBest = nil
+    for _, p in pairs(s.tPlayers) do
+      if pBest == nil or (p.tFriend ~= nil and pBest.tFriend == nil) or
+        ((p.tFriend ~= nil) == (pBest.tFriend ~= nil) and p.nSlot < pBest.nSlot) then
+        pBest = p
+      end
+    end
+    if pBest ~= nil or not _bCreate then
+      return pBest
+    end
+    _nSlot = 0
+  end
+  local p = s.tPlayers[_nSlot]
+  if p == nil and _bCreate then
+    p = {nSlot = _nSlot}
+    s.tPlayers[_nSlot] = p
+  end
+  return p
 end
 
 local Log = function(_sMessage)
@@ -475,34 +492,49 @@ local LabelManager = function()
     WorldAPIs().billboardwidgets.WidgetType_WidgetLabel
 end
 
-local ShowLabel = function(_nX, _nY, _nZ)
+local PushLabels = function()
   local manager, nType = LabelManager()
-  local tSession = Bridge.GetSession()
+  local tLabels = {}
+  for _, p in pairs(s.tPlayers) do
+    if p.tLabelPos ~= nil then
+      tLabels[#tLabels + 1] = {sLabel = p.sLabel, vPos = Vector3:new(p.tLabelPos.x, p.tLabelPos.y, p.tLabelPos.z),
+        nOpacity = 0.5}
+    end
+  end
+  if #tLabels == 0 then
+    manager:ClearBillboardWidgetData(nType)
+    return
+  end
+  for n, tLabel in ipairs(tLabels) do
+    manager:SetBillboardWidgetUIInfo(nType, n, tLabel)
+  end
+  manager:SetBillboardWidgetData(nType, tLabels)
+end
+
+-- Sets the player's label; PushLabels draws them all.
+local ShowLabel = function(_p, _nX, _nY, _nZ)
+  local sPlayer = Bridge.GetPlayerName ~= nil and Bridge.GetPlayerName(_p.nSlot) or nil
   -- AVA-03: the Steam name only arrives in a DLL "status" reply, which the bridge asks for on hello and while the
   -- co-op screen is open; a partner who connects after that (e.g. once a Career zoo has loaded) stayed "Friend".
-  if not Bridge.IsLoopback() and (tSession.sPartner == nil or tSession.sPartner == "") and s.nClock >= (s.nNameAskAt or 0) then
+  if not Bridge.IsLoopback() and sPlayer == nil and s.nClock >= (s.nNameAskAt or 0) then
     s.nNameAskAt = s.nClock + 3.0
     Bridge.SendCommand("status")
   end
-  local sName = Bridge.IsLoopback() and "You (mirror)" or (tSession.sPartner or "Friend")
+  local sName = Bridge.IsLoopback() and _p.nSlot == 0 and "You (mirror)" or (sPlayer or "Friend")
   -- BillboardedWidgetLabels parses sLabel through Frontier's localisation tag parser; plain strings
   -- like "TylerBits" trigger "Parse error in 'ylerbits'" unless wrapped in STRING_LITERAL.
   local sSafe = string.gsub(tostring(sName), "[|%[%]\r\n]", "")
   if sSafe == "" then
     sSafe = "Friend"
   end
-  local tLabel = {sLabel = "[STRING_LITERAL:Value=|" .. sSafe .. "|]", vPos = Vector3:new(_nX, _nY, _nZ), nOpacity = 0.5}
-  manager:SetBillboardWidgetUIInfo(nType, 1, tLabel)
-  manager:SetBillboardWidgetData(nType, {tLabel})
-  s.bLabelShown = true
-  s.tLabelPos = {x = _nX, y = _nY, z = _nZ}
+  _p.sLabel = "[STRING_LITERAL:Value=|" .. sSafe .. "|]"
+  _p.tLabelPos = {x = _nX, y = _nY, z = _nZ}
 end
 
-local HideLabel = function()
-  if s.bLabelShown then
-    s.bLabelShown = false
-    local manager, nType = LabelManager()
-    manager:ClearBillboardWidgetData(nType)
+local HideLabel = function(_p)
+  if _p.tLabelPos ~= nil then
+    _p.tLabelPos = nil
+    PushLabels()
   end
 end
 
@@ -767,24 +799,20 @@ local SanitizeAvatar = function(_tRaw, _bForWire)
 end
 
 -- ---- friend ------------------------------------------------------------------------------------
-local DestroyFriendBody = function()
-  if s.tFriendBody ~= nil then
-    Avatar.DetachProp(s.tFriendBody.tAnim)
-    Destroy(s.tFriendBody.tParent)
+local DestroyFriendBody = function(p)
+  if p.tFriendBody ~= nil then
+    Avatar.DetachProp(p.tFriendBody.tAnim)
+    Destroy(p.tFriendBody.tParent)
   end
-  s.tFriendBody, s.tFriendPrev, s.nFriendBodyYaw = nil, nil, nil
+  p.tFriendBody, p.tFriendPrev, p.nFriendBodyYaw = nil, nil, nil
 end
 
-local ForgetFriend = function()
-  s.tFriendRing = Destroy(s.tFriendRing)
-  DestroyFriendBody()
-  s.tFriend = nil
-  s.tShown = nil
-  s.tFriendAvatarData = nil
-  s.bFriendAvatarFailed = false
-  s.tFriendSeatOverride = nil
-  s.nRemoteOpenGate = nil
-  pcall(HideLabel)
+local ForgetFriend = function(p)
+  p.tFriendRing = Destroy(p.tFriendRing)
+  DestroyFriendBody(p)
+  s.tRemoteOpenGates[p.nSlot] = nil
+  pcall(HideLabel, p)
+  s.tPlayers[p.nSlot] = nil
 end
 
 local WrapAngle = function(_n)
@@ -824,21 +852,21 @@ local StepBodyYaw = function(_tPrev, _nCurYaw, _nX, _nZ, _nFallbackYaw, _nDt)
   return WrapAngle(nYaw + nDelta), tNextPrev, nSpeed, nDelta / _nDt, bReverse, bTurnLeft
 end
 
-local AdvanceFriendAvatar = function(_tBody, _nDt)
+local AdvanceFriendAvatar = function(p, _tBody, _nDt)
   if _tBody.co == nil then
-    local tAvatar = s.tFriendAvatarData
+    local tAvatar = p.tFriendAvatarData
     local bSSOk, StartScreenAvatar = pcall(require, "StartScreen.Shared.StartScreenAvatar")
     if bSSOk and type(StartScreenAvatar) == "table" and StartScreenAvatar.AvatarVersionCheck ~= nil then
       tAvatar = StartScreenAvatar.AvatarVersionCheck(tAvatar)
     end
     if tAvatar == nil then
       Log("friend avatar failed version check")
-      s.bFriendAvatarFailed = true
+      p.bFriendAvatarFailed = true
       return
     end
     Log("building friend avatar (group " .. tostring(tAvatar.group) .. ")")
     _tBody.sGroup = tAvatar.group
-    local sInitClip = (_tBody.nVehicleParent ~= nil and s.tVehicleFriendOverride ~= nil and s.tVehicleFriendOverride.clip) or nil
+    local sInitClip = (_tBody.nVehicleParent ~= nil and p.tVehicleFriendOverride ~= nil and p.tVehicleFriendOverride.clip) or nil
     _tBody.co = coroutine.create(function()
       local nAvatar, bAnimated, tMeta = Avatar.CreateAnimated(tAvatar, _tBody.tParent.nId, "friend", sInitClip)
       _tBody.nAvatar = nAvatar
@@ -853,7 +881,7 @@ local AdvanceFriendAvatar = function(_tBody, _nDt)
     local bOk, sError = coroutine.resume(_tBody.co)
     if not bOk then
       Log("friend avatar build error: " .. tostring(sError))
-      s.bFriendAvatarFailed = true
+      p.bFriendAvatarFailed = true
       return
     end
     if coroutine.status(_tBody.co) == "dead" then
@@ -872,15 +900,20 @@ local SetBodyHidden = function(_tBody, _bHidden)
   end
 end
 
-local UpdateFriend = function(_nDt)
-  local t = s.tFriend
+local UpdateFriend = function(p, _nDt)
+  if Bridge.IsPlayerHere ~= nil and not Bridge.IsPlayerHere(p.nSlot, p.sId) then
+    Log("player " .. p.nSlot .. " left")
+    ForgetFriend(p)
+    return
+  end
+  local t = p.tFriend
   if t == nil then
     return
   end
   t.nAge = t.nAge + _nDt
   if t.nAge > c_nFriendTimeout or not (Bridge.IsPeerConnected() or Bridge.IsLoopback()) then
     Log("friend pose lost (no update for " .. string.format("%.1f", t.nAge) .. " s)")
-    ForgetFriend()
+    ForgetFriend(p)
     return
   end
   -- Velocity-predicted target with gentle decay after c_nMaxPredictSec so packet jitter never overshoots or stalls.
@@ -895,26 +928,26 @@ local UpdateFriend = function(_nDt)
   local nTargetZ = t.pz + (t.vz or 0) * nPred
   local nTargetYaw = t.yaw
   local nTargetPitch = t.pitch or 0
-  local tVehFriend = s.tVehicleFriendOverride
+  local tVehFriend = p.tVehicleFriendOverride
   if tVehFriend ~= nil then
     nTargetX, nTargetY, nTargetZ = tVehFriend.x, tVehFriend.y, tVehFriend.z
-  elseif s.tFriendSeatOverride ~= nil then
-    nTargetX, nTargetY, nTargetZ = s.tFriendSeatOverride.x, s.tFriendSeatOverride.y, s.tFriendSeatOverride.z
+  elseif p.tFriendSeatOverride ~= nil then
+    nTargetX, nTargetY, nTargetZ = p.tFriendSeatOverride.x, p.tFriendSeatOverride.y, p.tFriendSeatOverride.z
   end
 
-  local sh = s.tShown
+  local sh = p.tShown
   local dx, dy, dz = nTargetX - (sh and sh.x or 0), nTargetY - (sh and sh.y or 0), nTargetZ - (sh and sh.z or 0)
   if tVehFriend ~= nil then
     -- Lock friend avatar directly to the live interpolated vehicle seat transform (zero lag behind moving buggy).
-    s.tShown = {x = nTargetX, y = nTargetY, z = nTargetZ, yaw = nTargetYaw, pitch = nTargetPitch, ySmooth = nTargetY}
-    s.tFriendPrev = {x = nTargetX, z = nTargetZ}
-    s.nFriendBodyYaw = tVehFriend.yaw or nTargetYaw
+    p.tShown = {x = nTargetX, y = nTargetY, z = nTargetZ, yaw = nTargetYaw, pitch = nTargetPitch, ySmooth = nTargetY}
+    p.tFriendPrev = {x = nTargetX, z = nTargetZ}
+    p.nFriendBodyYaw = tVehFriend.yaw or nTargetYaw
   elseif sh == nil or dx * dx + dy * dy + dz * dz > c_nSnapDistance * c_nSnapDistance then
-    s.tShown = {x = nTargetX, y = nTargetY, z = nTargetZ, yaw = nTargetYaw, pitch = nTargetPitch, ySmooth = nTargetY}
-    s.tFriendPrev = nil
-    s.nFriendBodyYaw = s.tFriendSeatOverride ~= nil and s.tFriendSeatOverride.yaw or nTargetYaw
-    if s.tFriendBody ~= nil then
-      Avatar.ResetAnimSpeed(s.tFriendBody.tAnim, s.tFriendBody.nAvatar)
+    p.tShown = {x = nTargetX, y = nTargetY, z = nTargetZ, yaw = nTargetYaw, pitch = nTargetPitch, ySmooth = nTargetY}
+    p.tFriendPrev = nil
+    p.nFriendBodyYaw = p.tFriendSeatOverride ~= nil and p.tFriendSeatOverride.yaw or nTargetYaw
+    if p.tFriendBody ~= nil then
+      Avatar.ResetAnimSpeed(p.tFriendBody.tAnim, p.tFriendBody.nAvatar)
     end
   else
     local k = 1 - math.exp(-c_nSmoothRate * _nDt)
@@ -922,53 +955,53 @@ local UpdateFriend = function(_nDt)
     sh.yaw = sh.yaw + WrapAngle(nTargetYaw - sh.yaw) * k
     sh.pitch = (sh.pitch or 0) + (nTargetPitch - (sh.pitch or 0)) * k
   end
-  sh = s.tShown
+  sh = p.tShown
   local bWalking = (t.m or 0) >= 1 or tVehFriend ~= nil
   local bAvatarDrawn = false
-  if bWalking and s.tFriendAvatarData ~= nil and not s.bFriendAvatarFailed then
+  if bWalking and p.tFriendAvatarData ~= nil and not p.bFriendAvatarFailed then
     local nWantVehParent = tVehFriend ~= nil and tVehFriend.nVehicle or nil
-    if s.tFriendBody ~= nil and s.tFriendBody.nVehicleParent ~= nWantVehParent then
-      DestroyFriendBody()
+    if p.tFriendBody ~= nil and p.tFriendBody.nVehicleParent ~= nWantVehParent then
+      DestroyFriendBody(p)
     end
-    if s.tFriendBody == nil then
+    if p.tFriendBody == nil then
       if nWantVehParent ~= nil and type(tVehFriend.lx) == "number" then
-        s.tFriendBody = {
+        p.tFriendBody = {
           nAge = 0,
           nVehicleParent = nWantVehParent,
-          tParent = Spawn({Components = {Transform = {}}}, "PZ2CoopFriendBody", nil,
+          tParent = Spawn({Components = {Transform = {}}}, "PZ2CoopFriendBody" .. p.nSlot, nil,
             PoseTransform(tVehFriend.lx, tVehFriend.ly, tVehFriend.lz, 0, 0, 0), nWantVehParent),
         }
       else
-        s.tFriendBody = {
+        p.tFriendBody = {
           nAge = 0,
           nVehicleParent = nil,
-          tParent = Spawn({Components = {Transform = {}}}, "PZ2CoopFriendBody", nil,
+          tParent = Spawn({Components = {Transform = {}}}, "PZ2CoopFriendBody" .. p.nSlot, nil,
             PoseTransform(sh.x, sh.y, sh.z, sh.yaw)),
         }
       end
     end
-    local tBody = s.tFriendBody
+    local tBody = p.tFriendBody
     if IsReady(tBody.tParent, _nDt) then
       local nFriendSpeed, nFriendYawRate
       if tVehFriend ~= nil then
-        s.nFriendBodyYaw = tVehFriend.yaw or sh.yaw
-        s.tFriendPrev = {x = sh.x, z = sh.z}
+        p.nFriendBodyYaw = tVehFriend.yaw or sh.yaw
+        p.tFriendPrev = {x = sh.x, z = sh.z}
         nFriendSpeed, nFriendYawRate = 0, 0
-      elseif s.tFriendSeatOverride ~= nil then
-        s.nFriendBodyYaw = s.tFriendSeatOverride.yaw
-        s.tFriendPrev = {x = sh.x, z = sh.z}
+      elseif p.tFriendSeatOverride ~= nil then
+        p.nFriendBodyYaw = p.tFriendSeatOverride.yaw
+        p.tFriendPrev = {x = sh.x, z = sh.z}
         nFriendSpeed, nFriendYawRate = 0, 0
       else
-        s.nFriendBodyYaw, s.tFriendPrev, nFriendSpeed, nFriendYawRate =
-          StepBodyYaw(s.tFriendPrev, s.nFriendBodyYaw, sh.x, sh.z, sh.yaw, _nDt)
+        p.nFriendBodyYaw, p.tFriendPrev, nFriendSpeed, nFriendYawRate =
+          StepBodyYaw(p.tFriendPrev, p.nFriendBodyYaw, sh.x, sh.z, sh.yaw, _nDt)
         -- When a first-person friend (m == 1) stands still and turns past their shoulder, pivot their body to follow.
-        if t.m == 1 and nFriendSpeed < c_nTurnMinSpeed and s.nFriendBodyYaw ~= nil and _nDt > 0 then
-          local nLookDiff = WrapAngle(sh.yaw - s.nFriendBodyYaw)
+        if t.m == 1 and nFriendSpeed < c_nTurnMinSpeed and p.nFriendBodyYaw ~= nil and _nDt > 0 then
+          local nLookDiff = WrapAngle(sh.yaw - p.nFriendBodyYaw)
           local nBodySlack = math.rad(55)
           if math.abs(nLookDiff) > nBodySlack then
             local nExcess = nLookDiff > 0 and (nLookDiff - nBodySlack) or (nLookDiff + nBodySlack)
             local nStep = Clamp(nExcess, -c_nTurnRateSlow * _nDt, c_nTurnRateSlow * _nDt)
-            s.nFriendBodyYaw = WrapAngle(s.nFriendBodyYaw + nStep)
+            p.nFriendBodyYaw = WrapAngle(p.nFriendBodyYaw + nStep)
             nFriendYawRate = nStep / _nDt
           end
         end
@@ -981,7 +1014,7 @@ local UpdateFriend = function(_nDt)
         end
       end
       local bInWater, nWaterSurf = IsInDeepWater(sh.x, sh.y, sh.z)
-      if tVehFriend ~= nil or s.tFriendSeatOverride ~= nil then
+      if tVehFriend ~= nil or p.tFriendSeatOverride ~= nil then
         sh.ySmooth = sh.y
         bInWater = false
       else
@@ -1002,12 +1035,12 @@ local UpdateFriend = function(_nDt)
           Place(tBody.tParent, tVehFriend.lx, tVehFriend.ly, tVehFriend.lz, 0, 0, 0)
         end
       else
-        Place(tBody.tParent, sh.x, sh.ySmooth, sh.z, s.nFriendBodyYaw, nPitch, nRoll)
+        Place(tBody.tParent, sh.x, sh.ySmooth, sh.z, p.nFriendBodyYaw, nPitch, nRoll)
       end
-      local bOk, sError = pcall(AdvanceFriendAvatar, tBody, _nDt)
+      local bOk, sError = pcall(AdvanceFriendAvatar, p, tBody, _nDt)
       if not bOk then
         Log("friend avatar error: " .. tostring(sError))
-        s.bFriendAvatarFailed = true
+        p.bFriendAvatarFailed = true
       elseif tBody.nAvatar ~= nil then
         SetBodyHidden(tBody, tVehFriend ~= nil and tVehFriend.bHidden == true)
         if tVehFriend ~= nil then
@@ -1015,42 +1048,42 @@ local UpdateFriend = function(_nDt)
           if tBody.tAnim ~= nil and tBody.tAnim.sOverrideSuffix ~= sClip then
             Avatar.SetBaseOverride(tBody.tAnim, tBody.nAvatar, sClip, 0.18)
           end
-          s.bFriendVehicleOverrideWasActive = true
-        elseif s.bFriendVehicleOverrideWasActive then
-          s.bFriendVehicleOverrideWasActive = false
-          if tBody.tAnim ~= nil and s.tFriendSeatOverride == nil then
+          p.bFriendVehicleOverrideWasActive = true
+        elseif p.bFriendVehicleOverrideWasActive then
+          p.bFriendVehicleOverrideWasActive = false
+          if tBody.tAnim ~= nil and p.tFriendSeatOverride == nil then
             Avatar.ClearBaseOverride(tBody.tAnim, tBody.nAvatar, 0.18)
           end
         end
         Avatar.UpdateAnimation(tBody.tAnim, tBody.nAvatar, nFriendSpeed, _nDt, bInWater, s.sWeather, true, false,
           t.m == 1 and nFriendYawRate or 0)
-        local bFriendSeatedIdle = tVehFriend ~= nil or (s.tFriendSeatOverride ~= nil and
-          (s.tFriendSeatOverride.phase == nil or s.tFriendSeatOverride.phase == "seated"))
-        Avatar.UpdateHeadLook(tBody.tAnim, tBody.nAvatar, sh.yaw, sh.pitch or 0, s.nFriendBodyYaw, nPitch,
+        local bFriendSeatedIdle = tVehFriend ~= nil or (p.tFriendSeatOverride ~= nil and
+          (p.tFriendSeatOverride.phase == nil or p.tFriendSeatOverride.phase == "seated"))
+        Avatar.UpdateHeadLook(tBody.tAnim, tBody.nAvatar, sh.yaw, sh.pitch or 0, p.nFriendBodyYaw, nPitch,
           _nDt, bInWater, bFriendSeatedIdle)
         bAvatarDrawn = true
       end
     elseif tBody.tParent.bFailed then
-      s.bFriendAvatarFailed = true
+      p.bFriendAvatarFailed = true
     end
-  elseif s.tFriendBody ~= nil then
-    SetBodyHidden(s.tFriendBody, true)
-    Avatar.ResetAnimSpeed(s.tFriendBody.tAnim, s.tFriendBody.nAvatar)
-    s.tFriendPrev = nil
+  elseif p.tFriendBody ~= nil then
+    SetBodyHidden(p.tFriendBody, true)
+    Avatar.ResetAnimSpeed(p.tFriendBody.tAnim, p.tFriendBody.nAvatar)
+    p.tFriendPrev = nil
   end
   if bAvatarDrawn then
-    if s.tFriendRing ~= nil and s.tFriendRing.bReady then
-      Place(s.tFriendRing, c_vHidden:GetX(), c_vHidden:GetY(), c_vHidden:GetZ(), 0)
+    if p.tFriendRing ~= nil and p.tFriendRing.bReady then
+      Place(p.tFriendRing, c_vHidden:GetX(), c_vHidden:GetY(), c_vHidden:GetZ(), 0)
     end
   else
-    if s.tFriendRing == nil then
-      s.tFriendRing = Spawn(c_sRing, "PZ2CoopFriendRing", nil)
+    if p.tFriendRing == nil then
+      p.tFriendRing = Spawn(c_sRing, "PZ2CoopFriendRing" .. p.nSlot, nil)
     end
-    if IsReady(s.tFriendRing, _nDt) then
-      Place(s.tFriendRing, sh.x, sh.y, sh.z, sh.yaw)
+    if IsReady(p.tFriendRing, _nDt) then
+      Place(p.tFriendRing, sh.x, sh.y, sh.z, sh.yaw)
     end
   end
-  local bLabel, sError = pcall(ShowLabel, sh.x, (sh.ySmooth or sh.y) + c_nLabelHeight, sh.z)
+  local bLabel, sError = pcall(ShowLabel, p, sh.x, (sh.ySmooth or sh.y) + c_nLabelHeight, sh.z)
   if not bLabel and not s.bLabelErrorLogged then
     s.bLabelErrorLogged = true
     Log("name label error: " .. tostring(sError))
@@ -1856,12 +1889,12 @@ local GateDimensionsForEntity = function(_tWorld, _nGateID, _gy)
 end
 
 local CollectOpenGates = function()
-  local nLocal, nRemote = s.nLocalOpenGate, s.nRemoteOpenGate
+  local nLocal, tRemote = s.nLocalOpenGate, s.tRemoteOpenGates
   local tPosGates = s.tOpenGates
   local tPortals = s.tOpenPortals
   local bHasPos = type(tPosGates) == "table" and next(tPosGates) ~= nil
   local bHasPortals = type(tPortals) == "table" and next(tPortals) ~= nil
-  if nLocal == nil and nRemote == nil and not bHasPos and not bHasPortals then
+  if nLocal == nil and next(tRemote) == nil and not bHasPos and not bHasPortals then
     return nil
   end
   local bOk, tGates = pcall(function()
@@ -1873,10 +1906,13 @@ local CollectOpenGates = function()
     if nLocal ~= nil and not IsAquariumStaffDoorEntity(nLocal) then
       table.insert(tIds, {id = nLocal, key = "local"})
     end
-    if nRemote ~= nil and nRemote ~= nLocal and not IsAquariumStaffDoorEntity(nRemote) then
-      table.insert(tIds, {id = nRemote, key = "remote"})
-    elseif nRemote ~= nil then
-      tCoveredKeys["remote"] = true
+    for nSlot, nRemote in pairs(tRemote) do
+      local sKey = "remote" .. nSlot
+      if nRemote ~= nLocal and not IsAquariumStaffDoorEntity(nRemote) then
+        table.insert(tIds, {id = nRemote, key = sKey})
+      else
+        tCoveredKeys[sKey] = true
+      end
     end
     if trApi ~= nil and trApi.CalculateWorldTransform ~= nil then
       for _, tEntry in ipairs(tIds) do
@@ -3577,7 +3613,8 @@ end
 
 -- ---- go to friend ------------------------------------------------------------------------------
 local GoToFriend = function()
-  local t = s.tFriend
+  local p = GetPlayer()
+  local t = p and p.tFriend
   if t == nil then
     Log("go to friend: no recent friend position")
     return
@@ -3598,13 +3635,14 @@ local GoToFriend = function()
 end
 
 local ViewFriend = function()
-  local t = s.tFriend
+  local p = GetPlayer()
+  local t = p and p.tFriend
   if t == nil then
     Log("view friend: no recent friend position")
     return
   end
-  local nTarget = (s.tFriendBody and s.tFriendBody.tParent and s.tFriendBody.tParent.bReady and s.tFriendBody.tParent.nId)
-    or (s.tFriendRing and s.tFriendRing.bReady and s.tFriendRing.nId)
+  local nTarget = (p.tFriendBody and p.tFriendBody.tParent and p.tFriendBody.tParent.bReady and p.tFriendBody.tParent.nId)
+    or (p.tFriendRing and p.tFriendRing.bReady and p.tFriendRing.nId)
   if CurrentUIMode() == "WalkingCamera" then
     pcall(function()
       require("Editors.Shared.BaseUIMode").SetNewMode("Select")
@@ -3914,6 +3952,19 @@ local InstallFirstPersonInteractionWrap = function()
 end
 
 -- ---- module API --------------------------------------------------------------------------------
+local HydrateAvatars = function()
+  for nSlot, tCached in pairs(Bridge.GetCachedPeerAvatars ~= nil and Bridge.GetCachedPeerAvatars() or {}) do
+    local p = GetPlayer(nSlot)
+    local tClean = (p == nil or p.tFriendAvatarData == nil) and SanitizeAvatar(tCached) or nil
+    if tClean ~= nil then
+      p = GetPlayer(nSlot, true)
+      p.tFriendAvatarData = tClean
+      p.bFriendAvatarFailed = false
+      Log("restored cached friend avatar (group " .. tostring(tClean.group) .. ", player " .. nSlot .. ")")
+    end
+  end
+end
+
 Presence.Install = function()
   InstallCameraWrap()
   InstallExploreWrap()
@@ -3921,23 +3972,22 @@ Presence.Install = function()
   InstallVehicleWrap()
   InstallWalkingUIModeWrap()
   InstallFirstPersonInteractionWrap()
-  -- Hydrate friend avatar from Bridge cache immediately after a main-menu join or resync reload.
-  if s.tFriendAvatarData == nil and Bridge.GetCachedPeerAvatar ~= nil then
-    local tCached = Bridge.GetCachedPeerAvatar()
-    if type(tCached) == "table" then
-      local tClean = SanitizeAvatar(tCached)
-      if tClean ~= nil then
-        s.tFriendAvatarData = tClean
-        s.bFriendAvatarFailed = false
-        Log("restored cached friend avatar (group " .. tostring(tClean.group) .. ")")
-      end
-    end
-  end
+  -- Hydrate avatars from the Bridge cache immediately after a main-menu join or resync reload.
+  HydrateAvatars()
 end
 
 local SendOwnAvatarIfNeeded = function()
   local tSession = Bridge.GetSession()
   local sPeerKey = Bridge.IsLoopback() and "loopback" or (tSession.sPartnerId or "peer")
+  if not Bridge.IsLoopback() and Bridge.GetPlayers ~= nil then
+    -- a player who joins later needs our look too
+    local tList, nSelf = Bridge.GetPlayers()
+    for nSlot = 1, 31 do
+      if tList[nSlot] ~= nil and nSlot ~= nSelf then
+        sPeerKey = sPeerKey .. "|" .. nSlot .. ":" .. tList[nSlot].sId
+      end
+    end
+  end
   if s.sAvatarPeerKey == sPeerKey then
     return
   end
@@ -3990,26 +4040,19 @@ Presence.Update = function(_nDt, _bActive)
     Log("explore hotkey error: " .. tostring(sExploreKeyError))
   end
   if _bActive and (Bridge.IsPeerConnected() or Bridge.IsLoopback()) then
-    -- Hydrate from Bridge cache if a peer avatar arrived during loading/resync before this park started.
-    if s.tFriendAvatarData == nil and Bridge.GetCachedPeerAvatar ~= nil then
-      local tCached = Bridge.GetCachedPeerAvatar()
-      if type(tCached) == "table" then
-        local tClean = SanitizeAvatar(tCached)
-        if tClean ~= nil then
-          s.tFriendAvatarData = tClean
-          s.bFriendAvatarFailed = false
-          Log("restored cached friend avatar (group " .. tostring(tClean.group) .. ")")
-        end
-      end
-    end
+    -- Hydrate from the Bridge cache if an avatar arrived during loading/resync before this park started.
+    HydrateAvatars()
     SendOwnAvatarIfNeeded()
-    -- If we are receiving friend poses but still lack their avatar look, ask them to re-send it.
-    if s.tFriend ~= nil and s.tFriendAvatarData == nil and not Bridge.IsLoopback() then
-      s.nAvatarReqTimer = (s.nAvatarReqTimer or 0) - (_nDt or 0)
-      if s.nAvatarReqTimer <= 0 then
-        s.nAvatarReqTimer = c_nAvatarReqInterval
-        Bridge.SendPacket(c_nAvatar, nil, {k = "avatar_req"})
-        Log("requested missing friend avatar")
+    -- If we are receiving a player's poses but still lack their avatar look, ask for it again.
+    for _, p in pairs(s.tPlayers) do
+      if p.tFriend ~= nil and p.tFriendAvatarData == nil and not Bridge.IsLoopback() then
+        s.nAvatarReqTimer = (s.nAvatarReqTimer or 0) - (_nDt or 0)
+        if s.nAvatarReqTimer <= 0 then
+          s.nAvatarReqTimer = c_nAvatarReqInterval
+          Bridge.SendPacket(c_nAvatar, nil, {k = "avatar_req"})
+          Log("requested missing friend avatar (player " .. p.nSlot .. ")")
+        end
+        break -- the request goes to everyone, so one timer is enough
       end
     end
     s.nSendTimer = s.nSendTimer - _nDt
@@ -4021,7 +4064,20 @@ Presence.Update = function(_nDt, _bActive)
     s.sAvatarPeerKey = nil
     s.nAvatarReqTimer = 0
   end
-  UpdateFriend(_nDt)
+  local tNow = {}
+  for _, p in pairs(s.tPlayers) do
+    tNow[#tNow + 1] = p -- UpdateFriend may remove a player
+  end
+  for _, p in ipairs(tNow) do
+    UpdateFriend(p, _nDt)
+  end
+  if next(s.tPlayers) ~= nil then
+    local bLabel, sError = pcall(PushLabels)
+    if not bLabel and not s.bLabelErrorLogged then
+      s.bLabelErrorLogged = true
+      Log("name label error: " .. tostring(sError))
+    end
+  end
   UpdateExplorePreview(_nDt)
   UpdateVehicleExitPrebuild(_nDt)
   UpdateOwnBody(_nDt)
@@ -4057,9 +4113,10 @@ Presence.OnPacket = function(_tMsg)
       Log("dropped friend avatar packet (" .. tostring(sWhy) .. ")")
       return true
     end
-    DestroyFriendBody()
-    s.tFriendAvatarData = tClean
-    s.bFriendAvatarFailed = false
+    local p = GetPlayer(_tMsg.nSender or 0, true)
+    DestroyFriendBody(p)
+    p.tFriendAvatarData = tClean
+    p.bFriendAvatarFailed = false
     Log("received friend avatar (group " .. tostring(tClean.group) .. ")")
     -- If the peer just finished loading and sent their avatar while ours was sent earlier, re-send ours too.
     if not Bridge.IsLoopback() and s.nAvatarSentAt ~= nil and (s.nClock - s.nAvatarSentAt) > 2.0 then
@@ -4076,7 +4133,10 @@ Presence.OnPacket = function(_tMsg)
     end
   end
   local vx, vy, vz = 0, 0, 0
-  local tOld = s.tFriend
+  local p = GetPlayer(_tMsg.nSender or 0, true)
+  local tList = Bridge.GetPlayers ~= nil and Bridge.GetPlayers() or {}
+  p.sId = p.sId or (tList[p.nSlot] and tList[p.nSlot].sId)
+  local tOld = p.tFriend
   if tOld ~= nil and tOld.nRxAt ~= nil then
     local dt = s.nClock - tOld.nRxAt
     if dt >= 0.01 and dt <= 1.0 then
@@ -4101,10 +4161,10 @@ Presence.OnPacket = function(_tMsg)
     end
   end
   local nPitch = (type(d.pitch) == "number" and d.pitch == d.pitch) and d.pitch or 0
-  s.tFriend = {cx = d.cx, cy = d.cy, cz = d.cz, px = d.px, py = d.py, pz = d.pz, yaw = d.yaw, pitch = nPitch, m = d.m,
+  p.tFriend = {cx = d.cx, cy = d.cy, cz = d.cz, px = d.px, py = d.py, pz = d.pz, yaw = d.yaw, pitch = nPitch, m = d.m,
     nAge = 0, vx = vx, vy = vy, vz = vz, nRxAt = s.nClock}
-  if not s.bLoggedRx then
-    s.bLoggedRx = true
+  if not p.bLoggedRx then
+    p.bLoggedRx = true
     Log("first friend pose received (mode " .. tostring(d.m) .. ")")
   end
   return true
@@ -4119,7 +4179,8 @@ Presence.RequestViewFriend = function()
 end
 
 Presence.HasFriend = function()
-  return s.tFriend ~= nil
+  local p = GetPlayer()
+  return p ~= nil and p.tFriend ~= nil
 end
 
 Presence.GetOwnBody = function()
@@ -4130,27 +4191,34 @@ Presence.GetExplorePreview = function()
   return s.tExplorePreview
 end
 
-Presence.GetFriendBody = function()
-  return s.tFriendBody
+-- The GetFriend* queries take a player slot; nil = the first player with a pose.
+Presence.GetFriendBody = function(_nSlot)
+  local p = GetPlayer(_nSlot)
+  return p and p.tFriendBody
 end
 
 -- Where the friend's name label was last placed ({x, y, z}) or nil; read by the avatar_ui autotest.
-Presence.GetLabelPos = function()
-  return s.bLabelShown and s.tLabelPos or nil
+Presence.GetLabelPos = function(_nSlot)
+  local p = GetPlayer(_nSlot)
+  return p and p.tLabelPos
 end
 
 -- Vehicles calls this right after it set the friend's seat pose. It runs after Presence.Update, and only then is the
 -- vehicle at this frame's pose: placed from UpdateFriend alone the label trailed a moving vehicle (AVA-02).
 Presence.PlaceFriendLabelInVehicle = function()
-  local v = s.tVehicleFriendOverride
-  if v ~= nil and s.bLabelShown then
-    pcall(ShowLabel, v.x, v.y + c_nLabelHeight, v.z)
+  for _, p in pairs(s.tPlayers) do
+    local v = p.tVehicleFriendOverride
+    if v ~= nil and p.tLabelPos ~= nil then
+      pcall(ShowLabel, p, v.x, v.y + c_nLabelHeight, v.z)
+    end
   end
+  pcall(PushLabels)
 end
 
 -- Sanitized friend avatar look (SanitizeAvatar output) or nil; used by Vehicles for the remote driver rig.
-Presence.GetFriendAvatarData = function()
-  return s.tFriendAvatarData
+Presence.GetFriendAvatarData = function(_nSlot)
+  local p = GetPlayer(_nSlot)
+  return p and p.tFriendAvatarData
 end
 
 Presence.GetOwnPose = function()
@@ -4161,8 +4229,9 @@ Presence.GetOwnBodyYaw = function()
   return s.nBodyYaw
 end
 
-Presence.GetFriendPose = function()
-  return s.tShown or s.tFriend
+Presence.GetFriendPose = function(_nSlot)
+  local p = GetPlayer(_nSlot)
+  return p and (p.tShown or p.tFriend)
 end
 
 Presence.GetWeather = function()
@@ -4173,16 +4242,29 @@ Presence.SetSeatOverride = function(_tSeat)
   s.tSeatOverride = _tSeat
 end
 
-Presence.SetFriendSeatOverride = function(_tSeat)
-  s.tFriendSeatOverride = _tSeat
+Presence.SetFriendSeatOverride = function(_tSeat, _nSlot)
+  local p = GetPlayer(_nSlot, _tSeat ~= nil)
+  if p ~= nil then
+    p.tFriendSeatOverride = _tSeat
+  end
 end
 
 Presence.SetVehicleOwnOverride = function(_tPose)
   s.tVehicleOwnOverride = _tPose
 end
 
-Presence.SetVehicleFriendOverride = function(_tPose)
-  s.tVehicleFriendOverride = _tPose
+-- (nil) without a slot clears every player.
+Presence.SetVehicleFriendOverride = function(_tPose, _nSlot)
+  if _tPose == nil and _nSlot == nil then
+    for _, p in pairs(s.tPlayers) do
+      p.tVehicleFriendOverride = nil
+    end
+    return
+  end
+  local p = GetPlayer(_nSlot, _tPose ~= nil)
+  if p ~= nil then
+    p.tVehicleFriendOverride = _tPose
+  end
 end
 
 Presence.SetVehiclePromptProvider = function(_fn)
@@ -4244,8 +4326,8 @@ Presence.IsThirdPerson = function()
   return s.bThirdPerson == true
 end
 
-Presence.SetRemoteOpenGate = function(_nGateID)
-  s.nRemoteOpenGate = _nGateID
+Presence.SetRemoteOpenGate = function(_nGateID, _nSlot)
+  s.tRemoteOpenGates[_nSlot or 0] = _nGateID
 end
 
 Presence.SetLocalOpenGate = function(_nGateID)
@@ -4315,7 +4397,14 @@ Presence.SetThirdPerson = function(_bOn)
 end
 
 Presence.Shutdown = function()
-  pcall(ForgetFriend)
+  local tNow = {}
+  for _, p in pairs(s.tPlayers) do
+    tNow[#tNow + 1] = p
+  end
+  for _, p in ipairs(tNow) do
+    pcall(ForgetFriend, p)
+  end
+  s.tPlayers = {}
   DestroyExplorePreview()
   DestroyVehicleExitPrebuild()
   DestroyOwnBody()
@@ -4329,50 +4418,40 @@ Presence.Shutdown = function()
   s.nExploreDropUntil = 0
   s.tOwnPose = nil
   s.sAvatarPeerKey = nil
-  s.bLoggedRx = false
   s.tSeatOverride = nil
-  s.tFriendSeatOverride = nil
   s.tVehicleOwnOverride = nil
-  s.tVehicleFriendOverride = nil
   s.tPendingVehicleExit = nil
   s.tVehicleExitPrebuild = nil
   s.nVehicleExitAdoptUntil = nil
   s.bOwnVehicleOverrideWasActive = false
-  s.bFriendVehicleOverrideWasActive = false
   s.tOpenGates = {}
   s.tOpenPortals = {}
   s.nLocalOpenGate = nil
-  s.nRemoteOpenGate = nil
+  s.tRemoteOpenGates = {}
 end
 
 Presence.Reset = function()
-  s.tFriendRing, s.tFriendBody, s.tOwnBody = nil, nil, nil
+  s.tPlayers, s.tOwnBody = {}, nil
   s.bExploreInitActive, s.tExplorePreview, s.tExploreDrop, s.tExploreCamEase, s.nExploreDropBaseClearAt,
     s.tPendingExploreExitHUD, s.vExploreStartPos, s.bExploreStartPosFresh = false, nil, nil, nil, nil, nil, nil, false
   s.sExploreUIState = "idle"
   s.bPendingExploreDrop, s.nExploreDropUntil = false, 0
-  s.tFriend, s.tShown, s.tOwnPose = nil, nil, nil
-  s.tFriendAvatarData, s.tFriendPrev, s.nFriendBodyYaw = nil, nil, nil
-  s.bFriendAvatarFailed = false
+  s.tOwnPose = nil
   s.sAvatarPeerKey = nil
   s.tFollow, s.tOwnPrev, s.nBodyYaw, s.nOwnGroundY, s.nOwnSpeed, s.nOwnSmoothSpeed = nil, nil, nil, nil, 0, 0
   s.nOwnYawRate, s.bOwnInWater, s.nOwnWaterSurface = 0, false, nil
   s.nSprintBlend, s.nBobPhase, s.nBobAmp, s.nOcclRatio, s.tFpNeckLocal = 0, 0, 0, nil, nil
   s.bOwnUnavailable = false
-  s.bLabelShown = false
   s.bPromptAdded = false
   s.bWasPhotoMode = false
   s.tSeatOverride = nil
-  s.tFriendSeatOverride = nil
   s.tVehicleOwnOverride = nil
-  s.tVehicleFriendOverride = nil
   s.tPendingVehicleExit = nil
   s.tVehicleExitPrebuild = nil
   s.nVehicleExitAdoptUntil = nil
   s.bOwnVehicleOverrideWasActive = false
-  s.bFriendVehicleOverrideWasActive = false
   s.tOpenGates = {}
   s.tOpenPortals = {}
   s.nLocalOpenGate = nil
-  s.nRemoteOpenGate = nil
+  s.tRemoteOpenGates = {}
 end
