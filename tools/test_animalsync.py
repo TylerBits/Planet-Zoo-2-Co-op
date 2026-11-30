@@ -7,7 +7,7 @@ Loads BuildSync + AnimalSync in stock Lua (lupa) with fake game APIs and verifie
   4) Untrusted species name (path traversal / spaces) is dropped cleanly.
   5) Habitat animal add waits for an assigned habitat (crate in transit) and carries the habitat anchor; the
      receiver resolves the habitat by that anchor, spawns at the gate when the spot is outside, never echoes.
-  6) ANI-02: waypoints on a client never order AttemptRequestToTransportAnimal* (crate open/close loop).
+  6) While the guest mirrors the host, its own births and deaths are not sent (ANI-02: see test_mobsync.py).
 """
 import pathlib
 import sys
@@ -168,7 +168,7 @@ end
 BuildSync.Install(function() end)
 AnimalSync.Install()
 tick(60)
-packets = {} -- clear periodic host 0x31 waypoint snapshots sent during startup
+packets = {}
 
 -- 1) local exhibit animal added
 added(501, 9001, "Goliath_Frog")
@@ -185,7 +185,7 @@ assert(count("AddAnimalToExhibit") == 1, "exhibit animal not applied:\n" .. dump
 local c = lastCall("AddAnimalToExhibit")
 assert(c.args[1] == 502 and c.args[2] == "Goliath_Frog" and c.args[3] == false, "wrong exhibit add args")
 
--- 3) echo suppressed (only count 0x30 action packets, not periodic 0x31 host waypoints)
+-- 3) echo suppressed (0x30 action packets)
 local function count30() local n = 0 for _, pkt in ipairs(packets) do if pkt.n == 0x30 then n = n + 1 end end return n end
 added(502, 9002, "Goliath_Frog")
 assert(count30() == 1, "remote exhibit animal echoed back:\n" .. dump())
@@ -206,9 +206,9 @@ assert(AnimalSync.OnPacket({nType = 0x30, tData = {k = "exhibit", op = "remove",
 tick(4)
 assert(count("ExhibitTradeCentre") == 1 and lastCall("ExhibitTradeCentre").args[1] == 19002, "exhibit remove not applied")
 
--- 6) habitat animal waypoints (0x31) + contraceptive sync (0x30) + removal (0x30)
-assert(AnimalSync.OnPacket({nType = 0x31, tData = {k = "waypoints", a = {{id = "lion_sync_1", s = "African_Lion", x = 1500, y = 0, z = 2500}}}}) == true)
-assert(AnimalSync.HasSyncId("lion_sync_1"), "0x31 waypoint did not bind SyncUUID")
+-- 6) habitat animal SyncUUID binding + contraceptive sync (0x30) + removal (0x30)
+AnimalSync.BindSyncId(701, "lion_sync_1")
+assert(AnimalSync.HasSyncId("lion_sync_1") and AnimalSync.GetSyncId(701) == "lion_sync_1", "host SyncUUID not bound")
 calls = {}
 assert(AnimalSync.OnPacket({nType = 0x30, tData = {k = "animal", op = "contraceptive", id = "lion_sync_1", s = "African_Lion", v = true, x = 1500, y = 0, z = 2500}}) == true)
 tick(4)
@@ -257,16 +257,45 @@ local gc = lastCall("CreateAnimalAtGate")
 assert(gc ~= nil and gc.args[1] == 802 and gc.args[2] == "Shark", "gate spawn not used for outside spot:\n" .. dump())
 assert(#addPackets() == 0, "gate-spawned animal echoed back:\n" .. dump())
 
--- 8) ANI-02: a client far from the host's waypoint never orders a staff transport (crate loop)
-role = "client"
-calls = {}
-for _ = 1, 5 do
-  AnimalSync.OnPacket({nType = 0x31, tData = {k = "waypoints", a = {{id = "Leopard_African_1", s = "Leopard_African",
-    x = 25000, y = 0, z = 25000}}}})
-  tick(5)
-end
-assert(count("Transport") == 0, "client ordered an animal transport from a waypoint (ANI-02 crate loop)")
-role = "host"
+-- 7b) an applied add whose animal the engine lists only later is never sent back as a removal
+packets = {}
+tWorldAPIs.facilities.CreateAnimalInHabitat = function(_, nHab) return {completionToken = 3, nEntityID = 720} end
+AnimalSync.OnPacket({nType = 0x30, tData = {k = "animal", op = "add", id = "Ibex_7", s = "Ibex", g = 0, age = 1,
+  x = 900000, y = 0, z = 900000, hx = 3100, hy = 100, hz = 4100}})
+tick(12)
+assert(count30() == 0, "late-listed friend's animal sent back as a removal")
+habitatAnimals[720] = {species = "Ibex", contra = false, pos = habitatPos[802], hab = 802}
+tick(10)
+assert(count30() == 0 and AnimalSync.GetSyncId(720) == "Ibex_7", "late-listed friend's animal echoed or lost its SyncUUID")
+
+-- 7c) an animal removed by us that stays listed for a poll is not sent as a new one (both removal routes)
+local fnRemove = tWorldAPIs.animals.RemoveAnimal
+tWorldAPIs.animals.RemoveAnimal = function() end
+packets = {}
+habitatAnimals[730] = {species = "Okapi", contra = false, pos = vec(15, 0, 25), hab = 801}
+habitatAnimals[731] = {species = "Okapi", contra = false, pos = vec(16, 0, 25), hab = 801}
+tick(10)
+packets = {}
+AnimalSync.RemoveLocal(730)
+AnimalSync.OnPacket({nType = 0x30, tData = {k = "animal", op = "remove", id = AnimalSync.GetSyncId(731), s = "Okapi", x = 1600, y = 0, z = 2500}})
+tick(20)
+habitatAnimals[730], habitatAnimals[731] = nil, nil
+tick(10)
+assert(count30() == 0, "removed animal sent back to its owner")
+tWorldAPIs.animals.RemoveAnimal = fnRemove
+
+-- 8) guest mirror: births and deaths of the guest's own simulation are never sent; a player's own change still is
+packets = {}
+AnimalSync.SetGuestMirror(true)
+habitatAnimals[710] = {species = "Lynx", contra = false, pos = vec(15, 0, 25), hab = 801}
+for _, fn in ipairs(receivers.MsgType_AnimalBornMessage) do fn({{nAnimalID = 710}}) end
+tick(10)
+assert(#addPackets() == 0 and AnimalSync.IsTracked(710) and not AnimalSync.IsRecentLocal(710), "guest birth sent")
+for _, fn in ipairs(receivers.MsgType_AnimalDiedMessage) do fn({{nAnimalID = 710}}) end
+habitatAnimals[710] = nil
+tick(10)
+assert(count30() == 0, "guest death sent")
+AnimalSync.SetGuestMirror(false)
 
 assert(not has("error") and not has("failed"), dump())
 return "ok: animal sync"
