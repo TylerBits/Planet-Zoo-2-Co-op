@@ -89,6 +89,7 @@ def main() -> int:
         ("staffsync", [py, "tools/test_staffsync.py"]),
         ("animalsync", [py, "tools/test_animalsync.py"]),
         ("mobsync", [py, "tools/test_mobsync.py"]),
+        ("visitorsync", [py, "tools/test_visitorsync.py"]),
         ("researchsync", [py, "tools/test_researchsync.py"]),
         ("careersync", [py, "tools/test_careersync.py"]),
         ("AAA locomotion & actions", [py, "tools/test_actions.py"]),

@@ -1,0 +1,658 @@
+-- Park visitor mirror: around the friend's camera the guest sees the host's visitors (NPC-02). Host-authoritative.
+--   roster  host -> guest, reliable 0x30 {k="crowd", n=serial, p=part, c=parts, t=visitors in the park, x=, z=, r= (the
+--           area it covers, m), a=rows}; row = {handle, age, gender, key, x, y, z (cm), yaw (mrad)}. The handle is only a
+--           label for the stream: the guest finds its own copy by key (the visitor's name, kept in the shared save), else
+--           the nearest free visitor of that age and gender stands in.
+--   poses   host -> guest, field v of the 0x31 k="mobs" packet (the DLL keeps only the newest 0x31 per 50 ms, so a second
+--           packet would push out the animals); row = {handle, x, y, z (cm), yaw (mrad)}.
+--   show    the pose is laid over the visitor's "Visuals" child (the engine never writes its local transform); its own
+--           simulation goes on underneath. The walk / stand clip is set with blend time 0: with a blend the engine's own
+--           clip wins (live probe). Local visitors inside the area that the host does not have there are hidden.
+--   size    the guest's visitor cap follows the host's number of visitors.
+local global = _G
+local api = global.api
+local string = global.string
+local table = global.table
+local math = global.math
+local pairs = global.pairs
+local ipairs = global.ipairs
+local pcall = global.pcall
+local tostring = global.tostring
+local type = global.type
+local setmetatable = global.setmetatable
+local require = global.require
+local Vector3 = require("Vector3")
+local Quaternion = require("Quaternion")
+local TransformQ = require("TransformQ")
+local Bridge = require("PZ2Coop.Bridge")
+local Presence = require("PZ2Coop.Presence")
+
+local VisitorSync = module(...)
+
+local c_nEventPacket = 0x30
+local c_nRosterInterval = 5.0
+local c_nPartInterval = 0.2
+local c_nRowsPerPart = 50
+local c_nMaxParts = 8
+local c_nMaxVisitors = 200
+local c_nRowsPerTick = 40
+local c_nIdleResend = 2.0
+local c_nAreaM, c_nKeepM = 120.0, 150.0
+local c_nSnapM = 8.0
+local c_nAnimInterval = 0.5
+local c_nMaxCrowd = 100000
+local c_nWalkMps = 1.2
+local c_nLogLimit = 100
+local c_tAge = {[0] = "C", [1] = "T", [2] = "A"}
+
+local s = {
+  bInstalled = false,
+  bTestGuest = false,
+  bMirror = false,
+  nClock = 0,
+  nLogs = 0,
+  nRosterTimer = c_nRosterInterval,
+  nPartTimer = 0,
+  nSerial = 0,
+  nCursor = 0,
+  tParts = {}, -- host: roster packets waiting to go out
+  tNear = {}, -- host: visitors in the current roster, and as a set
+  tNearSet = {},
+  tSent = {}, -- host: handle -> {x, y, z, yaw, nTime} last streamed
+  tRx = nil, -- guest: roster being received
+  tSeen = {}, -- guest: handle -> visitor
+  tBound = {}, -- guest: entity -> handle
+  tHidden = {}, -- guest: entity -> true
+  tCap = nil, -- guest: own {nCap, bUse} while the host's number applies
+}
+
+local Log = function(_s)
+  if s.nLogs < c_nLogLimit then
+    s.nLogs = s.nLogs + 1
+    Bridge.Log("visitor sync: " .. _s)
+  end
+end
+
+local Round = function(_n)
+  return math.floor(_n + 0.5)
+end
+
+local IsNumber = function(_n, _nMin, _nMax)
+  return type(_n) == "number" and _n == _n and _n >= _nMin and _n <= _nMax
+end
+
+local IsInt = function(_n, _nMin, _nMax)
+  return IsNumber(_n, _nMin, _nMax) and _n == math.floor(_n)
+end
+
+local IsCm = function(_n)
+  return IsNumber(_n, -1e7, 1e7)
+end
+
+local Array = function(_t)
+  return setmetatable(_t or {}, api.json and api.json.GetArrayMetatable and api.json.GetArrayMetatable() or nil)
+end
+
+local World = function()
+  return api.world.GetWorldAPIs()
+end
+
+-- Every visitor in the park. There is no list call: SelectAndEditComponent (Lua) keeps the type of every selectable entity
+-- and its world API shows only methods, so one of them is borrowed to reach the table.
+-- shortcut: walks all selectable entities (27,000 take 2 ms, every 5 s); keep an own list if huge zoos hitch.
+local ListVisitors = function(_tWorld)
+  local tOut = {}
+  local bOk, sError = pcall(function()
+    local Component = require("Components.UI.SelectAndEditComponent")
+    local fnFind = Component.FindParentWithComponent
+    local tSelf
+    Component.FindParentWithComponent = function(self)
+      tSelf = self
+    end
+    local bCall, sCall = pcall(function()
+      _tWorld.SelectAndEditComponent:GetTypeOfEntity(-1)
+    end)
+    Component.FindParentWithComponent = fnFind
+    if tSelf == nil then
+      Log("no visitor list: " .. tostring(bCall) .. " " .. tostring(sCall))
+      return
+    end
+    for nEnt, sType in pairs(tSelf.tEntities) do
+      if sType == "Guest" then
+        table.insert(tOut, nEnt)
+      end
+    end
+  end)
+  if not bOk then
+    Log("visitor list error: " .. tostring(sError))
+  end
+  table.sort(tOut)
+  return tOut
+end
+
+-- The visible body (nil when it is not loaded).
+local BodyOf = function(_tWorld, _nEnt)
+  local bOk, nVis = pcall(_tWorld.guests.GetGuestVisualEntityID, _tWorld.guests, _nEnt)
+  if not bOk or type(nVis) ~= "number" or nVis == 0 or not _tWorld.transform:HasTransform(nVis) then
+    return nil
+  end
+  return nVis
+end
+
+local PoseOf = function(_tWorld, _nEnt)
+  local tr = _tWorld.transform:CalculateWorldTransform(_nEnt)
+  local p, f = tr:GetPos(), tr:GetF()
+  return p:GetX(), p:GetY(), p:GetZ(), math.atan(f:GetX(), f:GetZ())
+end
+
+-- "[GuestName_Default:Forename=[GuestName_Forename_Male_01264]:Surname=[GuestName_Surname_00849]]" -> "Male_01264_00849"
+local KeyOf = function(_tWorld, _nEnt)
+  local bOk, sName = pcall(_tWorld.guests.GetGuestUIName, _tWorld.guests, _nEnt)
+  if not bOk or type(sName) ~= "string" then
+    return ""
+  end
+  local sFore, sSur = string.match(sName, "Forename_(%a+_%d+)%].-Surname_(%d+)")
+  if sFore ~= nil then
+    sName = sFore .. "_" .. sSur
+  end
+  return #sName <= 64 and sName or ""
+end
+
+-- {nEnt, nAge, nGender, sKey, x, y, z, yaw} or nil.
+local Describe = function(_tWorld, _nEnt)
+  local bOk, t = pcall(function()
+    if BodyOf(_tWorld, _nEnt) == nil then
+      return nil
+    end
+    local d = _tWorld.guests:GetGuestData(_nEnt)
+    if c_tAge[d.nAge] == nil then
+      return nil
+    end
+    local x, y, z, yaw = PoseOf(_tWorld, _nEnt)
+    return {nEnt = _nEnt, nAge = d.nAge, nGender = d.nGender == 1 and 1 or 0, sKey = KeyOf(_tWorld, _nEnt), x = x, y = y,
+      z = z, yaw = yaw}
+  end)
+  return bOk and t or nil
+end
+
+local RatingManager = function()
+  local tScript = api.world.GetScript(api.world.GetActive())
+  return tScript.tEnvironment:RequestInterface("Interfaces.IParkRatingManager")
+end
+
+-- ---- host ------------------------------------------------------------------------------------------------
+-- The visitors around (_x, _z): nearest first, those already streamed kept a little longer so nobody flickers at the edge.
+-- Returns them and the radius inside which the list is complete.
+local BuildNear = function(_x, _z)
+  local tWorld = World()
+  local tAll, nRadius = {}, c_nAreaM
+  for _, nEnt in ipairs(ListVisitors(tWorld)) do
+    local bOk, x, _, z = pcall(PoseOf, tWorld, nEnt)
+    if bOk then
+      local d = math.sqrt((x - _x) ^ 2 + (z - _z) ^ 2)
+      local nBonus = s.tNearSet[nEnt] and c_nKeepM - c_nAreaM or 0
+      if d - nBonus <= c_nAreaM then
+        table.insert(tAll, {nEnt = nEnt, d = d, nRank = d - nBonus})
+      end
+    end
+  end
+  table.sort(tAll, function(a, b)
+    if a.nRank ~= b.nRank then
+      return a.nRank < b.nRank
+    end
+    return a.nEnt < b.nEnt
+  end)
+  local tOut = {}
+  for _, t in ipairs(tAll) do
+    local tVisitor = #tOut < c_nMaxVisitors and Describe(tWorld, t.nEnt) or nil
+    if tVisitor ~= nil then
+      table.insert(tOut, tVisitor)
+    elseif #tOut >= c_nMaxVisitors then
+      nRadius = math.min(nRadius, t.d)
+    end
+  end
+  return tOut, nRadius
+end
+
+-- Roster packets for the visitors around a point (nil: only the number of visitors).
+VisitorSync.BuildRoster = function(_x, _z)
+  local tNear, nRadius = {}, 0
+  if _x ~= nil then
+    tNear, nRadius = BuildNear(_x, _z)
+  end
+  s.tNear, s.tNearSet = {}, {}
+  for _, t in ipairs(tNear) do
+    table.insert(s.tNear, t.nEnt)
+    s.tNearSet[t.nEnt] = true
+  end
+  for h in pairs(s.tSent) do
+    if not s.tNearSet[h] then
+      s.tSent[h] = nil
+    end
+  end
+  s.nSerial = s.nSerial + 1
+  local nParts = math.max(1, math.ceil(#tNear / c_nRowsPerPart))
+  local nTotal = World().guests:GetNumGuests()
+  local tOut = {}
+  for p = 1, nParts do
+    local a = Array()
+    for i = (p - 1) * c_nRowsPerPart + 1, math.min(#tNear, p * c_nRowsPerPart) do
+      local t = tNear[i]
+      table.insert(a, Array({t.nEnt, t.nAge, t.nGender, t.sKey, Round(t.x * 100), Round(t.y * 100), Round(t.z * 100),
+        Round(t.yaw * 1000)}))
+    end
+    table.insert(tOut, {k = "crowd", n = s.nSerial, p = p, c = nParts, t = nTotal, x = Round(_x or 0), z = Round(_z or 0),
+      r = math.floor(nRadius), a = a})
+  end
+  return tOut
+end
+
+-- MobSync puts these into its pose packet (nil: nothing to send).
+VisitorSync.TakeRows = function()
+  local nTotal = #s.tNear
+  if nTotal == 0 then
+    return nil
+  end
+  local tWorld = World()
+  local a = Array()
+  local nFrom = s.nCursor
+  for i = 1, nTotal do
+    local nAt = (nFrom + i - 1) % nTotal + 1
+    local h = s.tNear[nAt]
+    local bOk, x, y, z, yaw = pcall(PoseOf, tWorld, h)
+    if bOk then
+      local tLast = s.tSent[h]
+      if tLast == nil or math.abs(tLast.x - x) + math.abs(tLast.y - y) + math.abs(tLast.z - z) > 0.05 or
+        math.abs(tLast.yaw - yaw) > 0.1 or s.nClock - tLast.nTime >= c_nIdleResend then
+        s.tSent[h] = {x = x, y = y, z = z, yaw = yaw, nTime = s.nClock}
+        table.insert(a, Array({h, Round(x * 100), Round(y * 100), Round(z * 100), Round(yaw * 1000)}))
+        if #a >= c_nRowsPerTick then
+          s.nCursor = nAt -- round robin, so a crowded place still updates everybody in turn
+          break
+        end
+      end
+    end
+  end
+  return #a > 0 and a or nil
+end
+
+local HostUpdate = function(_nDt)
+  s.nRosterTimer = s.nRosterTimer + _nDt
+  s.nPartTimer = s.nPartTimer + _nDt
+  if #s.tParts > 0 then
+    if s.nPartTimer >= c_nPartInterval and not Bridge.IsApplying() then
+      s.nPartTimer = 0
+      Bridge.SendPacket(c_nEventPacket, nil, table.remove(s.tParts, 1))
+    end
+  elseif s.nRosterTimer >= c_nRosterInterval then
+    s.nRosterTimer = 0
+    local t = Presence.GetFriendPose()
+    s.tParts = VisitorSync.BuildRoster(t and (t.x or t.px), t and (t.z or t.pz))
+  end
+end
+
+-- ---- guest: bodies ---------------------------------------------------------------------------------------
+local SetHidden = function(_nEnt, _bHidden)
+  if (s.tHidden[_nEnt] == true) ~= _bHidden then
+    s.tHidden[_nEnt] = _bHidden or nil
+    local guests = World().guests
+    pcall(guests.SetPeepHidden, guests, _nEnt, _bHidden)
+  end
+end
+
+-- The engine sets its own clip only when the visitor's activity changes, so ours is repeated twice a second.
+local SetClip = function(_m, _nVis, _bMoving, _nSpeed)
+  local nRate = _bMoving and math.max(0.6, math.min(1.6, Round(_nSpeed / c_nWalkMps * 5) / 5)) or 1.0
+  local sClip = _m.sPrefix .. (_bMoving and "$WalkBase" or "$StandBaseIdle01")
+  if sClip ~= _m.sClip or nRate ~= _m.nRate or s.nClock >= _m.nAnimAt then
+    api.animationcontrol.SetBaseAnimation(_nVis, sClip, nRate, false, 0.0, true)
+    if sClip == _m.sClip and nRate ~= _m.nRate then
+      api.animationcontrol.SetPlaybackRate(_nVis, nRate)
+    end
+    _m.sClip, _m.nRate, _m.nAnimAt = sClip, nRate, s.nClock + c_nAnimInterval
+  end
+end
+
+-- Gives the local visitor back to its own simulation.
+local Release = function(_m, _bEntityGone)
+  local nEnt, nVis = _m.nEnt, _m.nVis
+  if nEnt == nil then
+    return
+  end
+  s.tBound[nEnt] = nil
+  if not _bEntityGone and nVis ~= nil then
+    pcall(function()
+      local tWorld = World()
+      if BodyOf(tWorld, nEnt) == nVis then
+        tWorld.transform:SetTransform(nVis, _m.trLocal)
+        _m.nAnimAt = 0
+        SetClip(_m, nVis, _m.nSimSpeed > 0.3, _m.nSimSpeed)
+      end
+    end)
+  end
+  _m.nEnt, _m.nVis, _m.trLocal, _m.tSim = nil, nil, nil, nil
+end
+
+local Stop = function(_bEntitiesGone)
+  for _, m in pairs(s.tSeen) do
+    Release(m, _bEntitiesGone)
+  end
+  if not _bEntitiesGone then
+    for nEnt in pairs(s.tHidden) do
+      SetHidden(nEnt, false)
+    end
+    if s.tCap ~= nil then
+      pcall(function()
+        RatingManager():SetGuestCap(s.tCap.nCap, s.tCap.bUse)
+      end)
+    end
+  end
+  if s.bMirror then
+    Log("mirror off")
+  end
+  s.tSeen, s.tBound, s.tHidden, s.tRx, s.tCap, s.bMirror = {}, {}, {}, nil, nil, false
+end
+
+local IsGuest = function()
+  return s.bTestGuest or (Bridge.GetRole() == "client" and Bridge.IsPeerConnected())
+end
+
+local ApplyCap = function(_nTotal)
+  local tManager = RatingManager()
+  if s.tCap == nil then
+    local nCap, bUse = tManager:GetGuestCap()
+    s.tCap = {nCap = nCap, bUse = bUse == true}
+  end
+  tManager:SetGuestCap(math.max(1, _nTotal), true)
+end
+
+-- ---- guest: receive --------------------------------------------------------------------------------------
+local Bind = function(_m, _tLocal)
+  Release(_m, false)
+  _m.nEnt = _tLocal.nEnt
+  _m.sPrefix = c_tAge[_m.nAge] .. (_m.nGender == 1 and "F" or "M")
+  _m.sClip, _m.nRate, _m.nAnimAt, _m.nSimSpeed = nil, nil, 0, 0
+  s.tBound[_tLocal.nEnt] = _m.h
+end
+
+local SetTarget = function(_m, _x, _y, _z, _nYaw)
+  local x0, y0, z0, yaw0 = _m.x or _x, _m.y or _y, _m.z or _z, _m.yaw or _nYaw
+  local d = math.sqrt((_x - x0) ^ 2 + (_y - y0) ^ 2 + (_z - z0) ^ 2)
+  if d > c_nSnapM then
+    x0, y0, z0, yaw0, d = _x, _y, _z, _nYaw, 0
+  end
+  local nTurn = (_nYaw - yaw0 + math.pi) % (2 * math.pi) - math.pi
+  _m.tFrom, _m.tTo = {x0, y0, z0, yaw0}, {_x, _y, _z, yaw0 + nTurn}
+  _m.nDur = math.max(0.1, math.min(1.0, s.nClock - (_m.nAt or s.nClock)))
+  _m.nAt = s.nClock
+  _m.nSpeed = d / _m.nDur
+  _m.trShow = nil
+end
+
+local ApplyRoster = function(_rx)
+  local tWorld = World()
+  local tByEnt, tByKey, tLocals = {}, {}, {}
+  for _, nEnt in ipairs(ListVisitors(tWorld)) do
+    local t = Describe(tWorld, nEnt)
+    if t ~= nil then
+      table.insert(tLocals, t)
+      tByEnt[nEnt] = t
+      local sIdx = t.nAge .. "|" .. t.nGender .. "|" .. t.sKey
+      if t.sKey ~= "" and tByKey[sIdx] == nil then
+        tByKey[sIdx] = t
+      end
+    end
+  end
+  local tNow = {}
+  for _, r in ipairs(_rx.tRows) do
+    tNow[r[1]] = true
+  end
+  for h, m in pairs(s.tSeen) do
+    if m.nEnt ~= nil and tByEnt[m.nEnt] == nil then
+      Release(m, true) -- left the park here
+    end
+    if not tNow[h] then
+      Release(m, false)
+      s.tSeen[h] = nil
+    end
+  end
+  for nEnt in pairs(s.tHidden) do
+    if tByEnt[nEnt] == nil then
+      s.tHidden[nEnt] = nil
+    end
+  end
+  local tTaken = {}
+  for _, r in ipairs(_rx.tRows) do
+    local m = s.tSeen[r[1]]
+    if m == nil then
+      m = {h = r[1], nAge = r[2], nGender = r[3]}
+      s.tSeen[m.h] = m
+      SetTarget(m, r[5] / 100, r[6] / 100, r[7] / 100, r[8] / 1000)
+    end
+    local tSame = r[4] ~= "" and tByKey[m.nAge .. "|" .. m.nGender .. "|" .. r[4]] or nil
+    if tSame ~= nil and not tTaken[tSame.nEnt] then
+      tTaken[tSame.nEnt] = true
+      if m.nEnt ~= tSame.nEnt then
+        local tOther = s.tSeen[s.tBound[tSame.nEnt] or 0]
+        if tOther ~= nil then
+          Release(tOther, false) -- was only standing in for somebody else
+        end
+        Bind(m, tSame)
+      end
+    end
+  end
+  for _, r in ipairs(_rx.tRows) do
+    local m = s.tSeen[r[1]]
+    if m.nEnt == nil then
+      local tBest, nBest
+      for _, t in ipairs(tLocals) do
+        if s.tBound[t.nEnt] == nil and t.nAge == m.nAge and t.nGender == m.nGender then
+          local d = (t.x - m.tTo[1]) ^ 2 + (t.z - m.tTo[3]) ^ 2
+          if nBest == nil or d < nBest then
+            tBest, nBest = t, d
+          end
+        end
+      end
+      if tBest ~= nil then
+        Bind(m, tBest)
+      end
+    end
+  end
+  for _, t in ipairs(tLocals) do
+    SetHidden(t.nEnt, s.tBound[t.nEnt] == nil and (t.x - _rx.x) ^ 2 + (t.z - _rx.z) ^ 2 < _rx.r ^ 2)
+  end
+  ApplyCap(_rx.t)
+end
+
+local IsRow = function(_r)
+  return type(_r) == "table" and IsInt(_r[1], 1, 1e15) and IsInt(_r[2], 0, 2) and IsInt(_r[3], 0, 1) and
+    type(_r[4]) == "string" and #_r[4] <= 64 and IsCm(_r[5]) and IsCm(_r[6]) and IsCm(_r[7]) and IsNumber(_r[8], -1e4, 1e4)
+end
+
+local OnRoster = function(_d)
+  if not (IsInt(_d.n, 1, 1e15) and IsInt(_d.c, 1, c_nMaxParts) and IsInt(_d.p, 1, _d.c) and IsInt(_d.t, 0, c_nMaxCrowd) and
+    IsNumber(_d.x, -1e5, 1e5) and IsNumber(_d.z, -1e5, 1e5) and IsNumber(_d.r, 0, c_nKeepM)) or type(_d.a) ~= "table" or
+    #_d.a > c_nRowsPerPart then
+    Log("malformed roster dropped")
+    return
+  end
+  if s.tRx == nil or s.tRx.n ~= _d.n or s.tRx.c ~= _d.c then
+    s.tRx = {n = _d.n, c = _d.c, t = _d.t, x = _d.x, z = _d.z, r = _d.r, nGot = 0, tSeen = {}, tRows = {}}
+  end
+  local rx = s.tRx
+  if rx.tSeen[_d.p] then
+    return
+  end
+  rx.tSeen[_d.p] = true
+  rx.nGot = rx.nGot + 1
+  for _, r in ipairs(_d.a) do
+    if IsRow(r) then
+      table.insert(rx.tRows, r)
+    else
+      rx.bBad = true
+    end
+  end
+  if rx.nGot < rx.c then
+    return
+  end
+  s.tRx = nil
+  if rx.bBad then
+    Log("roster with bad rows ignored") -- a dropped row would hide a visitor the host has
+    return
+  end
+  if not s.bMirror then
+    s.bMirror = true
+    Log("mirror on")
+  end
+  local bOk, sError = pcall(ApplyRoster, rx)
+  if not bOk then
+    Log("roster error: " .. tostring(sError))
+  end
+end
+
+-- Field v of a pose packet (called by MobSync).
+VisitorSync.OnRows = function(_a)
+  if not s.bMirror or not IsGuest() or type(_a) ~= "table" then
+    return
+  end
+  for i = 1, math.min(#_a, c_nMaxVisitors) do
+    local r = _a[i]
+    local m = type(r) == "table" and IsInt(r[1], 1, 1e15) and s.tSeen[r[1]] or nil
+    if m ~= nil and IsCm(r[2]) and IsCm(r[3]) and IsCm(r[4]) and IsNumber(r[5], -1e4, 1e4) then
+      SetTarget(m, r[2] / 100, r[3] / 100, r[4] / 100, r[5] / 1000)
+    end
+  end
+end
+
+-- ---- guest: per frame ------------------------------------------------------------------------------------
+local Step = function(_tWorld, _m)
+  if _m.trShow == nil then -- kept once the target is reached: most visitors stand
+    local k = math.min(1, (s.nClock - _m.nAt) / _m.nDur)
+    local f, t = _m.tFrom, _m.tTo
+    _m.x, _m.y, _m.z = f[1] + (t[1] - f[1]) * k, f[2] + (t[2] - f[2]) * k, f[3] + (t[3] - f[3]) * k
+    _m.yaw = f[4] + (t[4] - f[4]) * k
+    local q = Quaternion.FromYawPitchRoll(Vector3:new(_m.yaw, 0, 0))
+    _m.trShow = TransformQ.FromOrPos(q, Vector3:new(_m.x, _m.y, _m.z))
+    _m.bReached = k == 1
+  end
+  local trShow = _m.trShow
+  if not _m.bReached then
+    _m.trShow = nil
+  end
+  local nVis = _m.nEnt ~= nil and BodyOf(_tWorld, _m.nEnt) or nil
+  if nVis == nil then
+    _m.nVis = nil
+    return
+  end
+  local transform = _tWorld.transform
+  if _m.nVis ~= nVis then
+    _m.nVis, _m.trLocal, _m.nAnimAt = nVis, transform:GetTransform(nVis), 0 -- put back on release
+  end
+  local trBody = transform:CalculateWorldTransform(_m.nEnt)
+  if _m.tSim == nil or s.nClock - _m.tSim.nAt >= c_nAnimInterval then
+    local p = trBody:GetPos()
+    if _m.tSim ~= nil then
+      _m.nSimSpeed = math.sqrt((p:GetX() - _m.tSim.x) ^ 2 + (p:GetZ() - _m.tSim.z) ^ 2) / (s.nClock - _m.tSim.nAt)
+    end
+    _m.tSim = {x = p:GetX(), z = p:GetZ(), nAt = s.nClock}
+  end
+  transform:SetTransform(nVis, trBody:ToLocal(trShow))
+  SetClip(_m, nVis, _m.nSpeed > 0.15 and s.nClock - _m.nAt < _m.nDur + 0.6, _m.nSpeed)
+end
+
+-- ---- module API ------------------------------------------------------------------------------------------
+VisitorSync.Install = function()
+  s.bInstalled = true
+  s.nRosterTimer = c_nRosterInterval
+  s.tParts, s.tNear, s.tNearSet, s.tSent = {}, {}, {}, {}
+end
+
+VisitorSync.Uninstall = function()
+  Stop(false)
+  s.bInstalled, s.bTestGuest = false, false
+end
+
+-- A park was (re)loaded: the old entities are gone.
+VisitorSync.ResetSnapshot = function()
+  Stop(true)
+  s.nRosterTimer = c_nRosterInterval
+  s.tParts, s.tNear, s.tNearSet, s.tSent = {}, {}, {}, {}
+end
+
+VisitorSync.Update = function(_nDt)
+  if not s.bInstalled then
+    return
+  end
+  s.nClock = s.nClock + _nDt
+  if IsGuest() then
+    if s.bMirror then
+      local tWorld = World()
+      for h, m in pairs(s.tSeen) do
+        local bOk, sError = pcall(Step, tWorld, m)
+        if not bOk then
+          Log("step error " .. tostring(h) .. ": " .. tostring(sError))
+          Release(m, false)
+        end
+      end
+    end
+    return
+  end
+  if s.bMirror then
+    Stop(false)
+  end
+  if Bridge.GetRole() == "host" and Bridge.IsPeerConnected() and not Bridge.IsLoopback() then
+    HostUpdate(_nDt)
+  else
+    s.tParts, s.tNear, s.tNearSet = {}, {}, {}
+  end
+end
+
+VisitorSync.OnPacket = function(_tMsg)
+  local d = _tMsg.tData
+  if _tMsg.nType ~= c_nEventPacket or type(d) ~= "table" or d.k ~= "crowd" then
+    return false
+  end
+  if s.bInstalled and IsGuest() then
+    OnRoster(d)
+  end
+  return true
+end
+
+-- Autotest only: play the guest without a host.
+VisitorSync.SetTestGuest = function(_bOn)
+  s.bTestGuest = _bOn == true
+  if not s.bTestGuest then
+    Stop(false)
+  end
+end
+
+-- Autotest only.
+VisitorSync.ListVisitors = function()
+  return ListVisitors(World())
+end
+
+VisitorSync.GetEntity = function(_h)
+  return s.tSeen[_h] and s.tSeen[_h].nEnt or nil
+end
+
+-- The entity that shows the host's pose (nil until it is shown).
+VisitorSync.GetShown = function(_h)
+  return s.tSeen[_h] and s.tSeen[_h].nVis or nil
+end
+
+VisitorSync.IsHidden = function(_nEnt)
+  return s.tHidden[_nEnt] == true
+end
+
+VisitorSync.GetStats = function()
+  local t = {nSeen = 0, nBound = 0, nShown = 0, nHidden = 0}
+  for _, m in pairs(s.tSeen) do
+    t.nSeen = t.nSeen + 1
+    t.nBound = t.nBound + (m.nEnt ~= nil and 1 or 0)
+    t.nShown = t.nShown + (m.nVis ~= nil and 1 or 0)
+  end
+  for _ in pairs(s.tHidden) do
+    t.nHidden = t.nHidden + 1
+  end
+  return t
+end

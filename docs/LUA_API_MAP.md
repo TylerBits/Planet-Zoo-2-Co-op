@@ -271,6 +271,11 @@ Actions seen: `animals:AttemptToSendToTradeCentre`, `animals:RemoveAnimal`, `ani
 `exhibits:AddAnimalToExhibit`, `exhibits:AddColonyAnimalToExhibit`, `exhibits:AttemptToSendToTradeCentre`,
 `exhibits:SetExhibitAnimalUsingContraceptiveUsingUID`, `exhibits:RequestExhibitAnimalSpawnerPreviewSpawn`.
 Market purchase is not called from Lua directly; it surfaces as `MsgType_AnimalPurchasedMessage`.
+Visitors, retail-verified 2026-11-30 (`visitor_sync`): `guests:GetGuestVisualEntityID(guest)` (child named `Visuals`, local transform
+never written by the engine), `GetGuestData` (`nAge` 0/1/2 = child/teen/adult, `nGender` 0/1 = male/female, `nGroupType`), `GetGuestUIName`
+(kept in the save), `GetGuestGroupID`, `IsGroupInsidePark`, `SetPeepHidden(guest, bHidden)`, `GetNumGuests`; no list call: the entities are
+in `SelectAndEditComponent.tEntities` (value `"Guest"`). `api.animationcontrol.SetBaseAnimation(visual, clip, rate, false, 0.0, true)`
+works on them only with blend time 0. `IParkRatingManager:GetGuestCap()` -> `nCap, bUse`; `SetGuestCap(nCap, bUse)`.
 Retail-verified 2026-11-30 (`mob_sync`): `animals:EntityIDToAnimalGUID` (UUID kept in the save), `animals:GetAnimalVisual` (the walking
 entity; its transform is rewritten from the simulation every frame, so `transform:SetTransform` on it only changes what is drawn),
 `animals:GetAgeStatus` against `animals.Juvenile` (there is no `IsJuvenile`), `staff:GetStaffRawName`, `staff:IsAtStaffBuilding`,

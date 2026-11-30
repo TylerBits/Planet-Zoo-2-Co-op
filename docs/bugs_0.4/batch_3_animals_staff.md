@@ -69,3 +69,7 @@ not bisected, and no mod code calls them.
 1. Offline suite passes: `python tools/run_all_tests.py --quiet`.
 2. Dev install (`taskkill /IM PlanetZoo2.exe /F` → `python tools/build_ovl_mod.py --install`) and run live autotest verification; quote verbatim `AUTOTEST_CHECK ... PASS` lines (or mark `"offline only, NOT verified in game"` for 2-PC-only symptoms).
 3. Commit atomically (`fix(animals,staff): ...`) and mark completed IDs in `docs/BUGS_0.4.md`.
+
+- [~] **[NPC-02] [Medium] Park Visitors Are Not Synced**
+  - **Status (2026-11-30): implemented, live solo (`visitor_sync`), 2-PC untested.** Host-authoritative around the friend's camera,
+    `docs/MOB_SYNC_PLAN.md` (Park visitors).
