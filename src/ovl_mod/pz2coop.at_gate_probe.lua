@@ -157,8 +157,11 @@ local StepGPSetup = function()
       s.gpGatePlaced = true
       local BuildSync = require("PZ2Coop.BuildSync")
       local tx, ty, tz = s.gpBuildPos.x, s.gpBuildPos.y, s.gpBuildPos.z
+      tx = tx - 50 -- the fence loop stands 50 m west of the camera
       local y1 = RaycastGroundY(tx + 4, tz, ty)
       BuildSync.QueueJob(function()
+        local undo = api.undo
+        while undo.IsBusy() do coroutine.yield() end
         local w = api.world.GetWorldAPIs()
         local api_hb = w.habitatboundary
         local h = w.editors:CreateUndoOperationsHierarchy()
@@ -191,8 +194,23 @@ local StepGPSetup = function()
         end)
         cl:RefreshAdjacentPosts()
         h:EndVolumeModificationsBlock()
-        h:Commit()
-        Log("GP: PlaceAttachableProp(habitatgate) ok=" .. tostring(bOk) .. " res=" .. tostring(sRes))
+        api_hb:AddCashDeltaOperation(cl, false)
+        local bt, pt = undo.PreviewChangeList(h:GetFullUndoChangeList())
+        while bt ~= nil and not undo.IsOperationComplete(bt) do coroutine.yield() end
+        h:BeginVolumeModificationsBlock()
+        h:SetPerformTerrainModificationsModifyVolumes(true)
+        h:EndVolumeModificationsBlock()
+        local bCan = false
+        if pt ~= nil then
+          bCan = undo.CanCommitPreview(pt)
+          while bCan == nil do coroutine.yield() bCan = undo.CanCommitPreview(pt) end
+          local ct = bCan and undo.CommitPreview(pt) or undo.CancelPreview(pt)
+          while ct ~= nil and not undo.IsOperationComplete(ct) do coroutine.yield() end
+          if bCan then
+            undo.Checkpoint({sMode = "AutotestGate"})
+          end
+        end
+        Log("GP: PlaceAttachableProp(habitatgate) ok=" .. tostring(bOk) .. " res=" .. tostring(sRes) .. " committed=" .. tostring(bCan))
       end, "gp place gate")
       return
     end

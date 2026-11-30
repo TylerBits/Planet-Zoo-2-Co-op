@@ -155,6 +155,91 @@ Plan.Register = function(ctx)
     if (bFriendOk and bOwnOk and s.nStageTime >= 3.0) or s.nStageTime >= 10.0 then
       Record("veh_seated_clips", bFriendOk and bOwnOk and tFD == nil,
         string.format("friend(seat3)=%s own(seat2)=%s driverRigLeft=%s", sFriend, sOwn, tostring(tFD ~= nil)))
+      SetStage("vc_many")
+    end
+  end
+
+  -- Four players in one buggy: slot 1 drives, we sit in seat 2, slots 2 and 3 in the back. Seats are written into the
+  -- registry (loopback ignores seat packets); looks and poses arrive as packets.
+  local StepMany = function()
+    local vc = s.vc
+    local st = Vehicles().GetState()
+    local P = Presence()
+    local tM = vc.tMany
+    if tM == nil then
+      tM = {}
+      vc.tMany = tM
+      local tLook = P.GetFriendAvatarData(0)
+      for n = 1, 3 do
+        P.OnPacket({nType = 0x12, nSender = n, tData = tLook})
+      end
+      SetFriendSeat(nil)
+      st.tSeats[1], st.tSeats[3], st.tSeats[4] = {peer = 1, name = "P1"}, {peer = 2, name = "P2"}, {peer = 3, name = "P3"}
+      tM.x, tM.y, tM.z, tM.yaw = VehPose(vc.nVeh)
+    end
+    for n = 1, 3 do
+      P.OnPacket({nType = 0x10, nSender = n, tData = {cx = tM.x, cy = tM.y + 1.55, cz = tM.z, px = tM.x, py = tM.y, pz = tM.z,
+        yaw = 0, pitch = 0, m = 1}})
+    end
+    local Pose = function(_nSlot, _nDx)
+      Vehicles().OnPacket({nType = c_nPosePacket, nSender = _nSlot, tData = {k = "vpose", x = tM.x + _nDx, y = tM.y, z = tM.z,
+        yaw = tM.yaw, pitch = 0, roll = 0, spd = 0, steer = 0}})
+    end
+    if tM.sPhase == nil then
+      local tFD = st.tFriendDriver
+      local b1 = P.GetFriendBody(1)
+      local bRig = tFD ~= nil and tFD.nAvatar ~= nil and tFD.co == nil and b1 ~= nil and b1.bHidden == true
+      local b2, b3 = P.GetFriendBody(2), P.GetFriendBody(3)
+      local s2, i2 = ClipInfo(b2)
+      local s3, i3 = ClipInfo(b3)
+      local bBack = EndsWith(s2, "$OnRideSitIdle") and EndsWith(s3, "$OnRideSitIdle") and b2.nVehicleParent == vc.nVeh and
+        b3.nVehicleParent == vc.nVeh and b2.bHidden ~= true and b3.bHidden ~= true
+      if not (bRig and bBack and s.nStageTime >= 3.0) and s.nStageTime < 20.0 then
+        Pose(1, 0)
+        return
+      end
+      local nGap = -1
+      pcall(function()
+        local t = api.world.GetWorldAPIs().transform
+        local a, b = t:CalculateWorldTransform(b2.tParent.nId):GetPos(), t:CalculateWorldTransform(b3.tParent.nId):GetPos()
+        nGap = math.sqrt((a:GetX() - b:GetX()) ^ 2 + (a:GetZ() - b:GetZ()) ^ 2)
+      end)
+      Record("veh_four_players", st.nLocalSeat == 2 and bRig and bBack and nGap > 0.4, string.format(
+        "localSeat=%s driverRig(slot1)=%s slot2(seat3)=%s slot3(seat4)=%s gap=%.2fm", tostring(st.nLocalSeat), tostring(bRig), i2,
+        i3, nGap))
+      tM.sPhase, tM.nAt = "passenger", s.nStageTime
+    end
+    local x, _, z = VehPose(vc.nVeh)
+    local nMoved = x and math.sqrt((x - tM.x) ^ 2 + (z - tM.z) ^ 2) or -1
+    if tM.sPhase == "passenger" then
+      Pose(1, 0)
+      Pose(2, 4.0) -- slot 2 is a passenger: must be ignored
+      tM.nPassenger = math.max(tM.nPassenger or 0, nMoved)
+      if s.nStageTime - tM.nAt >= 2.0 then
+        tM.sPhase, tM.nAt = "driver", s.nStageTime
+      end
+    elseif tM.sPhase == "driver" then
+      Pose(1, math.min(4.0, (s.nStageTime - tM.nAt) * 3.0))
+      if s.nStageTime - tM.nAt >= 3.0 then
+        Record("veh_only_driver_moves", tM.nPassenger < 0.3 and math.abs(nMoved - 4.0) < 0.5, string.format(
+          "moved by passenger=%.2fm by driver=%.2fm (want 0, 4)", tM.nPassenger, nMoved))
+        tM.sPhase, tM.nAt = "leave", s.nStageTime
+        local fnHere = Bridge.IsPlayerHere
+        tM.fnHere = fnHere
+        Bridge.IsPlayerHere = function(_n, ...)
+          return _n ~= 2 and fnHere(_n, ...)
+        end
+      end
+    elseif s.nStageTime - tM.nAt >= 1.5 then
+      Bridge.IsPlayerHere = tM.fnHere
+      local b3 = P.GetFriendBody(3)
+      Record("veh_leave_frees_seat", st.tSeats[3] == nil and st.tSeats[1] ~= nil and st.tSeats[1].peer == 1 and
+        st.tSeats[4] ~= nil and st.tSeats[4].peer == 3 and st.nLocalSeat == 2 and b3 ~= nil and b3.nVehicleParent == vc.nVeh,
+        string.format("seat1=%s seat3=%s seat4=%s local=%s", tostring(st.tSeats[1] and st.tSeats[1].peer),
+        tostring(st.tSeats[3] and st.tSeats[3].peer), tostring(st.tSeats[4] and st.tSeats[4].peer), tostring(st.nLocalSeat)))
+      st.tSeats[1], st.tSeats[4] = nil, nil
+      st.tRemotePose, st.tSmoothPose = nil, nil
+      SetFriendSeat(3)
       SetStage("vc_lights")
     end
   end
@@ -257,6 +342,7 @@ Plan.Register = function(ctx)
     vc_setup = StepSetup,
     vc_driver = StepDriver,
     vc_seated = StepSeated,
+    vc_many = StepMany,
     vc_lights = StepLights,
     vc_exit = StepExit,
     vc_cleanup = StepCleanup,

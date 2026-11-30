@@ -18,6 +18,7 @@ local type = global.type
 local pairs = global.pairs
 local ipairs = global.ipairs
 local pcall = global.pcall
+local error = global.error
 local coroutine = global.coroutine
 local require = global.require
 local Vector3 = require("Vector3")

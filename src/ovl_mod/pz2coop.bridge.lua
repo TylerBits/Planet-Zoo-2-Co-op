@@ -11,6 +11,7 @@ local tostring = global.tostring
 local tonumber = global.tonumber
 local pairs = global.pairs
 local ipairs = global.ipairs
+local next = global.next
 local type = global.type
 local rawget = global.rawget
 local rawset = global.rawset
