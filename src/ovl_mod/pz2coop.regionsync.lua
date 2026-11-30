@@ -1899,17 +1899,22 @@ RegionSync.OnPacket = function(_tMsg)
     return true
   end
   local sFile = _tMsg.sFile
+  local tArea = nil -- footprint (cm) for the queue's order check
+  if type(tData.z0) == "number" and type(tData.z1) == "number" then
+    local nDx = tData.ox or 0
+    tArea = {x0 = tData.x0 + nDx, x1 = tData.x1 + nDx, z0 = tData.z0, z1 = tData.z1}
+  end
   if tData.k == "path" then
-    BuildSync.QueueRemote(function() Job_ApplyPath(sFile, tData) end, sFile ~= nil, true)
+    BuildSync.QueueRemote(function() Job_ApplyPath(sFile, tData) end, sFile ~= nil, true, tArea)
   elseif tData.k == "fence" and not c_bApplyFences then
     Log("received fence change (" .. tostring(tData.mode or "habitat") .. ", " .. tostring(tData.n) ..
       " items) not applied: fence apply is switched off")
   elseif tData.k == "fence" and tData.mode == "pieces" then
     tData.posts = tData.posts or {}
     tData.panels = tData.panels or {}
-    BuildSync.QueueRemote(function() Job_ApplyFencePieces(tData) end, false, c_bLiveFences)
+    BuildSync.QueueRemote(function() Job_ApplyFencePieces(tData) end, false, c_bLiveFences, tArea)
   elseif tData.k == "fence" then
-    BuildSync.QueueRemote(function() Job_ApplyFence(sFile, tData) end, sFile ~= nil)
+    BuildSync.QueueRemote(function() Job_ApplyFence(sFile, tData) end, sFile ~= nil, false, tArea)
   else
     Log("unknown region kind " .. tostring(tData.k))
   end

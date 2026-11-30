@@ -79,6 +79,7 @@ def main() -> int:
         ("lua syntax", check_lua_syntax),
         ("cpp selftest", [str(selftest)] if selftest.is_file() else None),
         ("ui overlay (DLL vs Py)", [py, "tools/test_ui_overlay.py"]),
+        ("bridge ring", [py, "tools/test_bridge.py"]),
         ("buildsync", [py, "tools/test_buildsync.py"]),
         ("regionsync", [py, "tools/test_regionsync.py"]),
         ("presence + avatar 0x12", [py, "tools/test_presence.py"]),

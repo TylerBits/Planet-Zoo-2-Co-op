@@ -329,6 +329,23 @@ end
 BuildSync.OnPacket({nType = 0x20, tData = {k = "bp", id = 42, x = 0, y = 0, z = 0, yaw = 0 / 0, pitch = 0, roll = 0}})
 for _ = 1, 20 do BuildSync.Update(0.1, true) end
 assert(loaded == nil and has("not in the local database"), "bad premade id loaded something")
+-- While a blueprint tool is open a remote place waits; a delete inside its footprint must wait behind it, a delete
+-- elsewhere must not (plan build_queue: the overtaking delete left the building standing)
+BPM.Init(mode)
+loaded = nil
+local nGone = #destroyed
+parts[903] = {name = "pl_rock_far", pos = vec(500, 2, 500)}
+parts[904] = {name = "pl_rock_near", pos = vec(700, 2, 700)}
+BuildSync.OnPacket({nType = 0x20, sFile = "/run/PZ2Coop/rx_7.bin", tData = {x = 70000, y = 200, z = 70500, ex = 1200, ez = 400}})
+BuildSync.OnPacket({nType = 0x21, tData = {k = "p", n = "pl_rock_near", h = 904, x = 70000, y = 200, z = 70000, r = 250}})
+BuildSync.OnPacket({nType = 0x21, tData = {k = "p", n = "pl_rock_far", h = 903, x = 50000, y = 200, z = 50000, r = 250}})
+for _ = 1, 20 do BuildSync.Update(0.1, true) end
+assert(loaded == nil and #destroyed == nGone + 1 and destroyed[#destroyed] == 903,
+  "delete order wrong while the blueprint tool is open")
+BPM.Shutdown(mode)
+for _ = 1, 40 do BuildSync.Update(0.1, true) end
+assert(loaded == "/run/PZ2Coop/rx_7.bin" and #destroyed == nGone + 2 and destroyed[#destroyed] == 904,
+  "waiting place or its delete not applied after the tool closed")
 assert(not has("job failed"), "a job failed:\n" .. table.concat(log, "\n"))
 return "ok: " .. BuildSync.Summary()
 """

@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -49,6 +50,33 @@ private:
 };
 #pragma warning(pop)
 
+// Producer side of a queue that must not lose messages: what does not fit waits here, in order. Not thread-safe itself:
+// one producer thread at a time, like SPSCQueue::push().
+template <typename Queue, typename T>
+class HeldProducer {
+public:
+    explicit HeldProducer(Queue& queue) : queue_(queue) {}
+
+    void push(T&& value) {
+        flush();
+        if (!held_.empty() || !queue_.push(std::move(value))) {
+            held_.push_back(std::move(value)); // a refused push leaves the value untouched
+        }
+    }
+
+    // True once everything waiting has been handed over.
+    bool flush() {
+        while (!held_.empty() && queue_.push(std::move(held_.front()))) {
+            held_.pop_front();
+        }
+        return held_.empty();
+    }
+
+private:
+    Queue& queue_;
+    std::deque<T> held_;
+};
+
 enum class MsgKind : std::uint8_t {
     Packet, // data = [PacketType byte][payload bytes]
     Json,   // data = UTF-8 JSON text (control commands / status events)
@@ -63,6 +91,7 @@ struct NetMessage {
 inline SPSCQueue<NetMessage, 4096> g_IncomingQueue;
 // IPC thread -> Steam thread (local actions + control commands from the game UI/Lua).
 inline SPSCQueue<NetMessage, 4096> g_OutgoingQueue;
+using NetProducer = HeldProducer<SPSCQueue<NetMessage, 4096>, NetMessage>;
 
 // Echo-suppression guard. Lua sends {"cmd":"apply_begin"} before replaying a remote action and
 // {"cmd":"apply_end"} after; while set, outgoing action packets are dropped instead of queued.

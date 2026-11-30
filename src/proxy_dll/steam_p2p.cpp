@@ -439,6 +439,8 @@ steam::SteamNetworkingConfigValue statusCallbackOption() {
     return option;
 }
 
+NetProducer g_incoming{g_IncomingQueue}; // Steam side only, under g_steamMutex
+
 void emit(const std::string& json) {
     // Session events go to diag.log (routine status/friends polls excepted) so a stuck UI can be traced.
     if (json.find(R"("event":"status")") == std::string::npos && json.find(R"("event":"friends")") == std::string::npos &&
@@ -446,9 +448,7 @@ void emit(const std::string& json) {
         diagLog("steam: event " + json);
     }
     NetMessage msg{MsgKind::Json, std::vector<std::uint8_t>(json.begin(), json.end())};
-    if (!g_IncomingQueue.push(std::move(msg))) {
-        debugLog("incoming queue full, status event dropped");
-    }
+    g_incoming.push(std::move(msg));
 }
 
 void emitError(const char* code) { emit(std::string(R"({"event":"error","code":")") + code + "\"}"); }
@@ -981,7 +981,8 @@ private:
 
     // ---- packets ----------------------------------------------------------------------------
     void receive() {
-        if (!connected_) {
+        // While the game is not reading, messages are left in Steam's own receive queue.
+        if (!g_incoming.flush() || !connected_) {
             return;
         }
         std::array<steam::SteamNetworkingMessage*, 64> msgs{};
@@ -1038,9 +1039,7 @@ private:
         if (bodySize != 0) {
             std::memcpy(msg.data.data() + 1, bodyPtr, bodySize);
         }
-        if (!g_IncomingQueue.push(std::move(msg))) {
-            debugLog("incoming queue full, packet dropped");
-        }
+        g_incoming.push(std::move(msg));
     }
 
     void drainOutgoing() {

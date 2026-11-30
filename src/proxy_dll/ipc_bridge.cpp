@@ -129,6 +129,7 @@ public:
             pollExploreHotkey();
             pumpMessages();
             forwardIncoming();
+            outgoing_.flush();
         }
     }
 
@@ -167,9 +168,7 @@ private:
             msg.kind = MsgKind::Packet;
         }
         msg.data.assign(data.begin(), data.end());
-        if (!g_OutgoingQueue.push(std::move(msg))) {
-            debugLog("outgoing queue full, message dropped");
-        }
+        outgoing_.push(std::move(msg));
     }
 
     void forwardIncoming() {
@@ -686,6 +685,7 @@ private:
     std::string pipeRx_;
 #endif
 
+    NetProducer outgoing_{g_OutgoingQueue};
     FileBridge files_; // line protocol core (+ file transport, dead in retail)
     MemBridge mem_;    // shared Lua-table transport
     HWND clipWindow_ = nullptr;
