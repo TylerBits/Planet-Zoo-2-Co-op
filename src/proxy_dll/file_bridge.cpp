@@ -23,7 +23,9 @@ constexpr std::uintmax_t kMaxSaveFile = 512ull * 1024 * 1024;
 constexpr std::uintmax_t kMaxLuaFile = 16ull * 1024 * 1024;
 constexpr std::uint32_t kMaxSaveChunks = static_cast<std::uint32_t>(kMaxSaveFile / kSaveChunk) + 1;
 constexpr std::size_t kMaxUnacked = 2000;
-constexpr std::uint32_t kRxAttachSlots = 64;
+// Remote buildings wait in Lua while the player holds a blueprint; a reused slot would give one the wrong file.
+// shortcut: 1024 files waiting at once; free them one by one when Lua reports a job done if that is ever reached.
+constexpr std::uint32_t kRxAttachSlots = 1024;
 constexpr auto kLuaTimeout = std::chrono::seconds(10);
 constexpr auto kIncompleteGrace = std::chrono::seconds(5);
 constexpr auto kScanInterval = std::chrono::milliseconds(10);

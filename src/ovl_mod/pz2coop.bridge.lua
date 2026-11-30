@@ -121,6 +121,8 @@ end
 local Queue = function(_sLine)
   if #s.tOutLines < c_nMaxPendingLines then
     table.insert(s.tOutLines, _sLine)
+  else
+    s.nDropped = (s.nDropped or 0) + 1
   end
 end
 
@@ -385,7 +387,8 @@ Bridge.EndApply = function()
   Bridge.SendCommand("apply_end")
 end
 
--- Writes queued lines into the Lua -> DLL ring if they fit (a batch is never split).
+-- Writes queued lines into the Lua -> DLL ring. What does not fit stays in s.sTx and goes out first next time: a
+-- batch larger than the whole ring used to wait for room that could never exist. The DLL joins split lines.
 Bridge.Flush = function(_bForce)
   local t = s.t
   if t == nil or s.sSid == nil or t[c_nSlotClaim] == 0 then
@@ -396,24 +399,36 @@ Bridge.Flush = function(_bForce)
     table.insert(s.tOutLines, 1, Encode({cmd = "hello", sid = s.sSid}))
     table.insert(s.tOutLines, 2, Encode({cmd = "status"}))
   end
-  if #s.tOutLines == 0 then
+  if s.nDropped ~= nil and #s.tOutLines < c_nMaxPendingLines then
+    local nDropped = s.nDropped
+    s.nDropped = nil
+    Bridge.Log("bridge: " .. nDropped .. " outgoing line(s) dropped, the DLL was not reading")
+  end
+  local sTx = s.sTx or ""
+  if #s.tOutLines == 0 and sTx == "" then
     if s.nSinceWrite < c_nHeartbeat and not _bForce then
       return
     end
     table.insert(s.tOutLines, Encode({cmd = "ack", n = "0"})) -- keep-alive for the DLL's liveness check
   end
-  local sText = table.concat(s.tOutLines, "\n") .. "\n"
-  sText = sText .. string.rep("\n", (8 - #sText % 8) % 8)
-  local nSlots = #sText // 8
-  if nSlots > c_nRing - (s.nOutHead - t[c_nSlotOutTail]) then
+  local nFree = c_nRing - (s.nOutHead - t[c_nSlotOutTail])
+  if nFree <= 0 then
     return -- DLL is behind; retry next flush
   end
+  -- Lines stay queued (and counted against c_nMaxPendingLines) while an earlier batch is still going out.
+  if sTx == "" then
+    sTx = table.concat(s.tOutLines, "\n") .. "\n"
+    s.tOutLines = {}
+  end
+  local sText = string.sub(sTx, 1, nFree * 8)
+  s.sTx = string.sub(sTx, nFree * 8 + 1)
+  sText = sText .. string.rep("\n", (8 - #sText % 8) % 8)
+  local nSlots = #sText // 8
   for i = 0, nSlots - 1 do
     t[c_nOutData + (s.nOutHead + i) % c_nRing] = Pack8(sText, i * 8 + 1)
   end
   s.nOutHead = s.nOutHead + nSlots
   t[c_nSlotOutHead] = s.nOutHead -- published after the data
-  s.tOutLines = {}
   s.nSinceWrite = 0
 end
 

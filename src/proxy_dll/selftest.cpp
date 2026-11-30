@@ -77,6 +77,25 @@ int main(int argc, char** argv) {
         check(pz2::jsonQuote(after.c_str()) == "\"" + std::string(64, 'x') + "\"", "jsonQuote cuts at the cap");
     }
 
+    // A full queue keeps the rest in order instead of losing it.
+    {
+        pz2::SPSCQueue<std::unique_ptr<int>, 4> small;
+        pz2::HeldProducer<decltype(small), std::unique_ptr<int>> producer(small);
+        for (int i = 0; i < 10; ++i) {
+            producer.push(std::make_unique<int>(i));
+        }
+        check(!producer.flush(), "held producer reports a backlog");
+        int expected = 0;
+        for (int round = 0; round < 10; ++round) {
+            while (auto value = small.pop()) {
+                check(*value != nullptr && **value == expected, "held producer keeps order");
+                ++expected;
+            }
+            producer.flush();
+        }
+        check(expected == 10 && producer.flush(), "held producer loses nothing");
+    }
+
     // SPSC: one producer, one consumer, strict FIFO, no loss.
     auto queue = std::make_unique<pz2::SPSCQueue<std::uint32_t, 1024>>();
     constexpr std::uint32_t kCount = 2'000'000;
@@ -199,6 +218,20 @@ int main(int argc, char** argv) {
         bridge.forward({pz2::MsgKind::Packet, std::vector<std::uint8_t>(place.begin(), place.end())});
         bridge.forward({pz2::MsgKind::Json, std::vector<std::uint8_t>{'{', '}'}});
         bridge.poll([](bool, std::string_view) {}, t0 + std::chrono::milliseconds(50));
+        // 100 attachments waiting while the player holds a blueprint: none may take another one's file.
+        {
+            const fs::path rxDir = fs::temp_directory_path() / "pz2coop_selftest_rx";
+            fs::remove_all(rxDir, ec);
+            pz2::FileBridge rx;
+            check(rx.open(rxDir), "rx bridge opens");
+            for (int i = 0; i < 100; ++i) {
+                const std::string packet = std::string("\x20{}") + '\0' + "B" + std::to_string(i);
+                rx.forward({pz2::MsgKind::Packet, std::vector<std::uint8_t>(packet.begin(), packet.end())});
+            }
+            check(readText(rxDir / "rx_0.bin") == "B0" && readText(rxDir / "rx_99.bin") == "B99",
+                  "a waiting attachment is not overwritten");
+            fs::remove_all(rxDir, ec);
+        }
         const std::string in1 = readText(dir / "in_1.txt");
         check(in1 == "sid t1\n33 - " + deleteJson +
                          "\n{\"event\":\"save_progress\",\"got\":1,\"total\":3,\"bytes\":262144}"

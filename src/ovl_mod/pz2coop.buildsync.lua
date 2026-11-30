@@ -73,6 +73,8 @@ local c_nSettleLogLimit = 300
 local c_nToolLogLimit = 300
 local c_nProofLimit = 3
 local c_nModeOpTimeout = 30 -- seconds to wait for an idle editor / for its commit of a remote part edit
+local c_nDefaultExtentCm = 5000 -- footprint of a remote building whose sender gave none
+local c_nMaxExtentCm = 100000
 local c_nMaxRetries = 100 -- a remote job re-queued this often (undo never free when it commits) is dropped -- save-proofs per kind (habitat, each volume message type)
 -- Seconds after a premade blueprint commit (extended while its pieces keep settling) during which its groups,
 -- fences, paths and lakes are not sent on their own: the whole blueprint went as one k = "bp" packet.
@@ -597,7 +599,7 @@ local Job_SendPlace = function(_obj, _tKey, _op, _bNoSend)
     return
   end
   Count("sent group")
-  Bridge.SendPacket(c_nPlaceObject, sFile, {x = _tKey.x, y = _tKey.y, z = _tKey.z})
+  Bridge.SendPacket(c_nPlaceObject, sFile, {x = _tKey.x, y = _tKey.y, z = _tKey.z, ex = _tKey.ex, ez = _tKey.ez})
 end
 
 -- h carries the sender's group/part ID as a lookup hint; the receiver only trusts it if its own object with
@@ -668,6 +670,36 @@ end
 
 local Job_ApplyPlace, Job_ApplyDelete, QueueRemote -- defined below; used by the landing-offset correction
 
+-- Ground footprints (cm) of remote jobs: a job may overtake a waiting one only where they do not touch.
+-- The inputs are packet fields, so any type can arrive.
+local IsNum = function(_v)
+  return type(_v) == "number" and IsFinite(_v)
+end
+
+local AreaAround = function(_x, _z, _nHalf)
+  if not IsNum(_x) or not IsNum(_z) then
+    return nil
+  end
+  return {x0 = _x - _nHalf, x1 = _x + _nHalf, z0 = _z - _nHalf, z1 = _z + _nHalf}
+end
+
+-- Widened to the larger side: the sender's extents are axis-aligned on its own copy.
+local PlaceArea = function(_tData)
+  local nExtent = c_nDefaultExtentCm
+  if IsNum(_tData.ex) and IsNum(_tData.ez) then
+    nExtent = math.max(0, math.min(math.max(_tData.ex, _tData.ez), c_nMaxExtentCm))
+  end
+  return AreaAround(_tData.x, _tData.z, nExtent / 2)
+end
+
+local DeleteArea = function(_tData)
+  return AreaAround(_tData.x, _tData.z, (IsNum(_tData.r) and _tData.r or c_nSearchRadiusMm) / 10)
+end
+
+local AreasTouch = function(_a, _b)
+  return _a.x0 <= _b.x1 and _a.x1 >= _b.x0 and _a.z0 <= _b.z1 and _a.z1 >= _b.z0
+end
+
 -- _bLocal: a local commit or undo/redo settled (false: only a replayed remote action did).
 local ProcessSettled = function(_bSending, _bLocal)
   if s.fnSettleListener ~= nil then
@@ -702,9 +734,11 @@ local ProcessSettled = function(_bSending, _bLocal)
           tNet = {x = tPend.x, y = tPend.y, z = tPend.z, bCorrected = true}}
         Bridge.Log("build sync: re-placing " .. Label(obj, tKey) .. " once with its landing offset corrected")
         local tDel = {h = obj, x = tKey.x, y = tKey.y, z = tKey.z, r = c_nSearchRadiusMm}
-        QueueRemote(function() Job_ApplyDelete(tDel) end, false, true)
+        -- To the front (pushed in reverse): a later delete of this building must find it at its final position.
         local sFile = tPend.sFile
-        QueueRemote(function() Job_ApplyPlace(sFile, tFix) end, true, true)
+        QueueRemote(function() Job_ApplyPlace(sFile, tFix) end, true, true,
+          AreaAround(tFix.x, tFix.z, math.max(tKey.ex, tKey.ez) / 2), true)
+        QueueRemote(function() Job_ApplyDelete(tDel) end, false, true, AreaAround(tDel.x, tDel.z, tDel.r / 10), true)
       end
       -- Keep the partner's building as a blueprint too, so deleting it here can be undone.
       if not IsPart(obj) and tKey ~= nil then
@@ -1521,11 +1555,13 @@ local LogWait = function(_sReason, _bWaiting)
 end
 
 -- Jobs that can go through the player's editor (bEditorOk: building place/delete) run while the player
--- previews; the rest (paths, fences) still wait until the player stops previewing.
+-- previews; the rest (paths, fences) still wait until the player stops previewing. A job never overtakes a waiting
+-- one whose footprint it touches: a delete that ran before its place left the building standing (plan build_queue).
 local NextRunnableJob = function()
   local bToolOpen = IsBlueprintToolOpen()
   local bUndoFree = IsUndoFree()
   local bEditor = not bUndoFree and GetEditMode() ~= nil
+  local tWaiting = {}
   for i, tJob in ipairs(s.tJobs) do
     local bSlotWait = tJob.bSlot and bToolOpen
     local bPreviewWait = tJob.bPreview and not bUndoFree and not (tJob.bEditorOk and bEditor)
@@ -1535,17 +1571,27 @@ local NextRunnableJob = function()
     if tJob.bPreview then
       LogWait("player is previewing a change", bPreviewWait)
     end
-    if not bSlotWait and not bPreviewWait then
+    local bOrderWait = false
+    if tJob.tArea ~= nil then
+      for _, tArea in ipairs(tWaiting) do
+        bOrderWait = bOrderWait or AreasTouch(tJob.tArea, tArea)
+      end
+    end
+    if not bSlotWait and not bPreviewWait and not bOrderWait then
       return i
+    end
+    if tJob.tArea ~= nil then
+      table.insert(tWaiting, tJob.tArea)
     end
   end
   return nil
 end
 
 -- Wraps a remote job in the apply guard (CLAUDE.md rule 2) + temporary Career tutorial restriction suspend,
--- and re-queues it at the front when its commit found the undo system taken.
-QueueRemote = function(_fnJob, _bSlot, _bEditorOk)
-  local tJob = {bSlot = _bSlot, bPreview = true, bEditorOk = _bEditorOk == true}
+-- and re-queues it at the front when its commit found the undo system taken. _tArea (cm): see NextRunnableJob; nil
+-- keeps the job outside the order check. _bFront: runs before everything already queued.
+QueueRemote = function(_fnJob, _bSlot, _bEditorOk, _tArea, _bFront)
+  local tJob = {bSlot = _bSlot, bPreview = true, bEditorOk = _bEditorOk == true, tArea = _tArea}
   tJob.fn = function()
     local bTutSuspended = SuspendTutorialRestriction()
     Bridge.BeginApply()
@@ -1568,7 +1614,7 @@ QueueRemote = function(_fnJob, _bSlot, _bEditorOk)
       end
     end
   end
-  table.insert(s.tJobs, tJob)
+  table.insert(s.tJobs, _bFront and 1 or #s.tJobs + 1, tJob)
 end
 
 -- ---- own undo per player -----------------------------------------------------------------------------
@@ -1595,11 +1641,11 @@ local PerformOp = function(_op, _sWhat)
     local tData = {x = k.x, y = k.y, z = k.z, k = "p", n = k.sName, yaw = k.yaw, pitch = k.pitch, roll = k.roll}
     if _sWhat == "place" then
       Bridge.SendPacket(c_nPlaceObject, nil, tData)
-      table.insert(s.tJobs, {fn = function() Job_ApplyPlacePart(tData) end})
+      table.insert(s.tJobs, {fn = function() Job_ApplyPlacePart(tData) end, tArea = DeleteArea(tData)})
     else
       tData.r = c_nSearchRadiusMm
       Bridge.SendPacket(c_nDeleteSpatial, nil, tData)
-      table.insert(s.tJobs, {fn = function() Job_ApplyDelete(tData) end})
+      table.insert(s.tJobs, {fn = function() Job_ApplyDelete(tData) end, tArea = DeleteArea(tData)})
     end
     return true
   end
@@ -1607,14 +1653,14 @@ local PerformOp = function(_op, _sWhat)
     if _op.sFile == nil then
       return false
     end
-    local tData = {x = k.x, y = k.y, z = k.z}
+    local tData = {x = k.x, y = k.y, z = k.z, ex = k.ex, ez = k.ez}
     Bridge.SendPacket(c_nPlaceObject, _op.sFile, tData)
     local sPath = Bridge.GetPrefix() .. _op.sFile
-    QueueRemote(function() Job_ApplyPlace(sPath, tData) end, true, true)
+    QueueRemote(function() Job_ApplyPlace(sPath, tData) end, true, true, PlaceArea(tData))
   else
     local tData = {h = 0, x = k.x, y = k.y, z = k.z, r = c_nSearchRadiusMm}
     Bridge.SendPacket(c_nDeleteSpatial, nil, tData)
-    QueueRemote(function() Job_ApplyDelete(tData) end, false, true)
+    QueueRemote(function() Job_ApplyDelete(tData) end, false, true, DeleteArea(tData))
   end
   return true
 end
@@ -1736,25 +1782,25 @@ end
 BuildSync.OnPacket = function(_tMsg)
   if _tMsg.nType == c_nPlaceObject and _tMsg.tData and _tMsg.tData.k == "bp" then
     local tData = _tMsg.tData
-    QueueRemote(function() Job_ApplyPremade(tData) end, true, true)
+    QueueRemote(function() Job_ApplyPremade(tData) end, true, true, PlaceArea(tData))
     return true
   end
   if _tMsg.nType == c_nPlaceObject and _tMsg.tData and _tMsg.tData.k == "p" and type(_tMsg.tData.n) == "string" then
     local tData = _tMsg.tData
-    table.insert(s.tJobs, {fn = function() Job_ApplyPlacePart(tData) end})
+    table.insert(s.tJobs, {fn = function() Job_ApplyPlacePart(tData) end, tArea = DeleteArea(tData)})
     return true
   end
   if _tMsg.nType == c_nPlaceObject and _tMsg.sFile ~= nil then
     local sFile, tData = _tMsg.sFile, _tMsg.tData
-    QueueRemote(function() Job_ApplyPlace(sFile, tData) end, true, true)
+    QueueRemote(function() Job_ApplyPlace(sFile, tData) end, true, true, PlaceArea(tData))
     return true
   end
   if _tMsg.nType == c_nDeleteSpatial then
     local tData = _tMsg.tData
     if tData.k == "p" then
-      table.insert(s.tJobs, {fn = function() Job_ApplyDelete(tData) end})
+      table.insert(s.tJobs, {fn = function() Job_ApplyDelete(tData) end, tArea = DeleteArea(tData)})
     else
-      QueueRemote(function() Job_ApplyDelete(tData) end, false, true)
+      QueueRemote(function() Job_ApplyDelete(tData) end, false, true, DeleteArea(tData))
     end
     return true
   end
