@@ -5,8 +5,8 @@
 
 | Tag | Item |
 |---|---|
-| `[IMPLEMENTED]` | Shared-memory Lua ⇄ DLL bridge (`mem_bridge.*`), Esc-menu Co-op UI, Main-menu Join Friends, Steam lobby host/join, LZ4 packet/save compression (`lz4_codec.hpp`, `kFlagLz4`), building groups (place/move/delete), loose scenery (place/delete), paths (area sync), terrain brush strokes (`0x23`, `pz2coop.terrainsync.lua`), water/lakes (`0x22`, `pz2coop.watersync.lua`), staff hire/fire (`0x30`, `pz2coop.staffsync.lua`), exhibit & habitat animals + waypoints (`0x30`/`0x31`, `pz2coop.animalsync.lua`), research tier unlocks (`0x30`, `pz2coop.researchsync.lua`), career sync (`pz2coop.careersync.lua`), host cash + game speed + time-of-day ledger (`0x11`), baseline save transfer, third-person locomotion & camera polish (`pz2coop.avatar.lua`, `pz2coop.presence.lua`), Radial Emote Wheel + world object interactions + held props (`EmoteWheel.js`, `pz2coop.actions.lua`), 4-seat Research Vehicles (`0x12`/`0x13`, `pz2coop.vehicles.lua`) |
-| `[OFF]` | Fence/habitat-wall receiving (`c_bApplyFences`, game hangs), WebSocket `ws://127.0.0.1:27099` + named pipe (compiled out of Release DLL), verbose diagnostic IAT hooks (`PZ2COOP_DEV_DIAG=OFF` in Release), file-polling bridge (file I/O stubbed in retail) |
+| `[IMPLEMENTED]` | Shared-memory Lua ⇄ DLL bridge (`mem_bridge.*`), Esc-menu Co-op UI, Main-menu Join Friends, Steam lobby host/join, LZ4 packet/save compression (`lz4_codec.hpp`, `kFlagLz4`), building groups (place/move/delete), loose scenery (place/delete), paths (area sync), fences & habitat walls (area sync, `c_bApplyFences` on by default; live solo, 2-PC untested), terrain brush strokes (`0x23`, `pz2coop.terrainsync.lua`), water/lakes (`0x22`, `pz2coop.watersync.lua`), staff hire/fire (`0x30`, `pz2coop.staffsync.lua`), exhibit & habitat animals + waypoints (`0x30`/`0x31`, `pz2coop.animalsync.lua`), research tier unlocks (`0x30`, `pz2coop.researchsync.lua`), career sync (`pz2coop.careersync.lua`), host cash + game speed + time-of-day ledger (`0x11`), baseline save transfer, third-person locomotion & camera polish (`pz2coop.avatar.lua`, `pz2coop.presence.lua`), Radial Emote Wheel + world object interactions + held props (`EmoteWheel.js`, `pz2coop.actions.lua`), 4-seat Research Vehicles (`0x12`/`0x13`, `pz2coop.vehicles.lua`) |
+| `[OFF]` | WebSocket `ws://127.0.0.1:27099` + named pipe (compiled out of Release DLL), verbose diagnostic IAT hooks (`PZ2COOP_DEV_DIAG=OFF` in Release), file-polling bridge (file I/O stubbed in retail) |
 | `[PLANNED]` | Conservation credits overwrite (no engine setter found), native CPU `IKHeadLook` / `IKFootPlant` prototype on skeletal `.mani` rigs |
 
 Two-PC verification: initial two-PC session passed for host/join, baseline save transfer, groups, loose scenery, and paths; newer modules (water, terrain, staff, animals, research, actions, vehicles) are offline-tested and awaiting live two-PC validation.
@@ -96,44 +96,3 @@ Same idea, `pz2coop.visitorsync.lua`: around the friend's camera (120 m, at most
 - Sync only in offline/local parks (Sandbox, Challenge, Career); Franchise disables all hooks (`managers.pz2coopmanager.lua`).
 - No DLC/content unlocking, no ownership checks bypassed.
 - Received data never chooses a local path: incoming files go to fixed names (`rx_save.bin`, `rx_<n>.bin`) in `<game>\PZ2Coop\`.
-
-## 5. Setup-era notes (moved from `AGENTS.md`, historical)
-
-### Repository structure
-
-```
-
-PZ2-Coop/
-├── CLAUDE.md                        # Master instructions for Claude Code
-├── docs/
-│   ├── ARCHITECTURE.md              # IPC, Threading, and Sync Architecture
-│   ├── NETWORK_PROTOCOL.md          # Binary packet layouts & Steam P2P channels
-│   └── LUA_EXTRACTION_GUIDE.md      # cobra-tools + unluac pipeline spec
-├── tools/
-│   ├── cobra-tools/                 # OpenNaja .ovl unpacker/repacker
-│   ├── unluac.jar                   # Lua bytecode decompiler
-│   └── extract_all_lua.py           # Automated .ovl -> readable .lua pipeline
-├── decompiled_lua/
-│   └── vanilla/                     # Extracted & decompiled PZ2 scripts (post-install)
-└── src/
-├── proxy_dll/                   # CMake C++20 version.dll + Steamworks P2P + IPC Server
-│   ├── CMakeLists.txt
-│   ├── version.def
-│   ├── dllmain.cpp
-│   ├── spsc_queue.hpp
-│   ├── steam_p2p.hpp
-│   ├── steam_p2p.cpp
-│   ├── ipc_bridge.hpp
-│   └── ipc_bridge.cpp
-└── ovl_mod/                     # ACSE-compatible Lua scripts & UI WebSocket bridge
-
-```
-
-### Two-stage execution workflow (Pre-Install vs. Post-Install)
-- **Stage A (Pre-Install Ready — Execute Immediately):**
-  1. Build the complete C++20 `src/proxy_dll/` project (CMake, all 17 `version.dll` System32 exports, `steam_api64.dll` dynamic resolver, Lobby Base62 room-code generator, SPSC lock-free queues, and Localhost WebSocket / Named Pipe IPC server).
-  2. Build `tools/extract_all_lua.py` that automatically detects the *Planet Zoo 2* Steam installation path, unpacks `.ovl` archives via `cobra-tools`, checks for the `\x1bLua` bytecode header, and decompiles `.luac` files via `unluac.jar`.
-- **Stage B (Post-Install — Execute Once Game Files Exist):**
-  1. Run `tools/extract_all_lua.py` against `\Win64\ovldata\`.
-  2. Audit `./decompiled_lua/vanilla/` and generate `docs/LUA_API_MAP.md` with exact file paths and function signatures.
-  3. Generate `src/ovl_mod/` Lua hooks for Save/Load handshakes, Blueprint/Clipboard sync, Path/Terrain tool parameters, and Finance/Animal dispatchers.

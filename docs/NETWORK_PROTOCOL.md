@@ -5,8 +5,7 @@ Protocol `kProtocolVersion = 0x03` (not compatible with the released 0x02; anoth
 
 | Tag | Packets |
 |---|---|
-| `[IMPLEMENTED]` | `0x01` hello (mod version + host game mode `Sandbox`/`Challenge`), `0x02`/`0x03` save transfer (**with LZ4 `kFlagLz4` block compression**), `0x11` ledger (cash + game speed + time of day), `0x20` place (groups, loose parts), `0x21` delete, `0x22` area sync (paths + water add/remove), **`0x23` terrain strokes** (batched brush dabs: push/pull, flatten, chisel, smooth, roughen, terrace, gradient, attract, curl, sharpen, paint, autopaint), **`0x30` staff hire/fire, exhibit add/remove, habitat animal contraceptive/remove, & research tier unlocks**, **`0x30 k="roster"` + `0x31` staff & animal mirror**, `0x10` presence (camera pose + walk mode), `0x12` presence avatar + **whitelisted player actions (`k = "action"`: emotes, props, sitting, world interactions)** + **4-seat vehicle events (`k = "vehicle"`: seat/swap, headlights, recall, respawn)**, **`0x13` 20 Hz driver vehicle pose (`VEHICLE_POSE_20HZ`)** |
-| `[OFF]` | `0x22` fence payloads: sent, but receiver ignores them (`c_bApplyFences`) |
+| `[IMPLEMENTED]` | `0x01` hello (mod version + host game mode `Sandbox`/`Challenge`), `0x02`/`0x03` save transfer (**with LZ4 `kFlagLz4` block compression**), `0x11` ledger (cash + game speed + time of day), `0x20` place (groups, loose parts), `0x21` delete, `0x22` area sync (paths, fences / habitat walls (2-PC untested), water add/remove), **`0x23` terrain strokes** (batched brush dabs: push/pull, flatten, chisel, smooth, roughen, terrace, gradient, attract, curl, sharpen, paint, autopaint), **`0x30` staff hire/fire, exhibit add/remove, habitat animal contraceptive/remove, & research tier unlocks**, **`0x30 k="roster"` + `0x31` staff & animal mirror**, `0x10` presence (camera pose + walk mode), `0x12` presence avatar + **whitelisted player actions (`k = "action"`: emotes, props, sitting, world interactions)** + **4-seat vehicle events (`k = "vehicle"`: seat/swap, headlights, recall, respawn)**, **`0x13` 20 Hz driver vehicle pose (`VEHICLE_POSE_20HZ`)** |
 | `[PLANNED]` | Conservation credits setter (no engine API found) |
 
 Security rule: no incoming field (`0x02`, `0x20`, `0x22` or any other) may name a local path. Attachments and saves are
@@ -147,7 +146,7 @@ save, so loaded IDs usually match. The receiver only deletes that group if its p
 sent position (or of the shared position it recorded when it placed the copy); position stays authoritative
 (CLAUDE.md rule 3).
 
-### `ACTION_PATH_STAMP` 0x22 — area replace for paths `[IMPLEMENTED]` and fences `[OFF]` (Channel 0 — JSON + optional blueprint)
+### `ACTION_PATH_STAMP` 0x22 — area replace for paths and fences `[IMPLEMENTED]`, fences 2-PC untested (Channel 0 — JSON + optional blueprint)
 `{k = "path" | "fence", x0,y0,z0,x1,y1,z1 = changed area (cm)}` plus
 - path: `n` = path volume chunks now in the area (every chunk touching the change, plus every chunk lying
   inside the grown area: the receiver replaces all of its own chunks inside the area) (0 = area emptied), `cx,cy,cz` = centre of their AABB (cm),

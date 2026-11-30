@@ -27,7 +27,7 @@ Unofficial peer-to-peer multiplayer co-op mod for *Planet Zoo 2* (Sandbox and Ch
 | Per-player undo / redo (`Ctrl+Z` / `Ctrl+Y`) | Beta | Undoes only your own changes |
 | Walk together (first/third-person avatars, emotes, props & world actions) | Beta | Animated native avatars & radial emote wheel |
 | Water (lakes), terrain strokes, staff, animals & research | Beta | Implemented & offline-tested; live two-PC validation pending |
-| Fences / habitat walls | Disabled | Receive path currently disabled while investigating engine hang |
+| Fences / habitat walls | Beta | Verified solo; live two-PC validation pending |
 
 ## Security & Networking Summary
 
