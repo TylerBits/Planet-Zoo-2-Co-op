@@ -34,6 +34,7 @@ MODULE_FILES = {
     "PZ2Coop.WaterSync": "pz2coop.watersync.lua",
     "PZ2Coop.TerrainSync": "pz2coop.terrainsync.lua",
     "PZ2Coop.ConflictSync": "pz2coop.conflictsync.lua",
+    "PZ2Coop.DriftSync": "pz2coop.driftsync.lua",
     "PZ2Coop.StaffSync": "pz2coop.staffsync.lua",
     "PZ2Coop.AnimalSync": "pz2coop.animalsync.lua",
     "PZ2Coop.MobSync": "pz2coop.mobsync.lua",

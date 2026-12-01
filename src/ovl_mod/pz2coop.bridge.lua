@@ -238,7 +238,7 @@ end
 -- Edits that change the zoo itself. Periodic host state (poses, rosters) is always replaced by a newer one.
 local IsZooEdit = function(_nType, _tData)
   return _nType >= 0x20 and _nType ~= 0x31 and
-    not (type(_tData) == "table" and (_tData.k == "roster" or _tData.k == "crowd"))
+    not (type(_tData) == "table" and (_tData.k == "roster" or _tData.k == "crowd" or _tData.k == "digest"))
 end
 
 -- Host, while its zoo is being saved for a joining guest: own edits wait and leave right after the save, so the guest
@@ -401,6 +401,14 @@ Bridge.SendPacket = function(_nType, _sFile, _tData)
   Queue(string.format("%d %s %s", _nType, _sFile or "-", Encode(_tData)))
   if bCounted and s.sRole == "host" and s.fnOnEdit ~= nil then
     s.fnOnEdit(0, _nType, _tData)
+  elseif bCounted and s.sRole == "client" and s.tPlayers ~= nil and s.tPlayers[s.nSelfSlot] ~= nil and
+      s.tPlayers[s.nSelfSlot].sRole == "viewer" and not s.bViewerTold then
+    -- The host refuses it, and no verified engine call stops a player from building: it is told once.
+    s.bViewerTold = true
+    Bridge.SendPacket(c_nPresenceAvatar, nil, {k = "session", op = "viewer_edit"})
+    if s.fnHandler ~= nil then
+      s.fnHandler({sKind = "event", tData = {event = "viewer_edit"}})
+    end
   end
   -- Solo test mode: the packet also comes back as if a friend sent it, so the receive path runs without a
   -- second player. Builds are shifted c_nLoopOffsetCm east; the ledger comes back as is; a baseline save
@@ -499,6 +507,9 @@ Bridge.ClearRepair = function(_nSlot)
   if s.tRepair ~= nil then
     s.tRepair[_nSlot] = nil
   end
+  if s.tViewerEdits ~= nil then
+    s.tViewerEdits[_nSlot] = nil
+  end
 end
 
 Bridge.NeedsRepair = function(_nSlot)
@@ -520,6 +531,31 @@ end
 
 Bridge.ClearHostMissing = function()
   s.tHostMissing = nil
+end
+
+-- Host: that guest's zoo holds builds of its own from when it was a viewer.
+Bridge.NoteViewerEdit = function(_nSlot)
+  local tPlayer = s.tPlayers and s.tPlayers[_nSlot]
+  if tPlayer ~= nil and tPlayer.sRole == "viewer" then
+    s.tViewerEdits = s.tViewerEdits or {}
+    s.tViewerEdits[_nSlot] = tPlayer.sId
+  end
+end
+
+-- Those of them who are builders now, once.
+Bridge.TakePromotedEditors = function()
+  local tOut = nil
+  for nSlot, sId in pairs(s.tViewerEdits or {}) do
+    local tPlayer = s.tPlayers and s.tPlayers[nSlot]
+    if tPlayer == nil or tPlayer.sId ~= sId then
+      s.tViewerEdits[nSlot] = nil
+    elseif tPlayer.sRole == "builder" then
+      s.tViewerEdits[nSlot] = nil
+      tOut = tOut or {}
+      tOut[nSlot] = true
+    end
+  end
+  return tOut
 end
 
 -- The requested players still in their slots: {[slot] = player}, or nil.
@@ -1018,7 +1054,7 @@ end
 
 local c_tHostTypes = {[c_nSaveChunkData] = true, [c_nSaveLoadCommit] = true, [c_nPlayerList] = true, [c_nSaveBegin] = true,
   [c_nLedgerSync] = true, [0x31] = true}
-local c_tHostKinds = {roster = true, crowd = true, mobs = true, ground = true}
+local c_tHostKinds = {roster = true, crowd = true, mobs = true, ground = true, digest = true}
 local c_tHostSessionOps = {rep = true, host_left_world = true, host_missing = true, base = true}
 local c_tViewerKinds = {action = true, vehicle = true, avatar_req = true}
 
@@ -1036,7 +1072,7 @@ local IsAllowedFromSender = function(_tMsg)
   if tPlayer ~= nil and tPlayer.sRole == "viewer" then
     return _tMsg.nType == c_nHandshakeHello or _tMsg.nType == c_nCursor or
       (_tMsg.nType == c_nPresenceAvatar and (d.k == nil or c_tViewerKinds[d.k] == true or
-        (d.k == "session" and (d.op == "repair" or d.op == "unsent"))))
+        (d.k == "session" and (d.op == "repair" or d.op == "unsent" or d.op == "drift" or d.op == "viewer_edit"))))
   end
   return true
 end
@@ -1081,6 +1117,7 @@ end
 -- Guest: a complete save arrived. Held edits it contains are dropped: those from before its fence, and the host's own
 -- (the host holds its edits from the save on, so whatever came from it before the save is in it).
 local OnSaveArrived = function()
+  s.bViewerTold = false
   local tKeep = {}
   for i = (s.bTransfer and s.nHeldMark or #(s.tHeldIn or {})) + 1, #(s.tHeldIn or {}) do
     if (s.tHeldIn[i].nSender or 0) ~= 0 then

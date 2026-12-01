@@ -24,6 +24,7 @@ local RegionSync = require("PZ2Coop.RegionSync")
 local WaterSync = require("PZ2Coop.WaterSync")
 local TerrainSync = require("PZ2Coop.TerrainSync")
 local ConflictSync = require("PZ2Coop.ConflictSync")
+local DriftSync = require("PZ2Coop.DriftSync")
 local StaffSync = require("PZ2Coop.StaffSync")
 local AnimalSync = require("PZ2Coop.AnimalSync")
 local MobSync = require("PZ2Coop.MobSync")
@@ -294,16 +295,27 @@ PZ2CoopManager._Start = function(self)
   BuildSync.Install(function()
     self.bLedgerDirty = true
   end)
-  BuildSync.SetRepairListener(function(_sWhat, _nSender, _bOwn)
-    self:_OnRepairNeeded(_sWhat, _nSender, _bOwn)
+  BuildSync.SetRepairListener(function(_sWhat, _nSender, _bOwn, _tArea)
+    self:_OnRepairNeeded(_sWhat, _nSender, _bOwn, _tArea)
   end)
   Bridge.SetWaitingQuery(function(_nSlot)
     local a, b = BuildSync.LowestWaiting(_nSlot), TerrainSync.LowestWaiting(_nSlot)
     return a ~= nil and b ~= nil and math.min(a, b) or a or b
   end)
   ConflictSync.Reset()
-  Bridge.SetEditListener(ConflictSync.OnEdit)
-  Bridge.SetForgetListener(ConflictSync.ForgetSlot)
+  DriftSync.Reset()
+  Bridge.SetEditListener(function(_nSlot, _nType, _d)
+    ConflictSync.OnEdit(_nSlot, _nType, _d)
+    if type(_d.x0) == "number" then
+      DriftSync.NoteArea(_d)
+    elseif type(_d.x) == "number" then
+      DriftSync.NoteArea({x0 = _d.x, x1 = _d.x, z0 = _d.z, z1 = _d.z})
+    end
+  end)
+  Bridge.SetForgetListener(function(_nSlot)
+    ConflictSync.ForgetSlot(_nSlot)
+    DriftSync.ForgetSlot(_nSlot)
+  end)
   ConflictSync.SetReportListener(function(_tSlots, _sWhat)
     self:_OnDifference(_tSlots, _sWhat)
   end)
@@ -423,6 +435,11 @@ PZ2CoopManager._Advance = function(self)
   WaterSync.Update(nDt, Bridge.GetRole() ~= "none")
   TerrainSync.Update(nDt, Bridge.GetRole() ~= "none")
   ConflictSync.Update(nDt)
+  DriftSync.Update(nDt)
+  local tPromoted = Bridge.TakePromotedEditors and Bridge.TakePromotedEditors()
+  if tPromoted then
+    self:_OnDifference(tPromoted, "built as a guest")
+  end
   StaffSync.Update(nDt, Bridge.GetRole() ~= "none")
   AnimalSync.Update(nDt, Bridge.GetRole() ~= "none")
   MobSync.Update(nDt)
@@ -613,6 +630,8 @@ PZ2CoopManager._OnSessionEvent = function(self, _tEvent)
     else
       self:_Notify("The host made you a builder", "Green")
     end
+  elseif sEvent == "viewer_edit" then
+    self:_Notify("You are a guest: what you build is not shared", "Red")
   elseif sEvent == "left" then
     Vehicles.OnPeerDisconnected()
     self:_ClearHostOverrides()
@@ -680,6 +699,8 @@ PZ2CoopManager._OnMessage = function(self, _tMsg)
   elseif CareerSync.OnPacket(_tMsg) then
     return
   elseif AnimalSync.OnPacket(_tMsg) then
+    return
+  elseif DriftSync.OnPacket(_tMsg) then
     return
   elseif not RegionSync.OnPacket(_tMsg) then
     BuildSync.OnPacket(_tMsg)
@@ -763,9 +784,11 @@ PZ2CoopManager._StartSaveJob = function(self)
         end
         for nSlot in pairs(tTo) do
           Bridge.ClearRepair(nSlot)
+          DriftSync.ForgetSlot(nSlot)
         end
         if bAll then
           Bridge.ClearHostMissing() -- nobody has those edits any more
+          DriftSync.ClearSkips()
         end
       end
     end
@@ -1039,7 +1062,7 @@ end
 
 -- This zoo lacks an edit of player _nSender, or (_bOwn) one made here could not be sent. Resync copies the host's zoo, so
 -- it repairs only what the host has: an edit the host lacks stays where it is, and both players are told.
-PZ2CoopManager._OnRepairNeeded = function(self, _sWhat, _nSender, _bOwn)
+PZ2CoopManager._OnRepairNeeded = function(self, _sWhat, _nSender, _bOwn, _tArea)
   local sRole = Bridge.GetRole()
   if sRole == "none" or Bridge.IsLoopback() then
     return
@@ -1056,6 +1079,7 @@ PZ2CoopManager._OnRepairNeeded = function(self, _sWhat, _nSender, _bOwn)
     self:_NotifyRepair("lacks", "A change is missing here (" .. _sWhat .. "): ask the host to resync you")
   else
     Bridge.NoteHostMissing(_nSender, _sWhat)
+    DriftSync.SkipArea(_tArea) -- known: a Resync there would remove the guests' edit
     Bridge.SendPacket(c_nSessionPacket, nil, {k = "session", op = "host_missing", slot = _nSender or 0, w = _sWhat})
     self:_NotifyRepair("host", (Bridge.GetPlayerName(_nSender or -1) or "A friend") .. "'s change could not be made here (" ..
       _sWhat .. "). A Resync would remove it for them")
@@ -1091,6 +1115,17 @@ PZ2CoopManager._OnSessionPacket = function(self, _tData, _nSender)
     Bridge.MarkRepair(nSlot)
     if not bKnown then -- one notice per player until it is resynced
       self:_Notify((Bridge.GetPlayerName(nSlot) or "A friend") .. " misses a change: resync them in the Co-op menu", "Red")
+    end
+    return
+  end
+  if sOp == "drift" then
+    DriftSync.OnReport(_tData, _nSender, function(_tSlots, _sWhat)
+      self:_OnDifference(_tSlots, _sWhat)
+    end)
+    return
+  elseif sOp == "viewer_edit" then
+    if Bridge.GetRole() == "host" and (_nSender or 0) > 0 then
+      Bridge.NoteViewerEdit(_nSender)
     end
     return
   end

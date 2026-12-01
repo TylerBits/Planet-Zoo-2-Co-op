@@ -1524,6 +1524,20 @@ end
 -- Discovers pre-existing scenery parts or building groups near (_xCm, _yCm, _zCm) via spatial:SphereQuery
 -- (same flag set + parent walk as editors.demolish.demolisheditmode.lua:888-960) so deleting objects that
 -- were loaded from the baseline save (and thus absent from s.tSeen) works reliably across peers.
+local SceneryFlags = function(_spatial)
+  local nFlags = 0
+  for _, sFlag in ipairs({
+    "Flag_Scenery", "Flag_NonStaticScenery", "Flag_BulldozeNature", "Flag_Facility", "Flag_Exhibit",
+    "Flag_PathExtra", "Flag_Enrichment", "Flag_StaticEnrichment", "Flag_Bedding", "Flag_BulldozeHabitatObjects",
+  }) do
+    local nBit = _spatial[sFlag]
+    if type(nBit) == "number" then
+      nFlags = nFlags | nBit
+    end
+  end
+  return nFlags
+end
+
 local AddSpatialCandidates = function(_tCandidates, _bPart, _xCm, _yCm, _zCm, _nRadiusCm)
   local tWorld = api.world.GetWorldAPIs()
   local spatial = tWorld.spatial
@@ -1531,16 +1545,7 @@ local AddSpatialCandidates = function(_tCandidates, _bPart, _xCm, _yCm, _zCm, _n
   if spatial == nil or spatial.SphereQuery == nil or puppets == nil or puppets.EntityIDToPlacementID == nil then
     return
   end
-  local nFlags = 0
-  for _, sFlag in ipairs({
-    "Flag_Scenery", "Flag_NonStaticScenery", "Flag_BulldozeNature", "Flag_Facility", "Flag_Exhibit",
-    "Flag_PathExtra", "Flag_Enrichment", "Flag_StaticEnrichment", "Flag_Bedding", "Flag_BulldozeHabitatObjects",
-  }) do
-    local nBit = spatial[sFlag]
-    if type(nBit) == "number" then
-      nFlags = nFlags | nBit
-    end
-  end
+  local nFlags = SceneryFlags(spatial)
   if nFlags == 0 then
     return
   end
@@ -1592,6 +1597,40 @@ local AddSpatialCandidates = function(_tCandidates, _bPart, _xCm, _yCm, _zCm, _n
       nCur = nNext
     end
   end
+end
+
+-- Buildings and loose parts around a point (DriftSync): {sName ("" = building), x, y, z (cm)}. Yields.
+local c_nListMaxHits, c_nListPerFrame = 4096, 60
+local Yielding_ListNear = function(_xCm, _yCm, _zCm, _nRadiusCm)
+  local tOut, tSeen = {}, {}
+  local tWorld = api.world.GetWorldAPIs()
+  local spatial, puppets = tWorld.spatial, tWorld.scenery_puppets
+  if spatial == nil or puppets == nil or puppets.EntityIDToPlacementID == nil then
+    return tOut
+  end
+  local bOk, tHits = pcall(spatial.SphereQuery, spatial, Vector3:new(_xCm / 100, _yCm / 100, _zCm / 100), _nRadiusCm / 100,
+    SceneryFlags(spatial), 0, c_nListMaxHits)
+  for i, nHit in ipairs(bOk and type(tHits) == "table" and tHits or {}) do
+    local bP, nPartID = pcall(puppets.EntityIDToPlacementID, puppets, nHit)
+    if not (bP and type(nPartID) == "number") then
+      local bParent, nParent = pcall(function() return tWorld.transform:GetParent(nHit) end)
+      bP, nPartID = pcall(puppets.EntityIDToPlacementID, puppets, bParent and nParent or nHit)
+    end
+    if bP and type(nPartID) == "number" then
+      local obj = GroupOf(nPartID) or ("p" .. nPartID)
+      if not tSeen[obj] then
+        tSeen[obj] = true
+        local tKey = KeyOf(obj)
+        if tKey ~= nil then
+          table.insert(tOut, {sName = tKey.sName or "", x = tKey.x, y = tKey.y, z = tKey.z})
+        end
+      end
+    end
+    if i % c_nListPerFrame == 0 then
+      coroutine.yield()
+    end
+  end
+  return tOut
 end
 
 -- Candidates: objects seen this session + sender's ID hint + spatial query for pre-existing save objects;
@@ -1836,7 +1875,7 @@ local NeedRepair = function(_sWhat, _tArea, _nSender, _bOwn)
   Bridge.Log("build sync: repair needed: " .. _sWhat .. (_tArea ~= nil and string.format(" in x %.0f..%.0f z %.0f..%.0f m",
     _tArea.x0 / 100, _tArea.x1 / 100, _tArea.z0 / 100, _tArea.z1 / 100) or ""))
   if s.fnOnRepair ~= nil then
-    s.fnOnRepair(_sWhat, _nSender or (s.tWorkerJob ~= nil and s.tWorkerJob.nSender or nil), _bOwn)
+    s.fnOnRepair(_sWhat, _nSender or (s.tWorkerJob ~= nil and s.tWorkerJob.nSender or nil), _bOwn, _tArea)
   end
 end
 
@@ -2380,6 +2419,7 @@ BuildSync.QueueEvent = function(_fnJob, _tArea)
   table.insert(s.tJobs, tJob)
 end
 BuildSync.AreaAround = AreaAround
+BuildSync.Yielding_ListNear = Yielding_ListNear
 BuildSync.QueueRemote = QueueRemote
 BuildSync.ClaimFile = ClaimFile
 BuildSync.RetrySend = RetrySend
