@@ -1060,7 +1060,8 @@ local Yielding_CaptureBefore = function(_r, _sAfterFile, _tAfter)
   if not bRedo or nNow ~= nAfter then
     Log("undo capture: redo did not bring the edit back (" .. nNow .. " of " .. nAfter .. " chunks), re-placing it")
     local sPath = _sAfterFile and (Bridge.GetPrefix() .. _sAfterFile) or nil
-    BuildSync.QueueRemote(function() Job_ApplyPath(sPath, _tAfter) end, sPath ~= nil, true)
+    BuildSync.QueueRemote(function() Job_ApplyPath(sPath, _tAfter) end, sPath ~= nil, true,
+      {x0 = _tAfter.x0, x1 = _tAfter.x1, z0 = _tAfter.z0, z1 = _tAfter.z1})
   end
   if not bOk then
     Log("undo capture: saving the area before the edit failed, this edit is not undoable")
@@ -1377,7 +1378,9 @@ local CorrectPathHeight = function(_sFile, _tData, _nDy)
     kdy = (_tData.kdy or 0) - _nDy},
     {__index = _tData})
   Log("path landed " .. _nDy .. " cm off its target: re-placing once with the offset corrected")
-  BuildSync.QueueRemote(function() Job_ApplyPath(_sFile, tAgain) end, _sFile ~= nil, true)
+  local nDx = _tData.ox or 0
+  local tArea = {x0 = _tData.x0 + nDx, x1 = _tData.x1 + nDx, z0 = _tData.z0, z1 = _tData.z1}
+  BuildSync.QueueRemote(function() Job_ApplyPath(_sFile, tAgain) end, _sFile ~= nil, true, tArea)
 end
 
 Job_ApplyPath = function(_sFile, _tData)
@@ -1965,9 +1968,13 @@ end
 -- ---- detection -------------------------------------------------------------------------------------------
 -- A premade blueprint travels whole (BuildSync k = "bp"): its fences and paths are never sent as regions,
 -- which mirrored an aviary's walls + net without decoration and could remove the host's net on apply.
-local IsPremadeQuiet = function()
+-- _tBox (m): only what touches that blueprint.
+local IsPremadeQuiet = function(_tBox)
   if not BuildSync.IsPremadeQuiet() then
     s.bPremadeLogged = false
+    return false
+  end
+  if _tBox == nil or not BuildSync.InPremade(Cm(_tBox.x0), Cm(_tBox.z0), Cm(_tBox.x1), Cm(_tBox.z1)) then
     return false
   end
   if not s.bPremadeLogged then
@@ -2006,12 +2013,14 @@ end
 
 local OnSpatialChanged = function(_tMessages)
   if type(_tMessages) ~= "table" or not s.bSending or
-      s.nClock < s.nStartedAt + c_nStartupIgnore or IsPremadeQuiet() then
+      s.nClock < s.nStartedAt + c_nStartupIgnore then
     return
   end
   for _, tMessage in pairs(_tMessages) do
     local tBox = type(tMessage) == "table" and Grow(nil, tMessage.vAABBMin, tMessage.vAABBMax) or nil
-    if tBox ~= nil and tMessage.sType == "SpatialDatabase" and tMessage.nFlags ~= nil and not IsRemoteChange(tBox) and
+    if IsPremadeQuiet(tBox) then
+      tBox = nil -- travels with the blueprint
+    elseif tBox ~= nil and tMessage.sType == "SpatialDatabase" and tMessage.nFlags ~= nil and not IsRemoteChange(tBox) and
         (IsIgnored(tBox) or BuildSync.IsNearRecentRemote(tMessage.vAABBMin, tMessage.vAABBMax)) then
       for sKind, nBit in pairs(s.tFlags) do
         if HasFlag(tMessage.nFlags, nBit) and not IsIgnored(tBox, true) and
@@ -2046,15 +2055,6 @@ local OnHabitatEvent = function(_tMessages)
     return
   end
   local tWorldAPIs = api.world.GetWorldAPIs()
-  if IsPremadeQuiet() then
-    -- Still learn the new habitats, so they are not picked up later as "newly formed" and sent.
-    pcall(function()
-      for _, nHabEntity in pairs(tWorldAPIs.facilities:GetAllHabitatsEntityIDs() or {}) do
-        s.tKnownHabitats[nHabEntity] = true
-      end
-    end)
-    return
-  end
   local bFoundExplicit = false
   local QueueHab = function(_nHabEntity)
     if type(_nHabEntity) ~= "number" or tWorldAPIs.habitat == nil then
@@ -2063,7 +2063,7 @@ local OnHabitatEvent = function(_tMessages)
     local bOk, nHabID = pcall(tWorldAPIs.habitat.GetHabitatIDFromEntityID, tWorldAPIs.habitat, _nHabEntity)
     if bOk and nHabID ~= nil then
       local tBox = HabitatBoundaryBox(nHabID)
-      if tBox ~= nil and not IsRemoteChange(tBox) and not IsIgnored(tBox) then
+      if tBox ~= nil and not IsPremadeQuiet(tBox) and not IsRemoteChange(tBox) and not IsIgnored(tBox) then
         s.tAcc.fence = BoxUnion(s.tAcc.fence, tBox)
         s.nLastChange = s.nClock
         bFoundExplicit = true

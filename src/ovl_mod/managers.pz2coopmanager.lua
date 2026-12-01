@@ -283,7 +283,9 @@ PZ2CoopManager._Start = function(self)
   s_tActive = self
   SaveGuard.OnParkStart()
   Bridge.SetHandler(function(_tMsg)
+    BuildSync.SetSender(_tMsg.nSender)
     local bOk, sError = pcall(self._OnMessage, self, _tMsg)
+    BuildSync.SetSender(nil)
     if not bOk then
       self:_LogError("message " .. tostring(_tMsg.nType or (_tMsg.tData and _tMsg.tData.event)), sError)
     end
@@ -291,8 +293,8 @@ PZ2CoopManager._Start = function(self)
   BuildSync.Install(function()
     self.bLedgerDirty = true
   end)
-  BuildSync.SetRepairListener(function(_sWhat)
-    self:_OnRepairNeeded(_sWhat)
+  BuildSync.SetRepairListener(function(_sWhat, _nSender, _bOwn)
+    self:_OnRepairNeeded(_sWhat, _nSender, _bOwn)
   end)
   RegionSync.Install()
   WaterSync.Install()
@@ -739,8 +741,15 @@ PZ2CoopManager._StartSaveJob = function(self)
         Bridge.SendPacket(c_nSaveChunkData, c_sBaselineName .. ".bin", {to = nTo})
         self.bLedgerDirty = true
         self.nSaveTo = 0 -- sent: nothing to take back
+        local bAll = true
+        for nSlot in pairs((Bridge.GetPlayers())) do
+          bAll = bAll and (nSlot == 0 or tTo[nSlot] ~= nil)
+        end
         for nSlot in pairs(tTo) do
           Bridge.ClearRepair(nSlot)
+        end
+        if bAll then
+          Bridge.ClearHostMissing() -- nobody has those edits any more
         end
       end
     end
@@ -1002,21 +1011,43 @@ PZ2CoopManager._ApplyTimeOfDay = function(self, _nTod)
   return true
 end
 
--- This zoo lacks an edit (or one made here could not be sent). The host can only send its zoo again.
-PZ2CoopManager._OnRepairNeeded = function(self, _sWhat)
-  if Bridge.GetRole() == "client" then
-    Bridge.SendPacket(c_nSessionPacket, nil, {k = "session", op = "repair", w = _sWhat})
-  elseif Bridge.GetRole() == "host" and not Bridge.IsLoopback() then
-    Bridge.MarkRepair(nil)
-  else
+-- At most one per c_nRepairNotice seconds and kind.
+PZ2CoopManager._NotifyRepair = function(self, _sKind, _sText)
+  self.tRepairNoticeAt = self.tRepairNoticeAt or {}
+  local nNow = api.time.GetTotalTimeUnscaled()
+  if nNow - (self.tRepairNoticeAt[_sKind] or -1e9) >= c_nRepairNotice then
+    self.tRepairNoticeAt[_sKind] = nNow
+    self:_Notify(_sText, "Red")
+  end
+end
+
+-- This zoo lacks an edit of player _nSender, or (_bOwn) one made here could not be sent. Resync copies the host's zoo, so
+-- it repairs only what the host has: an edit the host lacks stays where it is, and both players are told.
+PZ2CoopManager._OnRepairNeeded = function(self, _sWhat, _nSender, _bOwn)
+  local sRole = Bridge.GetRole()
+  if sRole == "none" or Bridge.IsLoopback() then
     return
   end
-  local nNow = api.time.GetTotalTimeUnscaled()
-  if nNow - (self.nRepairNoticeAt or -1e9) >= c_nRepairNotice then
-    self.nRepairNoticeAt = nNow
-    self:_Notify("A change could not be shared (" .. _sWhat .. "): " ..
-      (Bridge.GetRole() == "host" and "use Resync in the Co-op menu" or "ask the host to resync you"), "Red")
+  if _bOwn then
+    self:_NotifyRepair("own", "Your change could not be shared (" .. _sWhat .. "): undo it and make it again")
+    if sRole == "host" then
+      Bridge.MarkRepair(nil)
+    else
+      Bridge.SendPacket(c_nSessionPacket, nil, {k = "session", op = "unsent", w = _sWhat})
+    end
+  elseif sRole == "client" then
+    Bridge.SendPacket(c_nSessionPacket, nil, {k = "session", op = "repair", w = _sWhat})
+    self:_NotifyRepair("lacks", "A change is missing here (" .. _sWhat .. "): ask the host to resync you")
+  else
+    Bridge.NoteHostMissing(_nSender, _sWhat)
+    Bridge.SendPacket(c_nSessionPacket, nil, {k = "session", op = "host_missing", slot = _nSender or 0, w = _sWhat})
+    self:_NotifyRepair("host", (Bridge.GetPlayerName(_nSender or -1) or "A friend") .. "'s change could not be made here (" ..
+      _sWhat .. "). A Resync would remove it for them")
   end
+end
+
+local SafeWhat = function(_w)
+  return type(_w) == "string" and #_w <= 40 and string.match(_w, "^[%w %(%)]+$") or "edit"
 end
 
 PZ2CoopManager._OnSessionPacket = function(self, _tData, _nSender)
@@ -1030,6 +1061,21 @@ PZ2CoopManager._OnSessionPacket = function(self, _tData, _nSender)
     Bridge.MarkRepair(nSlot)
     if not bKnown then -- one notice per player until it is resynced
       self:_Notify((Bridge.GetPlayerName(nSlot) or "A friend") .. " misses a change: resync them in the Co-op menu", "Red")
+    end
+    return
+  end
+  if sOp == "unsent" then
+    if Bridge.GetRole() == "host" and (_nSender or 0) > 0 then
+      Bridge.NoteHostMissing(_nSender, SafeWhat(_tData.w))
+      self:_NotifyRepair("host", (Bridge.GetPlayerName(_nSender) or "A friend") .. " has a change that is missing here (" ..
+        SafeWhat(_tData.w) .. "). A Resync would remove it for them")
+    end
+    return
+  elseif sOp == "host_missing" then
+    local _, nSelf = Bridge.GetPlayers()
+    if Bridge.GetRole() == "client" and nSelf ~= nil and tonumber(_tData.slot) == nSelf then
+      self:_NotifyRepair("missing", "The host could not make your change (" .. SafeWhat(_tData.w) ..
+        "). A Resync removes it: undo it and make it again")
     end
     return
   end

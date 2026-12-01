@@ -114,6 +114,10 @@ handled by `managers.pz2coopmanager.lua` / `pz2coop.bridge.lua`):
   `nGuestHappiness`, `est`); finite and bounded values only.
 - `op = "repair"`, `w` (guest -> host, also from a viewer): this guest could not apply an edit, or could not send one; the
   host marks the player for Resync. Nothing in it is used but the sender.
+- `op = "unsent"`, `w` (guest -> host, also from a viewer): an own edit of this guest could not be sent; the host lacks it.
+- `op = "host_missing"`, `slot`, `w` (host -> guests): the host could not apply an edit of player `slot`; only that player is told.
+  `w` is shown only if it is at most 40 letters, digits, spaces or parentheses.
+- `0x20 k = "bp"` also carries `ex`, `ez` (cm): the box in which the blueprint's pieces are expected.
 - `op = "host_left_world"` (host -> guest): the host went back to the main menu (room stays open; loading a zoo sends
   a new baseline); the guest returns to the main menu.
 

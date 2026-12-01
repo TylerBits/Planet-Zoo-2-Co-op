@@ -339,11 +339,19 @@ local Job_ApplyAddLake = function(_tData)
     BuildSync.RequestRetry()
     return
   end
-  if BuildSync.IsRetry() then
+  -- A retry: only a lake that was not here before the first attempt is this one.
+  if _tData.tBefore == nil then
+    _tData.tBefore = {}
+    for _, nLakeID in ipairs(ListLakes() or {}) do
+      _tData.tBefore[nLakeID] = true
+    end
+  elseif BuildSync.IsRetry() then
     local bFound, tLakes = pcall(gameterrain.FindLakesWithSphereCheck, gameterrain, vFill, c_nRemoveSearchRadiusM)
-    if bFound and type(tLakes) == "table" and tLakes[1] ~= nil then
-      BuildSync.Count("already there")
-      return
+    for _, nLakeID in ipairs(bFound and type(tLakes) == "table" and tLakes or {}) do
+      if not _tData.tBefore[nLakeID] then
+        BuildSync.Count("already there")
+        return
+      end
     end
   end
   NoteRemote("add", xCm, yCm, zCm)
@@ -520,7 +528,10 @@ local ProcessDiff = function()
       local tSnap = SnapshotLake(gameterrain, nLakeID)
       if tSnap ~= nil then
         s.tKnown[nLakeID] = tSnap
-        if not IsRemoteEcho("add", tSnap.x, tSnap.y, tSnap.z) then
+        if BuildSync.InPremadeLake(tSnap.x, tSnap.z) then
+          -- Lakes of a premade blueprint (aquarium water) travel inside it (BuildSync k = "bp").
+          Log("lakes of a premade blueprint learned, not sent")
+        elseif not IsRemoteEcho("add", tSnap.x, tSnap.y, tSnap.z) then
           BuildSync.Count("sent water add")
           Log(string.format("local water add lake %s (%s) at (%.1f,%.1f,%.1f)", tostring(nLakeID),
             tSnap.surf, tSnap.x / 100, tSnap.y / 100, tSnap.z / 100))
@@ -549,12 +560,7 @@ local OnLakeUpdate = function()
   if not s.bSending or Bridge.IsApplying() or s.nClock < s.nIgnoreUntil or s.nClock < s.nStartedAt + c_nStartupIgnore then
     return
   end
-  -- Lakes of a premade blueprint (aquarium water) travel inside it (BuildSync k = "bp"): learn, never send.
-  if BuildSync.IsPremadeQuiet() then
-    s.bAbsorb = true
-  else
-    s.bDirty = true
-  end
+  s.bDirty = true
   s.nLastChange = s.nClock
 end
 
@@ -813,7 +819,7 @@ WaterSync.ResetSnapshot = function()
 end
 
 WaterSync.IsIdle = function()
-  return not s.bDirty and not s.bAbsorb and #s.tPlumb == 0
+  return not s.bDirty and #s.tPlumb == 0
 end
 
 WaterSync.Update = function(_nDt, _bSending)
@@ -831,15 +837,6 @@ WaterSync.Update = function(_nDt, _bSending)
   UpdatePlumbing()
   if not s.bSeeded and s.nClock >= s.nStartedAt + c_nStartupIgnore then
     RefreshSnapshot()
-    return
-  end
-  if s.bAbsorb and not Bridge.IsApplying() and s.nClock - s.nLastChange >= c_nQuiet and BuildSync.IsUndoFree() and
-      not BuildSync.IsPremadeQuiet() then
-    -- Unrelated lake edits in the same quiet spell are absorbed too (same ceiling as BuildSync's window).
-    s.bAbsorb = false
-    s.bDirty = false
-    RefreshSnapshot()
-    Log("lakes of a premade blueprint learned, not sent")
     return
   end
   if not s.bDirty or not _bSending or Bridge.IsApplying() or s.nClock < s.nIgnoreUntil then
@@ -880,6 +877,7 @@ WaterSync.OnPacket = function(_tMsg)
     return false
   end
   local d = _tMsg.tData
+  d.tBefore = nil -- ours, not the sender's
   if not (IsFinite(d.x) and IsFinite(d.y) and IsFinite(d.z)) then
     Log("water packet without position dropped")
     return true

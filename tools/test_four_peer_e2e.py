@@ -327,6 +327,37 @@ function deletePart(name)
   end
   error("no part " .. name)
 end
+function driftPart(name, dx, nCopies)
+  for id, p in pairs(state.parts) do
+    if p.name == name then
+      p.pos = vec(p.pos:GetX() + dx, p.pos:GetY(), p.pos:GetZ())
+      if nCopies == 2 then state.parts[newId()] = {name = name, pos = vec(p.pos:GetX(), p.pos:GetY(), p.pos:GetZ() + 0.1)} end
+      return
+    end
+  end
+end
+function openPremade(n) -- BlueprintPlacementMode.OnTryCommitCheck, half size n
+  require("PZ2Coop.BuildSync").NotePremadeCommit({blueprintID = 42}, {GetTransform = function() return {
+    GetPosition = function() return vec(0, 0, 0) end,
+    GetOrientation = function() return {ToYawPitchRoll = function() return vec(0, 0, 0) end} end} end,
+    GetControlPoint = function(_, v) return vec(n * v:GetX(), 0, n * v:GetZ()) end})
+end
+function watchTerrain()
+  order = {}
+  local fnPush, fnH = gt.AddPushPullWithLakeSupportToChangeList, newHierarchy
+  gt.AddPushPullWithLakeSupportToChangeList = function(...)
+    table.insert(order, "dab")
+    return fnPush(...)
+  end
+  tWorldAPIs.editors.CreateUndoOperationsHierarchy = function()
+    local h = fnH()
+    h.CreateTerrainShapeStamp = function()
+      table.insert(order, "stamp")
+      return {SetTransform = function() end}
+    end
+    return h
+  end
+end
 function footprint(x0, x1, z0, z1) firePath({x0 = x0, x1 = x1, z0 = z0, z1 = z1}) end
 function drawPath(x0, x1, z0, z1, tag)
   for id, c in pairs(state.chunks) do
@@ -1159,6 +1190,135 @@ def case_a5_file_reused():
     assert w.host.g.Bridge.NeedsRepair(2), "no repair asked for"
 
 
+def _build_state(peer, lua):
+    """Runs Lua with `b` = BuildSync's state table."""
+    return peer.rt.execute('local B = require("PZ2Coop.BuildSync") local _, b = debug.getupvalue(B.IsIdle, 1) ' + lua)
+
+
+def case_r1_premade():
+    """After a whole blueprint the player keeps building: what is outside its box is sent, its pieces are not."""
+    for remote in ("true", "false"):
+        w = session(slots=(1, 2))
+        g = w.peers[1]
+        g.g.openPremade(5)
+        _build_state(g, f"b.bPremadeRemote = {remote}")
+        g.g.placePart("piece", 9, 0, 9)
+        g.g.drawPath(-3, 3, -3, 3, "piece")
+        g.g.placePart("own", 20, 0, 0)
+        g.g.drawPath(60, 64, 0, 2, "own")
+        for k in range(8):
+            w.step(2)
+            g.g.placePart(f"rock{k}", 3 + k, 0, 3)  # inside the box, long after
+        w.step(8)
+        w.assert_no_errors()
+        assert not w.host.part_spots("piece"), "a piece of the blueprint was sent on its own"
+        assert w.host.part_spots("own"), "a part outside the blueprint was not sent"
+        assert w.host.path_tags() == ["own"], f"paths on the host: {w.host.path_tags()}"
+        got = [k for k in range(8) if w.host.part_spots(f"rock{k}")]
+        assert got[-6:] == [2, 3, 4, 5, 6, 7], f"parts placed later were withheld: {got}"
+
+
+def case_r2_host_lacks():
+    """The host cannot apply a guest's part: no guest is marked for Resync, host and author are told, others are not."""
+    w = session()
+    w.host.g.state["editorRefuse"] = True
+    w.peers[1].g.placePart("rock", 10, 0, 10)
+    w.step(30)
+    w.assert_no_errors()
+
+    def notices(p):
+        return [x["tEntry"]["sNotificationString"] for x in p.g.popouts.values()]
+    assert [len(p.part_spots("rock")) for p in w.peers] == [0, 1, 1, 1], "not the case this is about"
+    assert not any(w.host.g.Bridge.NeedsRepair(s) for s in (1, 2, 3)), "a Resync is advised that removes the edit"
+    assert len(list(w.host.g.Bridge.GetHostMissing().values())) == 1
+    assert sum("Ann's change could not be made here" in x for x in notices(w.host)) == 1, notices(w.host)
+    assert sum("The host could not make your change" in x for x in notices(w.peers[1])) == 1, notices(w.peers[1])
+    assert not any("could not make" in x for p in w.peers[2:] for x in notices(p)), "others were told too"
+    w.host.g.state["editorRefuse"] = False
+    w.host.g.Bridge.RequestResync("1001")
+    w.step(10)
+    assert list(w.host.g.Bridge.GetHostMissing().values()), "forgotten while Bob and Cid still have the edit"
+    w.host.g.Bridge.RequestResync()
+    w.step(10)
+    assert not list(w.host.g.Bridge.GetHostMissing().values()), "still listed after everyone was resynced"
+    w.assert_same("after the Resync of everyone")
+
+
+def case_r2_forged():
+    """A guest cannot send the host-only notice, and a notice's text cannot carry markup."""
+    w = session(slots=(1, 2))
+    g = w.peers[1]
+    g.g.Bridge.SendPacket(0x12, None, py_to_lua(g.rt, {"k": "session", "op": "host_missing", "slot": 2, "w": "path"}))
+    g.g.Bridge.SendPacket(0x12, None, py_to_lua(g.rt, {"k": "session", "op": "unsent", "w": "<b>[x]|" * 20}))
+    w.step(1)
+    assert not any("could not make" in x["tEntry"]["sNotificationString"] for x in w.peers[2].g.popouts.values())
+    texts = [x["tEntry"]["sNotificationString"] for x in w.host.g.popouts.values()]
+    assert any("missing here (edit)" in x for x in texts) and not any("<b>" in x for x in texts), texts
+
+
+def case_r3_missed_delete():
+    """A guest's copy of a deleted part is 40 cm off: it is deleted. Two copies to choose from: a repair is asked for.
+    Both players delete one part at once: no repair."""
+    for copies in (1, 2):
+        w = session(slots=(1, 2))
+        w.host.g.placePart("rock", 10, 0, 10)
+        w.step(14)
+        w.peers[2].g.driftPart("rock", 0.4, copies)
+        w.host.g.deletePart("rock")
+        w.step(12)
+        w.assert_no_errors()
+        if copies == 1:
+            assert not w.peers[2].part_spots("rock"), "the drifted copy stays"
+        assert bool(w.host.g.Bridge.NeedsRepair(2)) == (copies == 2)
+    w = session(slots=(1, 2))
+    w.host.g.placePart("rock", 10, 0, 10)
+    w.step(14)
+    w.peers[1].g.deletePart("rock")
+    w.peers[2].g.deletePart("rock")
+    w.step(12)
+    w.assert_same("after both deletes")
+    assert not any(w.host.g.Bridge.NeedsRepair(s) for s in (1, 2)) and not list(w.host.g.Bridge.GetHostMissing().values())
+
+
+def case_r4_areas():
+    """Own parts placed far away while a remote terrain stroke or path is committed are sent."""
+    for what in ("dab", "path"):
+        w = session(slots=(1, 2))
+        g = w.peers[2]
+        # A commit takes 1 s there, and the player places a part in the middle of it.
+        g.rt.execute("""local n, fn = 0, api.undo.IsOperationComplete
+          api.undo.IsOperationComplete = function(...)
+            if not Bridge.IsApplying() or n >= 10 then return fn(...) end
+            n = n + 1
+            if n == 5 then placePart("far_rock", 400, 0, 400) end
+            return false
+          end""")
+        if what == "dab":
+            w.peers[1].g.dab("push", 0, 90, 2)
+        else:
+            w.peers[1].g.drawPath(0, 4, 0, 2, "A")
+        w.step(14)
+        w.assert_no_errors()
+        assert g.part_spots("far_rock"), "no commit to build in"
+        assert all(len(p.part_spots("far_rock")) == 1 for p in w.peers[:3]), f"{what}: the far part was not sent"
+        w.assert_same("after the edits")
+
+
+def case_r6_order():
+    """A player's stroke, stamp and stroke arrive in one go: applied in that order."""
+    w = session(slots=(1,))
+    g = w.peers[1]
+    g.g.watchTerrain()
+    g.g.state["previewFrames"] = 5
+    dab = {"k": "terrain", "dabs": [{"op": "pushpull", "x": 0, "y": 0, "z": 0, "sz": 400, "int": 1000}]}
+    stamp = {"k": "terrain", "op": "shapestamp", "shape": "cube", "sx": 400, "sy": 400, "sz": 400, "x": 0, "y": 0, "z": 0}
+    for d in (dab, stamp, dab):
+        g.packet(0, 0x23, json.dumps(d), None, None)
+    w.step(6)
+    order = list(g.g.order.values())
+    assert order == ["dab", "stamp", "dab"], order
+
+
 def _path_beside_remote_part(x0):
     w = session()
     w.peers[1].g.placePart("rock", 10, 0, 10)
@@ -1267,7 +1427,8 @@ def case_a9_commit():
 CASES = [case_relay, case_hub_rules, case_orders, case_controls, case_b4, case_version_mismatch, case_b6, case_b1, case_b3, case_b2,
          case_b2_during_save, case_b5, case_resync_both_sides, case_resync_one, case_edit_before_load, case_two_joins_at_once, case_failed_save, case_join_time_limit,
          case_lost_save, case_b7, case_a8, case_a8_footprint, case_a8_delete, case_a9, case_a9_commit,
-         case_a5_editor_busy, case_a5_refused, case_a5_repair, case_a5_already_there, case_a5_undo_retries, case_a5_file_reused]
+         case_a5_editor_busy, case_a5_refused, case_a5_repair, case_a5_already_there, case_a5_undo_retries, case_a5_file_reused,
+         case_r1_premade, case_r2_host_lacks, case_r2_forged, case_r3_missed_delete, case_r4_areas, case_r6_order]
 KNOWN_FAILURES = [flaw_a2, flaw_a3, flaw_a4]
 
 

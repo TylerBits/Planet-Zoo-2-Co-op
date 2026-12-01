@@ -369,7 +369,7 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
                         `${ROLE_LABEL[role] ?? ''}${p.me ? ' (you)' : ''}${ping}${p.repair ? ' · misses a change, resync' : ''}`)),
                 !p.me && icon(ICON.camera, p.pose ? 'Jump camera to this player' : 'Waiting for their position', 'white', () => this.send('viewfriend', p.slot), !p.pose),
                 !p.me && icon(ICON.walk, p.pose ? 'Walk beside this player' : 'Waiting for their position', 'white', () => this.send('gotofriend', p.slot), !p.pose),
-                manage && s.connected && icon(ICON.refresh, this.resynced(p.id) ? 'Sending fresh zoo snapshot...' : 'Resync zoo for this player', 'white', () => this.resyncZoo(p.id), this.resynced(p.id)),
+                manage && s.connected && icon(ICON.refresh, this.resynced(p.id) ? 'Sending fresh zoo snapshot...' : 'Resync zoo for this player', 'white', () => this.askResync(s, p.id), this.resynced(p.id)),
                 manage && icon(ICON.leave, 'Kick', 'white', () => this.setState({ confirm: { cmd: 'kick', id: p.id, name: p.name } })),
                 manage && icon(ICON.ban, 'Ban', 'negative', () => this.setState({ confirm: { cmd: 'ban', id: p.id, name: p.name } }))),
             manage && preact.h("div", { className: 'CoopMenu_segmented' }, roleButton('builder'), roleButton('viewer')));
@@ -383,6 +383,12 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
         this.setState({ confirm: undefined });
     };
     renderConfirm(c) {
+        if (c.cmd === 'resync') {
+            return preact.h(DialogContainer, { controlContextName: 'UI_PZ2CoopConfirm', focusModulePriority: ProjectModuleFocusPriority.GameDialog, focusBarrier: Focus.Barrier.Input_Hover_Spatial, header: literal('Resync zoo'), headerIcon: ICON.refresh, bannerModifiers: 'colourBackground negative', primaryLabel: literal(`Your zoo lacks changes made by ${c.missing}.`), secondaryLabel: literal('Resync copies your zoo, so those changes are removed for the players you resync.'), onMouseDownBackground: this.closeConfirm, onClose: this.closeConfirm, items: [
+                    { label: literal('Resync'), modifiers: 'negative', focusable: false, inputName: InputName.Select, onSelect: () => this.resyncZoo(c.id) },
+                    { label: '[Cancel]', modifiers: 'white', focusable: false, inputName: InputName.Cancel, onSelect: this.closeConfirm },
+                ] });
+        }
         const ban = c.cmd === 'ban';
         return preact.h(DialogContainer, { controlContextName: 'UI_PZ2CoopConfirm', focusModulePriority: ProjectModuleFocusPriority.GameDialog, focusBarrier: Focus.Barrier.Input_Hover_Spatial, header: literal(ban ? 'Ban player' : 'Kick player'), headerIcon: ban ? ICON.ban : ICON.leave, bannerModifiers: ban ? 'colourBackground negative' : '', primaryLabel: literal(ban ? `Ban ${c.name} from your zoos?` : `Remove ${c.name} from your zoo?`), secondaryLabel: literal(ban ? "They are removed now and can't join your rooms until you unban them here." : 'They can join again with the room code.'), onMouseDownBackground: this.closeConfirm, onClose: this.closeConfirm, items: [
                 { label: literal(ban ? 'Ban' : 'Kick'), modifiers: 'negative', focusable: false, inputName: InputName.Select, onSelect: () => this.send(c.cmd, c.id) },
@@ -471,6 +477,15 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
         this.setState({ copiedAt: Date.now() });
         this.refreshLater(2000);
     }
+    // Resync removes what only guests have, so the host is asked first.
+    askResync(s, id) {
+        if (s.hostMissing) {
+            this.setState({ confirm: { cmd: 'resync', id, missing: s.hostMissing } });
+        }
+        else {
+            this.resyncZoo(id);
+        }
+    }
     // One player, or everyone without an ID.
     resyncZoo(id) {
         this.send('resync', id);
@@ -518,7 +533,8 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
                         preact.h("div", { className: 'CoopMenu_detail' }, 'Waiting for a friend'))),
             s.loopback && this.renderTogether(s),
             s.connected && preact.h("div", { className: 'CoopMenu_hint' }, 'On foot, press C to switch between first and third person.'),
-            s.connected && preact.h(Button, { icon: ICON.refresh, label: literal(this.resynced('all') ? 'Sending fresh zoo snapshot...' : 'Resync zoo for everyone'), modifiers: 'stretch white', disabled: this.resynced('all'), onSelect: () => this.resyncZoo() }),
+            s.connected && preact.h(Button, { icon: ICON.refresh, label: literal(this.resynced('all') ? 'Sending fresh zoo snapshot...' : 'Resync zoo for everyone'), modifiers: 'stretch white', disabled: this.resynced('all'), onSelect: () => this.askResync(s) }),
+            s.hostMissing && preact.h(Notice, { error: true, text: `Your zoo lacks changes made by ${s.hostMissing}. A Resync would remove them for the players you resync.` }),
             s.connected && preact.h("div", { className: 'CoopMenu_hint' }, 'Saves and re-sends your current zoo if anything ever drifts out of sync. To reload one player only, use the button next to their name.'),
             preact.h(SectionHeader, { text: 'Who can join' }),
             preact.h("div", { className: 'CoopMenu_segmented' },
