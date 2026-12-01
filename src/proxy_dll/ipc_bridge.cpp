@@ -92,7 +92,7 @@ public:
         auto nextPipe = Clock::now();
 #endif
         auto nextFiles = Clock::now();
-        const auto deliverFn = [this](bool isText, std::string_view data) { deliver(isText, data); };
+        const auto deliverFn = [this](bool isText, std::string_view data, std::uint16_t to) { deliver(isText, data, to); };
         for (;;) {
             const auto now = Clock::now();
 #ifdef PZ2COOP_ENABLE_LEGACY_IPC
@@ -129,7 +129,7 @@ public:
 
 private:
     // ---- shared ---------------------------------------------------------------------------
-    void deliver(bool isText, std::string_view data) {
+    void deliver(bool isText, std::string_view data, std::uint16_t to = kToAll) {
         if (data.empty() || data.size() > kMaxIpcMessage) {
             return;
         }
@@ -160,6 +160,7 @@ private:
                 return;
             }
             msg.kind = MsgKind::Packet;
+            msg.to = to;
         }
         msg.data.assign(data.begin(), data.end());
         outgoing_.push(std::move(msg));

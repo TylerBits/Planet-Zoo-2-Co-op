@@ -159,6 +159,8 @@ The receiver removes its own paths / fences in the area and places / rebuilds th
 
 ### `SAVE_CHUNK_DATA` / `SAVE_LOAD_COMMIT` (Channel 0, host only)
 `SAVE_CHUNK_DATA` payload: `uint32 chunk_index, uint32 chunk_count, bytes[≤256 KiB]`, sent in order.
+Sent only to the guests that joined or are resynced: Lua's bridge line is `2 <file> {"to":m}` (bit n = slot n, 1-9; the
+DLL drops a line with any other `to`). Guests that ask while a save is being written share the next one.
 `SAVE_LOAD_COMMIT` payload: `{}` (JSON). The client writes the reassembled file as `PZ2Coop/rx_save.bin`
 and only accepts it if every chunk arrived in sequence. Reliable sends that hit Steam's send-buffer
 limit (`k_EResultLimitExceeded`) wait in an ordered backlog instead of being dropped.

@@ -5,6 +5,7 @@
 // stamps and forwards what guests send. Single-threaded: called by the Steam side under its lock.
 
 #include "lz4_codec.hpp"
+#include "spsc_queue.hpp"
 #include "steam_p2p.hpp"
 
 #include <array>
@@ -115,8 +116,9 @@ public:
         return n;
     }
 
-    // A message of this game, [type][payload]: to everyone connected to us.
-    void sendLocal(std::vector<std::uint8_t>&& data) {
+    // A message of this game, [type][payload]: to everyone connected to us, or only to the slots in `to` (reliable
+    // types; bit n = slot n).
+    void sendLocal(std::vector<std::uint8_t>&& data, std::uint16_t to = kToAll) {
         if (data.empty() || !isKnownPacketType(data[0]) || data.size() - 1 > kMaxPayloadSize) {
             return;
         }
@@ -131,9 +133,9 @@ public:
             return;
         }
         const auto frame = makeFrame(type, data.data() + 1, size, 0, nextOp(type));
-        for (auto& p : peers_) {
-            if (p) {
-                queueReliable(*p, type, frame);
+        for (std::size_t i = 0; i < kMaxPlayers; ++i) {
+            if (peers_[i] && ((to >> i) & 1) != 0) {
+                queueReliable(*peers_[i], type, frame);
             }
         }
     }

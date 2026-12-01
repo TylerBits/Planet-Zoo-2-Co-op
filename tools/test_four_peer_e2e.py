@@ -352,6 +352,9 @@ def flaw_unless(ok, what):
         raise Flaw(what)
 
 
+ALL_SLOTS = 0xFFFF
+
+
 class Peer:
     def __init__(self, slot):
         self.slot = slot
@@ -484,8 +487,11 @@ class Wire:
             assert sfile == "-" or blob is not None, f"attachment {sfile} missing"
             self.sent.append((p.slot, ptype, json.loads(body)))
             if p.slot == 0:
+                to = json.loads(body)["to"] if ptype == 0x02 else ALL_SLOTS
+                assert ptype != 0x02 or (to & 1 == 0 and 0 < to < 1 << 10), f"save recipients {to}"
                 for s in self.roles:
-                    self.put(0, s, 0, ptype, body, blob)  # sendLocal: everyone connected
+                    if to >> s & 1:
+                        self.put(0, s, 0, ptype, body, blob)  # sendLocal: everyone connected, or a save's recipients
             elif p.slot in self.roles and ptype not in HOST_ONLY:  # a guest's own DLL refuses host-only types too
                 self.put(p.slot, 0, p.slot, ptype, body, blob)
 
@@ -655,6 +661,55 @@ def case_b4():
     assert not s["bPeerConnected"] and s["tPeerAvatars"] is None, "the last guest left, but the session goes on"
     assert len(left()) == 2 and "Ann" in left()[1], left()
     assert not w.peers[1].g["__PZ2CoopBridgeState"]["bPeerConnected"], "a guest without the host still counts as connected"
+
+
+def case_b1():
+    """A third guest joins; the host resyncs everyone; a guest leaves while its save is written."""
+    w = session(slots=(1, 2))
+
+    def reloads():
+        return [w.peers[s].g.state["reloads"] for s in (1, 2, 3)]
+    before = reloads()
+    assert before[:2] == [1, 1], f"a later join reloaded an earlier guest: {before}"
+    w.connect(3)
+    w.step(9)
+    assert reloads() == [1, 1, 1], f"a join must reload the joiner only: {reloads()}"
+    w.assert_same("after the third join")
+    w.host.g.Bridge.RequestResync()
+    w.step(9)
+    assert reloads() == [2, 2, 2], f"resync of everyone: {reloads()}"
+    w.disconnect(3)
+    w.step(1)
+    w.host.g.state["saveTicks"] = 40
+    w.connect(3)
+    w.step(1)
+    w.disconnect(3)
+    w.sent.clear()
+    w.step(9)
+    assert not w.edits_sent(0, 0x02) and reloads() == [2, 2, 2], f"a save for a guest who left was sent: {reloads()}"
+    w.host.g.placePart("rock", 10, 0, 10)
+    w.step(3)
+    assert w.peers[1].part_spots("rock") and w.peers[2].part_spots("rock"), "edits stay held after an unsent save"
+    w.assert_no_errors()
+
+
+def case_b3():
+    """A second guest joins while the save for the first one is being written."""
+    w = session(slots=(1,))
+    w.host.g.state["saveTicks"] = 40
+    w.connect(2)
+    w.step(1.5)  # the save for guest 2 has its content, its file is not ready
+    w.peers[1].g.placePart("rock", 10, 0, 10)
+    w.step(1.5)
+    assert w.host.part_spots("rock"), "the edit did not reach the host during the save"
+    w.connect(3)
+    w.step(20)
+    w.assert_no_errors()
+    saves = sum(1 for c in w.host.g.calls.values() if c["name"] == "SaveParkToFile") - 1  # minus guest 1's own join
+    assert w.peers[3].g.state["reloads"] >= 1, "the second joiner got no save at all"
+    assert w.peers[3].part_spots("rock"), "the second joiner only got the save taken before it connected"
+    assert saves == 2, f"{saves} save(s) for 2 joins"
+    assert w.peers[2].g.state["reloads"] == 1, "the first joiner was reloaded for the second"
 
 
 def case_version_mismatch():
@@ -841,22 +896,17 @@ def flaw_b2():
     flaw_unless(w.peers[3].part_spots("rock"), "an edit of another builder is neither in the joiner's save nor replayed")
 
 
-def flaw_b3():
-    """A second guest joins while the save for the first one is being written."""
+def flaw_b2_during_save():
+    """A builder places a part after the save for a joiner took its content, before the joiner starts holding edits."""
     w = session(slots=(1,))
     w.host.g.state["saveTicks"] = 40
     w.connect(2)
-    w.step(1.5)  # the save for guest 2 has its content, its file is not ready
-    w.peers[1].g.placePart("rock", 10, 0, 10)
     w.step(1.5)
-    assert w.host.part_spots("rock"), "the edit did not reach the host during the save"
-    w.connect(3)
-    w.step(20)
+    w.peers[1].g.placePart("rock", 10, 0, 10)
+    w.step(12)
     w.assert_no_errors()
-    saves = sum(1 for c in w.host.g.calls.values() if c["name"] == "SaveParkToFile") - 1  # minus guest 1's own join
-    assert w.peers[3].g.state["reloads"] >= 1, "the second joiner got no save at all"
-    flaw_unless(w.peers[3].part_spots("rock"),
-                f"the second joiner only got the save taken before it connected ({saves} save for 2 joins)")
+    assert w.peers[2].g.state["reloads"] == 1 and w.host.part_spots("rock"), "no join, or the host lacks the edit"
+    flaw_unless(w.peers[2].part_spots("rock"), "the joiner lost an edit made while its save was written")
 
 
 def flaw_b5():
@@ -874,9 +924,9 @@ def flaw_b5():
     flaw_unless(heights[1] == 1, f"a dab already in the save was applied again: host and joiner have {heights}")
 
 
-CASES = [case_relay, case_hub_rules, case_orders, case_controls, case_b4, case_version_mismatch, case_b6]
+CASES = [case_relay, case_hub_rules, case_orders, case_controls, case_b4, case_version_mismatch, case_b6, case_b1, case_b3]
 KNOWN_FAILURES = [flaw_a2, flaw_a3, flaw_a4, flaw_a5_editor_busy, flaw_a5_refused, flaw_a5_undo_retries, flaw_a8, flaw_a9,
-                  flaw_b2, flaw_b3, flaw_b5]
+                  flaw_b2, flaw_b2_during_save, flaw_b5]
 
 
 def verdict(fn, known):

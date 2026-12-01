@@ -82,10 +82,13 @@ enum class MsgKind : std::uint8_t {
     Json,   // data = UTF-8 JSON text (control commands / status events)
 };
 
+inline constexpr std::uint16_t kToAll = 0xFFFF;
+
 struct NetMessage {
     MsgKind kind = MsgKind::Packet;
     std::vector<std::uint8_t> data;
     std::uint8_t sender = 0; // incoming packets: player slot (0 = host)
+    std::uint16_t to = kToAll; // outgoing packets: recipient slots, bit n = slot n
 };
 
 // Steam thread -> IPC thread (remote packets + status events for the game UI/Lua).

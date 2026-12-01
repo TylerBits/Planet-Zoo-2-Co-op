@@ -8,6 +8,7 @@ local api = global.api
 local string = global.string
 local table = global.table
 local math = global.math
+local next = global.next
 local pairs = global.pairs
 local ipairs = global.ipairs
 local tostring = global.tostring
@@ -152,6 +153,7 @@ PZ2CoopManager.Init = function(self, _tProperties, _tEnvironment)
   self.nLedgerTimer = 0
   self.bLedgerDirty = false
   self.saveJob = nil
+  self.tBaselineTo = nil -- slots waiting for the next save: slot -> Steam ID
   self.tProbeCounts = {}
   self.tReceivers = {}
   self.sGameMode = "Sandbox"
@@ -540,7 +542,7 @@ PZ2CoopManager._OnSessionEvent = function(self, _tEvent)
     SaveGuard.SyncAutosaveState()
     if Bridge.GetRole() == "host" then
       self:_Notify((sName or "A friend") .. " joined your zoo", "Green")
-      self:_SendBaseline()
+      self:_SendBaseline(tonumber(_tEvent.slot) or -1)
     else
       self:_Notify(sName and ("Connected to " .. sName .. "'s zoo") or "Connected to host's zoo", "Green")
     end
@@ -642,8 +644,21 @@ end
 -- ---- save handshake (ARCHITECTURE.md §3.A, LUA_API_MAP.md §6) ---------------------------------------
 -- ponytail: assumes SaveParkToFile / RequestLoadParkFromFile accept Bridge.GetPrefix() paths and land in
 -- the DLL's folder. diag.log's file hook shows the real path on first use.
-PZ2CoopManager._SendBaseline = function(self)
-  if self.saveJob ~= nil then
+-- Asks for a save for one guest (nil = all of them). Requests made while one is being written share the next one.
+PZ2CoopManager._SendBaseline = function(self, _nSlot)
+  self.tBaselineTo = self.tBaselineTo or {}
+  for nSlot, tPlayer in pairs((Bridge.GetPlayers())) do
+    if nSlot > 0 and (_nSlot == nil or _nSlot == nSlot) then
+      self.tBaselineTo[nSlot] = tPlayer.sId
+    end
+  end
+end
+
+PZ2CoopManager._StartSaveJob = function(self)
+  local tTo = self.tBaselineTo
+  self.tBaselineTo = nil
+  if next(tTo) == nil and not Bridge.IsLoopback() then
+    Bridge.Log("baseline save not needed: no guest to send it to")
     return
   end
   self.saveJob = coroutine.create(function()
@@ -652,13 +667,25 @@ PZ2CoopManager._SendBaseline = function(self)
     local bOk, sResult = parkLoadSaveManager:SaveParkToFile(Bridge.GetPrefix() .. c_sBaselineName, false, true)
     Bridge.Log("baseline save ok=" .. tostring(bOk) .. " result=" .. tostring(sResult))
     if bOk then
-      Bridge.SendPacket(c_nSaveChunkData, c_sBaselineName .. ".bin", {})
-      self.bLedgerDirty = true
+      local nTo = 0 -- bit n = slot n
+      local tPlayers = Bridge.GetPlayers()
+      for nSlot, sId in pairs(tTo) do
+        if tPlayers[nSlot] ~= nil and tPlayers[nSlot].sId == sId then -- may have left while saving
+          nTo = nTo + (1 << nSlot)
+        end
+      end
+      if nTo ~= 0 or Bridge.IsLoopback() then
+        Bridge.SendPacket(c_nSaveChunkData, c_sBaselineName .. ".bin", {to = nTo})
+        self.bLedgerDirty = true
+      end
     end
   end)
 end
 
 PZ2CoopManager._UpdateSaveJob = function(self)
+  if self.saveJob == nil and self.tBaselineTo ~= nil then
+    self:_StartSaveJob()
+  end
   if self.saveJob == nil then
     return
   end
