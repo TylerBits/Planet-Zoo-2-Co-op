@@ -171,6 +171,7 @@ PZ2COOP_TEST_FENCES = true
 local Bridge = {
   Log = function(s) table.insert(log, s) end, Flush = function() end,
   IsApplying = function() return applying end,
+  GetBase = function() return nil end,
   BeginApply = function() applying = true end, EndApply = function() applying = false end,
   GetPrefix = function() return "/run/PZ2Coop/" end,
   SendPacket = function(n, f, d) table.insert(packets, {n = n, f = f, d = d}) end,

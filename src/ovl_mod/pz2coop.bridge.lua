@@ -278,7 +278,7 @@ Bridge.EndFence = function()
   s.nFence = (s.nFence or 0) + 1 -- a fence still on its way is not ours any more
   if s.fnHandler ~= nil then
     for _, tMsg in ipairs(tHeld or {}) do
-      s.fnHandler(tMsg)
+      Bridge.Dispatch(tMsg)
     end
   end
 end
@@ -291,6 +291,85 @@ Bridge.ReleaseEdits = function()
   end
 end
 
+-- ---- edit counts (ConflictSync) ---------------------------------------------------------------------------------
+-- q: this player's n-th zoo edit of the session. b: for each slot (index slot + 1) the q of its newest edit this zoo
+-- holds. The host finds edits made in ignorance of each other from these.
+local IsCounted = function(_nType)
+  return _nType >= 0x20 and _nType <= 0x23
+end
+
+local SelfSlot = function()
+  return s.sRole == "host" and 0 or s.nSelfSlot
+end
+
+Bridge.GetBase = function()
+  local nSelf = SelfSlot()
+  if nSelf == nil or s.sRole == "none" or s.bLoopback then
+    return nil
+  end
+  local nTop = nSelf
+  for nSlot in pairs(s.tRx or {}) do
+    nTop = math.max(nTop, nSlot)
+  end
+  local b = global.setmetatable({}, api.json.GetArrayMetatable and api.json.GetArrayMetatable() or nil)
+  for nSlot = 0, nTop do
+    local n = nSlot == nSelf and (s.nOwnQ or 0) or (s.tRx or {})[nSlot] or 0
+    local nWaiting = nSlot ~= nSelf and s.fnWaiting ~= nil and s.fnWaiting(nSlot) or nil
+    b[nSlot + 1] = nWaiting ~= nil and math.min(n, nWaiting - 1) or n
+  end
+  return b
+end
+
+-- fn(slot): the lowest q of that player's edits that wait or run here, or nil.
+Bridge.SetWaitingQuery = function(_fn)
+  s.fnWaiting = _fn
+end
+
+-- fn(slot, type, data): host, every counted edit in the order this host learns of it.
+Bridge.SetEditListener = function(_fn)
+  s.fnOnEdit = _fn
+end
+
+Bridge.SetForgetListener = function(_fn)
+  s.fnOnForget = _fn
+end
+
+-- Guest: what the zoo it was just sent holds.
+Bridge.RaiseBase = function(_b)
+  s.tRx = s.tRx or {}
+  for nSlot = 0, 9 do
+    local n = type(_b) == "table" and _b[nSlot + 1] or nil
+    if math.type(n) == "integer" and n > (s.tRx[nSlot] or 0) and n < 1 << 31 and nSlot ~= SelfSlot() then
+      s.tRx[nSlot] = n
+    end
+  end
+end
+
+local ResetCounts = function()
+  s.nOwnQ, s.tRx = 0, {}
+end
+
+-- Hands a message to the park's manager and counts the edits of others.
+local Dispatch = function(_tMsg)
+  s.fnHandler(_tMsg)
+  local d = _tMsg.tData
+  if _tMsg.sKind ~= "packet" or s.bLoopback or not IsCounted(_tMsg.nType) or type(d) ~= "table" or
+      math.type(d.q) ~= "integer" or d.q < 1 or d.q >= 1 << 31 then
+    return
+  end
+  local nSender = _tMsg.nSender or 0
+  if nSender == SelfSlot() then
+    return
+  end
+  s.tRx = s.tRx or {}
+  s.tRx[nSender] = math.max(s.tRx[nSender] or 0, d.q)
+  if s.fnOnEdit ~= nil then
+    s.fnOnEdit(nSender, _tMsg.nType, d)
+  end
+end
+
+Bridge.Dispatch = Dispatch
+
 -- CLAUDE.md rule 2: player actions (type >= 0x20) are never sent while a remote action is replayed.
 Bridge.SendPacket = function(_nType, _sFile, _tData)
   if s.sSid == nil then
@@ -302,11 +381,27 @@ Bridge.SendPacket = function(_nType, _sFile, _tData)
   if s.bLoading and not s.bLoopback and IsZooEdit(_nType, _tData) then
     return false -- made in the zoo that is being replaced
   end
+  local bCounted = IsCounted(_nType) and not s.bLoopback and SelfSlot() ~= nil and s.sRole ~= "none"
+  if bCounted then
+    local tCopy = {}
+    for k, v in pairs(_tData or {}) do
+      tCopy[k] = v
+    end
+    tCopy.b = tCopy.b or Bridge.GetBase()
+    _tData = tCopy
+  end
   if s.tHeldOut ~= nil and IsZooEdit(_nType, _tData) then
     table.insert(s.tHeldOut, {nType = _nType, sFile = _sFile, tData = _tData})
     return true
   end
+  if bCounted then
+    s.nOwnQ = (s.nOwnQ or 0) + 1
+    _tData.q = s.nOwnQ
+  end
   Queue(string.format("%d %s %s", _nType, _sFile or "-", Encode(_tData)))
+  if bCounted and s.sRole == "host" and s.fnOnEdit ~= nil then
+    s.fnOnEdit(0, _nType, _tData)
+  end
   -- Solo test mode: the packet also comes back as if a friend sent it, so the receive path runs without a
   -- second player. Builds are shifted c_nLoopOffsetCm east; the ledger comes back as is; a baseline save
   -- (0x02) comes back as the load commit (0x03) the DLL would hand a joining client.
@@ -526,6 +621,9 @@ Bridge.SendOwnEdit = function(_nType, _sFile, _tData)
     return Bridge.SendPacket(_nType, _sFile, _tData)
   end
   s.tApplyOut = s.tApplyOut or {}
+  if IsCounted(_nType) then
+    _tData.b = _tData.b or Bridge.GetBase()
+  end
   table.insert(s.tApplyOut, {nType = _nType, sFile = _sFile, tData = _tData})
   return true
 end
@@ -755,6 +853,15 @@ local SetPlayers = function(_tData)
       s.tPeerAvatars[nSlot] = nil -- left, or the slot has a new owner
     end
   end
+  for nSlot in pairs(s.tRx or {}) do
+    local tOld = s.tPlayers and s.tPlayers[nSlot]
+    if nSlot ~= 0 and (tPlayers[nSlot] == nil or (tOld ~= nil and tOld.sId ~= tPlayers[nSlot].sId)) then
+      s.tRx[nSlot] = nil -- its count starts again
+      if s.fnOnForget ~= nil then
+        s.fnOnForget(nSlot)
+      end
+    end
+  end
   local tOldSelf = s.tPlayers and s.tPlayers[s.nSelfSlot or -1]
   s.tPlayers = tPlayers
   s.nSelfSlot = tonumber(_tData.self)
@@ -770,10 +877,12 @@ local TrackSession = function(_tEvent)
   if sEvent == "room_code" then
     s.sRole = "host"
     s.tHostMissing, s.tRepair = nil, nil
+    ResetCounts()
     tSession.sCode = "PZ-" .. tostring(_tEvent.code)
     tSession.sError = nil
   elseif sEvent == "lobby_joined" then
     s.sRole = "client"
+    ResetCounts()
     tSession.sError = nil
     tSession.tZoo = nil
   elseif sEvent == "players" then
@@ -909,8 +1018,8 @@ end
 
 local c_tHostTypes = {[c_nSaveChunkData] = true, [c_nSaveLoadCommit] = true, [c_nPlayerList] = true, [c_nSaveBegin] = true,
   [c_nLedgerSync] = true, [0x31] = true}
-local c_tHostKinds = {roster = true, crowd = true, mobs = true}
-local c_tHostSessionOps = {rep = true, host_left_world = true, host_missing = true}
+local c_tHostKinds = {roster = true, crowd = true, mobs = true, ground = true}
+local c_tHostSessionOps = {rep = true, host_left_world = true, host_missing = true, base = true}
 local c_tViewerKinds = {action = true, vehicle = true, avatar_req = true}
 
 -- A guest's packet that only the host may send, or that its role does not allow, is dropped.
@@ -1011,7 +1120,7 @@ Bridge.Pump = function(_nDeltaTime)
       end
       for _, tMsg in ipairs(tHeld) do
         tMsg.bReplay = true
-        s.fnHandler(tMsg)
+        Dispatch(tMsg)
       end
     elseif s.nHeldInAge > c_nJoinHoldTimeout then
       FailJoin("the zoo did not load in " .. c_nJoinHoldTimeout .. " s")
@@ -1074,6 +1183,11 @@ Bridge.Pump = function(_nDeltaTime)
       -- so the host's player model is never lost while the guest is loading the zoo.
       s.tPeerAvatars = s.tPeerAvatars or {}
       s.tPeerAvatars[tMsg.nSender or 0] = tMsg.tData
+    elseif tMsg.nType == c_nPresenceAvatar and type(tMsg.tData) == "table" and tMsg.tData.k == "session" and
+        tMsg.tData.op == "base" then
+      if s.sRole == "client" and tMsg.tData.slot == s.nSelfSlot then
+        Bridge.RaiseBase(tMsg.tData.b)
+      end
     elseif tMsg.nType == c_nSaveLoadCommit and (s.sRole == "client" or s.bLoopback) then
       OnSaveArrived()
       local tZoo = Session().tZoo or {nGot = 0, nTotal = 0, nBytes = 0}
@@ -1084,7 +1198,7 @@ Bridge.Pump = function(_nDeltaTime)
       end
     end
     if s.fnHandler ~= nil and not bHold and not bRefused and tMsg.nType ~= c_nPlayerList then
-      s.fnHandler(tMsg)
+      Dispatch(tMsg)
     end
   end
 end

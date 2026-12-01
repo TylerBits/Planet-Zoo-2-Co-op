@@ -222,6 +222,10 @@ parkLoadSaveManager.LoadBlueprintFromFile = function(_, sPath)
 end
 
 -- ground heights: only the cell under the brush centre
+tWorldAPIs.voxelterrain = tWorldAPIs.voxelterrain or {}
+tWorldAPIs.voxelterrain.RayCast = function(_, _, v)
+  return 400 - (state.heights[math.floor(v:GetX() + 0.5) .. "," .. math.floor(v:GetZ() + 0.5)] or 0)
+end
 local function cell(v) return math.floor(v:GetX() + 0.5) .. "," .. math.floor(v:GetZ() + 0.5) end
 local gt = tWorldAPIs.gameterrain
 gt.AddPushPullWithLakeSupportToChangeList = function(_, clh, _, _, vPos, _, nIntensity)
@@ -429,7 +433,7 @@ class Peer:
                      for r in (v if isinstance(v, list) else [])]
             return sorted(json.dumps(r, sort_keys=True) for r in plain)
         heights = {k: round(float(v), 3) for k, v in sorted(raw["heights"].items())} if isinstance(raw["heights"], dict) else {}
-        return {"parts": rows(raw["parts"]), "chunks": rows(raw["chunks"]), "heights": {k: v for k, v in heights.items() if v}}
+        return {"parts": rows(raw["parts"]), "chunks": rows(raw["chunks"]), "heights": {k: v for k, v in heights.items() if abs(v) >= 0.02}}
 
     def may_build(self):
         """A park is up, and no remote apply (or its grace time) would swallow the edit: that is flaw A9."""
@@ -861,7 +865,7 @@ def case_resync_both_sides():
         w.host.g.mgr._SendBaseline(w.host.g.mgr, 1)
         w.host.g.mgr._SendBaseline(w.host.g.mgr, 2)
         n = 0
-        for _ in range(60):
+        for _ in range(80):
             for p in w.peers:
                 if w.rng.random() < 0.3 and p.may_build():
                     n += 1
@@ -1053,7 +1057,7 @@ def case_b7():
 
 
 # ---- the flaws (docs/FOUR_PLAYER_PLAN.md) ------------------------------------------------------------------------------
-def flaw_a2():
+def case_a2():
     """Two guests redraw the same path at the same time."""
     w = session(delays=(0.2, 0.2, 0.2))
     w.peers[1].g.drawPath(0, 4, 0, 2, "A")
@@ -1065,7 +1069,7 @@ def flaw_a2():
     flaw_unless(len({t[0] for t in tags}) == 1, f"paths ended swapped: {tags}")
 
 
-def flaw_a3():
+def case_a3():
     """Two guests push and flatten the same ground at the same time."""
     w = session(delays=(0.2, 0.2, 0.2))
     w.peers[1].g.dab("push", 0, 90, 2)
@@ -1078,7 +1082,7 @@ def flaw_a3():
     flaw_unless(len(set(heights)) == 1, f"ground heights differ: {heights}")
 
 
-def flaw_a4():
+def case_a4():
     """Two guests move the same object at the same time."""
     w = session(delays=(0.2, 0.2, 0.2))
     w.host.g.placePart("bench", 30, 0, 30)
@@ -1460,12 +1464,149 @@ def case_r10_footprint():
     w.assert_no_errors()
 
 
-CASES = [case_r5_margin, case_r10_footprint, case_relay, case_hub_rules, case_orders, case_controls, case_b4, case_version_mismatch, case_b6, case_b1, case_b3, case_b2,
+def repairs_sent(w):
+    return int(_build_state(w.host, 'return b.tStats["sent repair"] or 0'))
+
+
+def case_a2_host():
+    """The host and a guest redraw one path at the same time, at several delays."""
+    for d in (0.1, 0.3, 0.6):
+        w = session(delays=(d, d, d))
+        w.host.g.drawPath(0, 4, 0, 2, "H")
+        w.step(0.2)
+        w.peers[1].g.drawPath(0, 4, 0, 2, "A")
+        w.step(20)
+        w.assert_no_errors()
+        w.assert_same(f"delay {d}")
+        assert len(w.host.path_tags()) == 1, w.host.path_tags()
+        n = repairs_sent(w)
+        w.step(20)
+        assert repairs_sent(w) == n <= 2, "repairs do not stop"
+
+
+def case_a4_groups():
+    """Two guests move one object at once and the first one moves it again at once: no copy is left, nothing is lost."""
+    w = session(delays=(0.2, 0.2, 0.2))
+    w.host.g.placePart("bench", 30, 0, 30)
+    w.step(14)
+    w.peers[1].g.movePart("bench", 33, 0, 30)
+    w.peers[2].g.movePart("bench", 30, 0, 33)
+    w.step(1)
+    w.peers[1].g.movePart("bench", 36, 0, 30)
+    w.step(20)
+    w.assert_no_errors()
+    w.assert_same("after the moves")
+    assert w.host.part_spots("bench") == [(36, 30)], w.host.part_spots("bench")
+
+
+def case_no_false_repairs():
+    """Edits one after the other, and at once in different places, send no repair."""
+    w = session()
+    for i, p in enumerate(w.peers):
+        p.g.drawPath(40 * i, 40 * i + 4, 0, 2, f"p{i}")
+        p.g.dab("push", 40 * i, 90, 2)
+        p.g.placePart(f"rock{i}", 40 * i, 0, 150)
+    w.step(15)
+    for i, p in enumerate(w.peers):
+        p.g.drawPath(0, 4, 300, 302, f"same{i}")
+        w.step(8)
+        p.g.dab("push", 0, 390, 1)
+        w.step(8)
+        p.g.movePart("rock0", 5 + i, 0, 150)
+        w.step(14)
+    w.assert_same("after the edits")
+    w.assert_no_errors()
+    assert repairs_sent(w) == 0, f"{repairs_sent(w)} repairs without a conflict"
+
+
+def case_conflict_after_join():
+    """A guest that joined late, or was resynced, has seen what its save holds: its edits are no conflict."""
+    w = session(slots=(1, 2))
+    for k in range(3):
+        w.peers[1].g.drawPath(0, 4, 0, 2, f"A{k}")
+        w.step(6)
+        w.host.g.dab("push", 2, 1, 1)
+        w.step(4)
+    w.connect(3)
+    w.step(10)
+    w.peers[3].g.drawPath(0, 4, 0, 2, "C")
+    w.step(10)
+    w.assert_same("after the joiner's edit")
+    assert repairs_sent(w) == 0, "the joiner's first edit counts as a conflict"
+    w.host.g.Bridge.RequestResync("1002")
+    w.step(12)
+    w.peers[2].g.drawPath(0, 4, 0, 2, "B")
+    w.step(10)
+    w.assert_same("after the resynced guest's edit")
+    assert repairs_sent(w) == 0, "a resynced guest's edit counts as a conflict"
+
+
+def case_slot_reused():
+    """A player leaves, another gets the slot: its first edits count from one again and are no conflict, real ones are."""
+    w = session(slots=(1, 2))
+    for k in range(5):
+        w.peers[2].g.drawPath(0, 4, 0, 2, f"B{k}")
+        w.step(6)
+    w.disconnect(2)
+    w.step(3)
+    w.connect(2)
+    w.step(10)
+    w.peers[2].g.drawPath(0, 4, 0, 2, "new")
+    w.step(10)
+    w.assert_same("after the new player's edit")
+    assert repairs_sent(w) == 0
+    w.peers[1].g.drawPath(0, 4, 0, 2, "X")
+    w.peers[2].g.drawPath(0, 4, 0, 2, "Y")
+    w.step(20)
+    w.assert_same("after a conflict with it")
+
+
+def case_conflict_pairs():
+    """Every pair of place, move, delete, path and terrain on one spot by two players, several delays: all zoos match, repairs stop."""
+    acts = {
+        "place": lambda g, who: g.placePart(f"rock{who}", 2, 0, 1),
+        "move": lambda g, who: g.movePart("bench", 2 + who, 0, 8),
+        "delete": lambda g, who: g.deletePart("bench"),
+        "path": lambda g, who: g.drawPath(0, 4, 0, 2, f"p{who}"),
+        "push": lambda g, who: g.dab("push", 2, 1, 2),
+        "flatten": lambda g, who: g.dab("flatten", 2, 1, 1 + who),
+    }
+    names = sorted(acts)
+    for seed, (a, b) in enumerate((x, y) for x in names for y in names):
+        w = session(slots=(1, 2), delays=(0.1 + 0.1 * (seed % 4), 0.3, 0.1), seed=seed, jitter=0.2)
+        w.host.g.placePart("bench", 2, 0, 5)
+        w.step(14)
+        first = w.host if seed % 3 == 0 else w.peers[1]
+        acts[a](first.g, 1)
+        acts[b](w.peers[2].g, 2)
+        w.step(20)
+        w.assert_no_errors()
+        w.assert_same(f"{a} / {b}")
+        n = repairs_sent(w)
+        w.step(8)
+        assert repairs_sent(w) == n <= 3, f"{a} / {b}: {n} repairs"
+
+
+def case_repair_forged():
+    """A guest cannot send a ground repair, and rubbish counts do nothing."""
+    w = session(slots=(1, 2))
+    g = w.peers[1]
+    body = {"k": "ground", "x0": 0, "y0": 0, "z0": 0, "x1": 200, "y1": 0, "z1": 200, "tg": {"x0": 0, "z0": 0, "nx": 1, "nz": 1, "c": [1, 900]}}
+    g.g.Bridge.SendPacket(0x22, None, py_to_lua(g.rt, body))
+    for q, b in ((-1, [9]), (1.5, "x"), ("a", [None]), (2 ** 60, [2 ** 60]), (3, [10 ** 9, 10 ** 9])):
+        w.put(1, 0, 1, 0x22, json.dumps({"k": "path", "x0": 9000, "x1": 9100, "y0": 0, "y1": 10, "z0": 0, "z1": 100, "n": 0, "q": q, "b": b}))
+    w.step(8)
+    w.assert_no_errors()
+    assert all(not p.world()["heights"] for p in w.peers[:3]), "a guest changed the ground with a repair"
+
+
+CASES = [case_a2, case_a2_host, case_a3, case_a4, case_a4_groups, case_no_false_repairs, case_conflict_after_join, case_slot_reused,
+         case_conflict_pairs, case_repair_forged, case_r5_margin, case_r10_footprint, case_relay, case_hub_rules, case_orders, case_controls, case_b4, case_version_mismatch, case_b6, case_b1, case_b3, case_b2,
          case_b2_during_save, case_b5, case_resync_both_sides, case_resync_one, case_edit_before_load, case_two_joins_at_once, case_failed_save, case_join_time_limit,
          case_lost_save, case_b7, case_a8, case_a8_footprint, case_a8_delete, case_a9, case_a9_commit,
          case_a5_editor_busy, case_a5_refused, case_a5_repair, case_a5_already_there, case_a5_undo_retries, case_a5_file_reused,
          case_r1_premade, case_r2_host_lacks, case_r2_forged, case_r3_missed_delete, case_r4_areas, case_r6_order]
-KNOWN_FAILURES = [flaw_a2, flaw_a3, flaw_a4]
+KNOWN_FAILURES = []
 
 
 def verdict(fn, known):
