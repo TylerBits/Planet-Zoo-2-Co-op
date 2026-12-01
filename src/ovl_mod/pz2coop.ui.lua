@@ -467,6 +467,18 @@ local BuildPlayers = function(_Presence)
   return tOut
 end
 
+-- "Ann, Bob": whose edits this host lacks, or nil.
+local HostMissingText = function()
+  local tNames, tSeen = {}, {}
+  for _, t in ipairs(Bridge.GetHostMissing()) do
+    if not tSeen[t.sName] then
+      tSeen[t.sName] = true
+      table.insert(tNames, t.sName)
+    end
+  end
+  return #tNames > 0 and global.table.concat(tNames, ", ") or nil
+end
+
 local BuildBans = function(_tSession)
   local tOut = setmetatable({}, api.json.GetArrayMetatable())
   for _, t in ipairs(_tSession.tBans or {}) do
@@ -511,6 +523,7 @@ local BuildState = function()
   return {
     players = BuildPlayers(Presence),
     maxPlayers = tSession.nMaxPlayers,
+    hostMissing = sRole == "host" and Bridge.GetHostMissing ~= nil and HostMissingText() or nil,
     bans = s.bScreenOpen and BuildBans(tSession) or nil,
     streamer = bStreamer,
     hudCode = tSession.bHudCode == true,

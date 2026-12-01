@@ -40,7 +40,7 @@ api = {
 }
 local noopSync = {Install = function() end, Uninstall = function() end, Update = function() end,
   ResetSnapshot = function() end, IsIdle = function() return true end, OnPacket = function() return false end, OnPeerConnected = function() end,
-  Summary = function() return "" end}
+  SetSender = function() end, SetRepairListener = function() end, Summary = function() return "" end}
 local stubs = {
   ["Environment.ModuleMutators"] = {Manager = function() return function(m) return m end end},
   ["PZ2Coop.BuildSync"] = noopSync,

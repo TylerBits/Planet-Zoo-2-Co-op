@@ -54,6 +54,8 @@ local c_nDeleteSpatial = 0x21
 -- ponytail: AABB centres of a re-placed blueprint are not bit-identical across machines; 25 cm search
 -- radius instead of the spec's 5 cm until real drift is measured in-game.
 local c_nSearchRadiusMm = 250
+local c_nDriftSearchMm = 600 -- for a delete that found nothing at its place
+local c_nGoneWindow = 60.0
 local c_nUndoRedoSettle = 0.5
 local c_nAfterLocalCommit = 1.0 -- seconds a remote editor change waits after the player's own commit
 -- Blueprint files are kept for undo (a deleted building is rebuilt from its last saved state), so slots are
@@ -85,8 +87,15 @@ local c_nRetryDelay = 2.0
 local c_nMaxFails = 3 -- retries of a refused remote edit; then the host is asked to repair it
 -- Seconds after a premade blueprint commit (extended while its pieces keep settling) during which its groups,
 -- fences, paths and lakes are not sent on their own: the whole blueprint went as one k = "bp" packet.
--- ponytail: a genuine edit inside this window is not sent either.
+-- Only inside the blueprint's box. Live 2026-12-01 (tools/eval_probes/premade_box.lua, 9 blueprints): all pieces commit
+-- within 0.1 s, at most 4.1 m outside the box of the move object's control points (65 % of its half size).
+-- ponytail: a genuine edit inside that box in this time is not sent either.
 local c_nPremadeQuiet = 3.0
+local c_nPremadePiece = 1.0 -- a piece keeps the window open this long
+local c_nPremadeCap = 10.0 -- at most this long after the commit
+local c_nPremadeMarginCm = 500
+local c_nPremadeDefaultCm = 3000 -- half size when the move object gives no box
+local c_nPremadeLakes = 15.0 -- lakes fill later than the pieces
 -- Undo hierarchy methods that receive the IDs of existing parts before they are moved or destroyed.
 local c_tPreImageMethods = {"EditExistingPart", "EditExistingParts", "DestroyExistingPart", "DestroyExistingParts"}
 
@@ -119,13 +128,17 @@ local s = {
   bRetry = false, -- set by Yielding_Commit when the undo system was taken; the job is queued again
   tFail = nil, -- {sWhy, bFinal}: the running remote job failed (see FinishRemote)
   tWorkerJob = nil,
+  tGone = {}, -- what was deleted here moments ago: {x, y, z, sName, nTime}
+  nRxSender = nil, -- slot of the player whose packet is being queued
   tFileOwner = {}, -- received file name -> its newest packet (the DLL re-uses the names)
-  fnOnRepair = nil, -- (what, area): a remote edit that could not be applied, or an own one that could not be sent
+  fnOnRepair = nil, -- (what, sender slot, own): a remote edit that could not be applied, or an own one that could not be sent
   tWaitLogged = {}, -- wait reason -> already logged
   tBlueprintModes = {}, -- open BlueprintPlacementMode instances
   tPremade = nil, -- game blueprint about to be committed: {id, x, y, z (cm), yaw, pitch, roll (rad)}
   nPremadeUntil = -1, -- premade absorb window (see c_nPremadeQuiet)
   nPremadeID = nil,
+  tPremadeBox = nil, -- footprint (cm) of that blueprint; nothing outside it is absorbed
+  nPremadeFrom = -1e9,
   bPremadeRemote = false, -- the window belongs to a premade applied from the partner
   bSending = false,
   worker = nil,
@@ -662,6 +675,37 @@ local SendDelete = function(_tKey, _obj)
     r = c_nSearchRadiusMm, p = tNet and 1 or nil, k = bPart and "p" or nil, n = bPart and _tKey.sName or nil})
 end
 
+local InPremade = function(_x0, _z0, _x1, _z1, _nLonger)
+  local a = s.tPremadeBox
+  return a ~= nil and s.nClock < s.nPremadeUntil + (_nLonger or 0) and _x0 <= a.x1 and _x1 >= a.x0 and _z0 <= a.z1 and _z1 >= a.z0
+end
+
+-- Opens the absorb window over the box the move object's control points give, doubled.
+local OpenPremade = function(_moveObject, _x, _z)
+  local Vector3 = require("Vector3")
+  local nHx, nHz = nil, nil
+  for _, cx in ipairs({-1, 1}) do
+    for _, cz in ipairs({-1, 1}) do
+      local bOk, x, z = pcall(function()
+        local v = _moveObject:GetControlPoint(Vector3:new(cx, 0, cz))
+        return Cm(v:GetX()), Cm(v:GetZ())
+      end)
+      if bOk and IsFinite(x) and IsFinite(z) then
+        nHx, nHz = math.max(nHx or 0, math.abs(x - _x)), math.max(nHz or 0, math.abs(z - _z))
+      end
+    end
+  end
+  nHx = nHx ~= nil and 2 * nHx + c_nPremadeMarginCm or c_nPremadeDefaultCm
+  nHz = nHz ~= nil and 2 * nHz + c_nPremadeMarginCm or c_nPremadeDefaultCm
+  s.tPremadeBox = {x0 = _x - nHx, x1 = _x + nHx, z0 = _z - nHz, z1 = _z + nHz}
+  s.nPremadeFrom = s.nClock
+  s.nPremadeUntil = s.nClock + c_nPremadeQuiet
+end
+
+local NoteGone = function(_tPos, _sName)
+  table.insert(s.tGone, {x = _tPos.x, y = _tPos.y, z = _tPos.z, sName = _sName, nTime = s.nClock})
+end
+
 local Emit = function(_sWhat, _obj, _tKey, _bSending)
   local tRemote = IsRemoteEcho(_sWhat, _tKey)
   if tRemote ~= nil then
@@ -672,8 +716,8 @@ local Emit = function(_sWhat, _obj, _tKey, _bSending)
   end
   -- A premade blueprint travels whole (k = "bp"): its groups/parts are never sent one by one, which mirrored
   -- an aviary several times, half of the copies without decoration and none with its terrain edits.
-  if s.nClock < s.nPremadeUntil and (_sWhat == "place" or s.bPremadeRemote) then
-    s.nPremadeUntil = math.max(s.nPremadeUntil, s.nClock + c_nPremadeQuiet)
+  if InPremade(_tKey.x, _tKey.z, _tKey.x, _tKey.z) and (_sWhat == "place" or s.bPremadeRemote) then
+    s.nPremadeUntil = math.max(s.nPremadeUntil, math.min(s.nClock + c_nPremadePiece, s.nPremadeFrom + c_nPremadeCap))
     if s.bPremadeRemote then
       -- Placed exactly where the sender's copy is, so the own position is the shared one.
       s.tNetKey[_obj] = _sWhat == "place" and {x = _tKey.x, y = _tKey.y, z = _tKey.z} or nil
@@ -702,6 +746,7 @@ local Emit = function(_sWhat, _obj, _tKey, _bSending)
     sFile = (not IsPart(_obj)) and s.tGroupFile[_obj] or nil}
   table.insert(s.tPendingOps, op)
   if _sWhat == "delete" then
+    NoteGone(s.tNetKey[_obj] or _tKey, _tKey.sName)
     SendDelete(_tKey, _obj)
     s.tNetKey[_obj] = nil
   else
@@ -818,7 +863,7 @@ local ProcessSettled = function(_bSending, _bLocal)
           end
         end, true, true,
           AreaAround(tFix.x, tFix.z, math.max(tKey.ex, tKey.ez) / 2), true)
-        QueueRemote(function() Job_ApplyDelete(tDel) end, false, true, AreaAround(tDel.x, tDel.z, tDel.r / 10), true)
+        QueueRemote(function() Job_ApplyDelete(tDel, true) end, false, true, AreaAround(tDel.x, tDel.z, tDel.r / 10), true)
       end
       -- Keep the partner's building as a blueprint too, so deleting it here can be undone.
       if not IsPart(obj) and tKey ~= nil then
@@ -1107,7 +1152,6 @@ local Job_ApplyPremade = function(_tData)
     Bridge.Log("build sync: premade blueprint " .. tostring(_tData.id) .. " not in the local database (DLC?), not placed")
     return
   end
-  s.nPremadeUntil = s.nClock + c_nPremadeQuiet
   s.bPremadeRemote = true
   s.nPremadeID = nID
   NoteRemote(_tData.x, _tData.y, _tData.z, "place")
@@ -1134,12 +1178,16 @@ local Job_ApplyPremade = function(_tData)
     local vYpr = Vector3:new(_tData.yaw, _tData.pitch, _tData.roll)
     moveObject:SetTransform(TransformQ.FromOrPos(Quaternion.FromYawPitchRoll(vYpr), vPos), {})
     s.tPendingNetKey = {x = _tData.x, y = _tData.y, z = _tData.z, bPremade = true}
+    OpenPremade(moveObject, _tData.x, _tData.z)
     Breadcrumb("preview, commit premade")
     return true, function()
       VanillaPlacementCommitStep(hierarchy, moveObject)
     end, moveObject
   end)
-  s.nPremadeUntil = math.max(s.nPremadeUntil, s.nClock + c_nPremadeQuiet)
+  if bCommitted and s.tPremadeBox ~= nil then
+    s.nPremadeFrom = s.nClock
+    s.nPremadeUntil = s.nClock + c_nPremadeQuiet
+  end
   -- Not while the player's own tool is open (editor route): its preview is theirs.
   if bCommitted ~= nil and not bViaEditor then
     ClearTerrainPreview()
@@ -1531,7 +1579,8 @@ end
 
 -- Candidates: objects seen this session + sender's ID hint + spatial query for pre-existing save objects;
 -- the spatial key (and, for parts, the resource name) always decides (CLAUDE.md rule 3).
-FindNear = function(_tData)
+-- Second result: how many matched. _bAll: also look for objects of the save when a known one matched.
+FindNear = function(_tData, _bAll)
   local bPart = _tData.k == "p"
   local nRadiusCm = (_tData.r or c_nSearchRadiusMm) / 10
   local tCandidates = {}
@@ -1544,25 +1593,41 @@ FindNear = function(_tData)
     tCandidates[bPart and ("p" .. _tData.h) or _tData.h] = true
   end
   local SearchCandidates = function()
-    local bestObj, nBestDist = nil, nil
+    local bestObj, nBestDist, nFound = nil, nil, 0
     for obj in pairs(tCandidates) do
       local tKey = KeyOf(obj)
       if tKey ~= nil and (not bPart or tKey.sName == _tData.n) then
         local tMatch = s.tNetKey[obj] or tKey
         local nDist = DistCm(tMatch, _tData.x, _tData.y, _tData.z)
-        if nDist <= nRadiusCm and (nBestDist == nil or nDist < nBestDist) then
-          bestObj, nBestDist = obj, nDist
+        if nDist <= nRadiusCm then
+          nFound = nFound + 1
+          if nBestDist == nil or nDist < nBestDist then
+            bestObj, nBestDist = obj, nDist
+          end
         end
       end
     end
-    return bestObj
+    return bestObj, nFound
   end
-  local bestObj = SearchCandidates()
-  if bestObj == nil then
+  local bestObj, nFound = SearchCandidates()
+  if bestObj == nil or _bAll then
     AddSpatialCandidates(tCandidates, bPart, _tData.x, _tData.y, _tData.z, nRadiusCm)
-    bestObj = SearchCandidates()
+    bestObj, nFound = SearchCandidates()
   end
-  return bestObj
+  return bestObj, nFound
+end
+
+-- A delete found nothing at its place. "gone": it was deleted here moments ago. Else the one object of that kind a
+-- little further off (a copy that landed beside its target), or nil: this zoo does not match the sender's.
+local FindDrifted = function(_tData)
+  for _, t in ipairs(s.tGone) do
+    if DistCm(t, _tData.x, _tData.y, _tData.z) <= c_nDriftSearchMm / 10 and
+        (t.sName == nil or _tData.n == nil or t.sName == _tData.n) then
+      return "gone"
+    end
+  end
+  local obj, nFound = FindNear({k = _tData.k, n = _tData.n, x = _tData.x, y = _tData.y, z = _tData.z, r = c_nDriftSearchMm}, true)
+  return nFound == 1 and obj or nil
 end
 
 -- Edits received while the host's zoo was loading (Bridge bReplay): the save may already hold the object. Also a retry:
@@ -1580,14 +1645,22 @@ IsAlreadyThere = function(_tMsg, _tData)
   return true
 end
 
-Job_ApplyDelete = function(_tData)
+-- _bMayMiss: the object may rightly be absent (a replayed edit, an own undo).
+Job_ApplyDelete = function(_tData, _bMayMiss)
   NoteRemote(_tData.x, _tData.y, _tData.z, "delete", _tData.k == "p" and _tData.n or nil)
   local obj = FindNear(_tData)
   if obj == nil then
-    Count("already gone")
     Bridge.Log("build sync: remote delete found no " .. (_tData.k == "p" and ("part " .. tostring(_tData.n)) or "group") ..
       " near " .. _tData.x .. "," .. _tData.y .. "," .. _tData.z)
-    return
+    obj = FindDrifted(_tData)
+    if obj == "gone" or (obj == nil and (_bMayMiss or IsRetry())) then
+      Count("already gone")
+      return
+    elseif obj == nil then
+      s.tFail = {sWhy = "removal", bFinal = true}
+      return
+    end
+    Bridge.Log("build sync: deleting " .. Label(obj, KeyOf(obj)) .. " beside that place instead")
   end
   local tWorldAPIs = api.world.GetWorldAPIs()
   if IsPart(obj) then
@@ -1600,6 +1673,7 @@ Job_ApplyDelete = function(_tData)
     -- Forgotten here: a remote-only settle no longer re-keys seen objects, and a stale key would send this
     -- delete back at the player's next own commit.
     if bDone then
+      NoteGone(_tData, _tData.n)
       s.tKnown[obj] = nil
       s.tSeen[obj] = nil
       s.tNetKey[obj] = nil
@@ -1628,6 +1702,7 @@ Job_ApplyDelete = function(_tData)
     s.tFail = {sWhy = "removal"}
     return
   end
+  NoteGone(_tData)
   s.tKnown[obj] = nil
   s.tSeen[obj] = nil
   s.tNetKey[obj] = nil
@@ -1738,12 +1813,13 @@ local NextRunnableJob = function()
   return nil
 end
 
-local NeedRepair = function(_sWhat, _tArea)
+-- _nSender: the player whose edit it is (nil: the running job's). _bOwn: an own edit that could not be sent.
+local NeedRepair = function(_sWhat, _tArea, _nSender, _bOwn)
   Count("apply failed")
   Bridge.Log("build sync: repair needed: " .. _sWhat .. (_tArea ~= nil and string.format(" in x %.0f..%.0f z %.0f..%.0f m",
     _tArea.x0 / 100, _tArea.x1 / 100, _tArea.z0 / 100, _tArea.z1 / 100) or ""))
   if s.fnOnRepair ~= nil then
-    s.fnOnRepair(_sWhat, _tArea)
+    s.fnOnRepair(_sWhat, _nSender or (s.tWorkerJob ~= nil and s.tWorkerJob.nSender or nil), _bOwn)
   end
 end
 
@@ -1751,7 +1827,7 @@ end
 RetrySend = function(_sWhat, _nTry, _fnAgain)
   local nTry = (_nTry or 0) + 1
   if nTry > c_nMaxFails then
-    NeedRepair("own " .. _sWhat .. " not sent", nil)
+    NeedRepair(_sWhat, nil, nil, true)
     return
   end
   table.insert(s.tJobs, {fn = function() _fnAgain(nTry) end, nNotBefore = s.nClock + c_nRetryDelay})
@@ -1774,7 +1850,7 @@ local FinishRemote = function(_tJob)
   elseif s.tFail ~= nil then
     _tJob.nFails = (_tJob.nFails or 0) + 1
     if s.tFail.bFinal or _tJob.nFails > c_nMaxFails then
-      NeedRepair(s.tFail.sWhy, _tJob.tArea)
+      NeedRepair(s.tFail.sWhy, _tJob.tArea, _tJob.nSender)
     else
       Count("apply retry")
       _tJob.nNotBefore = s.nClock + c_nRetryDelay
@@ -1805,7 +1881,8 @@ end
 -- keeps the job outside the order check. _bFront: runs before everything already queued. _bOpen: no guard around the
 -- job and no waiting for the player's preview (loose parts: the editor's own change is guarded).
 QueueRemote = function(_fnJob, _bSlot, _bEditorOk, _tArea, _bFront, _bOpen)
-  local tJob = {bRemote = true, bSlot = _bSlot, bPreview = not _bOpen, bEditorOnly = _bOpen, bEditorOk = _bEditorOk == true, tArea = _tArea}
+  local tJob = {bRemote = true, bSlot = _bSlot, bPreview = not _bOpen, bEditorOnly = _bOpen, bEditorOk = _bEditorOk == true, tArea = _tArea,
+    nSender = s.nRxSender or (s.tWorkerJob ~= nil and s.tWorkerJob.nSender or nil)}
   tJob.fn = function()
     s.bRetry = false
     s.tFail = nil
@@ -1856,7 +1933,7 @@ local PerformOp = function(_op, _sWhat)
     else
       tData.r = c_nSearchRadiusMm
       Bridge.SendPacket(c_nDeleteSpatial, nil, tData)
-      QueueRemote(function() Job_ApplyDelete(tData) end, false, true, DeleteArea(tData), false, true)
+      QueueRemote(function() Job_ApplyDelete(tData, true) end, false, true, DeleteArea(tData), false, true)
     end
     return true
   end
@@ -1875,7 +1952,7 @@ local PerformOp = function(_op, _sWhat)
   else
     local tData = {h = 0, x = k.x, y = k.y, z = k.z, r = c_nSearchRadiusMm}
     Bridge.SendPacket(c_nDeleteSpatial, nil, tData)
-    QueueRemote(function() Job_ApplyDelete(tData) end, false, true, DeleteArea(tData))
+    QueueRemote(function() Job_ApplyDelete(tData, true) end, false, true, DeleteArea(tData))
   end
   return true
 end
@@ -2021,11 +2098,8 @@ BuildSync.OnPacket = function(_tMsg)
   end
   if _tMsg.nType == c_nDeleteSpatial then
     local tData = _tMsg.tData
-    if tData.k == "p" then
-      QueueRemote(function() Job_ApplyDelete(tData) end, false, true, DeleteArea(tData), false, true)
-    else
-      QueueRemote(function() Job_ApplyDelete(tData) end, false, true, DeleteArea(tData))
-    end
+    local bReplay = _tMsg.bReplay == true
+    QueueRemote(function() Job_ApplyDelete(tData, bReplay) end, false, true, DeleteArea(tData), false, tData.k == "p")
     return true
   end
   return false
@@ -2112,6 +2186,8 @@ BuildSync.ResetSnapshot = function()
   s.tTouched = {}
   s.tRemoteTouched = {}
   s.tRemoteAreas = {}
+  s.tGone = {}
+  s.tPremadeBox = nil
   s.tNetKey = {}
   s.tPendingNetKey = nil
   s.bUndoSettle = false
@@ -2285,6 +2361,10 @@ end
 BuildSync.Fail = function(_sWhy, _bFinal)
   s.tFail = {sWhy = _sWhy, bFinal = _bFinal}
 end
+-- The player whose packet is being handled; jobs queued meanwhile are theirs.
+BuildSync.SetSender = function(_nSlot)
+  s.nRxSender = _nSlot
+end
 BuildSync.SetRepairListener = function(_fn)
   s.fnOnRepair = _fn
 end
@@ -2409,6 +2489,11 @@ end
 BuildSync.IsPremadeQuiet = function()
   return s.nClock < s.nPremadeUntil
 end
+-- A box (cm) that may belong to the blueprint of the absorb window.
+BuildSync.InPremade = InPremade
+BuildSync.InPremadeLake = function(_x, _z)
+  return InPremade(_x, _z, _x, _z, c_nPremadeLakes)
+end
 
 -- BlueprintPlacementMode.OnTryCommitCheck: remember a game blueprint's ID and final transform, and open the
 -- absorb window so the commit's pieces are not sent on their own.
@@ -2436,7 +2521,8 @@ BuildSync.NotePremadeCommit = function(_tGameBlueprint, _cMoveObject)
   s.tPremade = t
   s.nPremadeID = nID
   s.bPremadeRemote = false
-  s.nPremadeUntil = s.nClock + c_nPremadeQuiet
+  OpenPremade(_cMoveObject, t.x, t.z)
+  t.ex, t.ez = s.tPremadeBox.x1 - s.tPremadeBox.x0, s.tPremadeBox.z1 - s.tPremadeBox.z0
 end
 
 -- BlueprintPlacementMode.FeaturePlaced: the commit went through, send the whole blueprint once.
@@ -2446,6 +2532,7 @@ BuildSync.SendPremade = function()
   if t == nil then
     return
   end
+  s.nPremadeFrom = s.nClock
   s.nPremadeUntil = math.max(s.nPremadeUntil, s.nClock + c_nPremadeQuiet)
   if not s.bSending then
     Bridge.Log("build sync: local premade blueprint " .. t.id .. " placed (not in session, not sent)")
@@ -2499,6 +2586,9 @@ BuildSync.Update = function(_nDeltaTime, _bSending)
       table.remove(s.tRecentRemote, i)
     end
   end
+  while s.tGone[1] ~= nil and s.nClock - s.tGone[1].nTime > c_nGoneWindow do
+    table.remove(s.tGone, 1)
+  end
   HookBlueprintMode()
   HookToolTracker()
   HookUndoKeys()
@@ -2534,6 +2624,9 @@ BuildSync.Update = function(_nDeltaTime, _bSending)
       end
     elseif coroutine.status(s.worker) == "dead" then
       s.worker = nil
+    end
+    if s.worker == nil then
+      s.tWorkerJob = nil
     end
     if s.worker == nil and s.tWorkerArea ~= nil then
       s.tWorkerArea.nEnd = s.nClock

@@ -42,6 +42,7 @@ Bridge = {
   TakeMenuLoad = function() local f = menuLoad menuLoad = nil return f end,
   GetSession = function() return session end,
   IsPeerConnected = function() return false end,
+  GetHostMissing = function() return {{sName = "Ann", sWhat = "path"}, {sName = "Ann", sWhat = "fence"}, {sName = "Bob", sWhat = "path"}} end,
   NeedsRepair = function(n) return n == 2 end,
   RequestResync = function(sId) table.insert(sent, "resync:" .. tostring(sId)) end,
   GetPlayers = function() return {[0] = {sId = "9", sName = "H", sRole = "host"}, [2] = {sId = "8", sName = "B", sRole = "viewer"}}, 0 end,
@@ -55,6 +56,7 @@ Bridge = {
 }
 function setMenu(b) menuEnv = b and startEnv or nil end
 function setMenuLoad(f) menuLoad = f end
+function setRole(r) role = r end
 function setSynced(b) synced = b end
 function setHostMeta(m, sc, df, w) hostMode, hostScenario, hostDiff, hostWild = m, sc, df, w end
 function clearCalls() calls = {} end
@@ -149,6 +151,12 @@ def main() -> int:
     st = g.state
     check(st.code == "PZ-abc123" and not st.streamer, "room code shown without streamer mode")
     check([p.repair for p in st.players.values()] == [False, True] or [p.repair for p in st.players.values()] == [None, True], "repair shown per player")
+    check(st.hostMissing is None, "only a host lists them")
+    g.setRole("host")
+    UI.Update(1.0)
+    check(g.state.hostMissing == "Ann, Bob", "the host sees whose changes it lacks")
+    g.setRole("none")
+    UI.Update(1.0)
     check([(p.slot, p.role, p.me) for p in st.players.values()] == [(0, "host", True), (2, "viewer", False)], "players by slot")
     select("pz2coop_streamer:on")
     UI.Update(1.0)

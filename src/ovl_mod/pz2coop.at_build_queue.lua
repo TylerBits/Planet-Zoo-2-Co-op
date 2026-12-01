@@ -1,7 +1,7 @@
 -- Autotest plan module (loaded lazily by pz2coop.autotest.lua).
 -- Plan "build_queue": remote building jobs keep their order while the player holds a blueprint (a delete must not
 -- overtake the place it belongs to), a remote part outlives an editor that is busy for over 30 s, an own part committed
--- while a remote blueprint loads is sent, and more than one ring (64 KB) of waiting lines still reaches the DLL.
+-- while a remote blueprint loads is sent, so is one placed outside a whole blueprint just after it, and more than one ring (64 KB) of waiting lines still reaches the DLL.
 local global = _G
 local api = global.api
 local string = global.string
@@ -12,6 +12,7 @@ local tostring = global.tostring
 local tonumber = global.tonumber
 local setmetatable = global.setmetatable
 local rawset = global.rawset
+local coroutine = global.coroutine
 local require = global.require
 local Bridge = require("PZ2Coop.Bridge")
 local H = require("PZ2Coop.AT_Helpers")
@@ -145,6 +146,94 @@ Plan.Register = function(ctx)
       Record("bq_own_during_remote", bq.tOwn.bDone == true and nSent == 1 and nGroups >= 1 and nBack == 0, string.format(
         "committed while loading=%s own parts sent=%d remote groups applied=%d sent back=%d", tostring(bq.tOwn.bDone),
         nSent, nGroups, nBack))
+      SetStage("bq_premade")
+    end
+  end
+
+  -- A whole blueprint committed as BlueprintPlacementMode does (check hook, commit, placed hook); true when it landed.
+  local CommitPremade = function(_nID, _nDx)
+    local BuildSync = require("PZ2Coop.BuildSync")
+    local Mode = require("Editors.Blueprint.BlueprintPlacementMode")
+    local undo, tWorld = api.undo, api.world.GetWorldAPIs()
+    local bFile, sFile = pcall(Mode._GetBlueprintFileFromDatabase, nil, _nID)
+    local h = tWorld.editors:CreateUndoOperationsHierarchy()
+    if not bFile or not api.game.GetEnvironment():RequireInterface("Interfaces.IParkLoadSaveManager"):LoadBlueprintFromFile(sFile) then
+      return false
+    end
+    while not h:IsLoadedBlueprintReadyForEditing() do
+      coroutine.yield()
+    end
+    local Vector3, TransformQ, Quaternion = require("Vector3"), require("TransformQ"), require("Quaternion")
+    tWorld.gameterrain:SetTerrainEditOpCollisionFlags(h:GetTerrainEditOperation(), true, false, false, true, true,
+      tWorld.gameterrain.CheckLakesMode_Off or 0, false)
+    local mo = h:CreateCompositeObject({})
+    h:AddBlueprintToCompositeObject(mo)
+    mo:SetCompositeOriginToOBBCentre()
+    local d = PartData(_nDx)
+    mo:SetTransform(TransformQ.FromOrPos(Quaternion.Identity, Vector3:new(d.x / 100, d.y / 100, d.z / 100)), {})
+    local busy, preview = undo.PreviewChangeList(h:GetFullUndoChangeList())
+    while not undo.IsOperationComplete(busy) do
+      coroutine.yield()
+    end
+    BuildSync.VanillaPlacementCommitStep(h, mo)
+    local bCan = undo.CanCommitPreview(preview)
+    while bCan == nil do
+      coroutine.yield()
+      bCan = undo.CanCommitPreview(preview)
+    end
+    if bCan then
+      BuildSync.NotePremadeCommit({blueprintID = _nID}, mo)
+    end
+    local wait = bCan and undo.CommitPreview(preview) or undo.CancelPreview(preview)
+    while not undo.IsOperationComplete(wait) do
+      coroutine.yield()
+    end
+    undo.Checkpoint({sMode = "PZ2CoopTest"})
+    if bCan then
+      BuildSync.SendPremade()
+    end
+    return bCan == true
+  end
+
+  -- Pieces of a whole blueprint are not sent one by one; a part placed 40 m off in the same moment is.
+  local StepPremade = function()
+    local BuildSync = require("PZ2Coop.BuildSync")
+    if bq.tPre == nil then
+      local t = {nSent = Stat("sent part"), nGroups = Stat("sent group"), nBp = Stat("sent premade"),
+        nMsgs = tonumber(string.match(BuildSync.Summary(), "commit messages=(%d+)"))}
+      bq.tPre = t
+      t.co = coroutine.create(function()
+        for i, nDx in global.ipairs({30, 90, -30, 120, 10, 75}) do
+          local nID = ({575, 121, 1028})[i % 3 + 1]
+          local bRun, bOk = pcall(CommitPremade, nID, nDx)
+          Bridge.Log("bq: blueprint " .. nID .. " at dx " .. nDx .. ": ran=" .. tostring(bRun) .. " " .. tostring(bOk))
+          if bRun and bOk then
+            t.nID, t.nAt = nID, nDx
+            return
+          end
+        end
+      end)
+    end
+    local t = bq.tPre
+    if coroutine.status(t.co) ~= "dead" then
+      coroutine.resume(t.co)
+      t.nDoneAt = s.nStageTime
+    elseif t.nID ~= nil and not t.bPart then
+      local Vector3, TransformQ, Quaternion = require("Vector3"), require("TransformQ"), require("Quaternion")
+      local d = PartData(t.nAt - 40)
+      local tAct = BuildSync.IsPremadeQuiet()
+      t.bOpen = tAct
+      t.bPart = CurrentMode():RequestUndoOperation(function(clh)
+        local mo = require("Editors.Scenery.SceneryEditHelper").Yielding_CreateNewPart_Scenery(clh, c_sPart)
+        mo:SetTransform(TransformQ.FromOrPos(Quaternion.Identity, Vector3:new(d.x / 100, d.y / 100, d.z / 100)), {})
+      end, true, function() end) == true
+    elseif s.nStageTime - t.nDoneAt >= 8 then
+      local nSent, nGroups = Stat("sent part") - t.nSent, Stat("sent group") - t.nGroups
+      local nBp = Stat("sent premade") - t.nBp
+      Record("bq_premade_outside", t.nID ~= nil and t.bOpen and nBp == 1 and nSent == 1 and nGroups == 0, string.format(
+        "blueprint=%s window open=%s sent whole=%d own parts sent=%d pieces sent as groups=%d commit messages=%d", tostring(t.nID),
+        tostring(t.bOpen), nBp, nSent, nGroups,
+        tonumber(string.match(BuildSync.Summary(), "commit messages=(%d+)")) - t.nMsgs))
       SetStage("bq_flood")
     end
   end
@@ -175,6 +264,7 @@ Plan.Register = function(ctx)
     bq_order = StepOrder,
     bq_busy = StepBusy,
     bq_own = StepOwn,
+    bq_premade = StepPremade,
     bq_flood = StepFlood,
   }
 end

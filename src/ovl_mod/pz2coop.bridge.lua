@@ -411,6 +411,22 @@ Bridge.NeedsRepair = function(_nSlot)
   return s.tRepair ~= nil and tPlayer ~= nil and s.tRepair[_nSlot] == tPlayer.sId
 end
 
+-- Guests' edits this host could not apply: its zoo lacks them, so a Resync would remove them from the guests.
+Bridge.NoteHostMissing = function(_nSlot, _sWhat)
+  s.tHostMissing = s.tHostMissing or {}
+  if #s.tHostMissing < 50 then
+    table.insert(s.tHostMissing, {sName = Bridge.GetPlayerName(_nSlot) or "A friend", sWhat = _sWhat})
+  end
+end
+
+Bridge.GetHostMissing = function()
+  return s.tHostMissing or {}
+end
+
+Bridge.ClearHostMissing = function()
+  s.tHostMissing = nil
+end
+
 -- The requested players still in their slots: {[slot] = player}, or nil.
 Bridge.TakeResync = function()
   local tOut = nil
@@ -753,6 +769,7 @@ local TrackSession = function(_tEvent)
   local tSession = Session()
   if sEvent == "room_code" then
     s.sRole = "host"
+    s.tHostMissing, s.tRepair = nil, nil
     tSession.sCode = "PZ-" .. tostring(_tEvent.code)
     tSession.sError = nil
   elseif sEvent == "lobby_joined" then
@@ -893,7 +910,7 @@ end
 local c_tHostTypes = {[c_nSaveChunkData] = true, [c_nSaveLoadCommit] = true, [c_nPlayerList] = true, [c_nSaveBegin] = true,
   [c_nLedgerSync] = true, [0x31] = true}
 local c_tHostKinds = {roster = true, crowd = true, mobs = true}
-local c_tHostSessionOps = {rep = true, host_left_world = true}
+local c_tHostSessionOps = {rep = true, host_left_world = true, host_missing = true}
 local c_tViewerKinds = {action = true, vehicle = true, avatar_req = true}
 
 -- A guest's packet that only the host may send, or that its role does not allow, is dropped.
@@ -910,7 +927,7 @@ local IsAllowedFromSender = function(_tMsg)
   if tPlayer ~= nil and tPlayer.sRole == "viewer" then
     return _tMsg.nType == c_nHandshakeHello or _tMsg.nType == c_nCursor or
       (_tMsg.nType == c_nPresenceAvatar and (d.k == nil or c_tViewerKinds[d.k] == true or
-        (d.k == "session" and d.op == "repair")))
+        (d.k == "session" and (d.op == "repair" or d.op == "unsent"))))
   end
   return true
 end
