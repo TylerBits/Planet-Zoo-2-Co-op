@@ -25,7 +25,7 @@ and do not "repair" it.
 | Step | Document | Closes | Status |
 |---|---|---|---|
 | 0 | [Test base](four_player/step_0_test_base.md) | - | 0.1 and 0.2 done; 0.3 (two-PC baseline, user) open |
-| 1 | [Joining and leaving](four_player/step_1_join_leave.md) | B1-B6 | not started |
+| 1 | [Joining and leaving](four_player/step_1_join_leave.md) | B1-B7 | 1.1 done (B4, B6 closed offline; solo live plans pass, not proven between PCs); 1.2-1.4 open |
 | 2 | [No lost edits](four_player/step_2_no_lost_edits.md) | A5, A8, A9 | not started |
 | 3 | [Conflicting edits](four_player/step_3_conflicts.md) | A1-A4 | not started |
 | 4 | [Drift check and viewers](four_player/step_4_drift_viewers.md) | A6, A7 | not started |
@@ -58,6 +58,7 @@ all belong to v4, so do not release between them.
 | B4 | `peer_connected` / `peer_disconnected` carry no slot or ID | `steam_p2p.cpp` `onConnected`, `onClosed` | One leaver clears all avatar looks and `bPeerConnected`; names can be wrong |
 | B5 | Duplicate edits are skipped by position only | `IsAlreadyThere` | A repeated terrain dab is not recognised |
 | B6 | Any leaver clears every remote seat and the remote driver | `Vehicles.OnPeerDisconnected` | Remaining riders lose their seat |
+| B7 | A rider's seat is sent on its own `peer_connected` only (`Vehicles.OnPeerConnected`) | `pz2coop.vehicles.lua` | A guest who joins later does not see a riding guest in its seat (found in 1.1, seen in the four-peer simulator; no case yet) |
 
 ### C. Speed and workarounds
 | ID | Flaw | Result |
@@ -77,7 +78,8 @@ Differences from the tables above:
   action's own (`MsgType_PlacementPartCommittedMessage` while `IsApplying`), so task 2.1 must start at detection.
 - **B3:** "no save" did not reproduce. The running save goes to everyone connected, so the second joiner gets it, but it was
   taken before that player connected: edits relayed in between are missing. "Part of a save" was not tested (DLL timing).
-- **B4:** the cleared avatar looks come back when the players send them again; `bPeerConnected` stays false. The leave
+- **B4 and B6 are closed** (task 1.1; `case_b4`, `case_b6`). The same task made the mod version mismatch per player
+  (`case_version_mismatch`). As recorded in step 0, B4: the cleared avatar looks come back when the players send them again; `bPeerConnected` stays false. The leave
   notice names the guest in the lowest slot, as `emitStatus` reports only that one.
 - **A1, A6, A7, C1-C5** have no case yet; step 0 did not ask for one.
 

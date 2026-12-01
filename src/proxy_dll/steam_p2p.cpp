@@ -884,6 +884,13 @@ private:
         return -1;
     }
 
+    // Start of a JSON event about one player: slot, Steam ID and name, without the closing brace.
+    std::string peerEvent(const char* event, int slot, std::uint64_t steamId) const {
+        return std::string(R"({"event":")") + event + R"(","slot":)" + std::to_string(slot) + R"(,"id":")" +
+               std::to_string(steamId) + R"(","name":)" +
+               jsonQuote(api_.friends && api_.GetFriendPersonaName ? api_.GetFriendPersonaName(api_.friends, steamId) : "");
+    }
+
     // The player shown as the partner: the host for a guest, the first guest for a host.
     std::uint64_t partnerId() const {
         if (role_ != Role::Host) {
@@ -1155,7 +1162,7 @@ private:
         }
         hub_.sendTo(static_cast<std::size_t>(slot), PacketType::HANDSHAKE_HELLO, nullptr, 0);
         sendPlayerList();
-        emit(R"({"event":"peer_connected"})");
+        emit(peerEvent("peer_connected", slot, steamId) + "}");
     }
 
     // removal: "kicked" / "banned" when the host ended it on purpose.
@@ -1164,12 +1171,17 @@ private:
             joining_.erase(j);
             return;
         }
-        const bool wasPeer = hub_.slotOf(conn) >= 0;
+        const int slot = hub_.slotOf(conn);
+        const bool wasPeer = slot >= 0;
         if (!wasPeer && (role_ != Role::Client || conn != hostConn_)) {
             return;
         }
+        // A guest's only connection is the host (slot 0), also when it never got as far as the hub.
+        std::string event = peerEvent("peer_disconnected", wasPeer ? slot : 0,
+                                      wasPeer ? hub_.peer(static_cast<std::size_t>(slot))->steamId : hostId_);
         hub_.removePeer(conn);
-        emit(R"({"event":"peer_disconnected")" + (removal ? std::string(R"(,"reason":")") + removal + "\"}" : std::string("}")));
+        event += std::string(R"(,"connected":)") + (hub_.count() != 0 ? "true" : "false");
+        emit(event + (removal ? std::string(R"(,"reason":")") + removal + "\"}" : std::string("}")));
         // A guest has no reconnect: without leaving, its UI would show "Joining..." forever. A host's room stays open.
         if (role_ == Role::Client) {
             const bool mismatch = versionMismatch_;

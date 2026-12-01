@@ -885,6 +885,19 @@ do
   end
   Bridge.GetPlayers = nil
   role = "host"
+  -- One of two riders leaves the session: only its own seat is freed; the driver's pose goes only with the driver.
+  Seat(1, 1)
+  Seat(2, 2)
+  vs.tRemotePose = {x = 0}
+  Vehicles.OnPeerDisconnected(2)
+  assert(vs.tSeats[1] ~= nil and vs.tSeats[1].peer == 1 and vs.tSeats[2] == nil and vs.tRemotePose ~= nil,
+    "a passenger who left took more than its own seat")
+  Seat(2, 2)
+  Vehicles.OnPeerDisconnected(1)
+  assert(vs.tSeats[1] == nil and vs.tRemotePose == nil and vs.tSeats[2] ~= nil and vs.tSeats[2].peer == 2,
+    "the driver's leave must free the driver seat only")
+  Vehicles.OnPeerDisconnected()
+  assert(vs.tSeats[2] == nil, "the end of the session frees every remote seat")
 end
 
 -- Directional auto-open for guest doors: must open when facing entrance, NOT when driving past parallel.
