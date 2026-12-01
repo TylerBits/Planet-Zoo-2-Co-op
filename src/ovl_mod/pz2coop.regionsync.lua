@@ -1070,6 +1070,17 @@ local Yielding_CaptureBefore = function(_r, _sAfterFile, _tAfter)
   return {sFile = sFile, tData = tData}
 end
 
+local c_tOwnTools = {path = {"path", "volume", "demolish"}, fence = {"boundary", "barrier", "fence", "habitat", "demolish"}}
+local IsOwnTool = function(_sKind)
+  local sTool = string.lower(BuildSync.GetTool())
+  for _, sPart in ipairs(c_tOwnTools[_sKind]) do
+    if string.find(sTool, sPart, 1, true) ~= nil then
+      return true
+    end
+  end
+  return false
+end
+
 -- _bReplay: an own undo/redo being sent; not journaled again.
 Job_SendPath = function(_r, _bReplay, _nTry)
   BuildSync.Breadcrumb("path region " .. RegionText(_r) .. ": query")
@@ -1080,10 +1091,17 @@ Job_SendPath = function(_r, _bReplay, _nTry)
     BuildSync.RetrySend("path", _nTry, function(_nNext) Job_SendPath(_r, _bReplay, _nNext) end)
     return
   end
+  local bPathTool = IsOwnTool("path")
+  if not _bReplay and tData.n == 0 and not bPathTool and not BuildSync.IsNativeUndo() and
+      BuildSync.MovedIn(tData.x0, tData.z0, tData.x1, tData.z1) then
+    Log("path change " .. RegionText(_r) .. " is the footprint of an own object, not sent")
+    return
+  end
   BuildSync.Count("sent path region")
   if not _bReplay then
     local rArea = Logic.RegionFromData(tData)
-    local tBefore = Yielding_CaptureBefore(rArea, sFile, tData)
+    -- Another tool's commit: the newest undo step would be an object, not this path.
+    local tBefore = bPathTool and Yielding_CaptureBefore(rArea, sFile, tData) or nil
     local tEntry = nil
     if tBefore ~= nil then
       -- Both states cover both areas: undo removes the edit's chunks, redo removes the restored ones.
@@ -1994,14 +2012,9 @@ end
 -- chunks). It is the player's own when their path / fence tool commits right then: held until that is known.
 local c_nDoubtWindow = 3.0
 local c_nDoubtMarginM = 5
-local c_tOwnTools = {path = {"path", "volume", "demolish"}, fence = {"boundary", "barrier", "fence", "habitat", "demolish"}}
 local TakeDoubt = function()
-  local sTool = string.lower(BuildSync.GetTool())
   for _, t in ipairs(s.tDoubt) do
-    local bTool = false
-    for _, sPart in ipairs(c_tOwnTools[t.sKind]) do
-      bTool = bTool or string.find(sTool, sPart, 1, true) ~= nil
-    end
+    local bTool = IsOwnTool(t.sKind)
     local tAcc = s.tAcc[t.sKind]
     if bTool and s.nClock - t.nTime <= c_nDoubtWindow and (tAcc == nil or Overlaps(Expand(tAcc, c_nDoubtMarginM), t.r)) then
       s.tAcc[t.sKind] = BoxUnion(tAcc, t.r)

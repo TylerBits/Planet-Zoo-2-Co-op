@@ -247,6 +247,17 @@ fireLakeUpdate()
 tick(10)
 assert(#packets == nPk + 1 and packets[#packets].d.op == "add" and packets[#packets].d.x == 12000,
   "lake after the premade window not sent:\n" .. dump())
+
+-- 9) R8: the player's own lake, made in the second after a remote lake was applied, is sent; the remote one is not
+tick(120)
+nPk = #packets
+WaterSync.OnPacket({nType = 0x22, tData = {k = "water", op = "add", x = 30000, y = 200, z = 30000}})
+tick(3)
+lakes[130] = {fill = vec(300.0, 2.0, 300.0), props = lakes[1].props}
+lakes[131] = {fill = vec(330.0, 2.0, 300.0), props = lakes[1].props}
+fireLakeUpdate()
+tick(60)
+assert(#packets == nPk + 1 and packets[#packets].d.x == 33000, "own lake beside a remote one:\n" .. dump())
 assert(not has("error") and not has("failed"), dump())
 return "ok: water sync"
 """

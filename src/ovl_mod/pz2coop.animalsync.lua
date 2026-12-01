@@ -263,6 +263,7 @@ local Job_ApplyExhibitAdd = function(_tData)
   if nExhibitID == nil then
     Log(string.format("remote exhibit add %s: no exhibit found near (%.1f,%.1f,%.1f)", _tData.s,
       _tData.x / 100, _tData.y / 100, _tData.z / 100))
+    BuildSync.Fail("exhibit animal")
     return
   end
   local bIsMale = _tData.m ~= false
@@ -277,6 +278,7 @@ local Job_ApplyExhibitAdd = function(_tData)
   Bridge.EndApply()
   if not bOk then
     BuildSync.Count("exhibit animal failed")
+    BuildSync.Fail("exhibit animal")
     Log("remote exhibit animal add failed: " .. tostring(sError))
     return
   end
@@ -326,6 +328,7 @@ local Job_ApplyExhibitRemove = function(_tData)
   Bridge.EndApply()
   if not bOk then
     BuildSync.Count("exhibit remove failed")
+    BuildSync.Fail("exhibit animal")
     Log("remote exhibit remove failed: " .. tostring(sError))
     return
   end
@@ -458,7 +461,8 @@ local AssignedHabitat = function(_animals, _nEntityID)
   return nil
 end
 
-local FindHabitatAt = function(_xCm, _yCm, _zCm)
+-- _bInside: no guess, only the habitat holding that point.
+local FindHabitatAt = function(_xCm, _yCm, _zCm, _bInside)
   local tWorld = api.world.GetWorldAPIs()
   local vPos = Vector3:new(_xCm / 100, _yCm / 100, _zCm / 100)
   local bCont, nHabEnt = pcall(function()
@@ -469,6 +473,9 @@ local FindHabitatAt = function(_xCm, _yCm, _zCm)
   end)
   if bCont and nHabEnt ~= nil then
     return nHabEnt
+  end
+  if _bInside then
+    return nil
   end
   local tHabs = ListHabitatEntities(tWorld)
   local nBest, nBestD2 = nil, math.huge
@@ -632,6 +639,10 @@ local Job_ApplyHabitatAnimal = function(_tData)
     return
   end
   if _tData.op == "add" then
+    if BuildSync.IsRetry() and IsSafeSyncId(_tData.id) and s.tBySyncId[_tData.id] ~= nil then
+      BuildSync.Count("already there")
+      return
+    end
     local tWorld = api.world.GetWorldAPIs()
     local facilities = tWorld and tWorld.facilities
     if facilities == nil or facilities.CreateAnimalInHabitatAtTransform == nil then
@@ -645,10 +656,11 @@ local Job_ApplyHabitatAnimal = function(_tData)
         "(%d habitats here); trying the animal position", _tData.s, c_nHabitatAnchorCm / 100, _tData.hx / 100,
         _tData.hy / 100, _tData.hz / 100, #ListHabitatEntities(tWorld)))
     end
-    nHabEntityID = nHabEntityID or FindHabitatAt(_tData.x, _tData.y, _tData.z)
+    nHabEntityID = nHabEntityID or FindHabitatAt(_tData.x, _tData.y, _tData.z, bAnchor)
     if nHabEntityID == nil then
       Log(string.format("remote animal add %s: no habitat found near (%.1f,%.1f,%.1f)",
         _tData.s, _tData.x / 100, _tData.y / 100, _tData.z / 100))
+      BuildSync.Fail("animal")
       return
     end
     local nGender = _tData.g == 1 and 1 or 0
@@ -692,6 +704,7 @@ local Job_ApplyHabitatAnimal = function(_tData)
       Log(string.format("remote habitat animal add %s into habitat %s", _tData.s, tostring(nHabEntityID)))
     else
       BuildSync.Count("animal add failed")
+      BuildSync.Fail("animal")
       Log("remote habitat animal add failed: " .. tostring(tRes))
     end
     return
@@ -755,6 +768,14 @@ local Job_RemoveLocal = function(_nEntityID)
   if not bOk then
     Log("local animal removal failed: " .. tostring(sError))
   end
+end
+
+-- An animal waits for its habitat's or exhibit's own jobs.
+local c_nEventAreaCm = 300
+local Queue = function(_d, _fnJob)
+  local bAnchor = IsFinite(_d.hx) and IsFinite(_d.hz)
+  BuildSync.QueueEvent(function() _fnJob(_d) end,
+    BuildSync.AreaAround(bAnchor and _d.hx or _d.x, bAnchor and _d.hz or _d.z, c_nEventAreaCm))
 end
 
 local OnBornOrDied = function(_tMessages)
@@ -929,9 +950,9 @@ AnimalSync.OnPacket = function(_tMsg)
       return true
     end
     if d.op == "add" then
-      BuildSync.QueueJob(function() Job_ApplyExhibitAdd(d) end)
+      Queue(d, Job_ApplyExhibitAdd)
     elseif d.op == "remove" then
-      BuildSync.QueueJob(function() Job_ApplyExhibitRemove(d) end)
+      Queue(d, Job_ApplyExhibitRemove)
     else
       Log("unknown exhibit animal op " .. tostring(d.op))
     end
@@ -941,7 +962,7 @@ AnimalSync.OnPacket = function(_tMsg)
       return true
     end
     if d.op == "add" or d.op == "contraceptive" or d.op == "remove" then
-      BuildSync.QueueJob(function() Job_ApplyHabitatAnimal(d) end)
+      Queue(d, Job_ApplyHabitatAnimal)
     end
     return true
   end
