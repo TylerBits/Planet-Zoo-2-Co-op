@@ -224,7 +224,7 @@ ResearchSync.Update = function(_nDt, _bSending)
     return
   end
   s.nPollTimer = s.nPollTimer + _nDt
-  if s.bDirty or s.nPollTimer >= c_nPollInterval then
+  if (s.bDirty or s.nPollTimer >= c_nPollInterval) and not Bridge.IsApplying() then -- else it would forget own changes unsent
     s.bDirty = false
     s.nPollTimer = 0
     pcall(CheckTrackedTopics, true)

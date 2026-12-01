@@ -267,6 +267,21 @@ for _ = 1, 10 do BuildSync.Update(0.1, true) end
 editorRefuse = false
 assert(has("refused by the active editor"), "refused editor op did not exit promptly:\n" .. table.concat(log, "\n"))
 assert(tutorialActive == true and not Bridge.IsApplying(), "guards leaked after refused editor commit")
+-- A part changed and changed back while settles are held (RegionSync's undo + redo) is not sent
+parts[810] = {name = "pl_spade", pos = vec(10, 0, 10)}
+receivers.MsgType_PlacementPartCommittedMessage({{nPlacementPartID = 810}})
+BuildSync.Update(0.1, true)
+local nHeld = #packets
+BuildSync.HoldSettle(0.3)
+local tSpade = parts[810]
+parts[810] = nil
+receivers.MsgType_PlacementPartCommittedMessage({{nPlacementPartID = 810}})
+BuildSync.Update(0.1, true)
+assert(#packets == nHeld, "a held settle was sent")
+parts[810] = tSpade
+receivers.MsgType_PlacementPartCommittedMessage({{nPlacementPartID = 810}})
+for _ = 1, 10 do BuildSync.Update(0.1, true) end
+assert(#packets == nHeld, "an undo and its redo were sent as edits")
 local summary = BuildSync.Summary()
 assert(string.find(summary, "parts seen=4", 1, true), "summary wrong: " .. summary)
 -- Premade (game database) blueprint: sent ONCE as id + transform; its pieces are not sent one by one

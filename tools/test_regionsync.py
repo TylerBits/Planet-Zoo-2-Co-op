@@ -392,10 +392,12 @@ api.undo.CanCommitPreview = function()
 end
 boxes[31] = boxes[131]
 RegionSync.OnPacket({nType = 0x22, sFile = "/run/PZ2Coop/" .. fp.f, tData = fp.d})
-tick(40)
+tick(15)
 api.undo.CanCommitPreview = savedCanCommit
 assert(count("SaveBlueprintToFile") >= 1 and count("LoadBlueprintFromFile") >= 3 and count("CommitPreview") == 2,
   "fence backup restore failed: saves=" .. count("SaveBlueprintToFile") .. " loads=" .. count("LoadBlueprintFromFile") .. " commits=" .. count("CommitPreview") .. "\n" .. dump())
+tick(40)
+assert(count("LoadBlueprintFromFile") >= 4 and has("placed (removed"), "a refused fence is not tried again")
 -- premade blueprint (sent whole as BuildSync k = "bp"): its fences/paths are not sent as regions
 local nPk = #packets
 local mo = {GetTransform = function() return {GetPosition = function() return vec(10, 0, 0) end,

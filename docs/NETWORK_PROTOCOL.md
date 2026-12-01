@@ -112,6 +112,8 @@ handled by `managers.pz2coopmanager.lua` / `pz2coop.bridge.lua`):
   `nHusbandryRating`, `nSustainabilityRating`, `nEducationRating`, `nSceneryRating`, `nSceneryTotalScore`,
   `nSceneryTotalScoreCap`, `nExperienceRating`, `nWelfareRating`, `nFlourishingBonus`, `nSpeciesDiversity`,
   `nGuestHappiness`, `est`); finite and bounded values only.
+- `op = "repair"`, `w` (guest -> host, also from a viewer): this guest could not apply an edit, or could not send one; the
+  host marks the player for Resync. Nothing in it is used but the sender.
 - `op = "host_left_world"` (host -> guest): the host went back to the main menu (room stays open; loading a zoo sends
   a new baseline); the guest returns to the main menu.
 

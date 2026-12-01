@@ -74,6 +74,7 @@ local s = {
   bSettled = false,
   nClock = 0,
   nStartedAt = 0,
+  tDoubt = {}, -- changes beside a remote apply: {sKind, r, nTime}; see TakeDoubt
   tIgnore = {}, -- {r = area (m), nUntil}: changes there come from a remote apply, not the player
   bSending = false,
   fnReceiver = nil,
@@ -124,11 +125,13 @@ local Centre = function(...) return Logic.Centre(...) end
 -- Echo suppression by area: only changes overlapping a just-applied remote area are dropped, so the player's
 -- own next stroke elsewhere is still sent (a global 1.5 s window lost half a path circle, diag.log 2026-11-27).
 local c_nIgnoreMarginM = 5 -- the engine re-joins neighbouring chunks a little past the applied area
-local IgnoreArea = function(_r, _nFor)
-  table.insert(s.tIgnore, {r = Expand(_r, c_nIgnoreMarginM), nUntil = s.nClock + (_nFor or c_nIgnoreAfterApply)})
+-- _bOwn: the caller's own trick (undo + redo), never the player's edit.
+local IgnoreArea = function(_r, _nFor, _bOwn)
+  table.insert(s.tIgnore, {r = Expand(_r, c_nIgnoreMarginM), nUntil = s.nClock + (_nFor or c_nIgnoreAfterApply), bOwn = _bOwn})
 end
 
-local IsIgnored = function(_tBox)
+-- _bOwnOnly: only the areas no edit of the player may come from.
+local IsIgnored = function(_tBox, _bOwnOnly)
   if _tBox == nil then
     return false
   end
@@ -136,7 +139,7 @@ local IsIgnored = function(_tBox)
     local t = s.tIgnore[i]
     if s.nClock >= t.nUntil then
       table.remove(s.tIgnore, i)
-    elseif Overlaps(_tBox, t.r) then
+    elseif Overlaps(_tBox, t.r) and (t.bOwn or not _bOwnOnly) then
       return true
     end
   end
@@ -861,7 +864,7 @@ local Yielding_PlaceBlueprint = function(_h, _sFile, _tTargetCm, _r, _nFlag, _tO
     return nil
   end
   while not _h:IsLoadedBlueprintReadyForEditing() do
-    coroutine.yield()
+    BuildSync.YieldOpen()
   end
   local moveObject = _h:CreateCompositeObject({})
   _h:AddBlueprintToCompositeObject(moveObject)
@@ -1028,6 +1031,7 @@ end
 -- The edit's previous state, while the game's history still holds it (just after it settled): one native undo
 -- step, save the area, one redo step. nil when there is nothing to step back (a remote apply cleared it). If the
 -- redo does not bring the edit back, the saved after-state is re-placed.
+local c_nCaptureHold = 5.0 -- s at most between its undo and its redo
 local c_nCaptureIgnore = 0.3 -- s the capture's own undo/redo changes are dropped; the player's next stroke is not
 local Yielding_CaptureBefore = function(_r, _sAfterFile, _tAfter)
   if not BuildSync.CanNativeStep(true) then
@@ -1036,9 +1040,14 @@ local Yielding_CaptureBefore = function(_r, _sAfterFile, _tAfter)
   local nAfter = CountChunks(_r)
   -- Each step re-arms the window; it closes shortly after the redo, so a stroke right after is still sent.
   local fnStep = function(_bUndo)
-    IgnoreArea(_r, c_nCaptureIgnore)
-    local bOk = BuildSync.Yielding_NativeStep(_bUndo, function() IgnoreArea(_r, c_nCaptureIgnore) end)
-    IgnoreArea(_r, c_nCaptureIgnore)
+    -- The steps may also undo and redo an object: compared before the redo, its way there and back would be sent.
+    local Cover = function(_bEnd)
+      IgnoreArea(_r, c_nCaptureIgnore, true)
+      BuildSync.HoldSettle(_bEnd and c_nCaptureIgnore or c_nCaptureHold)
+    end
+    Cover()
+    local bOk = BuildSync.Yielding_NativeStep(_bUndo, Cover)
+    Cover(not _bUndo or not bOk)
     return bOk
   end
   if not fnStep(true) then
@@ -1061,12 +1070,13 @@ local Yielding_CaptureBefore = function(_r, _sAfterFile, _tAfter)
 end
 
 -- _bReplay: an own undo/redo being sent; not journaled again.
-Job_SendPath = function(_r, _bReplay)
+Job_SendPath = function(_r, _bReplay, _nTry)
   BuildSync.Breadcrumb("path region " .. RegionText(_r) .. ": query")
   local sFile, tData, bOk = Yielding_CaptureRegion(_r)
   if not bOk then
     BuildSync.Count("path send failed")
     Log("path not sent (save failed or chunks have no box)")
+    BuildSync.RetrySend("path", _nTry, function(_nNext) Job_SendPath(_r, _bReplay, _nNext) end)
     return
   end
   BuildSync.Count("sent path region")
@@ -1218,7 +1228,8 @@ SendFencePieces = function(_r, _tPosts, _tPanels, _tGates)
   Bridge.SendPacket(c_nRegionPacket, nil, tData)
 end
 
-local Job_SendFence = function(_r)
+local Job_SendFence
+Job_SendFence = function(_r, _nTry)
   BuildSync.Breadcrumb("fence region " .. RegionText(_r) .. ": query")
   local tWorldAPIs = api.world.GetWorldAPIs()
   local tPosts, tPanels, tHabitats, nHits = QueryFencePieces(_r)
@@ -1304,6 +1315,7 @@ local Job_SendFence = function(_r)
     if sFile == nil or tBox == nil then
       BuildSync.Count("fence send failed")
       Log("fence not sent (" .. (sFile == nil and "save failed" or "boundary has no box") .. ")")
+      BuildSync.RetrySend("fence", _nTry, function(_nNext) Job_SendFence(_r, _nNext) end)
       return
     end
     local c = Centre(tBox)
@@ -1418,7 +1430,11 @@ Job_ApplyPath = function(_sFile, _tData)
     -- player's tool frees the undo system.
     local nDy = bDone and MeasurePathDy(r, tOld, _tData.nTargetBy0 or (tTarget and tTarget.by0), _tData.bReseat and "corrected-editor" or "editor") or nil
     CorrectPathHeight(_sFile, _tData, nDy)
-    BuildSync.Count(bDone and "applied path region" or "apply failed")
+    if bDone then
+      BuildSync.Count("applied path region")
+    else
+      BuildSync.Fail("path")
+    end
     Log("remote path region " .. RegionText(r) .. (bDone and " applied in the open editor" or " rejected by the editor") ..
       ": removed " .. #tOldChunks .. ", placed " .. tostring(_tData.n or 0) .. " chunks")
     return
@@ -1437,7 +1453,7 @@ Job_ApplyPath = function(_sFile, _tData)
     BuildSync.Breadcrumb("apply path region: load and place " .. tostring(_sFile))
     fnAdjust, moveObject = Yielding_PlaceBlueprint(h, _sFile, TargetOf(_tData), r, s.tFlags.path, tOld)
     if fnAdjust == nil then
-      BuildSync.Count("apply failed")
+      BuildSync.Fail("path")
       return
     end
   end
@@ -1456,7 +1472,11 @@ Job_ApplyPath = function(_sFile, _tData)
   if bCommitted and type(_tData.cx) == "number" then
     CorrectPathHeight(_sFile, _tData, MeasurePathDy(r, tOld, _tData.nTargetBy0 or _tData.by0, _tData.bReseat and "corrected" or "own"))
   end
-  BuildSync.Count(bCommitted and "applied path region" or "apply failed")
+  if bCommitted then
+    BuildSync.Count("applied path region")
+  else
+    BuildSync.Fail("path")
+  end
   Log("remote path region " .. RegionText(r) .. (bCommitted and " applied" or " rejected") .. ": removed " ..
     #tOldChunks .. ", placed " .. tostring(_tData.n or 0) .. " chunks")
 end
@@ -1549,7 +1569,7 @@ local Job_ApplyFence = function(_sFile, _tData)
       return
     end
     if not bDeleted then
-      BuildSync.Count("apply failed")
+      BuildSync.Fail("fence")
       Log("remote fence region: could not remove own fences, placement skipped")
       return
     end
@@ -1564,7 +1584,7 @@ local Job_ApplyFence = function(_sFile, _tData)
     HandleLakesInLimbo(h)
     local fnAdjust = Yielding_PlaceBlueprint(h, _sFile, TargetOf(_tData), r, s.tFlags.fence, tOldRaw, {fnMeasure = fnMeasureFence})
     if fnAdjust == nil then
-      BuildSync.Count("apply failed")
+      BuildSync.Fail("fence")
       return
     end
     BuildSync.Breadcrumb("apply fence region: preview, commit")
@@ -1598,7 +1618,11 @@ local Job_ApplyFence = function(_sFile, _tData)
         Yielding_CommitRegion(hBak, fnAdjBak, false)
       end
     end
-    BuildSync.Count(bPlaced and "applied fence region" or "apply failed")
+    if bPlaced then
+      BuildSync.Count("applied fence region")
+    else
+      BuildSync.Fail("fence")
+    end
     Log("remote fence region " .. RegionText(r) .. (bPlaced and " placed" or " rejected") .. " (removed " ..
       nOld .. " own pieces first)")
   else
@@ -1767,9 +1791,7 @@ local Job_ApplyFencePieces = function(_tData)
     bDone = Yielding_CommitRegion(h, nil, true)
   end
   if bDone == nil then
-    if c_bLiveFences then
-      BuildSync.RequestRetry()
-    end
+    BuildSync.RequestRetry()
     s.nIgnoreFenceUntil = -1
     return
   end
@@ -1836,6 +1858,11 @@ local Job_ApplyFencePieces = function(_tData)
     if bGates ~= true then
       Log("remote habitat gates " .. (bGates == nil and "not placed (undo system busy)" or "refused"))
       nGates = 0
+      if bGates == nil then
+        BuildSync.RequestRetry()
+      else
+        BuildSync.Fail("habitat gate")
+      end
     end
   end
   s.nIgnoreFenceUntil = -1
@@ -1843,7 +1870,11 @@ local Job_ApplyFencePieces = function(_tData)
   if nGates > 0 then
     Log("remote habitat: " .. nGates .. " gates placed on the rebuilt walls")
   end
-  BuildSync.Count(bDone and "applied open fence" or "apply failed")
+  if bDone then
+    BuildSync.Count("applied open fence")
+  else
+    BuildSync.Fail("fence")
+  end
   Log("remote open fence " .. RegionText(r) .. (bDone and " rebuilt" or " rejected") .. " (removed " .. nOld ..
     ", added " .. nAddedPosts .. " posts, " .. nAddedPanels .. " panels)")
 end
@@ -1875,6 +1906,7 @@ end
 RegionSync.ResetTransient = function()
   s.tAcc = {}
   s.tIgnore = {}
+  s.tDoubt = {}
   s.bSettled = false
   s.tAllFlags = {}
   s.tSeenFlags = {}
@@ -1904,8 +1936,13 @@ RegionSync.OnPacket = function(_tMsg)
     local nDx = tData.ox or 0
     tArea = {x0 = tData.x0 + nDx, x1 = tData.x1 + nDx, z0 = tData.z0, z1 = tData.z1}
   end
+  local fnMine = BuildSync.ClaimFile(sFile)
   if tData.k == "path" then
-    BuildSync.QueueRemote(function() Job_ApplyPath(sFile, tData) end, sFile ~= nil, true, tArea)
+    BuildSync.QueueRemote(function()
+      if fnMine() then
+        Job_ApplyPath(sFile, tData)
+      end
+    end, sFile ~= nil, true, tArea)
   elseif tData.k == "fence" and not c_bApplyFences then
     Log("received fence change (" .. tostring(tData.mode or "habitat") .. ", " .. tostring(tData.n) ..
       " items) not applied: fence apply is switched off")
@@ -1914,7 +1951,11 @@ RegionSync.OnPacket = function(_tMsg)
     tData.panels = tData.panels or {}
     BuildSync.QueueRemote(function() Job_ApplyFencePieces(tData) end, false, c_bLiveFences, tArea)
   elseif tData.k == "fence" then
-    BuildSync.QueueRemote(function() Job_ApplyFence(sFile, tData) end, sFile ~= nil, false, tArea)
+    BuildSync.QueueRemote(function()
+      if fnMine() then
+        Job_ApplyFence(sFile, tData)
+      end
+    end, sFile ~= nil, false, tArea)
   else
     Log("unknown region kind " .. tostring(tData.k))
   end
@@ -1936,16 +1977,50 @@ local IsPremadeQuiet = function()
   return true
 end
 
+-- A change during a remote apply, unless it is too far from it to be its effect: then it is the player's own.
+local IsRemoteChange = function(_tBox)
+  return Bridge.IsApplying() and (_tBox == nil or
+    BuildSync.InRemoteArea(Cm(_tBox.x0), Cm(_tBox.z0), Cm(_tBox.x1), Cm(_tBox.z1)))
+end
+
+-- A change beside a remote edit applied moments ago is usually its after-effect (a facility's footprint, re-joined path
+-- chunks). It is the player's own when their path / fence tool commits right then: held until that is known.
+local c_nDoubtWindow = 3.0
+local c_nDoubtMarginM = 5
+local c_tOwnTools = {path = {"path", "volume", "demolish"}, fence = {"boundary", "barrier", "fence", "habitat", "demolish"}}
+local TakeDoubt = function()
+  local sTool = string.lower(BuildSync.GetTool())
+  for _, t in ipairs(s.tDoubt) do
+    local bTool = false
+    for _, sPart in ipairs(c_tOwnTools[t.sKind]) do
+      bTool = bTool or string.find(sTool, sPart, 1, true) ~= nil
+    end
+    local tAcc = s.tAcc[t.sKind]
+    if bTool and s.nClock - t.nTime <= c_nDoubtWindow and (tAcc == nil or Overlaps(Expand(tAcc, c_nDoubtMarginM), t.r)) then
+      s.tAcc[t.sKind] = BoxUnion(tAcc, t.r)
+      s.nLastChange = s.nClock
+    end
+  end
+  s.tDoubt = {}
+end
+
 local OnSpatialChanged = function(_tMessages)
-  if type(_tMessages) ~= "table" or not s.bSending or Bridge.IsApplying() or
+  if type(_tMessages) ~= "table" or not s.bSending or
       s.nClock < s.nStartedAt + c_nStartupIgnore or IsPremadeQuiet() then
     return
   end
   for _, tMessage in pairs(_tMessages) do
-    -- Also not a footprint change of a part/group BuildSync just applied for the partner (rule 2).
-    if type(tMessage) == "table" and tMessage.sType == "SpatialDatabase" and tMessage.nFlags ~= nil and
-        not IsIgnored(Grow(nil, tMessage.vAABBMin, tMessage.vAABBMax)) and
-        not BuildSync.IsNearRecentRemote(tMessage.vAABBMin, tMessage.vAABBMax) then
+    local tBox = type(tMessage) == "table" and Grow(nil, tMessage.vAABBMin, tMessage.vAABBMax) or nil
+    if tBox ~= nil and tMessage.sType == "SpatialDatabase" and tMessage.nFlags ~= nil and not IsRemoteChange(tBox) and
+        (IsIgnored(tBox) or BuildSync.IsNearRecentRemote(tMessage.vAABBMin, tMessage.vAABBMax)) then
+      for sKind, nBit in pairs(s.tFlags) do
+        if HasFlag(tMessage.nFlags, nBit) and not IsIgnored(tBox, true) and
+            not (sKind == "fence" and s.nClock < s.nIgnoreFenceUntil) then
+          table.insert(s.tDoubt, {sKind = sKind, r = tBox, nTime = s.nClock})
+        end
+      end
+    elseif type(tMessage) == "table" and tMessage.sType == "SpatialDatabase" and tMessage.nFlags ~= nil and
+        not IsRemoteChange(tBox) then
       if Grow(nil, tMessage.vAABBMin, tMessage.vAABBMax) ~= nil then
         s.tAllFlags[tMessage.nFlags] = (s.tAllFlags[tMessage.nFlags] or 0) + 1
       end
@@ -1966,7 +2041,7 @@ local OnSpatialChanged = function(_tMessages)
 end
 
 local OnHabitatEvent = function(_tMessages)
-  if type(_tMessages) ~= "table" or not s.bSending or Bridge.IsApplying() or
+  if type(_tMessages) ~= "table" or not s.bSending or
       s.nClock < s.nIgnoreFenceUntil or s.nClock < s.nStartedAt + c_nStartupIgnore then
     return
   end
@@ -1988,7 +2063,7 @@ local OnHabitatEvent = function(_tMessages)
     local bOk, nHabID = pcall(tWorldAPIs.habitat.GetHabitatIDFromEntityID, tWorldAPIs.habitat, _nHabEntity)
     if bOk and nHabID ~= nil then
       local tBox = HabitatBoundaryBox(nHabID)
-      if tBox ~= nil and not IsIgnored(tBox) then
+      if tBox ~= nil and not IsRemoteChange(tBox) and not IsIgnored(tBox) then
         s.tAcc.fence = BoxUnion(s.tAcc.fence, tBox)
         s.nLastChange = s.nClock
         bFoundExplicit = true
@@ -2023,6 +2098,7 @@ RegionSync.Install = function()
   s.tFlags = {path = spatial.Flag_Path, fence = spatial.Flag_HabitatBoundary}
   s.tAcc = {}
   s.tIgnore = {}
+  s.tDoubt = {}
   s.bSettled = false
   s.nStartedAt = s.nClock
   s.fnReceiver = function(_tMessages)
@@ -2040,8 +2116,11 @@ RegionSync.Install = function()
     s.fnGateReceiver = function(_tMessages) pcall(OnHabitatEvent, _tMessages) end
     api.messaging.RegisterReceiver(api.messaging.MsgType_HabitatGateCreatedMessage, s.fnGateReceiver)
   end
-  BuildSync.SetSettleListener(function()
+  BuildSync.SetSettleListener(function(_bLocal)
     s.bSettled = true
+    if _bLocal and #s.tDoubt > 0 then
+      TakeDoubt()
+    end
     -- Detection fallback: a path/fence tool committed but no change carried the expected bit. The flag
     -- values that did arrive are logged so the right bits can be read off the next diag.log.
     local sTool = string.lower(BuildSync.GetTool())
@@ -2085,6 +2164,9 @@ end
 RegionSync.Update = function(_nDeltaTime, _bSending)
   s.nClock = s.nClock + _nDeltaTime
   s.bSending = _bSending
+  while s.tDoubt[1] ~= nil and s.nClock - s.tDoubt[1].nTime > c_nDoubtWindow do
+    table.remove(s.tDoubt, 1)
+  end
   if next(s.tAcc) == nil then
     s.bSettled = false
     return

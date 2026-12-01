@@ -83,6 +83,7 @@ local Bridge = {
   EndApply = function() applying = false end,
   GetPrefix = function() return "/run/PZ2Coop/" end,
   SendPacket = function(n, f, d) table.insert(packets, {n = n, f = f, d = d}) end,
+  SendOwnEdit = function(n, f, d) table.insert(packets, {n = n, f = f, d = d}) end,
 }
 local function vec2(x, y)
   return {GetX = function() return x end, GetY = function() return y end}

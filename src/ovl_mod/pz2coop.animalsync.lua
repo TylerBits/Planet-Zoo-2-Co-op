@@ -193,7 +193,8 @@ local OnExhibitAnimalAdded = function(_tMessages)
             z = z,
           }
         end
-        if s.bSending and not Bridge.IsApplying() and not IsRemoteEcho("ex_add:" .. tMessage.sSpecies, x, y, z) then
+        local bEcho = TakeRemoteEcho("ex_add:" .. tMessage.sSpecies, x, y, z)
+        if s.bSending and not s.bApplyingExhibit and not bEcho then
           local bIsMale = true
           pcall(function()
             if tWorld.exhibits and tWorld.exhibits.IsAnimalMale and tMessage.nAnimalID ~= nil then
@@ -203,7 +204,7 @@ local OnExhibitAnimalAdded = function(_tMessages)
           BuildSync.Count("sent exhibit animal")
           Log(string.format("local exhibit animal add %s (%s) at (%.1f,%.1f,%.1f)", tMessage.sSpecies,
             bIsMale and "M" or "F", x / 100, y / 100, z / 100))
-          Bridge.SendPacket(c_nAnimalEventPacket, nil, {
+          Bridge.SendOwnEdit(c_nAnimalEventPacket, nil, {
             k = "exhibit",
             op = "add",
             s = tMessage.sSpecies,
@@ -235,11 +236,11 @@ local OnExhibitAnimalRemoved = function(_tMessages)
       if x == nil and tInfo ~= nil then
         x, y, z = tInfo.x, tInfo.y, tInfo.z
       end
-      if s.bSending and not Bridge.IsApplying() and x ~= nil and IsSafeSpecies(sSpecies) and
-        not IsRemoteEcho("ex_rem:" .. sSpecies, x, y, z) then
+      local bEcho = x ~= nil and IsSafeSpecies(sSpecies) and TakeRemoteEcho("ex_rem:" .. sSpecies, x, y, z)
+      if s.bSending and not s.bApplyingExhibit and x ~= nil and IsSafeSpecies(sSpecies) and not bEcho then
         BuildSync.Count("sent exhibit remove")
         Log(string.format("local exhibit animal remove %s at (%.1f,%.1f,%.1f)", sSpecies, x / 100, y / 100, z / 100))
-        Bridge.SendPacket(c_nAnimalEventPacket, nil, {
+        Bridge.SendOwnEdit(c_nAnimalEventPacket, nil, {
           k = "exhibit",
           op = "remove",
           s = sSpecies,
@@ -268,9 +269,11 @@ local Job_ApplyExhibitAdd = function(_tData)
   NoteRemote("ex_add:" .. _tData.s, _tData.x, _tData.y, _tData.z)
   BuildSync.Breadcrumb("apply exhibit animal " .. _tData.s .. " into exhibit " .. tostring(nExhibitID))
   Bridge.BeginApply()
+  s.bApplyingExhibit = true
   local bOk, sError = pcall(function()
     api.world.GetWorldAPIs().exhibits:AddAnimalToExhibit(nExhibitID, _tData.s, bIsMale)
   end)
+  s.bApplyingExhibit = false
   Bridge.EndApply()
   if not bOk then
     BuildSync.Count("exhibit animal failed")
@@ -299,6 +302,7 @@ local Job_ApplyExhibitRemove = function(_tData)
   NoteRemote("ex_rem:" .. _tData.s, _tData.x, _tData.y, _tData.z)
   BuildSync.Breadcrumb("apply exhibit remove " .. _tData.s .. " from exhibit " .. tostring(nExhibitID))
   Bridge.BeginApply()
+  s.bApplyingExhibit = true
   local bRemoved = false
   local bOk, sError = pcall(function()
     local tAnimals = exhibits:GetAnimalsInExhibit(nExhibitID)
@@ -318,6 +322,7 @@ local Job_ApplyExhibitRemove = function(_tData)
       end
     end
   end)
+  s.bApplyingExhibit = false
   Bridge.EndApply()
   if not bOk then
     BuildSync.Count("exhibit remove failed")
@@ -531,7 +536,7 @@ local PollHabitatAnimals = function()
       local bNotMine = s.bGuestMirror and s.tNotMine[nEntityID]
       s.tNotMine[nEntityID] = nil
       if s.bSending and not bNotMine and not Bridge.IsApplying() and
-        not IsRemoteEcho("hab_rem:" .. tInfo.sSpecies, tInfo.x, tInfo.y, tInfo.z) then
+        not TakeRemoteEcho("hab_rem:" .. tInfo.sSpecies, tInfo.x, tInfo.y, tInfo.z) then
         BuildSync.Count("sent animal remove")
         Bridge.SendPacket(c_nAnimalEventPacket, nil, {
           k = "animal",
@@ -604,7 +609,7 @@ local PollHabitatAnimals = function()
       if bCOk and (bContra == true) ~= tInfo.bContra then
         tInfo.bContra = bContra == true
         if s.bSending and not Bridge.IsApplying() and
-          not IsRemoteEcho("hab_contra:" .. tInfo.sSpecies, tInfo.x, tInfo.y, tInfo.z) then
+          not TakeRemoteEcho("hab_contra:" .. tInfo.sSpecies, tInfo.x, tInfo.y, tInfo.z) then
           BuildSync.Count("sent animal contraceptive")
           Bridge.SendPacket(c_nAnimalEventPacket, nil, {
             k = "animal",
@@ -708,6 +713,7 @@ local Job_ApplyHabitatAnimal = function(_tData)
     if bOk then
       if s.tHabitatKnown[nTarget] ~= nil then
         s.tHabitatKnown[nTarget].bContra = _tData.v == true
+        TakeRemoteEcho("hab_contra:" .. _tData.s, _tData.x, _tData.y, _tData.z) -- known now: nothing left to hide
       end
       BuildSync.Count("applied animal contraceptive")
     end
@@ -720,6 +726,9 @@ local Job_ApplyHabitatAnimal = function(_tData)
       local tInfo = s.tHabitatKnown[nTarget]
       if tInfo ~= nil and s.tBySyncId[tInfo.sSyncId] == nTarget then
         s.tBySyncId[tInfo.sSyncId] = nil
+      end
+      if tInfo ~= nil then
+        TakeRemoteEcho("hab_rem:" .. _tData.s, _tData.x, _tData.y, _tData.z) -- forgotten here: nothing left to hide
       end
       s.tHabitatKnown[nTarget] = nil
       s.tRemoving[nTarget] = true
@@ -845,7 +854,7 @@ AnimalSync.Update = function(_nDt, _bSending)
     return
   end
   s.nHabitatTimer = s.nHabitatTimer + _nDt
-  if s.nHabitatTimer >= c_nHabitatPollInterval then
+  if s.nHabitatTimer >= c_nHabitatPollInterval and not Bridge.IsApplying() then -- else it would forget own changes unsent
     s.nHabitatTimer = 0
     pcall(PollHabitatAnimals)
   end

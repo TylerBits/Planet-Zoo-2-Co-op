@@ -316,12 +316,25 @@ function movePart(name, x, y, z)
   end
   error("no part " .. name)
 end
+function deletePart(name)
+  for id, p in pairs(state.parts) do
+    if p.name == name then
+      newHierarchy():DestroyExistingPart(id)
+      state.parts[id] = nil
+      commitPart(id)
+      return
+    end
+  end
+  error("no part " .. name)
+end
+function footprint(x0, x1, z0, z1) firePath({x0 = x0, x1 = x1, z0 = z0, z1 = z1}) end
 function drawPath(x0, x1, z0, z1, tag)
   for id, c in pairs(state.chunks) do
     if c.x0 >= x0 and c.x1 <= x1 and c.z0 >= z0 and c.z1 <= z1 then state.chunks[id] = nil end
   end
   local c = {x0 = x0, x1 = x1, z0 = z0, z1 = z1, tag = tag}
   state.chunks[newId()] = c
+  require("PZ2Coop.BuildSync").GetTool = function() return "VolumePathEditMode" end
   api.undo.PreviewChangeList({})
   api.undo.CommitPreview()
   firePath(c)
@@ -1049,23 +1062,26 @@ def flaw_a4():
     flaw_unless(all(len(s) == 1 for s in spots), f"copies of one moved object: {spots}")
 
 
-def flaw_a5_editor_busy():
-    """A guest's editor is busy for 40 s while a part arrives."""
+def case_a5_editor_busy():
+    """A guest's editor is busy for 40 s while parts and a path arrive: all applied in order, other areas do not wait."""
     w = session()
     slow = w.peers[3]
     slow.g.state["editorBusy"] = True
     w.peers[1].g.placePart("rock", 10, 0, 10)
-    w.step(40)
+    w.step(1)
+    w.peers[1].g.movePart("rock", 10, 0, 12)
+    w.peers[1].g.drawPath(40, 44, 40, 42, "A")
+    w.step(20)
+    assert slow.path_tags() == ["A"], "a path elsewhere waited for the editor"
+    w.step(20)
     slow.g.state["editorBusy"] = False
-    w.step(10)
+    w.step(12)
     w.assert_no_errors()
-    assert w.host.part_spots("rock") and w.peers[2].part_spots("rock"), "the part did not reach the others"
-    if not slow.part_spots("rock"):
-        assert slow.logged("no idle editor for 30"), slow.logs[-5:]
-    flaw_unless(slow.part_spots("rock"), "part given up after 30 s without an idle editor")
+    w.assert_same("after the wait")
+    assert slow.part_spots("rock") == [(10, 12)], slow.part_spots("rock")
 
 
-def flaw_a5_refused():
+def case_a5_refused():
     """A guest's editor refuses a part once and would accept it a moment later."""
     w = session()
     slow = w.peers[3]
@@ -1075,26 +1091,72 @@ def flaw_a5_refused():
     slow.g.state["editorRefuse"] = False
     w.step(10)
     w.assert_no_errors()
-    assert w.host.part_spots("rock"), "the part did not reach the host"
-    if not slow.part_spots("rock"):
-        assert slow.logged("refused by the active editor"), slow.logs[-5:]
-    flaw_unless(slow.part_spots("rock"), "part given up after one editor refusal")
+    assert [len(p.part_spots("rock")) for p in w.peers] == [1] * 4, "lost or doubled"
+    assert not w.host.g.Bridge.NeedsRepair(3), "an edit that was applied asks for a repair"
 
 
-def flaw_a5_undo_retries():
-    """The undo system is taken at each commit of a path for a while, then free."""
+def case_a5_repair():
+    """A guest's editor refuses a part for good: the host learns who needs a resync, and the resync ends it."""
+    w = session()
+    slow = w.peers[3]
+    slow.g.state["editorRefuse"] = True
+    w.peers[1].g.placePart("rock", 10, 0, 10)
+    w.peers[2].g.placePart("bench", 60, 0, 60)
+    w.step(30)
+    w.assert_no_errors()
+    needs = w.host.g.Bridge.NeedsRepair
+    assert [bool(needs(s)) for s in (1, 2, 3)] == [False, False, True], "the host does not know who lacks an edit"
+    texts = [p["tEntry"]["sNotificationString"] for p in w.host.g.popouts.values()]
+    assert sum("Cid misses a change" in x for x in texts) == 1, texts
+    slow.g.state["editorRefuse"] = False
+    w.host.g.Bridge.RequestResync("1003")
+    w.step(10)
+    assert not needs(3), "still marked after the resync"
+    w.assert_same("after the resync")
+
+
+def case_a5_already_there():
+    """The editor places a part but never reports it: the retry finds it instead of placing it twice."""
+    w = session(slots=(1, 2))
+    other = w.peers[2]
+    other.rt.execute("""local fn = editMode.RequestUndoOperation
+      editMode.RequestUndoOperation = function(self, f, b, post) return fn(self, f, b, nil) end""")
+    w.peers[1].g.placePart("rock", 10, 0, 10)
+    w.step(40)
+    w.assert_no_errors()
+    assert [len(p.part_spots("rock")) for p in w.peers[:3]] == [1] * 3, "placed twice"
+    assert not w.host.g.Bridge.NeedsRepair(2), "a part that is there asks for a repair"
+
+
+def case_a5_undo_retries():
+    """The undo system is taken at each commit of a path for a minute, then free."""
     w = session()
     slow = w.peers[3]
     slow.g.state["stealUndo"] = True
     w.peers[1].g.drawPath(0, 4, 0, 2, "A")
     w.step(60)
+    assert not slow.path_tags(), "the undo system was not taken"
     slow.g.state["stealUndo"] = False
     w.step(10)
     w.assert_no_errors()
-    assert w.host.path_tags() == ["A"], "the path did not reach the host"
-    if not slow.path_tags():
-        assert slow.logged("remote action dropped after 100 retries"), slow.logs[-5:]
-    flaw_unless(slow.path_tags() == ["A"], "path given up after 100 undo retries")
+    w.assert_same("after the retries")
+    assert slow.path_tags() == ["A"]
+
+
+def case_a5_file_reused():
+    """A path waited until its received file was replaced by a newer one: never applied with the wrong content."""
+    w = session(slots=(1, 2))
+    slow = w.peers[2]
+    slow.g.state["stealUndo"] = True
+    w.peers[1].g.drawPath(0, 4, 0, 2, "A")
+    w.step(6)
+    for k in range(1, w.rx + 1):
+        slow.packet(1, 0x22, '{"k": "path", "x0": 90000, "x1": 90100, "z0": 0, "z1": 100, "n": 0}', "{}", f"rx_{k}.bin")
+    w.step(1)
+    slow.g.state["stealUndo"] = False
+    w.step(10)
+    assert slow.path_tags() == [], f"applied from a foreign file: {slow.path_tags()}"
+    assert w.host.g.Bridge.NeedsRepair(2), "no repair asked for"
 
 
 def _path_beside_remote_part(x0):
@@ -1113,36 +1175,100 @@ def _path_beside_remote_part(x0):
     return all(p.path_tags() == ["own"] for p in w.peers)
 
 
-def flaw_a8():
+def case_a8():
     """A guest draws a path beside a part it received a second ago."""
     assert _path_beside_remote_part(30), "control: a path 18 m away did not reach the others"
-    flaw_unless(_path_beside_remote_part(9), "the player's own path within 2 m and 3 s of a remote part was never sent")
+    assert _path_beside_remote_part(9), "the player's own path within 2 m and 3 s of a remote part was never sent"
 
 
-def flaw_a9():
-    """A guest places a part while a remote path's blueprint is still loading there."""
+def case_a8_footprint():
+    """A remote object's footprint changes the path volume after its apply: not the player's edit, also not while the
+    player places objects there."""
+    w = session()
+    w.peers[1].g.placePart("shop", 10, 0, 10)
+    for _ in range(50):
+        w.step(TICK)
+        if w.peers[2].part_spots("shop"):
+            break
+    w.sent.clear()
+    w.peers[2].g.footprint(9, 11, 9, 11)
+    w.step(0.7)
+    w.peers[2].g.placePart("bench", 14, 0, 10)
+    w.step(8)
+    w.assert_no_errors()
+    assert not w.edits_sent(2, 0x22), "the footprint was sent back as an own path edit"
+    assert len(w.host.part_spots("bench")) == 1
+
+
+def case_a8_delete():
+    """A guest deletes, moves and re-places parts it received a second ago."""
+    w = session()
+    for name, x in (("rock", 10), ("bench", 20)):
+        w.peers[1].g.placePart(name, x, 0, 10)
+    for _ in range(50):
+        w.step(TICK)
+        if w.peers[2].part_spots("rock") and w.peers[2].part_spots("bench"):
+            break
+    w.step(1.5)
+    g = w.peers[2].g
+    g.movePart("bench", 22, 0, 10)
+    g.deletePart("rock")
+    w.step(1.5)
+    assert [len(p.part_spots("bench")) for p in w.peers] == [1] * 4, "the moved bench is doubled"
+    assert not any(p.part_spots("rock") for p in w.peers), "the delete was not sent"
+    g.placePart("rock", 10, 0, 10)
+    w.step(8)
+    w.assert_no_errors()
+    assert [len(p.part_spots("rock")) for p in w.peers] == [1] * 4, "the re-placed rock was not sent"
+    w.assert_same("after the edits")
+
+
+def case_a9():
+    """Edits a guest makes while a remote path's blueprint loads there, also inside its area: all sent, none echoed."""
     w = session()
     slow = w.peers[2]
     slow.g.state["loadDelay"] = 30
     w.peers[1].g.drawPath(0, 4, 0, 2, "A")
     for _ in range(50):
         w.step(TICK)
-        if slow.g.Bridge.IsApplying():
+        if slow.g.state["loadDelay"] < 28:
             break
-    assert slow.g.Bridge.IsApplying() and slow.g.state["loadDelay"] > 5, "no long remote apply to build in"
-    slow.g.placePart("own_rock", 80, 0, 80)
-    w.step(10)
+    assert 5 < slow.g.state["loadDelay"] < 28, "no long remote apply to build in"
+    w.sent.clear()
+    slow.g.placePart("far_rock", 80, 0, 80)
+    slow.g.placePart("near_rock", 2, 0, 3)
+    slow.g.drawPath(100, 104, 100, 102, "own")
+    slow.g.dab("push", 120, 120, 2)
+    w.step(14)
     w.assert_no_errors()
-    assert slow.path_tags() == ["A"] and slow.part_spots("own_rock"), "the remote path or the own part is missing locally"
-    if not w.edits_sent(2, 0x20):
-        assert slow.logged("(own_rock) came from the remote player, not sent back"), slow.logs[-5:]
-    flaw_unless(all(p.part_spots("own_rock") for p in w.peers), "a part placed during a remote apply was never sent")
+    assert slow.path_tags() == ["A", "own"], f"paths: {slow.path_tags()}"
+    for part in ("far_rock", "near_rock"):
+        assert all(len(p.part_spots(part)) == 1 for p in w.peers), f"{part} was not sent, or came back"
+    w.assert_same("after the edits")
+    n = {t: len(w.edits_sent(2, t)) for t in (0x20, 0x21, 0x22, 0x23)}
+    assert n == {0x20: 2, 0x21: 0, 0x22: 1, 0x23: 1}, f"the guest sent {n}"
+
+
+def case_a9_commit():
+    """A part placed in the frames in which a remote part is committed, away from it."""
+    w = session()
+    other = w.peers[2]
+    other.rt.execute("""local fn = editMode.RequestUndoOperation
+      editMode.RequestUndoOperation = function(self, f, b, post)
+        return fn(self, function(h) f(h) placePart("own_rock", 80, 0, 80) end, b, post)
+      end""")
+    w.peers[1].g.placePart("rock", 10, 0, 10)
+    w.step(6)
+    w.assert_no_errors()
+    assert all(len(p.part_spots(n)) == 1 for p in w.peers for n in ("rock", "own_rock")), "lost or doubled"
+    assert len(w.edits_sent(2, 0x20)) == 1, w.edits_sent(2, 0x20)
 
 
 CASES = [case_relay, case_hub_rules, case_orders, case_controls, case_b4, case_version_mismatch, case_b6, case_b1, case_b3, case_b2,
          case_b2_during_save, case_b5, case_resync_both_sides, case_resync_one, case_edit_before_load, case_two_joins_at_once, case_failed_save, case_join_time_limit,
-         case_lost_save, case_b7]
-KNOWN_FAILURES = [flaw_a2, flaw_a3, flaw_a4, flaw_a5_editor_busy, flaw_a5_refused, flaw_a5_undo_retries, flaw_a8, flaw_a9]
+         case_lost_save, case_b7, case_a8, case_a8_footprint, case_a8_delete, case_a9, case_a9_commit,
+         case_a5_editor_busy, case_a5_refused, case_a5_repair, case_a5_already_there, case_a5_undo_retries, case_a5_file_reused]
+KNOWN_FAILURES = [flaw_a2, flaw_a3, flaw_a4]
 
 
 def verdict(fn, known):

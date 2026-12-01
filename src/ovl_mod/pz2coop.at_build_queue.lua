@@ -1,6 +1,7 @@
 -- Autotest plan module (loaded lazily by pz2coop.autotest.lua).
 -- Plan "build_queue": remote building jobs keep their order while the player holds a blueprint (a delete must not
--- overtake the place it belongs to), and more than one ring (64 KB) of waiting lines still reaches the DLL.
+-- overtake the place it belongs to), a remote part outlives an editor that is busy for over 30 s, an own part committed
+-- while a remote blueprint loads is sent, and more than one ring (64 KB) of waiting lines still reaches the DLL.
 local global = _G
 local api = global.api
 local string = global.string
@@ -10,6 +11,7 @@ local error = global.error
 local tostring = global.tostring
 local tonumber = global.tonumber
 local setmetatable = global.setmetatable
+local rawset = global.rawset
 local require = global.require
 local Bridge = require("PZ2Coop.Bridge")
 local H = require("PZ2Coop.AT_Helpers")
@@ -20,6 +22,9 @@ local c_nHoldFor = 4.0 -- s the pretend blueprint tool stays open
 local c_nSettleFor = 15.0 -- s for place + delete once it closed
 local c_nProbeFor = 3.0
 local c_nFloodLines, c_nFloodLineBytes = 110, 900 -- ~100 KB in one frame; the Lua -> DLL ring holds 64 KB
+local c_nBusyFor = 35.0 -- longer than the 30 s after which a remote part used to be given up
+local c_nOwnFor = 12.0
+local c_sPart = "en_melon"
 local c_nFloodDelay = 1.0
 local c_nFloodWait = 6.0
 
@@ -82,6 +87,64 @@ Plan.Register = function(ctx)
       Record("bq_order", bq.nPlacedHeld == 0 and nPlaced >= 1 and nDeleted >= 1 and nFailed == 0 and nLeft == 0,
         string.format("placedWhileHeld=%d placed=%d deleted=%d failed=%d leftOver=%d", bq.nPlacedHeld, nPlaced,
           nDeleted, nFailed, nLeft))
+      SetStage("bq_busy")
+    end
+  end
+
+  local CurrentMode = function()
+    local BaseEditMode = require("Editors.Shared.BaseEditMode")
+    return api.world.GetWorldAPIs().ModeHelperComponent:GetCurrentMode(BaseEditMode.GetModeHelperEntity())
+  end
+
+  local PartData = function(_nDx)
+    local x, z = bq.tPos.x / 100 + _nDx, bq.tPos.z / 100 + 20
+    return {k = "p", n = c_sPart, yaw = 0, pitch = 0, roll = 0, h = 0, r = 250, x = math.floor(x * 100 + 0.5),
+      y = math.floor(H.RaycastGroundY(x, z, 0) * 100 + 0.5), z = math.floor(z * 100 + 0.5)}
+  end
+
+  local StepBusy = function()
+    local BuildSync = require("PZ2Coop.BuildSync")
+    if bq.tBusy == nil then
+      bq.tBusy = {tData = PartData(0), nBefore = Stat("applied part " .. c_sPart), nFailed = Stat("apply failed")}
+      rawset(global, "PZ2COOP_TEST_EDITOR_BUSY", true)
+      BuildSync.OnPacket({nType = 0x20, tData = bq.tBusy.tData})
+    elseif bq.tBusy.nFreeAt == nil then
+      if s.nStageTime >= c_nBusyFor then
+        bq.tBusy.nHeld = Stat("applied part " .. c_sPart) - bq.tBusy.nBefore
+        rawset(global, "PZ2COOP_TEST_EDITOR_BUSY", nil)
+        bq.tBusy.nFreeAt = s.nStageTime
+      end
+    elseif Stat("applied part " .. c_sPart) > bq.tBusy.nBefore or s.nStageTime - bq.tBusy.nFreeAt >= 10 then
+      local nPlaced, nFailed = Stat("applied part " .. c_sPart) - bq.tBusy.nBefore, Stat("apply failed") - bq.tBusy.nFailed
+      Record("bq_busy_editor", bq.tBusy.nHeld == 0 and nPlaced == 1 and nFailed == 0, string.format(
+        "while busy=%d placed afterwards=%d failed=%d", bq.tBusy.nHeld, nPlaced, nFailed))
+      SetStage("bq_own")
+    end
+  end
+
+  -- The player's own commit through the active editor, in a frame in which a remote blueprint is loading.
+  local StepOwn = function()
+    local BuildSync = require("PZ2Coop.BuildSync")
+    if bq.tOwn == nil then
+      bq.tOwn = {nSent = Stat("sent part"), nGroups = Stat("applied group"), nBack = Stat("sent group")}
+      BuildSync.OnPacket({nType = 0x20, sFile = Bridge.GetPrefix() .. "test_aquarium.bin",
+        tData = {x = bq.tPos.x, y = bq.tPos.y, z = bq.tPos.z}})
+    end
+    if not bq.tOwn.bDone and not BuildSync.IsIdle() and not Bridge.IsApplying() and s.nStageTime > 0.05 then
+      local Vector3, TransformQ, Quaternion = require("Vector3"), require("TransformQ"), require("Quaternion")
+      local SceneryEditHelper = require("Editors.Scenery.SceneryEditHelper")
+      local d = PartData(60)
+      bq.tOwn.bDone = CurrentMode():RequestUndoOperation(function(clh)
+        local mo = SceneryEditHelper.Yielding_CreateNewPart_Scenery(clh, c_sPart)
+        mo:SetTransform(TransformQ.FromOrPos(Quaternion.Identity, Vector3:new(d.x / 100, d.y / 100, d.z / 100)), {})
+      end, true, function() end) == true
+    end
+    if s.nStageTime >= c_nOwnFor then
+      local nSent, nGroups = Stat("sent part") - bq.tOwn.nSent, Stat("applied group") - bq.tOwn.nGroups
+      local nBack = Stat("sent group") - bq.tOwn.nBack
+      Record("bq_own_during_remote", bq.tOwn.bDone == true and nSent == 1 and nGroups >= 1 and nBack == 0, string.format(
+        "committed while loading=%s own parts sent=%d remote groups applied=%d sent back=%d", tostring(bq.tOwn.bDone),
+        nSent, nGroups, nBack))
       SetStage("bq_flood")
     end
   end
@@ -110,6 +173,8 @@ Plan.Register = function(ctx)
 
   return {
     bq_order = StepOrder,
+    bq_busy = StepBusy,
+    bq_own = StepOwn,
     bq_flood = StepFlood,
   }
 end
