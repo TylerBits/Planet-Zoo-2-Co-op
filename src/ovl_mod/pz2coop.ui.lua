@@ -258,9 +258,10 @@ local c_tCommands = {
       Presence.RequestViewFriend(tonumber(_sArg))
     end
   end,
-  resync = function()
-    if Bridge.RequestResync ~= nil then
-      Bridge.RequestResync()
+  -- A Steam ID, or nothing for every guest.
+  resync = function(_sArg)
+    if _sArg == "" or string.match(_sArg or "", "^%d+$") then
+      Bridge.RequestResync(_sArg ~= "" and _sArg or nil)
     end
   end,
   -- Host only (the DLL checks): players are named by Steam ID, a slot may change owner while a dialog is open.

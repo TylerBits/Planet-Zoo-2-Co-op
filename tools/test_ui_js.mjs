@@ -36,7 +36,8 @@ assert.match(coopSrc, /requestRadialDisable/, 'CoopMenu must disable radial menu
 assert.match(coopSrc, /hasGlobalInput:\s*true/, 'CoopMenu ScrollPane must enable controller scrolling');
 assert.match(coopSrc, /defaultFocus:\s*true/, 'CoopMenu must set defaultFocus for controllers');
 assert.match(coopSrc, /viewfriend/, 'CoopMenu must expose Jump camera (viewfriend)');
-assert.match(coopSrc, /resync/, 'CoopMenu must expose Resync zoo');
+assert.match(coopSrc, /resyncZoo\(\)/, 'CoopMenu must expose Resync zoo for everyone');
+assert.match(coopSrc, /resyncZoo\(p\.id\)/, 'CoopMenu must expose Resync zoo for one player');
 assert.match(coopSrc, /versionMismatch/, 'CoopMenu must display version mismatch banner');
 assert.match(joinSrc, /Focusable\.decorate/, 'JoinFriendsModal must be Focusable.decorate');
 assert.match(joinSrc, /InputName\.Cancel/, 'JoinFriendsModal must handle Cancel (Esc/B)');

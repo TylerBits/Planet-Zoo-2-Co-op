@@ -64,7 +64,8 @@ Plan.Register = function(ctx)
     end
     Record("cu_streamer_hud_code", Has('"hudCode":true') and Has(s.cu.sCode), "code in UI data: " .. tostring(Has(s.cu.sCode)))
     rawget(global, "__PZ2CoopBridgeState").tLoopIn = {{sKind = "event", tData = {event = "players", self = 0, list = {
-      {slot = 0, role = "host", id = "1", name = "Host"}, {slot = 1, role = "viewer", id = c_sGhost, name = "Ghost"}}}}}
+      {slot = 0, role = "host", id = "1", name = "Host"}, {slot = 1, role = "viewer", id = c_sGhost, name = "Ghost"},
+      {slot = 2, role = "builder", id = "76561197960265730", name = "Ghost 2"}}}}}
     SetStage("cu_players")
   end
 
@@ -75,6 +76,18 @@ Plan.Register = function(ctx)
     local tList, nSelf = Bridge.GetPlayers()
     Record("cu_host_player_list", nSelf == 0 and tList[1] ~= nil and tList[1].sRole == "viewer" and Has(c_sGhost) and
       Has('"role":"viewer"'), "self=" .. tostring(nSelf) .. " slot1=" .. tostring(tList[1] and tList[1].sRole))
+    -- Taken back in the same frame, before the park manager would save and send.
+    local b = rawget(global, "__PZ2CoopBridgeState")
+    local bConnected = b.bPeerConnected
+    b.bPeerConnected = true
+    Select("resync:" .. c_sGhost)
+    local tOne = Bridge.TakeResync() or {}
+    Select("resync")
+    local tAll = Bridge.TakeResync() or {}
+    b.bPeerConnected = bConnected
+    Record("cu_resync_one", tOne[1] ~= nil and tOne[2] == nil and tAll[1] ~= nil and tAll[2] ~= nil,
+      "one: " .. tostring(tOne[1] ~= nil) .. "/" .. tostring(tOne[2] ~= nil) ..
+      " all: " .. tostring(tAll[1] ~= nil) .. "/" .. tostring(tAll[2] ~= nil))
     s.cu.tCmds = {"setrole:" .. c_sGhost .. ":builder", "kick:" .. c_sGhost, "ban:" .. c_sGhost}
     s.cu.nCmd = 1
     Next("cu_refused", s.cu.tCmds[1])

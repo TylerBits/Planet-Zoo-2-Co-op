@@ -443,10 +443,15 @@ PZ2CoopManager._Advance = function(self)
     Bridge.Log("test join: saving this zoo as the baseline a joining friend would receive")
     self:_SendBaseline()
   end
-  if Bridge.TakeResync and Bridge.TakeResync() then
-    self:_Notify("Resyncing zoo for your friend...", "Green")
+  local tResync = Bridge.TakeResync and Bridge.TakeResync()
+  if tResync then
+    local tNames = {}
+    for nSlot, tPlayer in pairs(tResync) do
+      table.insert(tNames, tPlayer.sName)
+      self:_SendBaseline(nSlot)
+    end
+    self:_Notify("Resyncing zoo for " .. table.concat(tNames, ", ") .. "...", "Green")
     Bridge.Log("resync: host requested fresh baseline send")
-    self:_SendBaseline()
   end
   self:_UpdateSaveJob(nDt)
   if self.sLoadFile ~= nil then

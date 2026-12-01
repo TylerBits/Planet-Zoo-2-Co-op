@@ -42,6 +42,7 @@ Bridge = {
   TakeMenuLoad = function() local f = menuLoad menuLoad = nil return f end,
   GetSession = function() return session end,
   IsPeerConnected = function() return false end,
+  RequestResync = function(sId) table.insert(sent, "resync:" .. tostring(sId)) end,
   GetPlayers = function() return {[0] = {sId = "9", sName = "H", sRole = "host"}, [2] = {sId = "8", sName = "B", sRole = "viewer"}}, 0 end,
   IsLoopback = function() return false end,
   GetHostGameMode = function() return hostMode end,
@@ -138,6 +139,11 @@ def main() -> int:
         select("pz2coop_" + ev)
     got = [s for s in sent() if s.split(":")[0] in ("set_role", "kick", "ban", "unban")]
     check(got == ["set_role:8viewer", "kick:8", "ban:8", "unban:8"], f"player commands checked and sent ({got})")
+    for ev in ("resync", "resync:8", "resync:8;x", "resync:all"):
+        UI.Update(1.0)
+        select("pz2coop_" + ev)
+    got = [s for s in sent() if s.startswith("resync")]
+    check(got == ["resync:nil", "resync:8"], f"resync takes one player or everyone ({got})")
     UI.Update(1.0)
     st = g.state
     check(st.code == "PZ-abc123" and not st.streamer, "room code shown without streamer mode")

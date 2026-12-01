@@ -833,6 +833,40 @@ def case_resync_both_sides():
         assert not lost, f"seed {seed}: lost or doubled on the host: {lost}"
 
 
+def case_resync_one():
+    """Resync for chosen players (task 1.4): only they reload, two clicks before the next tick both count."""
+    w = session()
+    bridge = w.host.g.Bridge
+
+    def reloads():
+        return [w.peers[s].g.state["reloads"] for s in (1, 2, 3)]
+
+    def steam_id(slot):
+        return w.host.g["__PZ2CoopBridgeState"]["tPlayers"][slot]["sId"]
+    assert reloads() == [1, 1, 1], reloads()
+    bridge.RequestResync(steam_id(2))
+    w.step(9)
+    assert reloads() == [1, 2, 1], f"resync of Bob only: {reloads()}"
+    bridge.RequestResync(steam_id(1))
+    bridge.RequestResync(steam_id(3))
+    w.step(9)
+    assert reloads() == [2, 2, 2], f"resync of two players: {reloads()}"
+    bridge.RequestResync("76561197960265729")
+    bridge.RequestResync(steam_id(0))
+    w.peers[1].g.Bridge.RequestResync(w.host.g["__PZ2CoopBridgeState"]["tPlayers"][2]["sId"])
+    w.sent.clear()
+    w.step(9)
+    assert reloads() == [2, 2, 2] and not w.edits_sent(0, 0x02), f"a stranger, the host or a guest started a resync: {reloads()}"
+    bridge.RequestResync(steam_id(3))
+    w.disconnect(3)
+    w.step(9)
+    assert reloads() == [2, 2, 2] and not w.edits_sent(0, 0x02), f"the chosen player left: {reloads()}"
+    w.host.g.placePart("rock", 10, 0, 10)
+    w.step(3)
+    w.assert_no_errors()
+    assert w.peers[1].part_spots("rock") and w.peers[2].part_spots("rock"), "edits stay held after the resyncs"
+
+
 def case_edit_before_load():
     """A resynced guest draws a path just before its save arrives: it is sent before the zoo is replaced."""
     w = session(slots=(1, 2))
@@ -1084,7 +1118,7 @@ def flaw_a9():
 
 
 CASES = [case_relay, case_hub_rules, case_orders, case_controls, case_b4, case_version_mismatch, case_b6, case_b1, case_b3, case_b2,
-         case_b2_during_save, case_b5, case_resync_both_sides, case_edit_before_load, case_two_joins_at_once, case_failed_save, case_join_time_limit,
+         case_b2_during_save, case_b5, case_resync_both_sides, case_resync_one, case_edit_before_load, case_two_joins_at_once, case_failed_save, case_join_time_limit,
          case_lost_save]
 KNOWN_FAILURES = [flaw_a2, flaw_a3, flaw_a4, flaw_a5_editor_busy, flaw_a5_refused, flaw_a5_undo_retries, flaw_a8, flaw_a9]
 

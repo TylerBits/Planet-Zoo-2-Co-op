@@ -376,14 +376,31 @@ Bridge.TakeTestJoin = function()
   return bRequested
 end
 
-Bridge.RequestResync = function()
-  s.bResync = (s.sRole == "host" and s.bPeerConnected == true)
+-- One guest by Steam ID (nil = all of them). Requests add up until the park manager takes them.
+Bridge.RequestResync = function(_sId)
+  if s.sRole ~= "host" or s.bPeerConnected ~= true then
+    return
+  end
+  for nSlot, tPlayer in pairs(s.tPlayers or {}) do
+    if nSlot > 0 and (_sId == nil or _sId == tPlayer.sId) then
+      s.tResync = s.tResync or {}
+      s.tResync[nSlot] = tPlayer.sId
+    end
+  end
 end
 
+-- The requested players still in their slots: {[slot] = player}, or nil.
 Bridge.TakeResync = function()
-  local bRequested = s.bResync == true
-  s.bResync = false
-  return bRequested
+  local tOut = nil
+  for nSlot, sId in pairs(s.tResync or {}) do
+    local tPlayer = s.tPlayers and s.tPlayers[nSlot]
+    if s.sRole == "host" and tPlayer ~= nil and tPlayer.sId == sId then
+      tOut = tOut or {}
+      tOut[nSlot] = tPlayer
+    end
+  end
+  s.tResync = nil
+  return tOut
 end
 
 -- version.dll reports the Explore hotkey (` key); presence.lua takes it on its next frame.
