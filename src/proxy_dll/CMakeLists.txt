@@ -12,6 +12,9 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 option(PZ2COOP_DEV_DIAG "Install verbose file/debug diagnostic IAT hooks and memory marker scanner" OFF)
+# Players per room. Releases stay at 2 until docs/four_player/step_6_raise_cap.md passed (tools/make_installer.py checks).
+set(PZ2COOP_LOBBY_PLAYERS 2 CACHE STRING "Players per room, host included (2-10)")
+add_compile_definitions(PZ2COOP_LOBBY_PLAYERS=${PZ2COOP_LOBBY_PLAYERS})
 add_compile_options(/W4 /WX /permissive- /utf-8)
 # Release PDB (stays in build/, never shipped) so crash dumps map to source lines (tools/crashdump_info.py).
 # /DEBUG would turn off /OPT:REF,ICF, so they are set explicitly to keep the shipped code unchanged.

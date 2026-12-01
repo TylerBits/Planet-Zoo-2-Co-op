@@ -1,6 +1,6 @@
 -- Park visitor mirror: around the friend's camera the guest sees the host's visitors (NPC-02). Host-authoritative.
 --   roster  host -> guest, reliable 0x30 {k="crowd", n=serial, p=part, c=parts, t=visitors in the park, x=, z=, r= (the
---           area it covers, m), a=rows}; row = {handle, age, gender, key, x, y, z (cm), yaw (mrad)}. The handle is only a
+--           area it covers, m), m= further areas {x, z, r} (several players), a=rows}; row = {handle, age, gender, key, x, y, z (cm), yaw (mrad)}. The handle is only a
 --           label for the stream: the guest finds its own copy by key (the visitor's name, kept in the shared save), else
 --           the nearest free visitor of that age and gender stands in.
 --   poses   host -> guest, field v of the 0x31 k="mobs" packet (the DLL keeps only the newest 0x31 per 50 ms, so a second
@@ -181,45 +181,75 @@ local RatingManager = function()
 end
 
 -- ---- host ------------------------------------------------------------------------------------------------
--- The visitors around (_x, _z): nearest first, those already streamed kept a little longer so nobody flickers at the edge.
--- Returns them and the radius inside which the list is complete.
-local BuildNear = function(_x, _z)
+-- The visitors around the given points {x, z}: nearest first, those already streamed kept a little longer so nobody
+-- flickers at the edge. One cap for all points, a fair share each; a visitor near two points counts once. Returns them
+-- and sets nRadius of each point: inside it the list is complete.
+local BuildNear = function(_tPoints)
   local tWorld = World()
-  local tAll, nRadius = {}, c_nAreaM
+  local tLists = {}
+  for i, c in ipairs(_tPoints) do
+    tLists[i], c.nRadius = {}, c_nAreaM
+  end
   for _, nEnt in ipairs(ListVisitors(tWorld)) do
     local bOk, x, _, z = pcall(PoseOf, tWorld, nEnt)
-    if bOk then
-      local d = math.sqrt((x - _x) ^ 2 + (z - _z) ^ 2)
+    for i, c in ipairs(bOk and _tPoints or {}) do
+      local d = math.sqrt((x - c.x) ^ 2 + (z - c.z) ^ 2)
       local nBonus = s.tNearSet[nEnt] and c_nKeepM - c_nAreaM or 0
       if d - nBonus <= c_nAreaM then
-        table.insert(tAll, {nEnt = nEnt, d = d, nRank = d - nBonus})
+        table.insert(tLists[i], {nEnt = nEnt, d = d, nRank = d - nBonus})
       end
     end
   end
-  table.sort(tAll, function(a, b)
-    if a.nRank ~= b.nRank then
-      return a.nRank < b.nRank
-    end
-    return a.nEnt < b.nEnt
-  end)
-  local tOut = {}
-  for _, t in ipairs(tAll) do
-    local tVisitor = #tOut < c_nMaxVisitors and Describe(tWorld, t.nEnt) or nil
-    if tVisitor ~= nil then
-      table.insert(tOut, tVisitor)
-    elseif #tOut >= c_nMaxVisitors then
-      nRadius = math.min(nRadius, t.d)
+  for _, tList in ipairs(tLists) do
+    table.sort(tList, function(p, q)
+      if p.nRank ~= q.nRank then
+        return p.nRank < q.nRank
+      end
+      return p.nEnt < q.nEnt
+    end)
+  end
+  local tOut, tTaken, nAt = {}, {}, 0
+  local bMore = true
+  while bMore do
+    bMore = false
+    nAt = nAt + 1
+    for i, tList in ipairs(tLists) do
+      local t = tList[nAt]
+      if t ~= nil then
+        bMore = true
+        if tTaken[t.nEnt] == nil then
+          if #tOut < c_nMaxVisitors then
+            local tVisitor = Describe(tWorld, t.nEnt)
+            tTaken[t.nEnt] = tVisitor ~= nil
+            if tVisitor ~= nil then
+              table.insert(tOut, tVisitor)
+            end
+          else
+            _tPoints[i].nRadius = math.min(_tPoints[i].nRadius, t.d)
+          end
+        end
+      end
     end
   end
-  return tOut, nRadius
+  return tOut
 end
 
--- Roster packets for the visitors around a point (nil: only the number of visitors).
-VisitorSync.BuildRoster = function(_x, _z)
-  local tNear, nRadius = {}, 0
+-- Roster packets for the visitors around a point (nil: only the number of visitors) and the further points {x, z}.
+VisitorSync.BuildRoster = function(_x, _z, _tMore)
+  local tPoints = {}
   if _x ~= nil then
-    tNear, nRadius = BuildNear(_x, _z)
+    tPoints[1] = {x = _x, z = _z}
+    for _, c in ipairs(_tMore or {}) do
+      table.insert(tPoints, {x = c.x, z = c.z})
+    end
   end
+  local tNear = BuildNear(tPoints)
+  local tAreas = nil
+  for i = 2, #tPoints do
+    tAreas = tAreas or Array()
+    table.insert(tAreas, Array({Round(tPoints[i].x), Round(tPoints[i].z), math.floor(tPoints[i].nRadius)}))
+  end
+  local nRadius = tPoints[1] and tPoints[1].nRadius or 0
   s.tNear, s.tNearSet = {}, {}
   for _, t in ipairs(tNear) do
     table.insert(s.tNear, t.nEnt)
@@ -242,7 +272,7 @@ VisitorSync.BuildRoster = function(_x, _z)
         Round(t.yaw * 1000)}))
     end
     table.insert(tOut, {k = "crowd", n = s.nSerial, p = p, c = nParts, t = nTotal, x = Round(_x or 0), z = Round(_z or 0),
-      r = math.floor(nRadius), a = a})
+      r = math.floor(nRadius), m = tAreas, a = a})
   end
   return tOut
 end
@@ -286,8 +316,20 @@ local HostUpdate = function(_nDt)
     end
   elseif s.nRosterTimer >= c_nRosterInterval then
     s.nRosterTimer = 0
-    local t = Presence.GetFriendPose()
-    s.tParts = VisitorSync.BuildRoster(t and (t.x or t.px), t and (t.z or t.pz))
+    local tPoints = {}
+    for nSlot in pairs(Bridge.GetPlayers and Bridge.GetPlayers() or {}) do
+      local t = nSlot > 0 and Presence.GetFriendPose(nSlot) or nil
+      if t ~= nil and (t.x or t.px) ~= nil then
+        table.insert(tPoints, {nSlot = nSlot, x = t.x or t.px, z = t.z or t.pz})
+      end
+    end
+    if #tPoints == 0 then
+      local t = Presence.GetFriendPose()
+      tPoints[1] = t and {nSlot = 0, x = t.x or t.px, z = t.z or t.pz} or nil
+    end
+    table.sort(tPoints, function(p, q) return p.nSlot < q.nSlot end)
+    local tFirst = table.remove(tPoints, 1)
+    s.tParts = VisitorSync.BuildRoster(tFirst and tFirst.x, tFirst and tFirst.z, tPoints)
   end
 end
 
@@ -459,7 +501,11 @@ local ApplyRoster = function(_rx)
     end
   end
   for _, t in ipairs(tLocals) do
-    SetHidden(t.nEnt, s.tBound[t.nEnt] == nil and (t.x - _rx.x) ^ 2 + (t.z - _rx.z) ^ 2 < _rx.r ^ 2)
+    local bIn = (t.x - _rx.x) ^ 2 + (t.z - _rx.z) ^ 2 < _rx.r ^ 2
+    for _, c in ipairs(_rx.m) do
+      bIn = bIn or (t.x - c[1]) ^ 2 + (t.z - c[2]) ^ 2 < c[3] ^ 2
+    end
+    SetHidden(t.nEnt, s.tBound[t.nEnt] == nil and bIn)
   end
   ApplyCap(_rx.t)
 end
@@ -477,9 +523,17 @@ local OnRoster = function(_d)
     return
   end
   if s.tRx == nil or s.tRx.n ~= _d.n or s.tRx.c ~= _d.c then
-    s.tRx = {n = _d.n, c = _d.c, t = _d.t, x = _d.x, z = _d.z, r = _d.r, nGot = 0, tSeen = {}, tRows = {}}
+    s.tRx = {n = _d.n, c = _d.c, t = _d.t, x = _d.x, z = _d.z, r = _d.r, m = {}, nGot = 0, tSeen = {}, tRows = {}}
   end
   local rx = s.tRx
+  if #rx.m == 0 and type(_d.m) == "table" then
+    for i = 1, math.min(#_d.m, 9) do
+      local c = _d.m[i]
+      if type(c) == "table" and IsNumber(c[1], -1e5, 1e5) and IsNumber(c[2], -1e5, 1e5) and IsNumber(c[3], 0, c_nKeepM) then
+        table.insert(rx.m, c)
+      end
+    end
+  end
   if rx.tSeen[_d.p] then
     return
   end

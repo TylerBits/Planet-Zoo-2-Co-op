@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Build version.dll (src/proxy_dll) and run its selftest, on any Windows PC.
 
-  python tools/build_dll.py
+  python tools/build_dll.py               release cap: 2 players per room
+  python tools/build_dll.py --players 4   test build (2-10); make_installer.py refuses to pack it
 
 Uses the project's own CMake in tools/cmake/ (not in Git). The first run downloads the official portable
 CMake zip from Kitware's GitHub releases and checks it against a pinned SHA-256, so every PC (and every
@@ -74,11 +75,17 @@ def main() -> int:
         print("[build_dll] build/proxy_dll was set up by another CMake; reconfiguring")
         (BUILD / "CMakeCache.txt").unlink()
         shutil.rmtree(BUILD / "CMakeFiles", ignore_errors=True)
-    if not (BUILD / "CMakeCache.txt").is_file():
-        run([cmake, "-S", SRC, "-B", BUILD, "-A", "x64"])
+    players = 2
+    if "--players" in sys.argv:
+        at = sys.argv.index("--players") + 1
+        if at >= len(sys.argv) or not sys.argv[at].isdigit() or not 2 <= int(sys.argv[at]) <= 10:
+            sys.exit("[build_dll] --players needs a number from 2 to 10")
+        players = int(sys.argv[at])
+    arch = [] if (BUILD / "CMakeCache.txt").is_file() else ["-A", "x64"]
+    run([cmake, "-S", SRC, "-B", BUILD, *arch, f"-DPZ2COOP_LOBBY_PLAYERS={players}"])
     run([cmake, "--build", BUILD, "--config", "Release"])
     run([BUILD / "Release" / "pz2coop_selftest.exe"])
-    print(f"[build_dll] ok: {BUILD / 'Release' / 'version.dll'}")
+    print(f"[build_dll] ok: {BUILD / 'Release' / 'version.dll'} ({players} players per room)")
     return 0
 
 

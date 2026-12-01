@@ -55,6 +55,7 @@ public:
         std::array<std::array<std::uint32_t, 256>, kMaxPlayers> lastRecvSeq{}; // [sender][type]
         std::deque<std::shared_ptr<const std::vector<std::uint8_t>>> backlog;
         std::size_t backlogBytes = 0; // park saves not counted
+        std::uint64_t sentBytes = 0;
         bool dropping = false;
         bool saving = false;    // between SAVE_BEGIN and SAVE_LOAD_COMMIT: the only guests that get save packets
         std::uint32_t echo = 0; // saves begun whose SAVE_LOADING is still to come; while not 0, its edits come back to it
@@ -353,6 +354,7 @@ private:
             if (countsAsBacklog(header.type)) {
                 p.backlogBytes -= frame->size();
             }
+            p.sentBytes += frame->size();
             p.backlog.pop_front();
         }
     }
@@ -364,6 +366,7 @@ private:
         }
         const Frame frame = makeFrame(type, body, size, sender, 0, ++p.sendSeq);
         cb_.send(p.conn, frame->data(), static_cast<std::uint32_t>(frame->size()), false);
+        p.sentBytes += frame->size();
     }
 
     void dropPeer(Peer& p, const char* why) {

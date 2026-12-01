@@ -519,8 +519,8 @@ std::optional<std::uint64_t> parseU64(const std::string& text) {
 
 using Clock = std::chrono::steady_clock;
 
-// shortcut: the DLL handles kMaxPlayers, the game's Lua still holds one friend; raise once it has a player table.
-constexpr int kLobbyPlayers = 2;
+constexpr int kLobbyPlayers = PZ2COOP_LOBBY_PLAYERS;
+static_assert(kLobbyPlayers >= 2 && kLobbyPlayers <= static_cast<int>(kMaxPlayers));
 
 constexpr const char* kWhyKicked = "removed by the host";
 constexpr const char* kWhyBanned = "banned by the host";
@@ -583,6 +583,10 @@ public:
         if (ready_ && now >= nextUnreliableFlush_) {
             hub_.flushUnreliable(); // Channel 1 runs at 40 Hz so 20 Hz presence poses don't alias/stutter.
             nextUnreliableFlush_ = now + 25ms;
+        }
+        if (now >= nextTraffic_) {
+            nextTraffic_ = now + 30s;
+            logTraffic();
         }
     }
 
@@ -1259,6 +1263,20 @@ private:
         }
     }
 
+    // Per connection, every 30 s: the numbers docs/four_player/step_5_speed.md asks for.
+    void logTraffic() {
+        for (std::size_t slot = 0; slot < kMaxPlayers; ++slot) {
+            const PeerHub::Peer* p = hub_.peer(slot);
+            const std::uint64_t sent = p != nullptr ? p->sentBytes : 0;
+            if (p != nullptr) {
+                const std::uint64_t from = trafficBase_[slot] <= sent ? trafficBase_[slot] : 0; // a new owner starts at 0
+                diagLog("net: slot " + std::to_string(slot) + " sent " + std::to_string((sent - from) / 1024) +
+                        " KB in 30 s, waiting " + std::to_string(p->backlogBytes / 1024) + " KB");
+            }
+            trafficBase_[slot] = sent;
+        }
+    }
+
     SendResult sendRaw(steam::HSteamNetConnection conn, const std::uint8_t* data, std::uint32_t size, bool reliable) {
         const std::int32_t result = api_.SendMessageToConnection(
             api_.sockets, conn, data, size, reliable ? steam::kSendReliable : steam::kSendUnreliableNoNagle, nullptr);
@@ -1284,6 +1302,8 @@ private:
     bool ready_ = false;
     Clock::time_point nextResolve_{};
     Clock::time_point nextUnreliableFlush_{};
+    Clock::time_point nextTraffic_{};
+    std::array<std::uint64_t, kMaxPlayers> trafficBase_{};
     Role role_ = Role::None;
     Pending pending_ = Pending::None;
     steam::SteamAPICall_t call_ = 0;
