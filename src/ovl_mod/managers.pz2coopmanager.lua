@@ -190,6 +190,14 @@ PZ2CoopManager.Shutdown = function(self)
   s_tHostRep = nil
   Bridge.SetHandler(nil)
   self:_EndSaveJob() -- it dies with this manager
+  -- The bridge outlives the park; these would keep its objects alive.
+  Bridge.SetWaitingQuery(nil)
+  Bridge.SetEditListener(nil)
+  Bridge.SetForgetListener(nil)
+  BuildSync.SetRepairListener(nil)
+  ConflictSync.SetReportListener(nil)
+  ConflictSync.Reset()
+  DriftSync.Reset()
   self.nAutoBaselineTimer = nil
   self.nReturnToMenuTimer = nil
   for nType, fnReceiver in pairs(self.tReceivers) do
