@@ -70,11 +70,11 @@ local stubs = {
   Quaternion = {FromYawPitchRoll = function(v) return v:GetX() end},
   TransformQ = {FromOrPos = function(q, v) return {yaw = q, x = v:GetX(), y = v:GetY(), z = v:GetZ()} end},
   ["Components.UI.SelectAndEditComponent"] = Component,
-  ["PZ2Coop.Presence"] = {GetFriendPose = function() return friend end},
+  ["PZ2Coop.Presence"] = {GetFriendPose = function(n) return POSES and POSES[n] or friend end},
   ["PZ2Coop.Bridge"] = {
     Log = function(t) table.insert(log, t) end, GetRole = function() return role end,
     IsPeerConnected = function() return connected end, IsLoopback = function() return false end,
-    IsApplying = function() return false end,
+    IsApplying = function() return false end, GetPlayers = function() return PLAYERS or {} end,
     SendPacket = function(n, _, d) table.insert(packets, {n = n, d = d}) end,
   },
 }
@@ -289,6 +289,20 @@ def main() -> int:
             for r in (d["v"] if n == 0x31 else []):
                 got[r[0]] = got.get(r[0], 0) + 1
     assert len(got) == 200 and min(got.values()) >= 3, "not everybody in turn"
+    # two players 400 m apart share the cap fairly; two beside each other share one set; a guest hides in every area
+    two, tg = peer("host"), peer("client")
+    two.execute('PLAYERS = {[1] = {}, [2] = {}} POSES = {[1] = {x = 0, z = 0}, [2] = {x = 400, z = 0}}')
+    for i in range(1, 301):
+        two.globals().add(i, 2, 0, f"Male_{i:05d}", "00001", (i % 2) * 400 + i * 0.1, 0)
+        tg.globals().add(5000 + i, 2, 0, f"Male_{i:05d}", "00001", (i % 2) * 400, 0)
+    rosters = [d for n, d in advance(two, tg, 1.6) if n == 0x30]
+    rows = [r for d in rosters for r in d["a"]]
+    assert len(rows) == len({r[0] for r in rows}) == 200 and sum(r[0] % 2 for r in rows) == 100, "no fair share"
+    assert rosters[0]["m"][0][:2] == [400, 0] and 15 <= rosters[0]["m"][0][2] <= 22, rosters[0]["m"]
+    assert tg.globals().V.GetStats().nBound == 200 and tg.globals().V.GetStats().nHidden == 100
+    two.execute('POSES[2] = {x = 1, z = 0}')
+    rosters = [d for n, d in advance(two, tg, 7) if n == 0x30]
+    assert all(r[0] % 2 == 0 for d in rosters[-3:] for r in d["a"]), "one set for both"
     # edge of the area: kept until 150 m
     edge, eg = peer("host"), peer("client")
     edge.globals().add(1, 2, 0, "Male_00001", "00001", 119, 0)

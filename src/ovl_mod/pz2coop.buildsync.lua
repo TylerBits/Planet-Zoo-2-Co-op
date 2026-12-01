@@ -140,6 +140,7 @@ local s = {
   nPremadeID = nil,
   tPremadeBox = nil, -- footprint (cm) of that blueprint; nothing outside it is absorbed
   nPremadeFrom = -1e9,
+  tPerf = {nJobs = 0, nWait = 0, nMax = 0, nRun = 0, nQueue = 0, nSince = 0}, -- see LogPerf
   tMoved = {}, -- where own objects were placed or moved to / from moments ago: {x, z (cm), nTime}
   bPremadeRemote = false, -- the window belongs to a premade applied from the partner
   bSending = false,
@@ -1896,6 +1897,13 @@ end
 -- Ends an attempt of a remote job. It goes back to the front (nothing touching its area overtakes it) after a delay in
 -- which the others run: without limit while the undo system or the editor is taken, c_nMaxFails times when refused.
 local FinishRemote = function(_tJob)
+  if not s.bRetry and s.tFail == nil and _tJob.nAt ~= nil then
+    local p = s.tPerf
+    p.nJobs = p.nJobs + 1
+    p.nWait = p.nWait + s.nClock - _tJob.nAt
+    p.nMax = math.max(p.nMax, s.nClock - _tJob.nAt)
+    p.nRun = p.nRun + s.nClock - (s.nJobStart or s.nClock)
+  end
   if s.bRetry then
     _tJob.nRetries = (_tJob.nRetries or 0) + 1
     if _tJob.nRetries == 1 then
@@ -1937,7 +1945,7 @@ end
 -- keeps the job outside the order check. _bFront: runs before everything already queued. _bOpen: no guard around the
 -- job and no waiting for the player's preview (loose parts: the editor's own change is guarded).
 QueueRemote = function(_fnJob, _bSlot, _bEditorOk, _tArea, _bFront, _bOpen)
-  local tJob = {bRemote = true, bSlot = _bSlot, bPreview = not _bOpen, bEditorOnly = _bOpen, bEditorOk = _bEditorOk == true, tArea = _tArea,
+  local tJob = {bRemote = true, nAt = s.nClock, bSlot = _bSlot, bPreview = not _bOpen, bEditorOnly = _bOpen, bEditorOk = _bEditorOk == true, tArea = _tArea,
     nSender = s.nRxSender or (s.tWorkerJob ~= nil and s.tWorkerJob.nSender or nil),
     nQ = s.nRxSender ~= nil and s.nRxQ or (s.nRxSender == nil and s.tWorkerJob ~= nil and s.tWorkerJob.nQ or nil)}
   tJob.fn = function()
@@ -2693,6 +2701,22 @@ BuildSync.Summary = function()
     " installed=" .. tostring(s.rawUndo ~= nil) .. (#tStats > 0 and (" | " .. table.concat(tStats, " ")) or "")
 end
 
+-- Remote jobs of the last 30 s: queue, delay from receipt to applied, time in the worker (step_5_speed.md).
+local c_nPerfInterval = 30.0
+local LogPerf = function(_nDt)
+  local p = s.tPerf
+  p.nSince = p.nSince + _nDt
+  p.nQueue = math.max(p.nQueue, #s.tJobs)
+  if p.nSince < c_nPerfInterval then
+    return
+  end
+  if p.nJobs > 0 or p.nQueue > 1 then
+    Bridge.Log(string.format("perf: %d remote jobs, delay avg %.2f s max %.2f s, run avg %.2f s, longest queue %d, waiting now %d",
+      p.nJobs, p.nWait / math.max(1, p.nJobs), p.nMax, p.nRun / math.max(1, p.nJobs), p.nQueue, #s.tJobs))
+  end
+  s.tPerf = {nJobs = 0, nWait = 0, nMax = 0, nRun = 0, nQueue = 0, nSince = 0}
+end
+
 -- _bSending: this client is in a session (hosting or joined); detections are logged either way.
 BuildSync.Update = function(_nDeltaTime, _bSending)
   if s.rawUndo == nil then
@@ -2700,6 +2724,7 @@ BuildSync.Update = function(_nDeltaTime, _bSending)
   end
   s.nClock = s.nClock + _nDeltaTime
   s.bSending = _bSending == true
+  LogPerf(_nDeltaTime)
   for i = #s.tRecentRemote, 1, -1 do
     if s.nClock - s.tRecentRemote[i].nTime > c_nEchoWindow then
       table.remove(s.tRecentRemote, i)
@@ -2717,6 +2742,7 @@ BuildSync.Update = function(_nDeltaTime, _bSending)
     if nNext ~= nil then
       local tJob = table.remove(s.tJobs, nNext)
       s.worker = coroutine.create(tJob.fn)
+      s.nJobStart = s.nClock
       s.tWorkerJob = tJob
       if tJob.bRemote and not tJob.bEvent then
         s.tWorkerArea = {tArea = tJob.tArea}

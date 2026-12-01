@@ -69,6 +69,9 @@ def crlf(text: str) -> str:
 def main() -> int:
     if not DLL_PATH.is_file():
         sys.exit(f"build version.dll first ({DLL_PATH})")
+    cache = DLL_PATH.parents[1] / "CMakeCache.txt"
+    if "PZ2COOP_LOBBY_PLAYERS:STRING=2\n" not in cache.read_text(encoding="utf-8", errors="replace"):
+        sys.exit("[make_installer] version.dll is not a release build (rooms of 2): run python tools/build_dll.py")
     pack = build()
     OUT.parent.mkdir(parents=True, exist_ok=True)
     # CLAUDE.md rule 8: the filled overlay holds Frontier code; only the template + patches may ship.
