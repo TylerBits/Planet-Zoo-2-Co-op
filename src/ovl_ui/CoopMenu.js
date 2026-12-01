@@ -366,7 +366,7 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
                     preact.h("div", { className: 'CoopMenu_name' }, p.name),
                     preact.h("div", { className: 'CoopMenu_detail' },
                         preact.h(Icon, { rootClassName: 'CoopMenu_roleIcon', src: ICON[role] ?? ICON.person }),
-                        `${ROLE_LABEL[role] ?? ''}${p.me ? ' (you)' : ''}${ping}`)),
+                        `${ROLE_LABEL[role] ?? ''}${p.me ? ' (you)' : ''}${ping}${p.repair ? ' · misses a change, resync' : ''}`)),
                 !p.me && icon(ICON.camera, p.pose ? 'Jump camera to this player' : 'Waiting for their position', 'white', () => this.send('viewfriend', p.slot), !p.pose),
                 !p.me && icon(ICON.walk, p.pose ? 'Walk beside this player' : 'Waiting for their position', 'white', () => this.send('gotofriend', p.slot), !p.pose),
                 manage && s.connected && icon(ICON.refresh, this.resynced(p.id) ? 'Sending fresh zoo snapshot...' : 'Resync zoo for this player', 'white', () => this.resyncZoo(p.id), this.resynced(p.id)),

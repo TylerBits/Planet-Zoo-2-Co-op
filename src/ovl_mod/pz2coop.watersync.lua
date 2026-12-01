@@ -275,15 +275,16 @@ local RefreshSnapshot = function()
 end
 
 -- ---- echo suppression ------------------------------------------------------------------------------------
-local NoteRemote = function(_x, _y, _z)
-  table.insert(s.tRecentRemote, {x = _x, y = _y, z = _z, nTime = s.nClock})
+local NoteRemote = function(_sOp, _x, _y, _z)
+  table.insert(s.tRecentRemote, {sOp = _sOp, x = _x, y = _y, z = _z, nTime = s.nClock})
 end
 
-local IsRemoteEcho = function(_x, _y, _z)
+-- Only the same action: emptying a lake a partner made a moment ago is an own edit.
+local IsRemoteEcho = function(_sOp, _x, _y, _z)
   local nR2 = c_nEchoRadiusCm * c_nEchoRadiusCm
   for _, tEntry in ipairs(s.tRecentRemote) do
     local dx, dy, dz = tEntry.x - _x, tEntry.y - _y, tEntry.z - _z
-    if dx * dx + dy * dy + dz * dz <= nR2 then
+    if tEntry.sOp == _sOp and dx * dx + dy * dy + dz * dz <= nR2 then
       return true
     end
   end
@@ -338,7 +339,14 @@ local Job_ApplyAddLake = function(_tData)
     BuildSync.RequestRetry()
     return
   end
-  NoteRemote(xCm, yCm, zCm)
+  if BuildSync.IsRetry() then
+    local bFound, tLakes = pcall(gameterrain.FindLakesWithSphereCheck, gameterrain, vFill, c_nRemoveSearchRadiusM)
+    if bFound and type(tLakes) == "table" and tLakes[1] ~= nil then
+      BuildSync.Count("already there")
+      return
+    end
+  end
+  NoteRemote("add", xCm, yCm, zCm)
   BuildSync.Breadcrumb(string.format("apply water add at %.1f,%.1f,%.1f (aq=%s)", xCm / 100, yCm / 100, zCm / 100,
     tostring(_tData.aq == true)))
 
@@ -368,14 +376,18 @@ local Job_ApplyAddLake = function(_tData)
       end
       s.nIgnoreUntil = s.nClock + c_nIgnoreAfterApply
       RefreshSnapshot()
-      BuildSync.Count(bFilled and "applied water add" or "water add failed")
+      if bFilled then
+        BuildSync.Count("applied water add")
+      else
+        BuildSync.Fail("water")
+      end
       Log(string.format("remote aquarium fill entity=%s at (%.1f,%.1f,%.1f) %s", tostring(nAqEnt),
         xCm / 100, yCm / 100, zCm / 100, bFilled and "applied" or "rejected"))
       return
     end
   end
 
-  local bCommitted = false
+  local bCommitted, bTaken = false, false
   local bOk, sError = pcall(function()
     gameterrain:PreviewLakeAddition(vFill, sPrefab, sSurf, sUnder, nClean, nTemp, tCol, tPart)
     local nStart = s.nClock
@@ -398,7 +410,7 @@ local Job_ApplyAddLake = function(_tData)
     local bRes = Yielding_CommitChangeList(oChangeList, function()
       return gameterrain:IsPreviewLakeAdditionCommitableInPractice()
     end)
-    bCommitted = bRes == true
+    bCommitted, bTaken = bRes == true, bRes == nil
   end)
   pcall(function()
     gameterrain:ResetPreviewLakeAddition()
@@ -408,7 +420,14 @@ local Job_ApplyAddLake = function(_tData)
   end
   s.nIgnoreUntil = s.nClock + c_nIgnoreAfterApply
   RefreshSnapshot()
-  BuildSync.Count(bCommitted and "applied water add" or "water add failed")
+  if bTaken then
+    return -- Yielding_CommitChangeList asked for a retry
+  end
+  if bCommitted then
+    BuildSync.Count("applied water add")
+  else
+    BuildSync.Fail("water")
+  end
   Log(string.format("remote water add at (%.1f,%.1f,%.1f) %s", xCm / 100, yCm / 100, zCm / 100,
     bCommitted and "applied" or "rejected"))
 end
@@ -423,7 +442,7 @@ local Job_ApplyRemoveLake = function(_tData)
     BuildSync.RequestRetry()
     return
   end
-  NoteRemote(xCm, yCm, zCm)
+  NoteRemote("remove", xCm, yCm, zCm)
   BuildSync.Breadcrumb(string.format("apply water remove at %.1f,%.1f,%.1f", xCm / 100, yCm / 100, zCm / 100))
 
   local bFound, tLakes = pcall(function()
@@ -451,6 +470,7 @@ local Job_ApplyRemoveLake = function(_tData)
   end)
   if not bOp or oChangeList == nil then
     Log("CreateLakeRemoveOperation failed: " .. tostring(oChangeList))
+    BuildSync.Fail("water removal")
     return
   end
   local bCommitted = Yielding_CommitChangeList(oChangeList)
@@ -459,7 +479,11 @@ local Job_ApplyRemoveLake = function(_tData)
   end
   s.nIgnoreUntil = s.nClock + c_nIgnoreAfterApply
   RefreshSnapshot()
-  BuildSync.Count(bCommitted and "applied water remove" or "water remove failed")
+  if bCommitted then
+    BuildSync.Count("applied water remove")
+  else
+    BuildSync.Fail("water removal")
+  end
   Log(string.format("remote water remove lake %s at (%.1f,%.1f,%.1f) %s", tostring(nLakeID),
     xCm / 100, yCm / 100, zCm / 100, bCommitted and "applied" or "rejected"))
 end
@@ -479,7 +503,7 @@ local ProcessDiff = function()
   for nLakeID, tOld in pairs(s.tKnown) do
     if not tCurrent[nLakeID] then
       s.tKnown[nLakeID] = nil
-      if not IsRemoteEcho(tOld.x, tOld.y, tOld.z) then
+      if not IsRemoteEcho("remove", tOld.x, tOld.y, tOld.z) then
         BuildSync.Count("sent water remove")
         Log(string.format("local water remove lake %s at (%.1f,%.1f,%.1f)", tostring(nLakeID),
           tOld.x / 100, tOld.y / 100, tOld.z / 100))
@@ -496,7 +520,7 @@ local ProcessDiff = function()
       local tSnap = SnapshotLake(gameterrain, nLakeID)
       if tSnap ~= nil then
         s.tKnown[nLakeID] = tSnap
-        if not IsRemoteEcho(tSnap.x, tSnap.y, tSnap.z) then
+        if not IsRemoteEcho("add", tSnap.x, tSnap.y, tSnap.z) then
           BuildSync.Count("sent water add")
           Log(string.format("local water add lake %s (%s) at (%.1f,%.1f,%.1f)", tostring(nLakeID),
             tSnap.surf, tSnap.x / 100, tSnap.y / 100, tSnap.z / 100))
@@ -590,13 +614,13 @@ local FindNode = function(_x, _y, _z)
 end
 
 local SendPlumb = function(_tData)
-  if not s.bInstalled or not s.bSending or Bridge.IsApplying() then
-    return
+  if not s.bInstalled or not s.bSending then
+    return -- the tool's own methods: a remote op never runs them
   end
   _tData.k = "plumb"
   BuildSync.Count("sent plumb " .. _tData.op)
   Log("local plumbing " .. _tData.op)
-  Bridge.SendPacket(c_nRegionPacket, nil, _tData)
+  Bridge.SendOwnEdit(c_nRegionPacket, nil, _tData)
 end
 
 -- Wraps the vanilla tool's own methods on its module table (instances look them up through the class), re-checked
@@ -681,8 +705,11 @@ local TryApplyPlumb = function(_d)
     -- The tool's own recipe (PlumbingEditMode._InstantiateJunction), without its tutorial-area tooltip.
     local nJunction = api.entity.InstantiatePrefab("PlumbingJunction", nil, api.entity.CreateRequestCompletionToken(),
       TransformQ.FromOrPos(Quaternion.Identity, vPos))
-    NoteRemote(_d.px + ox, _d.py, _d.pz)
-    BuildSync.Count(nJunction ~= nil and "applied plumb junction" or "apply failed")
+    if nJunction ~= nil then
+      BuildSync.Count("applied plumb junction")
+    else
+      BuildSync.NeedRepair("water pipe", nil)
+    end
     Log("remote junction " .. (nJunction ~= nil and "placed" or "not placed"))
     return true
   end
@@ -706,7 +733,11 @@ local TryApplyPlumb = function(_d)
       return true
     end
     local bAdded = park:PlumbingAddPipe(nA, nB)
-    BuildSync.Count(bAdded and "applied plumb pipe" or "apply failed")
+    if bAdded then
+      BuildSync.Count("applied plumb pipe")
+    else
+      BuildSync.NeedRepair("water pipe", nil)
+    end
     Log("remote pipe " .. (bAdded and "added" or "refused"))
   else
     park:PlumbingRemovePipe(nA, nB)
@@ -730,7 +761,7 @@ local UpdatePlumbing = function()
     bDone = true
   end
   if not bDone and s.nClock - tHead.nAt > c_nPlumbTimeout then
-    BuildSync.Count("apply failed")
+    BuildSync.NeedRepair("water pipe", nil)
     Log("remote plumbing " .. tostring(tHead.d.op) .. " dropped: its nodes never appeared")
     bDone = true
   end

@@ -30,5 +30,13 @@ the settled content with what was applied, or consume one expected change per ap
 - Live: new cases in `build_queue` (hold a preview for over 30 s while edits arrive; own edit during a remote blueprint).
 - Required plans: those named by the Stop hook.
 
+## How it was done
+- 2.1: the guard is off while a remote job only waits (blueprint load, idle editor: `BuildSync.YieldOpen`); a commit away from
+  every remote job's area is the player's own (`InRemoteArea`); tool hooks queue with `Bridge.SendOwnEdit`.
+- 2.2: changes beside a remote edit are held and sent only when the player's path / fence tool commits then (`TakeDoubt`);
+  echo notes match the action and the object. Deleting or moving a part a partner placed within 10 s was also lost.
+- 2.3: `FinishRemote` (retry without limit while taken, 3 times when refused) then `NeedRepair`: the guest sends
+  `0x12 k="session" op="repair"`, the host sees the player marked in the Co-op screen.
+
 ## Exit criteria
 No path in the Lua drops a remote or own edit without a retry or a repair request. Live cases pass.

@@ -130,12 +130,14 @@ local NoteRemote = function(_sType, _x, _y, _z)
   table.insert(s.tRecentRemote, {sType = _sType, x = _x, y = _y, z = _z, nTime = s.nClock})
 end
 
-local IsRemoteEcho = function(_sType, _x, _y, _z)
+-- One remote hire hides one local detection.
+local TakeRemoteEcho = function(_sType, _x, _y, _z)
   local nR2 = c_nEchoRadiusCm * c_nEchoRadiusCm
-  for _, tEntry in ipairs(s.tRecentRemote) do
+  for i, tEntry in ipairs(s.tRecentRemote) do
     if tEntry.sType == _sType then
       local dx, dy, dz = tEntry.x - _x, tEntry.y - _y, tEntry.z - _z
       if dx * dx + dy * dy + dz * dz <= nR2 then
+        table.remove(s.tRecentRemote, i)
         return true
       end
     end
@@ -194,7 +196,7 @@ local InstallPlacementWrap = function()
     local nEntityID = self.staffEntityID
     local bNew = self.bCreateNew == true
     local r = fnOriginal(self, _vFinalPos, ...)
-    if bNew and nEntityID ~= nil and not Bridge.IsApplying() then
+    if bNew and nEntityID ~= nil then -- the player's tool: a remote hire never runs it
       s.tPending[nEntityID] = {nSince = s.nClock, bCommitted = true}
     end
     return r
@@ -209,7 +211,7 @@ local EmitHire = function(_nEntityID)
   if sType == nil or x == nil then
     return
   end
-  if IsRemoteEcho(sType, x, y, z) then
+  if TakeRemoteEcho(sType, x, y, z) then
     RegisterKnown(_nEntityID, sType, x, y, z, nil, true)
     return
   end
@@ -323,7 +325,9 @@ local Job_ApplyHire = function(_tData)
       if s.nClock - nStart > c_nSpawnTimeout then
         error("staff spawn timed out")
       end
+      Bridge.EndApply() -- nothing changes while the engine loads it; tRemoteSpawns marks it
       coroutine.yield()
+      Bridge.BeginApply()
     end
     local tWorld = api.world.GetWorldAPIs()
     tWorld.transform:SetPosition(nEntityID, vPos)
@@ -345,6 +349,7 @@ local Job_ApplyHire = function(_tData)
     return
   end
   RegisterKnown(nEntityID, sType, x, y, z, sSyncId, true)
+  TakeRemoteEcho(sType, x, y, z) -- known now: an own hire beside it is sent
   BuildSync.Count("applied staff hire")
   Log(string.format("remote staff hire %s (entity %s, id %s) at (%.1f,%.1f,%.1f)", sType, tostring(nEntityID),
     tostring(sSyncId), x / 100, y / 100, z / 100))

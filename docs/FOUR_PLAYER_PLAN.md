@@ -26,7 +26,7 @@ and do not "repair" it.
 |---|---|---|---|
 | 0 | [Test base](four_player/step_0_test_base.md) | - | 0.1 and 0.2 done; 0.3 (two-PC baseline, user) open |
 | 1 | [Joining and leaving](four_player/step_1_join_leave.md) | B1-B7 | 1.1-1.4 done (B1-B6 closed offline; not proven between PCs); B7 closed offline (`case_b7`); the 2-PC join and Resync test is open (the user has no second PC for now and asked on 2026-12-01 to continue) |
-| 2 | [No lost edits](four_player/step_2_no_lost_edits.md) | A5, A8, A9 | not started |
+| 2 | [No lost edits](four_player/step_2_no_lost_edits.md) | A5, A8, A9 | done: offline, and solo live in `build_queue` (`bq_busy_editor`, `bq_own_during_remote`); not proven between PCs |
 | 3 | [Conflicting edits](four_player/step_3_conflicts.md) | A1-A4 | not started |
 | 4 | [Drift check and viewers](four_player/step_4_drift_viewers.md) | A6, A7 | not started |
 | 5 | [Speed](four_player/step_5_speed.md) | C1-C5 | not started |
@@ -87,6 +87,10 @@ Differences from the tables above:
 - **B4 and B6 are closed** (task 1.1; `case_b4`, `case_b6`). The same task made the mod version mismatch per player
   (`case_version_mismatch`). As recorded in step 0, B4: the cleared avatar looks come back when the players send them again; `bPeerConnected` stays false. The leave
   notice names the guest in the lowest slot, as `emitStatus` reports only that one.
+- **A5, A8 and A9 are closed** (step 2; `case_a5_*`, `case_a8*`, `case_a9*`). Known limits, for step 4 to report: an own
+  edit within 25 m of a remote edit in the frames that edit is committed, and 0.5 s after, counts as remote; own lakes made
+  within 1.5 s of a remote lake, and objects placed in the 3 s window of a whole blueprint, are not sent; habitat animals,
+  exhibits, staff and research are not retried.
 - **A1, A6, A7, C1-C5** have no case yet; step 0 did not ask for one.
 
 ## Design decisions

@@ -67,6 +67,9 @@ local c_nEchoWindow = 10.0
 -- Commit messages of a replayed action can arrive just after it finishes; this long after a replay they are
 -- still counted as the replay's own. ponytail: a genuine local edit inside this window is not sent.
 local c_nRemoteGrace = 0.5
+-- What happens further than this from every remote job of the last c_nRemoteAreaKeep seconds is the player's own.
+local c_nRemoteMarginCm = 2500
+local c_nRemoteAreaKeep = 2.0
 -- A previewed remote placement further than this from its target is shifted before commit.
 local c_nDriftToleranceCm = 2
 local c_nSettleLogLimit = 300
@@ -77,7 +80,9 @@ local c_nDefaultExtentCm = 5000 -- footprint of a remote building whose sender g
 local c_nMaxExtentCm = 100000
 local c_nEditorGoneFrames = 10
 local c_nSameSpotMm = 20 -- a replayed place this close to an equal object is already in the loaded zoo
-local c_nMaxRetries = 100 -- a remote job re-queued this often (undo never free when it commits) is dropped -- save-proofs per kind (habitat, each volume message type)
+local c_nEditorWait = 5 -- seconds a remote part waits for an idle editor before other jobs get a turn
+local c_nRetryDelay = 2.0
+local c_nMaxFails = 3 -- retries of a refused remote edit; then the host is asked to repair it
 -- Seconds after a premade blueprint commit (extended while its pieces keep settling) during which its groups,
 -- fences, paths and lakes are not sent on their own: the whole blueprint went as one k = "bp" packet.
 -- ponytail: a genuine edit inside this window is not sent either.
@@ -100,7 +105,9 @@ local s = {
   tNetKey = {},
   tPendingNetKey = nil, -- target of the remote placement being applied
   nRemoteGraceUntil = -1,
+  tRemoteAreas = {}, -- {tArea = footprint (nil = anywhere), nEnd = when its job ended}
   bUndoSettle = false,
+  nSettleHoldUntil = -1, -- see BuildSync.HoldSettle
   tRecentRemote = {}, -- {x, y, z, nTime}
   nClock = 0,
   nSettleLogs = 0,
@@ -110,6 +117,10 @@ local s = {
   nClip = 0,
   tJobs = {}, -- {fn = job, bSlot = needs the loaded-blueprint slot, bPreview = previews a change list}
   bRetry = false, -- set by Yielding_Commit when the undo system was taken; the job is queued again
+  tFail = nil, -- {sWhy, bFinal}: the running remote job failed (see FinishRemote)
+  tWorkerJob = nil,
+  tFileOwner = {}, -- received file name -> its newest packet (the DLL re-uses the names)
+  fnOnRepair = nil, -- (what, area): a remote edit that could not be applied, or an own one that could not be sent
   tWaitLogged = {}, -- wait reason -> already logged
   tBlueprintModes = {}, -- open BlueprintPlacementMode instances
   tPremade = nil, -- game blueprint about to be committed: {id, x, y, z (cm), yaw, pitch, roll (rad)}
@@ -548,21 +559,46 @@ local Yielding_Commit = function(_hierarchy, _fnAdjust)
   return bCanCommit
 end
 
+-- A wait inside a remote job during which nothing of it changes the zoo: the apply guard is off, so what the player
+-- builds meanwhile is sent. Only in the worker: the editor may drop its own coroutine and never close it again.
+local YieldOpen = function()
+  local bOpen = Bridge.IsApplying() and s.worker ~= nil and coroutine.running() == s.worker
+  if bOpen then
+    Bridge.EndApply()
+  end
+  coroutine.yield()
+  if bOpen then
+    Bridge.BeginApply()
+  end
+end
+
 local ParkLoadSaveManager = function()
   return api.game.GetEnvironment():RequireInterface("Interfaces.IParkLoadSaveManager")
 end
 
-local NoteRemote = function(_x, _y, _z)
-  table.insert(s.tRecentRemote, {x = _x, y = _y, z = _z, nTime = s.nClock})
+-- _sWhat "place" / "delete" / "other" (a region, a habitat gate). _sName: a loose part's resource name.
+local NoteRemote = function(_x, _y, _z, _sWhat, _sName)
+  table.insert(s.tRecentRemote, {x = _x, y = _y, z = _z, nTime = s.nClock, sWhat = _sWhat, sName = _sName})
 end
 
-local IsRemoteEcho = function(_tKey)
+-- Only the same action on the same kind of object: deleting or moving what a partner placed a moment ago is an own edit.
+local IsRemoteEcho = function(_sWhat, _tKey)
   for _, tRemote in ipairs(s.tRecentRemote) do
-    if DistCm(_tKey, tRemote.x, tRemote.y, tRemote.z) <= c_nSearchRadiusMm / 10 then
+    if tRemote.sWhat == _sWhat and (tRemote.sName == nil or _tKey.sName == nil or tRemote.sName == _tKey.sName) and
+        DistCm(_tKey, tRemote.x, tRemote.y, tRemote.z) <= c_nSearchRadiusMm / 10 then
       return tRemote
     end
   end
   return nil
+end
+
+-- An own edit there ends the echo window of the opposite action (placing it again is not an echo any more).
+local ForgetRemote = function(_sWhat, _tKey)
+  local tRemote = IsRemoteEcho(_sWhat, _tKey)
+  while tRemote ~= nil do
+    tRemote.sWhat = "other"
+    tRemote = IsRemoteEcho(_sWhat, _tKey)
+  end
 end
 
 -- ---- outgoing ------------------------------------------------------------------------------------
@@ -581,7 +617,9 @@ local SendPlacePart = function(_obj, _tKey)
 end
 
 -- _bNoSend: only save the file (own undo), e.g. a group that came with a premade blueprint sent whole.
-local Job_SendPlace = function(_obj, _tKey, _op, _bNoSend)
+local RetrySend -- defined below
+local Job_SendPlace
+Job_SendPlace = function(_obj, _tKey, _op, _bNoSend, _nTry)
   local tWorldAPIs = api.world.GetWorldAPIs()
   local selection = tWorldAPIs.worldserialisation:CreateSaveSelection()
   tWorldAPIs.scenery:AddGroupToBlueprintSelection(_obj, selection)
@@ -590,6 +628,13 @@ local Job_SendPlace = function(_obj, _tKey, _op, _bNoSend)
   if not bOk then
     Count("send failed")
     Bridge.Log("build sync: blueprint save failed for " .. Label(_obj, _tKey) .. ": " .. tostring(sError))
+    if not _bNoSend then
+      RetrySend("building", _nTry, function(_nNext)
+        if SameKey(KeyOf(_obj), _tKey) then -- else a newer edit of it is sent instead
+          Job_SendPlace(_obj, _tKey, _op, nil, _nNext)
+        end
+      end)
+    end
     return
   end
   s.tGroupFile[_obj] = sFile
@@ -618,7 +663,7 @@ local SendDelete = function(_tKey, _obj)
 end
 
 local Emit = function(_sWhat, _obj, _tKey, _bSending)
-  local tRemote = IsRemoteEcho(_tKey)
+  local tRemote = IsRemoteEcho(_sWhat, _tKey)
   if tRemote ~= nil then
     -- A replayed remote action: never sent back; a placed object keeps the position the peer knows it by.
     s.tNetKey[_obj] = _sWhat == "place" and {x = tRemote.x, y = tRemote.y, z = tRemote.z} or nil
@@ -649,6 +694,7 @@ local Emit = function(_sWhat, _obj, _tKey, _bSending)
   end
   Bridge.Log("build sync: local " .. _sWhat .. " " .. Label(_obj, _tKey) .. " at " .. _tKey.sSig ..
     " [tool " .. s.sTool .. "]" .. (_bSending and "" or " (not in session, not sent)"))
+  ForgetRemote(_sWhat == "place" and "delete" or "place", _tKey)
   if not _bSending then
     return false
   end
@@ -671,6 +717,8 @@ local Emit = function(_sWhat, _obj, _tKey, _bSending)
 end
 
 local Job_ApplyPlace, Job_ApplyDelete, QueueRemote -- defined below; used by the landing-offset correction
+local IsRetry -- the running remote job failed before
+local IsAlreadyThere
 
 -- Ground footprints (cm) of remote jobs: a job may overtake a waiting one only where they do not touch.
 -- The inputs are packet fields, so any type can arrive.
@@ -702,10 +750,36 @@ local AreasTouch = function(_a, _b)
   return _a.x0 <= _b.x1 and _a.x1 >= _b.x0 and _a.z0 <= _b.z1 and _a.z1 >= _b.z0
 end
 
+-- A box (cm) that a remote job running now, or ended moments ago, may have changed.
+local InRemoteArea = function(_x0, _z0, _x1, _z1)
+  for _, t in ipairs(s.tRemoteAreas) do
+    local a = t.tArea
+    if a == nil or AreasTouch({x0 = _x0 - c_nRemoteMarginCm, x1 = _x1 + c_nRemoteMarginCm, z0 = _z0 - c_nRemoteMarginCm,
+      z1 = _z1 + c_nRemoteMarginCm}, a) then
+      return true
+    end
+  end
+  return #s.tRemoteAreas == 0
+end
+
+-- Committed while a remote job ran, but away from it: the player's own.
+local TakeOwnTouched = function()
+  local bOwn = false
+  for i = #s.tRemoteTouched, 1, -1 do
+    local obj = ObjOfPart(s.tRemoteTouched[i])
+    local tKey = obj ~= nil and KeyOf(obj) or nil
+    if tKey ~= nil and not InRemoteArea(tKey.x, tKey.z, tKey.x, tKey.z) then
+      table.insert(s.tTouched, table.remove(s.tRemoteTouched, i))
+      bOwn = true
+    end
+  end
+  return bOwn
+end
+
 -- _bLocal: a local commit or undo/redo settled (false: only a replayed remote action did).
 local ProcessSettled = function(_bSending, _bLocal)
   if s.fnSettleListener ~= nil then
-    s.fnSettleListener()
+    s.fnSettleListener(_bLocal)
   end
   -- Objects built by a replayed remote action: remember their key, never emit them.
   local tRemoteObjs = {}
@@ -738,7 +812,11 @@ local ProcessSettled = function(_bSending, _bLocal)
         local tDel = {h = obj, x = tKey.x, y = tKey.y, z = tKey.z, r = c_nSearchRadiusMm}
         -- To the front (pushed in reverse): a later delete of this building must find it at its final position.
         local sFile = tPend.sFile
-        QueueRemote(function() Job_ApplyPlace(sFile, tFix) end, true, true,
+        QueueRemote(function()
+          if not IsAlreadyThere(tFix, tFix.tNet) then
+            Job_ApplyPlace(sFile, tFix)
+          end
+        end, true, true,
           AreaAround(tFix.x, tFix.z, math.max(tKey.ex, tKey.ez) / 2), true)
         QueueRemote(function() Job_ApplyDelete(tDel) end, false, true, AreaAround(tDel.x, tDel.z, tDel.r / 10), true)
       end
@@ -834,7 +912,7 @@ end
 local Breadcrumb = function(_sStep)
   Bridge.Log("build sync apply: " .. _sStep)
   Bridge.Flush(true)
-  coroutine.yield()
+  YieldOpen()
 end
 
 -- Drift fix: the sender's key is the AABB centre of its groups, but SetCompositeOriginToOBBCentre places
@@ -961,7 +1039,7 @@ end
 local Yielding_ApplyChange -- defined after Yielding_ModeOperation
 
 Job_ApplyPlace = function(_sFile, _tData)
-  NoteRemote(_tData.x, _tData.y, _tData.z)
+  NoteRemote(_tData.x, _tData.y, _tData.z, "place")
   local bCommitted, bViaEditor = Yielding_ApplyChange("group", _tData, function(hierarchy)
     PrepareBuildHierarchy(hierarchy)
     Breadcrumb("load " .. tostring(_sFile))
@@ -972,7 +1050,7 @@ Job_ApplyPlace = function(_sFile, _tData)
     end
     Breadcrumb("wait until blueprint ready")
     while not hierarchy:IsLoadedBlueprintReadyForEditing() do
-      coroutine.yield()
+      YieldOpen()
     end
     Breadcrumb("add blueprint to composite")
     local moveObject = hierarchy:CreateCompositeObject({})
@@ -994,14 +1072,14 @@ Job_ApplyPlace = function(_sFile, _tData)
   if bCommitted ~= nil and not bViaEditor then
     ClearTerrainPreview()
   end
-  if bCommitted == nil or bViaEditor then
+  if bCommitted == nil or (bCommitted and bViaEditor) then
     return -- retry later, or the editor route already counted and logged it
   elseif bCommitted then
     Count("applied group")
     Bridge.Log("build sync: remote place applied from " .. tostring(_sFile) .. " at " .. _tData.x .. "," ..
       _tData.y .. "," .. _tData.z)
   else
-    Count("apply failed")
+    s.tFail = {sWhy = "building"}
     Bridge.Log("build sync: remote placement not applied (load failed or rejected by the undo system)")
   end
 end
@@ -1025,14 +1103,14 @@ local Job_ApplyPremade = function(_tData)
     sPath = bFound and type(sFound) == "string" and sFound ~= "" and sFound or nil
   end
   if sPath == nil then
-    Count("apply failed")
+    s.tFail = {sWhy = "blueprint", bFinal = true}
     Bridge.Log("build sync: premade blueprint " .. tostring(_tData.id) .. " not in the local database (DLC?), not placed")
     return
   end
   s.nPremadeUntil = s.nClock + c_nPremadeQuiet
   s.bPremadeRemote = true
   s.nPremadeID = nID
-  NoteRemote(_tData.x, _tData.y, _tData.z)
+  NoteRemote(_tData.x, _tData.y, _tData.z, "place")
   local bCommitted, bViaEditor = Yielding_ApplyChange("premade", _tData, function(hierarchy)
     PrepareBuildHierarchy(hierarchy)
     Breadcrumb("load premade " .. nID .. " " .. sPath)
@@ -1041,7 +1119,7 @@ local Job_ApplyPremade = function(_tData)
       return false
     end
     while not hierarchy:IsLoadedBlueprintReadyForEditing() do
-      coroutine.yield()
+      YieldOpen()
     end
     Breadcrumb("add premade to composite")
     local moveObject = hierarchy:CreateCompositeObject({})
@@ -1066,13 +1144,13 @@ local Job_ApplyPremade = function(_tData)
   if bCommitted ~= nil and not bViaEditor then
     ClearTerrainPreview()
   end
-  if bCommitted == nil or bViaEditor then
+  if bCommitted == nil or (bCommitted and bViaEditor) then
     return
   elseif bCommitted then
     Count("applied premade")
     Bridge.Log("build sync: remote premade blueprint " .. nID .. " applied at " .. _tData.x .. "," .. _tData.y .. "," .. _tData.z)
   else
-    Count("apply failed")
+    s.tFail = {sWhy = "blueprint"}
     Bridge.Log("build sync: remote premade blueprint " .. nID .. " not applied (load failed or rejected)")
   end
 end
@@ -1126,18 +1204,31 @@ local RestoreTutorialRestriction = function(_bWas)
   end
 end
 
+-- Not while the engine is still finishing a commit: a remote part handed over right after a 697-part
+-- aquarium commit (water still filling) crashed at PlanetZoo2.exe+0x6e75372 (2026-11-27 12:45).
+local IdleEditMode = function()
+  local mode = GetEditMode()
+  local bBusy = select(2, pcall(s.rawUndo.IsBusy)) == true or
+    s.nClock - (s.nLastLocalCommit or -1e9) < c_nAfterLocalCommit
+  -- PZ2COOP_TEST_EDITOR_BUSY (autotest only): the editor itself must not be faked, its own loops poll it.
+  if mode ~= nil and not bBusy and not rawget(global, "PZ2COOP_TEST_EDITOR_BUSY") and not mode:HasRequestedChange() then
+    return mode
+  end
+  return nil
+end
+
+local c_tNoteKinds = {part = "place", group = "place", premade = "place", ["part delete"] = "delete", ["group delete"] = "delete"}
+
 -- Hands _fnChange to the active editor, waiting until one exists and is idle; then waits for the commit
 -- (or exits promptly if the editor finishes without calling postWait because the commit was refused).
 local Yielding_ModeOperation = function(_sWhat, _tData, _fnChange)
   local nStart = s.nClock
   local bLoggedWait = false
+  local bGuarded = Bridge.IsApplying()
+  local sNote = c_tNoteKinds[_sWhat] or "other"
   while true do
-    local mode = GetEditMode()
-    -- Not while the engine is still finishing a commit: a remote part handed over right after a 697-part
-    -- aquarium commit (water still filling) crashed at PlanetZoo2.exe+0x6e75372 (2026-11-27 12:45).
-    local bBusy = select(2, pcall(s.rawUndo.IsBusy)) == true or
-      s.nClock - (s.nLastLocalCommit or -1e9) < c_nAfterLocalCommit
-    if mode ~= nil and not bBusy and not mode:HasRequestedChange() then
+    local mode = IdleEditMode()
+    if mode ~= nil then
       local tState = {bDone = false, bRan = false, bAppliedGuard = false, bTutSuspended = false}
       local bQueued = mode:RequestUndoOperation(function(clh)
         if tState.bGone then
@@ -1150,10 +1241,10 @@ local Yielding_ModeOperation = function(_sWhat, _tData, _fnChange)
           tState.bAppliedGuard = true
         end
         -- Recorded when the change actually runs, so the echo window covers the commit that follows.
-        NoteRemote(_tData.x, _tData.y, _tData.z)
+        NoteRemote(_tData.x, _tData.y, _tData.z, sNote, _tData.n)
         _fnChange(clh)
       end, true, function()
-        NoteRemote(_tData.x, _tData.y, _tData.z)
+        NoteRemote(_tData.x, _tData.y, _tData.z, sNote, _tData.n)
         -- PZ2COOP_TEST_KEEP_UNDO: autotest stand-in for the player's own edit (see Yielding_CommitRegion).
         if not rawget(global, "PZ2COOP_TEST_KEEP_UNDO") then
           s.rawUndo.ClearHistory({})
@@ -1198,7 +1289,11 @@ local Yielding_ModeOperation = function(_sWhat, _tData, _fnChange)
           else
             nGoneFrames = 0
           end
-          coroutine.yield()
+          if tState.bRan then
+            coroutine.yield()
+          else
+            YieldOpen()
+          end
         end
         if tState.bAppliedGuard then
           tState.bAppliedGuard = false
@@ -1208,6 +1303,9 @@ local Yielding_ModeOperation = function(_sWhat, _tData, _fnChange)
           tState.bTutSuspended = false
           RestoreTutorialRestriction(true)
         end
+        if bGuarded then
+          Bridge.BeginApply() -- the change ended the guard; the rest of the job runs under it
+        end
         s.nRemoteGraceUntil = s.nClock + c_nRemoteGrace
         if tState.bGone then
           Bridge.Log("build sync: the editor was replaced before it ran " .. _sWhat .. ", handing it over again")
@@ -1215,10 +1313,10 @@ local Yielding_ModeOperation = function(_sWhat, _tData, _fnChange)
           Count("applied " .. _sWhat)
           Bridge.Log("build sync: remote " .. _sWhat .. " applied, undo history cleared")
         elseif tState.bRan and nIdleAfterRun >= 2 then
-          Count("apply failed")
+          Count("editor refused")
           Bridge.Log("build sync: remote " .. _sWhat .. " refused by the active editor")
         else
-          Count("apply failed")
+          Count("editor timeout")
           Bridge.Log("build sync: remote " .. _sWhat .. " not committed by the editor within " .. c_nModeOpTimeout .. " s")
         end
         if not tState.bGone then
@@ -1230,12 +1328,11 @@ local Yielding_ModeOperation = function(_sWhat, _tData, _fnChange)
       bLoggedWait = true
       Bridge.Log("build sync: remote " .. _sWhat .. " waits for an idle editor")
     end
-    if s.nClock - nStart > c_nModeOpTimeout then
-      Count("apply failed")
-      Bridge.Log("build sync: remote " .. _sWhat .. " not handed over, no idle editor for " .. c_nModeOpTimeout .. " s")
+    if s.nClock - nStart > c_nEditorWait then
+      Bridge.Log("build sync: remote " .. _sWhat .. " not handed over yet, no idle editor for " .. c_nEditorWait .. " s")
       return nil -- never queued, so a caller may safely try again
     end
-    coroutine.yield()
+    YieldOpen()
   end
 end
 
@@ -1341,6 +1438,11 @@ local Job_ApplyPlacePart = function(_tData)
     end
     ApplyPartCustom(moveObject, _tData)
   end)
+  if bDone == nil then
+    s.bRetry = true
+  elseif not bDone then
+    s.tFail = {sWhy = "object"}
+  end
   if not bDone or not WantsTexture(_tData) then
     return
   end
@@ -1463,9 +1565,10 @@ FindNear = function(_tData)
   return bestObj
 end
 
--- Edits received while the host's zoo was loading (Bridge bReplay): the save may already hold the object.
-local IsAlreadyThere = function(_tMsg, _tData)
-  if _tMsg.bReplay ~= true or not IsNum(_tData.x) or not IsNum(_tData.y) or not IsNum(_tData.z) then
+-- Edits received while the host's zoo was loading (Bridge bReplay): the save may already hold the object. Also a retry:
+-- the editor may have placed it after all.
+IsAlreadyThere = function(_tMsg, _tData)
+  if (_tMsg.bReplay ~= true and not IsRetry()) or not IsNum(_tData.x) or not IsNum(_tData.y) or not IsNum(_tData.z) then
     return false
   end
   local obj = FindNear({k = _tData.k, n = _tData.n, x = _tData.x, y = _tData.y, z = _tData.z, r = c_nSameSpotMm})
@@ -1478,10 +1581,10 @@ local IsAlreadyThere = function(_tMsg, _tData)
 end
 
 Job_ApplyDelete = function(_tData)
-  NoteRemote(_tData.x, _tData.y, _tData.z)
+  NoteRemote(_tData.x, _tData.y, _tData.z, "delete", _tData.k == "p" and _tData.n or nil)
   local obj = FindNear(_tData)
   if obj == nil then
-    Count("apply failed")
+    Count("already gone")
     Bridge.Log("build sync: remote delete found no " .. (_tData.k == "p" and ("part " .. tostring(_tData.n)) or "group") ..
       " near " .. _tData.x .. "," .. _tData.y .. "," .. _tData.z)
     return
@@ -1498,8 +1601,13 @@ Job_ApplyDelete = function(_tData)
     -- delete back at the player's next own commit.
     if bDone then
       s.tKnown[obj] = nil
+      s.tSeen[obj] = nil
+      s.tNetKey[obj] = nil
+    elseif bDone == nil then
+      s.bRetry = true
+    else
+      s.tFail = {sWhy = "removal"}
     end
-    s.tNetKey[obj] = nil
     return
   end
   Breadcrumb("delete " .. Label(obj, KeyOf(obj)))
@@ -1516,8 +1624,12 @@ Job_ApplyDelete = function(_tData)
   end)
   if bDeleted == nil then
     return
+  elseif not bDeleted then
+    s.tFail = {sWhy = "removal"}
+    return
   end
   s.tKnown[obj] = nil
+  s.tSeen[obj] = nil
   s.tNetKey[obj] = nil
   if bViaEditor then
     return -- the editor route already counted and logged it
@@ -1594,9 +1706,15 @@ local NextRunnableJob = function()
   local bToolOpen = IsBlueprintToolOpen()
   local bUndoFree = IsUndoFree()
   local bEditor = not bUndoFree and GetEditMode() ~= nil
+  local bEditorIdle = IdleEditMode() ~= nil
   local tWaiting = {}
   for i, tJob in ipairs(s.tJobs) do
+    local bDelayed = tJob.nNotBefore ~= nil and s.nClock < tJob.nNotBefore
     local bSlotWait = tJob.bSlot and bToolOpen
+    local bEditorWait = tJob.bEditorOnly and not bEditorIdle
+    if tJob.bEditorOnly then
+      LogWait("a part waits for an idle editor", bEditorWait)
+    end
     local bPreviewWait = tJob.bPreview and not bUndoFree and not (tJob.bEditorOk and bEditor)
     if tJob.bSlot then
       LogWait("blueprint tool is open", bSlotWait)
@@ -1610,7 +1728,7 @@ local NextRunnableJob = function()
         bOrderWait = bOrderWait or AreasTouch(tJob.tArea, tArea)
       end
     end
-    if not bSlotWait and not bPreviewWait and not bOrderWait then
+    if not bDelayed and not bEditorWait and not bSlotWait and not bPreviewWait and not bOrderWait then
       return i
     end
     if tJob.tArea ~= nil then
@@ -1620,32 +1738,88 @@ local NextRunnableJob = function()
   return nil
 end
 
--- Wraps a remote job in the apply guard (CLAUDE.md rule 2) + temporary Career tutorial restriction suspend,
--- and re-queues it at the front when its commit found the undo system taken. _tArea (cm): see NextRunnableJob; nil
--- keeps the job outside the order check. _bFront: runs before everything already queued.
-QueueRemote = function(_fnJob, _bSlot, _bEditorOk, _tArea, _bFront)
-  local tJob = {bSlot = _bSlot, bPreview = true, bEditorOk = _bEditorOk == true, tArea = _tArea}
-  tJob.fn = function()
-    local bTutSuspended = SuspendTutorialRestriction()
-    Bridge.BeginApply()
-    s.bRetry = false
-    _fnJob()
-    Bridge.EndApply()
-    RestoreTutorialRestriction(bTutSuspended)
-    s.nRemoteGraceUntil = s.nClock + c_nRemoteGrace
-    if s.bRetry then
-      s.bRetry = false
-      tJob.nRetries = (tJob.nRetries or 0) + 1
-      if tJob.nRetries == 1 then
-        Bridge.Log("build sync: undo system taken just before the remote commit, will retry")
-      end
-      if tJob.nRetries <= c_nMaxRetries then
-        table.insert(s.tJobs, 1, tJob)
-      else
-        Count("apply failed")
-        Bridge.Log("build sync: remote action dropped after " .. c_nMaxRetries .. " retries (undo never free)")
-      end
+local NeedRepair = function(_sWhat, _tArea)
+  Count("apply failed")
+  Bridge.Log("build sync: repair needed: " .. _sWhat .. (_tArea ~= nil and string.format(" in x %.0f..%.0f z %.0f..%.0f m",
+    _tArea.x0 / 100, _tArea.x1 / 100, _tArea.z0 / 100, _tArea.z1 / 100) or ""))
+  if s.fnOnRepair ~= nil then
+    s.fnOnRepair(_sWhat, _tArea)
+  end
+end
+
+-- An own edit whose file could not be saved. _fnAgain(nTry) runs later.
+RetrySend = function(_sWhat, _nTry, _fnAgain)
+  local nTry = (_nTry or 0) + 1
+  if nTry > c_nMaxFails then
+    NeedRepair("own " .. _sWhat .. " not sent", nil)
+    return
+  end
+  table.insert(s.tJobs, {fn = function() _fnAgain(nTry) end, nNotBefore = s.nClock + c_nRetryDelay})
+end
+
+IsRetry = function()
+  return s.tWorkerJob ~= nil and (s.tWorkerJob.nFails or 0) > 0
+end
+
+-- Ends an attempt of a remote job. It goes back to the front (nothing touching its area overtakes it) after a delay in
+-- which the others run: without limit while the undo system or the editor is taken, c_nMaxFails times when refused.
+local FinishRemote = function(_tJob)
+  if s.bRetry then
+    _tJob.nRetries = (_tJob.nRetries or 0) + 1
+    if _tJob.nRetries == 1 then
+      Bridge.Log("build sync: undo system or editor taken, remote action will retry")
     end
+    _tJob.nNotBefore = _tJob.nRetries > 1 and s.nClock + c_nRetryDelay or nil
+    table.insert(s.tJobs, 1, _tJob)
+  elseif s.tFail ~= nil then
+    _tJob.nFails = (_tJob.nFails or 0) + 1
+    if s.tFail.bFinal or _tJob.nFails > c_nMaxFails then
+      NeedRepair(s.tFail.sWhy, _tJob.tArea)
+    else
+      Count("apply retry")
+      _tJob.nNotBefore = s.nClock + c_nRetryDelay
+      table.insert(s.tJobs, 1, _tJob)
+    end
+  end
+  s.bRetry = false
+  s.tFail = nil
+end
+
+-- A remote edit that waited so long that the DLL gave its file name to a newer one.
+local ClaimFile = function(_sFile)
+  local tClaim = {}
+  if _sFile ~= nil then
+    s.tFileOwner[_sFile] = tClaim
+  end
+  return function()
+    if _sFile == nil or s.tFileOwner[_sFile] == tClaim then
+      return true
+    end
+    s.tFail = {sWhy = "edit that waited too long", bFinal = true}
+    return false
+  end
+end
+
+-- Wraps a remote job in the apply guard (CLAUDE.md rule 2) + temporary Career tutorial restriction suspend; see
+-- FinishRemote for what happens when it cannot run or fails. _tArea (cm): see NextRunnableJob; nil
+-- keeps the job outside the order check. _bFront: runs before everything already queued. _bOpen: no guard around the
+-- job and no waiting for the player's preview (loose parts: the editor's own change is guarded).
+QueueRemote = function(_fnJob, _bSlot, _bEditorOk, _tArea, _bFront, _bOpen)
+  local tJob = {bRemote = true, bSlot = _bSlot, bPreview = not _bOpen, bEditorOnly = _bOpen, bEditorOk = _bEditorOk == true, tArea = _tArea}
+  tJob.fn = function()
+    s.bRetry = false
+    s.tFail = nil
+    if _bOpen then
+      _fnJob()
+    else
+      local bTutSuspended = SuspendTutorialRestriction()
+      Bridge.BeginApply()
+      _fnJob()
+      Bridge.EndApply()
+      RestoreTutorialRestriction(bTutSuspended)
+      s.nRemoteGraceUntil = s.nClock + c_nRemoteGrace
+    end
+    FinishRemote(tJob)
   end
   table.insert(s.tJobs, _bFront and 1 or #s.tJobs + 1, tJob)
 end
@@ -1674,11 +1848,15 @@ local PerformOp = function(_op, _sWhat)
     local tData = {x = k.x, y = k.y, z = k.z, k = "p", n = k.sName, yaw = k.yaw, pitch = k.pitch, roll = k.roll}
     if _sWhat == "place" then
       Bridge.SendPacket(c_nPlaceObject, nil, tData)
-      table.insert(s.tJobs, {fn = function() Job_ApplyPlacePart(tData) end, tArea = DeleteArea(tData)})
+      QueueRemote(function()
+        if not IsAlreadyThere(tData, tData) then
+          Job_ApplyPlacePart(tData)
+        end
+      end, false, true, DeleteArea(tData), false, true)
     else
       tData.r = c_nSearchRadiusMm
       Bridge.SendPacket(c_nDeleteSpatial, nil, tData)
-      table.insert(s.tJobs, {fn = function() Job_ApplyDelete(tData) end, tArea = DeleteArea(tData)})
+      QueueRemote(function() Job_ApplyDelete(tData) end, false, true, DeleteArea(tData), false, true)
     end
     return true
   end
@@ -1689,7 +1867,11 @@ local PerformOp = function(_op, _sWhat)
     local tData = {x = k.x, y = k.y, z = k.z, ex = k.ex, ez = k.ez}
     Bridge.SendPacket(c_nPlaceObject, _op.sFile, tData)
     local sPath = Bridge.GetPrefix() .. _op.sFile
-    QueueRemote(function() Job_ApplyPlace(sPath, tData) end, true, true, PlaceArea(tData))
+    QueueRemote(function()
+      if not IsAlreadyThere(tData, tData) then
+        Job_ApplyPlace(sPath, tData)
+      end
+    end, true, true, PlaceArea(tData))
   else
     local tData = {h = 0, x = k.x, y = k.y, z = k.z, r = c_nSearchRadiusMm}
     Bridge.SendPacket(c_nDeleteSpatial, nil, tData)
@@ -1820,17 +2002,18 @@ BuildSync.OnPacket = function(_tMsg)
   end
   if _tMsg.nType == c_nPlaceObject and _tMsg.tData and _tMsg.tData.k == "p" and type(_tMsg.tData.n) == "string" then
     local tData = _tMsg.tData
-    table.insert(s.tJobs, {fn = function()
+    QueueRemote(function()
       if not IsAlreadyThere(_tMsg, tData) then
         Job_ApplyPlacePart(tData)
       end
-    end, tArea = DeleteArea(tData)})
+    end, false, true, DeleteArea(tData), false, true)
     return true
   end
   if _tMsg.nType == c_nPlaceObject and _tMsg.sFile ~= nil then
     local sFile, tData = _tMsg.sFile, _tMsg.tData
+    local fnMine = ClaimFile(sFile)
     QueueRemote(function()
-      if not IsAlreadyThere(_tMsg, tData) then
+      if fnMine() and not IsAlreadyThere(_tMsg, tData) then
         Job_ApplyPlace(sFile, tData)
       end
     end, true, true, PlaceArea(tData))
@@ -1839,7 +2022,7 @@ BuildSync.OnPacket = function(_tMsg)
   if _tMsg.nType == c_nDeleteSpatial then
     local tData = _tMsg.tData
     if tData.k == "p" then
-      table.insert(s.tJobs, {fn = function() Job_ApplyDelete(tData) end, tArea = DeleteArea(tData)})
+      QueueRemote(function() Job_ApplyDelete(tData) end, false, true, DeleteArea(tData), false, true)
     else
       QueueRemote(function() Job_ApplyDelete(tData) end, false, true, DeleteArea(tData))
     end
@@ -1928,6 +2111,7 @@ BuildSync.ResetSnapshot = function()
   s.tPre = {}
   s.tTouched = {}
   s.tRemoteTouched = {}
+  s.tRemoteAreas = {}
   s.tNetKey = {}
   s.tPendingNetKey = nil
   s.bUndoSettle = false
@@ -2089,6 +2273,21 @@ BuildSync.QueueJob = function(_fn)
   table.insert(s.tJobs, {fn = _fn})
 end
 BuildSync.QueueRemote = QueueRemote
+BuildSync.ClaimFile = ClaimFile
+BuildSync.RetrySend = RetrySend
+BuildSync.NeedRepair = NeedRepair
+BuildSync.IsRetry = IsRetry
+-- Local commits are compared with what was sent only after this long: the caller changes the zoo and changes it back.
+BuildSync.HoldSettle = function(_nFor)
+  s.nSettleHoldUntil = s.nClock + _nFor
+end
+-- The running remote job could not apply its edit (_bFinal: no retry helps).
+BuildSync.Fail = function(_sWhy, _bFinal)
+  s.tFail = {sWhy = _sWhy, bFinal = _bFinal}
+end
+BuildSync.SetRepairListener = function(_fn)
+  s.fnOnRepair = _fn
+end
 -- One step of the game's own undo/redo for a job: through the open editor while it holds a preview (as Ctrl+Z
 -- does there, editors.shared.baseeditmode.lua RequestUndoRedo), else api.undo.Undo/Redo + IsOperationComplete.
 -- false when there was nothing to step or it did not finish within c_nModeOpTimeout.
@@ -2162,6 +2361,8 @@ BuildSync.Yielding_ApplyChange = function(...)
   return Yielding_ApplyChange(...)
 end
 BuildSync.Breadcrumb = Breadcrumb
+BuildSync.YieldOpen = YieldOpen
+BuildSync.InRemoteArea = InRemoteArea
 BuildSync.NextClipFile = NextClipFile
 BuildSync.IsUndoFree = IsUndoFree
 BuildSync.Count = Count
@@ -2305,7 +2506,13 @@ BuildSync.Update = function(_nDeltaTime, _bSending)
   if s.worker == nil then
     local nNext = NextRunnableJob()
     if nNext ~= nil then
-      s.worker = coroutine.create(table.remove(s.tJobs, nNext).fn)
+      local tJob = table.remove(s.tJobs, nNext)
+      s.worker = coroutine.create(tJob.fn)
+      s.tWorkerJob = tJob
+      if tJob.bRemote then
+        s.tWorkerArea = {tArea = tJob.tArea}
+        table.insert(s.tRemoteAreas, s.tWorkerArea)
+      end
     end
   end
   if s.worker ~= nil then
@@ -2320,16 +2527,31 @@ BuildSync.Update = function(_nDeltaTime, _bSending)
         RestoreTutorialRestriction(true)
       end
       s.worker = nil
+      if s.tWorkerJob.bRemote then
+        s.bRetry = false
+        s.tFail = {sWhy = "edit (error)"}
+        FinishRemote(s.tWorkerJob)
+      end
     elseif coroutine.status(s.worker) == "dead" then
       s.worker = nil
     end
+    if s.worker == nil and s.tWorkerArea ~= nil then
+      s.tWorkerArea.nEnd = s.nClock
+      s.tWorkerArea = nil
+    end
   end
-  if Bridge.IsApplying() then
+  for i = #s.tRemoteAreas, 1, -1 do
+    local nEnd = s.tRemoteAreas[i].nEnd
+    if nEnd ~= nil and s.nClock - nEnd > c_nRemoteAreaKeep then
+      table.remove(s.tRemoteAreas, i)
+    end
+  end
+  if Bridge.IsApplying() or s.nClock < s.nSettleHoldUntil then
     return
   end
 
   -- Commit messages can land after the commit token completes; they settle on their own.
-  local bLocal = #s.tTouched > 0
+  local bLocal = TakeOwnTouched() or #s.tTouched > 0
   for i = #s.tCommitTokens, 1, -1 do
     if s.rawUndo.IsOperationComplete(s.tCommitTokens[i]) then
       table.remove(s.tCommitTokens, i)

@@ -42,6 +42,7 @@ Bridge = {
   TakeMenuLoad = function() local f = menuLoad menuLoad = nil return f end,
   GetSession = function() return session end,
   IsPeerConnected = function() return false end,
+  NeedsRepair = function(n) return n == 2 end,
   RequestResync = function(sId) table.insert(sent, "resync:" .. tostring(sId)) end,
   GetPlayers = function() return {[0] = {sId = "9", sName = "H", sRole = "host"}, [2] = {sId = "8", sName = "B", sRole = "viewer"}}, 0 end,
   IsLoopback = function() return false end,
@@ -147,6 +148,7 @@ def main() -> int:
     UI.Update(1.0)
     st = g.state
     check(st.code == "PZ-abc123" and not st.streamer, "room code shown without streamer mode")
+    check([p.repair for p in st.players.values()] == [False, True] or [p.repair for p in st.players.values()] == [None, True], "repair shown per player")
     check([(p.slot, p.role, p.me) for p in st.players.values()] == [(0, "host", True), (2, "viewer", False)], "players by slot")
     select("pz2coop_streamer:on")
     UI.Update(1.0)

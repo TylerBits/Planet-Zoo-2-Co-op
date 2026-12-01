@@ -41,7 +41,7 @@ local c_nTerrainPacket = 0x23
 local c_nFlushInterval = 0.15
 local c_nMaxDabsPerPacket = 8
 local c_nMaxReceiveDabs = 16
-local c_nMaxRemoteQueueDabs = 512
+local c_nMaxRemoteQueueDabs = 8192 -- three players sculpting while this one holds a preview for minutes
 local c_nMaxRemoteQueueStamps = 32
 local c_nMaxBrushSizeM = 200.0
 local c_nMinBrushSizeM = 0.1
@@ -179,13 +179,13 @@ end
 TerrainSync.IsLocalTerrainBusy = IsLocalTerrainBusy
 
 local FlushPending = function()
-  if #s.tPendingDabs == 0 then
-    return
+  if #s.tPendingDabs == 0 or Bridge.IsApplying() then
+    return -- kept until the remote apply ends
   end
   local tDabs = setmetatable(s.tPendingDabs, api.json and api.json.GetArrayMetatable and api.json.GetArrayMetatable() or nil)
   s.tPendingDabs = {}
   s.nFlushTimer = 0
-  if not s.bSending or Bridge.IsApplying() then
+  if not s.bSending then
     return
   end
   BuildSync.Count("sent terrain stroke")
@@ -502,7 +502,7 @@ local InstallTerrainHook = function()
         end
       end
       ShapeStampMode.FeaturePlaced = function(self, ...)
-        if s.bSending and not Bridge.IsApplying() and c_tAllowedShapes[self.sShapeType] then
+        if s.bSending and c_tAllowedShapes[self.sShapeType] then
           local tr = self.lastCommittedTransform or (self.cShapeStampMoveObject and self.cShapeStampMoveObject:GetTransform())
           local x, y, z, yaw, pitch, roll = TransformCoords(tr)
           local sx, sy, sz = Vec3Coords(self.vSize)
@@ -510,7 +510,7 @@ local InstallTerrainHook = function()
             BuildSync.Count("sent terrain stamp")
             Log(string.format("local terrain shape stamp %s at (%.1f,%.1f,%.1f) size=(%.1f,%.1f,%.1f)",
               tostring(self.sShapeType), x, y, z, sx, sy, sz))
-            Bridge.SendPacket(c_nTerrainPacket, nil, {
+            Bridge.SendOwnEdit(c_nTerrainPacket, nil, {
               k = "terrain",
               op = "shapestamp",
               shape = self.sShapeType,
@@ -555,7 +555,7 @@ local InstallTerrainHook = function()
         end
       end
       HeightStampMode.FeaturePlaced = function(self, ...)
-        if s.bSending and not Bridge.IsApplying() and IsSafeIdent(self.sID) then
+        if s.bSending and IsSafeIdent(self.sID) then
           local tr = self.lastCommittedTransform or (self.cMoveObject and self.cMoveObject:GetTransform())
           local x, y, z, yaw, pitch, roll = TransformCoords(tr)
           local bScOk, scx, scz = pcall(function()
@@ -568,7 +568,7 @@ local InstallTerrainHook = function()
             BuildSync.Count("sent terrain stamp")
             Log(string.format("local terrain height stamp %s at (%.1f,%.1f,%.1f) scale=(%.2f,%.2f) h=%.1f",
               tostring(self.sID), x, y, z, scx, scz, nHScale))
-            Bridge.SendPacket(c_nTerrainPacket, nil, {
+            Bridge.SendOwnEdit(c_nTerrainPacket, nil, {
               k = "terrain",
               op = "heightstamp",
               sid = self.sID,
@@ -757,6 +757,21 @@ TerrainSync.Yielding_ApplyDabs = function(_tDabs)
   end)
 end
 
+-- A refused edit goes back to the front of its queue (the order of dabs matters) and is tried again a few times.
+local c_nMaxFails = 3
+local c_nRetryDelay = 2.0
+local RetryOrReport = function(_fnPutBack)
+  s.nFails = (s.nFails or 0) + 1
+  if s.nFails <= c_nMaxFails then
+    BuildSync.Count("apply retry")
+    s.nNotBefore = s.nClock + c_nRetryDelay
+    _fnPutBack()
+  else
+    s.nFails = 0
+    BuildSync.NeedRepair("terrain", nil)
+  end
+end
+
 local Job_ApplyTerrainBatch = function(_tBatch)
   if IsLocalTerrainBusy() or not BuildSync.IsUndoFree() then
     -- Put dabs back at the front of the queue without dropping them.
@@ -807,7 +822,16 @@ local Job_ApplyTerrainBatch = function(_tBatch)
   if not bOk then
     Log("terrain stroke error: " .. tostring(sError))
   end
-  BuildSync.Count(bCommitted and "applied terrain stroke" or "terrain stroke failed")
+  if bCommitted then
+    s.nFails = 0
+    BuildSync.Count("applied terrain stroke")
+  elseif nApplied > 0 then
+    RetryOrReport(function()
+      for i = #_tBatch, 1, -1 do
+        table.insert(s.tRemoteDabQueue, 1, _tBatch[i])
+      end
+    end)
+  end
   Log(string.format("remote terrain stroke (%d dabs) %s", nApplied, bCommitted and "applied" or "rejected"))
 end
 
@@ -876,7 +900,7 @@ local Job_ApplyTerrainStamp = function(_tData)
       local nWait = 0
       while oPkg:AdvanceLoading() and nWait < 300 do
         nWait = nWait + 1
-        coroutine.yield()
+        BuildSync.YieldOpen()
       end
       if not oPkg:IsReady() then
         return
@@ -941,20 +965,29 @@ local Job_ApplyTerrainStamp = function(_tData)
     table.insert(s.tRemoteStampQueue, 1, _tData)
     return
   end
-  BuildSync.Count(bCommitted and "applied terrain stamp" or "terrain stamp failed")
+  if bCommitted then
+    s.nFails = 0
+    BuildSync.Count("applied terrain stamp")
+  else
+    RetryOrReport(function() table.insert(s.tRemoteStampQueue, 1, _tData) end)
+  end
   Log(string.format("remote terrain %s %s", tostring(_tData.op), bCommitted and "applied" or "rejected"))
 end
 
 local PumpRemoteQueue = function()
-  if s.bRemoteJobQueued or IsLocalTerrainBusy() or not BuildSync.IsUndoFree() then
+  if s.bRemoteJobQueued or s.nClock < (s.nNotBefore or 0) or IsLocalTerrainBusy() or not BuildSync.IsUndoFree() then
     return
   end
   if #s.tRemoteStampQueue > 0 then
     local tStamp = table.remove(s.tRemoteStampQueue, 1)
     s.bRemoteJobQueued = true
     BuildSync.QueueRemote(function()
-      Job_ApplyTerrainStamp(tStamp)
-      s.bRemoteJobQueued = false
+      local bOk, sError = pcall(Job_ApplyTerrainStamp, tStamp)
+      s.bRemoteJobQueued = false -- also after an error: the queue must go on
+      if not bOk then
+        Log("terrain stamp job error: " .. tostring(sError))
+        BuildSync.NeedRepair("terrain", nil)
+      end
     end, false)
   elseif #s.tRemoteDabQueue > 0 then
     local tBatch = {}
@@ -964,8 +997,12 @@ local PumpRemoteQueue = function()
     end
     s.bRemoteJobQueued = true
     BuildSync.QueueRemote(function()
-      Job_ApplyTerrainBatch(tBatch)
-      s.bRemoteJobQueued = false
+      local bOk, sError = pcall(Job_ApplyTerrainBatch, tBatch)
+      s.bRemoteJobQueued = false -- also after an error: the queue must go on
+      if not bOk then
+        Log("terrain stroke job error: " .. tostring(sError))
+        BuildSync.NeedRepair("terrain", nil)
+      end
     end, false)
   end
 end
@@ -1043,6 +1080,8 @@ TerrainSync.OnPacket = function(_tMsg)
     end
     if #s.tRemoteStampQueue < c_nMaxRemoteQueueStamps then
       table.insert(s.tRemoteStampQueue, d)
+    else
+      BuildSync.NeedRepair("terrain (too much waiting)", nil)
     end
     PumpRemoteQueue()
     return true
@@ -1055,6 +1094,9 @@ TerrainSync.OnPacket = function(_tMsg)
   for i = 1, math.min(#d.dabs, c_nMaxReceiveDabs) do
     if #s.tRemoteDabQueue < c_nMaxRemoteQueueDabs then
       table.insert(s.tRemoteDabQueue, {dab = d.dabs[i], ox = nOxCm})
+    else
+      BuildSync.NeedRepair("terrain (too much waiting)", nil)
+      break
     end
   end
   PumpRemoteQueue()

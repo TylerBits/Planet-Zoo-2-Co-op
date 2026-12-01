@@ -169,6 +169,7 @@ Bridge.Open = function()
   s.sSid = "s" .. string.format("%.0f", (nNow * 1000) % 1000000000) .. string.format("%06d", math.random(0, 999999))
   s.bNeedHello = true
   s.bApplying = false
+  s.tApplyOut = nil
   return true
 end
 
@@ -389,6 +390,27 @@ Bridge.RequestResync = function(_sId)
   end
 end
 
+-- Players whose zoo misses an edit; a fresh save of the host's zoo ends that. nil = every guest.
+Bridge.MarkRepair = function(_nSlot)
+  s.tRepair = s.tRepair or {}
+  for nSlot, tPlayer in pairs(s.tPlayers or {}) do
+    if nSlot > 0 and (_nSlot == nil or _nSlot == nSlot) then
+      s.tRepair[nSlot] = tPlayer.sId
+    end
+  end
+end
+
+Bridge.ClearRepair = function(_nSlot)
+  if s.tRepair ~= nil then
+    s.tRepair[_nSlot] = nil
+  end
+end
+
+Bridge.NeedsRepair = function(_nSlot)
+  local tPlayer = s.tPlayers and s.tPlayers[_nSlot]
+  return s.tRepair ~= nil and tPlayer ~= nil and s.tRepair[_nSlot] == tPlayer.sId
+end
+
 -- The requested players still in their slots: {[slot] = player}, or nil.
 Bridge.TakeResync = function()
   local tOut = nil
@@ -474,6 +496,22 @@ end
 Bridge.EndApply = function()
   s.bApplying = false
   Bridge.SendCommand("apply_end")
+  local tOut = s.tApplyOut
+  s.tApplyOut = nil
+  for _, t in ipairs(tOut or {}) do
+    Bridge.SendPacket(t.nType, t.sFile, t.tData)
+  end
+end
+
+-- An edit that can only be the player's own (a vanilla tool told us about it): made during a remote apply, it is sent
+-- when that apply ends.
+Bridge.SendOwnEdit = function(_nType, _sFile, _tData)
+  if not s.bApplying then
+    return Bridge.SendPacket(_nType, _sFile, _tData)
+  end
+  s.tApplyOut = s.tApplyOut or {}
+  table.insert(s.tApplyOut, {nType = _nType, sFile = _sFile, tData = _tData})
+  return true
 end
 
 -- Writes queued lines into the Lua -> DLL ring. What does not fit stays in s.sTx and goes out first next time: a
@@ -871,7 +909,8 @@ local IsAllowedFromSender = function(_tMsg)
   local tPlayer = s.tPlayers and s.tPlayers[nSender]
   if tPlayer ~= nil and tPlayer.sRole == "viewer" then
     return _tMsg.nType == c_nHandshakeHello or _tMsg.nType == c_nCursor or
-      (_tMsg.nType == c_nPresenceAvatar and (d.k == nil or c_tViewerKinds[d.k] == true))
+      (_tMsg.nType == c_nPresenceAvatar and (d.k == nil or c_tViewerKinds[d.k] == true or
+        (d.k == "session" and d.op == "repair")))
   end
   return true
 end

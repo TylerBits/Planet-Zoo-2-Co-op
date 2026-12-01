@@ -289,7 +289,7 @@ CareerSync.Update = function(_nDt, _bSending)
     return
   end
   s.nPollTimer = s.nPollTimer + _nDt
-  if s.nPollTimer >= c_nPollInterval then
+  if s.nPollTimer >= c_nPollInterval and not Bridge.IsApplying() then -- else it would forget own changes unsent
     s.nPollTimer = 0
     local bOk, sErr = pcall(Poll)
     if not bOk then

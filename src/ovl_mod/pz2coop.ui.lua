@@ -460,6 +460,7 @@ local BuildPlayers = function(_Presence)
     local t = tPlayers[nSlot]
     if t ~= nil then
       table.insert(tOut, {slot = nSlot, id = t.sId, name = t.sName, role = t.sRole, me = nSlot == nSelf,
+        repair = nSelf == 0 and Bridge.NeedsRepair ~= nil and Bridge.NeedsRepair(nSlot) or nil,
         pose = nSlot ~= nSelf and _Presence ~= nil and _Presence.HasFriend(nSlot) or nil})
     end
   end
