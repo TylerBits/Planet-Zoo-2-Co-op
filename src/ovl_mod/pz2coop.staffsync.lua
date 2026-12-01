@@ -549,6 +549,16 @@ StaffSync.Update = function(_nDt, _bSending)
   end
 end
 
+-- A staff member still carried in the placement tool is not hired yet.
+StaffSync.IsIdle = function()
+  for _, tPend in pairs(s.tPending) do
+    if tPend.bCommitted then
+      return false
+    end
+  end
+  return true
+end
+
 StaffSync.IsSeeded = function()
   return s.bSeeded
 end

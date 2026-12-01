@@ -1,7 +1,7 @@
 # Wire Protocol & Steamworks P2P Specification (`docs/NETWORK_PROTOCOL.md`)
 
 ## 0. Status
-Protocol `kProtocolVersion = 0x03` (not compatible with the released 0x02; another version is disconnected). v3 is offline-tested and solo-regressed only, NOT verified between two PCs. Core packets (`0x02`/`0x03`, `0x11`, `0x20`, `0x21`, `0x22` paths) crossed two real PCs on 2026-11-25; newer sync modules are offline-tested / solo-verified. Feature claims: `docs/HANDOFF.md`.
+Protocol `kProtocolVersion = 0x04` (not compatible with the released 0x02 or with 0x03; another version is disconnected). v3 and v4 are offline-tested and solo-regressed only, NOT verified between two PCs. Core packets (`0x02`/`0x03`, `0x11`, `0x20`, `0x21`, `0x22` paths) crossed two real PCs on 2026-11-25; newer sync modules are offline-tested / solo-verified. Feature claims: `docs/HANDOFF.md`.
 
 | Tag | Packets |
 |---|---|
@@ -35,6 +35,8 @@ enum class PacketType : uint8_t {
     SAVE_CHUNK_DATA       = 0x02,
     SAVE_LOAD_COMMIT      = 0x03,
     PLAYER_LIST           = 0x04,
+    SAVE_BEGIN            = 0x05,
+    SAVE_LOADING          = 0x06,
     CURSOR_TRANSFORM_20HZ = 0x10,
     LEDGER_SYNC_1HZ       = 0x11,
     PRESENCE_AVATAR       = 0x12,
@@ -49,7 +51,7 @@ enum class PacketType : uint8_t {
 
 struct PacketHeader {
     uint32_t   magic;          // Always 0x505A3243 ('PZ2C')
-    uint8_t    version;        // Protocol version (0x03)
+    uint8_t    version;        // Protocol version (0x04)
     PacketType type;           // PacketType enum
     uint16_t   flags;          // Bit 0: LZ4 Compressed
     uint32_t   sequence;       // Unreliable packets: monotonic per connection
@@ -64,7 +66,7 @@ struct PacketHeader {
 
 ### Lobby, relay and roles (`src/proxy_dll/peer_hub.hpp`) `[IMPLEMENTED]` (offline-tested; lobby size is still 2)
 - Every guest is connected to the host only. The host stamps `sender` from the connection, checks the sender's role, and
-  forwards to the other guests. `0x01` is never forwarded. Host-only types: `0x02 0x03 0x04 0x11 0x31`.
+  forwards to the other guests. `0x01` is never forwarded. Host-only types: `0x02 0x03 0x04 0x05 0x11 0x31`.
 - `PLAYER_LIST` (`0x04`, host -> guest): `{self, list = [{slot, role = "host" | "builder" | "viewer", id, name}]}`.
 - A viewer may send `0x01 0x10 0x12`. Kinds inside JSON that only the host may send (`roster`, `crowd`, `mobs`, session
   `rep` / `host_left_world`) are refused by the receiving Lua (`pz2coop.bridge.lua`).
@@ -161,6 +163,20 @@ The receiver removes its own paths / fences in the area and places / rebuilds th
 `SAVE_CHUNK_DATA` payload: `uint32 chunk_index, uint32 chunk_count, bytes[≤256 KiB]`, sent in order.
 Sent only to the guests that joined or are resynced: Lua's bridge line is `2 <file> {"to":m}` (bit n = slot n, 1-9; the
 DLL drops a line with any other `to`). Guests that ask while a save is being written share the next one.
+
+### Join fence: `SAVE_BEGIN` (host only) / `SAVE_LOADING` (guest, not relayed) (Channel 0)
+1. Host Lua sends the command `save_begin` (`to`, `n`). On the Steam thread the DLL sends `SAVE_BEGIN` `{}` to those guests and
+   puts the event `save_fence` (`n`) into its own game's queue. Both split the guests' edits at the same place.
+2. Host Lua applies edits from before the fence and holds later ones. It saves once nothing waits to be applied or sent
+   (at most 120 s), holds its own edits from there, sends the save, then goes on with everything held.
+3. A recipient holds zoo edits from `SAVE_BEGIN` on. When the save is complete it drops the host's own (they are in the
+   save) and anything held for an earlier save, waits up to 3 s until its own last edits are sent, sends `SAVE_LOADING`,
+   loads, then replays what it held.
+4. From `SAVE_BEGIN` to `SAVE_LOADING` the host's DLL also sends a recipient its own edits back (own slot as sender),
+   because the zoo it made them in is replaced.
+5. A save that was given up: the command `save_fail` (`to`) sends `SAVE_BEGIN` `{"op":"fail"}`. A guest in the host's zoo keeps
+   it and drops its own edits that came back; a joiner leaves with `zoo_transfer_failed`.
+A save packet reaches only guests with a `SAVE_BEGIN` of their own, so a new owner of a slot never gets part of a save.
 `SAVE_LOAD_COMMIT` payload: `{}` (JSON). The client writes the reassembled file as `PZ2Coop/rx_save.bin`
 and only accepts it if every chunk arrived in sequence. Reliable sends that hit Steam's send-buffer
 limit (`k_EResultLimitExceeded`) wait in an ordered backlog instead of being dropped.
@@ -214,6 +230,7 @@ for the Esc-menu Co-op screen. There are no hotkeys any more.
 | `invite` | `id` (decimal friend SteamID) | `InviteUserToLobby` → `invited` or `error invite_failed` |
 | `set_role` | `id` (decimal SteamID), `role`: `builder` \| `viewer` | Host only; `builder` is remembered for later sessions → `players` (and `prefs` if the saved list changed), or `error invalid_player` |
 | `kick` / `ban` | `id` | Host only: closes that guest's connection; `ban` also adds it to the ban list → `peer_disconnected`, `prefs` |
+| `save_begin` / `save_fail` | `to` (mask, bit n = slot n), `n` | Host only, see Join fence → `save_fence` |
 | `unban` | `id` | → `prefs` |
 | `prefs` | `streamer?`, `hud_code?` (`"1"` / `"0"`) | Streamer mode; saved with the ban list in `<game>\PZ2Coop\coop_prefs.txt` → `prefs`. Without fields: only asks |
 | `status` | – | → `status` |
@@ -227,6 +244,7 @@ for the Esc-menu Co-op screen. There are no hotkeys any more.
 | `players` | Host only: same fields as `PLAYER_LIST` |
 | `friends` | `available` (ISteamFriends resolved), `list`: up to 40 online friends, each `{id, name, playing, lobby}`. `lobby` is non-empty when the friend is in a lobby of this game (= hosting/in a co-op room); those come first, then PZ2 players |
 | `room_code`, `lobby_joined`, `peer_connected`, `peer_disconnected`, `left` | `peer_connected` / `peer_disconnected` name the player: `slot`, `id`, `name` (a guest only ever gets them for the host, slot 0). `peer_disconnected` also has `connected`: whether anybody is still connected; while true, Lua clears only that slot. It has `reason` (`kicked` / `banned`) when the host removed the player; a removed guest then gets that as its `error`. A guest whose connection closes also gets `left` + `error` (`connect_failed` before it was connected, `connection_lost` after): it has no reconnect |
+| `save_fence` | Host only: answer to `save_begin`, same `n` (see Join fence) |
 | `save_progress` | Guest only, one per received park-save chunk: `got`, `total` (chunks), `bytes` so far. Written by `file_bridge.cpp`; shown as "Step 3 of 3" on the Co-op screen |
 | `avatar` | `id`, `size` (32), `rgb`: base64 of size×size×3 bytes (Steam small avatar, alpha dropped). Lua stores it in data-store key `ui.pz2coopAv_<id>` as `"<size>:<rgb>"`; JS paints it on a canvas |
 | `invited` | `id` |

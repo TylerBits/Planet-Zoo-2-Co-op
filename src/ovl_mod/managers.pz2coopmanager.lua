@@ -103,6 +103,9 @@ end
 
 local c_nHandshakeHello = 0x01
 local c_nSaveChunkData = 0x02
+local c_nLoadWait = 3.0 -- s a guest waits for its own last edits to be sent before it loads the host's zoo
+local c_nJoinWaitNotice = 5.0 -- s until the host is told that somebody waits to join
+local c_nJoinWaitLimit = 120.0 -- s a save waits for edits still to be applied or sent
 local c_nSaveLoadCommit = 0x03
 local c_nLedgerSync = 0x11
 local c_nLedgerInterval = 1.0
@@ -144,6 +147,12 @@ local c_tProbeTypes = {
   "MsgType_RideEditedMessage",
 }
 
+-- Every remote edit is applied and every own edit was sent, so a save taken now matches the edit stream.
+local IsSettled = function()
+  return not Bridge.IsApplying() and BuildSync.IsIdle() and RegionSync.IsIdle() and WaterSync.IsIdle() and
+    TerrainSync.IsIdle() and StaffSync.IsIdle()
+end
+
 PZ2CoopManager.Init = function(self, _tProperties, _tEnvironment)
   Bridge.Log("park manager Init")
   self.tEnvironment = _tEnvironment -- the park's environment; api.game.GetEnvironment() is the game-level one
@@ -153,6 +162,7 @@ PZ2CoopManager.Init = function(self, _tProperties, _tEnvironment)
   self.nLedgerTimer = 0
   self.bLedgerDirty = false
   self.saveJob = nil
+  self.sLoadFile = nil
   self.tBaselineTo = nil -- slots waiting for the next save: slot -> Steam ID
   self.tProbeCounts = {}
   self.tReceivers = {}
@@ -176,7 +186,7 @@ PZ2CoopManager.Shutdown = function(self)
   end
   s_tHostRep = nil
   Bridge.SetHandler(nil)
-  Bridge.ReleaseEdits() -- a save job dies with this manager
+  self:_EndSaveJob() -- it dies with this manager
   self.nAutoBaselineTimer = nil
   self.nReturnToMenuTimer = nil
   for nType, fnReceiver in pairs(self.tReceivers) do
@@ -438,7 +448,16 @@ PZ2CoopManager._Advance = function(self)
     Bridge.Log("resync: host requested fresh baseline send")
     self:_SendBaseline()
   end
-  self:_UpdateSaveJob()
+  self:_UpdateSaveJob(nDt)
+  if self.sLoadFile ~= nil then
+    self.nLoadAge = self.nLoadAge + nDt
+    if IsSettled() or self.nLoadAge >= c_nLoadWait then
+      local sFile = self.sLoadFile
+      self.sLoadFile = nil
+      Bridge.BeginLoad()
+      self:_LoadBaseline(sFile)
+    end
+  end
   self:_UpdateLedger(nDt)
 end
 
@@ -590,6 +609,9 @@ PZ2CoopManager._OnSessionEvent = function(self, _tEvent)
     elseif sCode == "connect_failed" then
       self:_Notify("Could not connect to host", "Red")
     elseif sCode == "zoo_transfer_failed" then
+      if Bridge.HasHostZoo() then
+        self:_ScheduleReturnToMenu(2.0, "zoo transfer failed")
+      end
       self:_Notify("Host zoo download failed", "Red")
     end
   end
@@ -609,7 +631,7 @@ PZ2CoopManager._OnMessage = function(self, _tMsg)
     return
   end
   if _tMsg.nType == c_nSaveLoadCommit and _tMsg.sFile ~= nil then
-    self:_LoadBaseline(_tMsg.sFile)
+    self.sLoadFile, self.nLoadAge = _tMsg.sFile, 0
   elseif _tMsg.nType == c_nLedgerSync then
     self:_ApplyLedger(_tMsg.tData)
   elseif _tMsg.nType == c_nSessionPacket and type(_tMsg.tData) == "table" and _tMsg.tData.k == "session" then
@@ -661,43 +683,86 @@ PZ2CoopManager._StartSaveJob = function(self)
     Bridge.Log("baseline save not needed: no guest to send it to")
     return
   end
+  -- Recipients still here, as a mask (bit n = slot n), and their names.
+  local Recipients = function()
+    local nTo, tNames = 0, {}
+    local tPlayers = Bridge.GetPlayers()
+    for nSlot, sId in pairs(tTo) do
+      if tPlayers[nSlot] ~= nil and tPlayers[nSlot].sId == sId then
+        nTo = nTo + (1 << nSlot)
+        table.insert(tNames, tPlayers[nSlot].sName)
+      end
+    end
+    return nTo, table.concat(tNames, ", ")
+  end
+  self.nSaveTo = Recipients()
+  self.nSaveAge = 0
+  if self.nSaveTo == 0 and not Bridge.IsLoopback() then
+    return -- left again
+  end
   self.saveJob = coroutine.create(function()
+    Bridge.StartFence(self.nSaveTo)
+    local bNotified = false
+    while not (Bridge.IsFenced() and IsSettled()) do
+      local nTo, sNames = Recipients()
+      if nTo == 0 and not Bridge.IsLoopback() then
+        Bridge.Log("baseline save not needed: the guest left")
+        return
+      end
+      if self.nSaveAge >= c_nJoinWaitLimit then
+        self:_Notify("Could not send your zoo to " .. sNames .. ": edits were still waiting", "Red")
+        Bridge.Log("baseline save given up after " .. c_nJoinWaitLimit .. " s: fenced=" .. tostring(Bridge.IsFenced()))
+        return
+      end
+      if not bNotified and self.nSaveAge >= c_nJoinWaitNotice then
+        bNotified = true
+        self:_Notify(sNames .. " is waiting for your zoo: finish what you are placing", nil)
+      end
+      coroutine.yield()
+    end
     local parkLoadSaveManager = api.game.GetEnvironment():RequireInterface("Interfaces.IParkLoadSaveManager")
     Bridge.HoldEdits()
     local bOk, sResult = parkLoadSaveManager:SaveParkToFile(Bridge.GetPrefix() .. c_sBaselineName, false, true)
     Bridge.Log("baseline save ok=" .. tostring(bOk) .. " result=" .. tostring(sResult))
     if bOk then
-      local nTo = 0 -- bit n = slot n
-      local tPlayers = Bridge.GetPlayers()
-      for nSlot, sId in pairs(tTo) do
-        if tPlayers[nSlot] ~= nil and tPlayers[nSlot].sId == sId then -- may have left while saving
-          nTo = nTo + (1 << nSlot)
-        end
-      end
+      local nTo = Recipients() -- may have left while saving
       if nTo ~= 0 or Bridge.IsLoopback() then
         Bridge.SendPacket(c_nSaveChunkData, c_sBaselineName .. ".bin", {to = nTo})
         self.bLedgerDirty = true
+        self.nSaveTo = 0 -- sent: nothing to take back
       end
     end
   end)
 end
 
-PZ2CoopManager._UpdateSaveJob = function(self)
+-- Also when the save failed or the park closes: everything that waited goes on, and the recipients learn of a failure.
+PZ2CoopManager._EndSaveJob = function(self)
+  local bRan = self.saveJob ~= nil
+  self.saveJob = nil
+  if bRan and (self.nSaveTo or 0) ~= 0 then
+    Bridge.SendCommand("save_fail", {to = self.nSaveTo})
+  end
+  self.nSaveTo = 0
+  Bridge.ReleaseEdits() -- after the save packet
+  if bRan then
+    Bridge.EndFence()
+  end
+end
+
+PZ2CoopManager._UpdateSaveJob = function(self, _nDt)
   if self.saveJob == nil and self.tBaselineTo ~= nil then
     self:_StartSaveJob()
   end
   if self.saveJob == nil then
     return
   end
+  self.nSaveAge = self.nSaveAge + _nDt
   local bOk, sError = coroutine.resume(self.saveJob)
   if not bOk then
     Bridge.Log("baseline job failed: " .. tostring(sError))
-    self.saveJob = nil
-  elseif coroutine.status(self.saveJob) == "dead" then
-    self.saveJob = nil
   end
-  if self.saveJob == nil then
-    Bridge.ReleaseEdits() -- after the save packet; also when saving failed
+  if not bOk or coroutine.status(self.saveJob) == "dead" then
+    self:_EndSaveJob()
   end
 end
 

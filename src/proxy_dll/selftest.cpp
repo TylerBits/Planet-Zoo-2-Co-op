@@ -225,7 +225,7 @@ int main(int argc, char** argv) {
         check(host.got.size() == 1 && host.got[0].sender == 1 && guests[1].got.size() == 1 && guests[1].got[0].sender == 1,
               "a guest cannot pose as the host");
         clear();
-        for (const T t : {T::SAVE_CHUNK_DATA, T::SAVE_LOAD_COMMIT, T::PLAYER_LIST, T::LEDGER_SYNC_1HZ, T::ANIMAL_WAYPOINT_10HZ}) {
+        for (const T t : {T::SAVE_CHUNK_DATA, T::SAVE_LOAD_COMMIT, T::SAVE_BEGIN, T::PLAYER_LIST, T::LEDGER_SYNC_1HZ, T::ANIMAL_WAYPOINT_10HZ}) {
             f = forge(t, 0, pz2::kProtocolVersion, 1);
             host.hub->receive(100, f.data(), f.size());
             guests[0].hub->sendLocal(bytes(t, "{}"));
@@ -309,12 +309,19 @@ int main(int argc, char** argv) {
         clear();
 
         // A park save alone never counts as being behind.
+        host.hub->saveBegin(8);
         guests[2].full = true;
         for (int i = 0; i < 400; ++i) {
             host.hub->sendLocal(bytes(T::SAVE_CHUNK_DATA, noise));
         }
         check(host.dropped.empty(), "a long park save does not drop the guest");
         guests[2].full = false;
+        host.hub->flushReliable();
+        check(std::count_if(guests[2].got.begin(), guests[2].got.end(),
+                            [](const Got& m) { return m.type == T::SAVE_CHUNK_DATA; }) == 400,
+              "the whole long save arrives");
+        host.hub->sendLocal(bytes(T::SAVE_LOAD_COMMIT, "{}"));
+        guests[2].hub->sendLocal(bytes(T::SAVE_LOADING, "{}"));
         clear();
 
         // B1: a park save meant for one guest, from Lua's line to the wire as drainOutgoing sends it.
@@ -325,6 +332,7 @@ int main(int argc, char** argv) {
             fs::remove_all(dir, ec);
             pz2::FileBridge bridge;
             check(bridge.open(dir), "b1: bridge opens");
+            host.hub->saveBegin(4);
             std::ofstream(dir / "save.bin", std::ios::binary) << "PARK";
             bridge.ingestFromLua("{\"cmd\":\"hello\",\"sid\":\"b1\"}\n2 save.bin {\"to\":4}\n",
                                  [&](bool text, std::string_view d, std::uint16_t to) {
@@ -345,9 +353,75 @@ int main(int argc, char** argv) {
             }
             check(pz2::saveRecipients(R"({"to":2})") == 2 && pz2::saveRecipients(R"({"to":1022.0})") == 1022,
                   "b1: valid recipients");
+            host.hub->saveBegin(2 | 8);
             host.hub->sendLocal(bytes(T::SAVE_LOAD_COMMIT, "{}"), 2 | 8);
             check(saves(guests[0]) == 1 && saves(guests[1]) == 1 && saves(guests[2]) == 1, "b1: one save for two guests");
+            for (Node& g : guests) {
+                g.hub->sendLocal(bytes(T::SAVE_LOADING, "{}"));
+            }
+            check(std::none_of(host.got.begin(), host.got.end(), [](const Got& m) { return m.type == T::SAVE_LOADING; }),
+                  "fence: SAVE_LOADING is for the host's DLL only");
             fs::remove_all(dir, ec);
+        }
+        clear();
+
+        // Join fence for guest 2 (index 1).
+        {
+            const auto edit = [&](Node& n, const char* body) { n.hub->sendLocal(bytes(T::ACTION_PLACE_OBJECT, body)); };
+            const auto texts = [](const Node& n) {
+                std::string out;
+                for (const Got& m : n.got) {
+                    out += (m.type == T::SAVE_BEGIN ? "B" : m.type == T::SAVE_LOAD_COMMIT ? "C" : "") + m.body + " ";
+                }
+                return out;
+            };
+            edit(guests[0], "{1}");
+            edit(guests[1], "{2}");
+            host.hub->saveBegin(4);
+            edit(guests[0], "{3}");
+            edit(guests[1], "{4}");
+            guests[1].hub->sendLocal(bytes(T::PRESENCE_AVATAR, "{look}"));
+            check(texts(host) == "{1} {2} {3} {4} {look} ", "fence: the host's game gets every edit once");
+            check(texts(guests[0]) == "{2} {4} {look} " && texts(guests[2]) == "{1} {2} {3} {4} {look} ",
+                  "fence: the other guests notice nothing");
+            check(texts(guests[1]) == "{1} B{} {3} {4} ", "fence: splits the stream, own edits after it come back, looks do not");
+            check(guests[1].got.back().sender == 2, "fence: an own edit that comes back carries the own slot");
+            host.hub->sendLocal(bytes(T::SAVE_LOAD_COMMIT, "{}"), 4);
+            host.hub->sendLocal(bytes(T::SAVE_LOAD_COMMIT, "{}"), 4);
+            check(texts(guests[1]) == "{1} B{} {3} {4} C{} ", "fence: no save packet without a fence of its own");
+            edit(guests[1], "{5}");
+            guests[1].hub->sendLocal(bytes(T::SAVE_LOADING, "{}"));
+            edit(guests[1], "{6}");
+            check(texts(guests[1]) == "{1} B{} {3} {4} C{} {5} ", "fence: own edits come back until the guest loads");
+            clear();
+
+            // A second save begins before the guest says that it loads the first one.
+            host.hub->saveBegin(4);
+            host.hub->sendLocal(bytes(T::SAVE_LOAD_COMMIT, "{}"), 4);
+            host.hub->saveBegin(4);
+            guests[1].hub->sendLocal(bytes(T::SAVE_LOADING, "{}"));
+            edit(guests[1], "{7}");
+            check(texts(guests[1]) == "B{} C{} B{} {7} ", "fence: still on for the second save");
+            host.hub->saveFail(4);
+            host.hub->saveFail(4);
+            edit(guests[1], "{8}");
+            check(texts(guests[1]) == "B{} C{} B{} {7} B{\"op\":\"fail\"} ", "fence: a failed save is told once and ends it");
+            clear();
+
+            // The recipient leaves during the transfer; whoever takes its slot gets no part of that save.
+            host.hub->saveBegin(8);
+            host.hub->sendLocal(bytes(T::SAVE_CHUNK_DATA, "12345678x"), 8);
+            host.hub->removePeer(102);
+            check(host.hub->addPeer(102, 1002) == 3, "fence: the slot has a new owner");
+            clear();
+            host.hub->sendLocal(bytes(T::SAVE_CHUNK_DATA, "12345678x"), 8);
+            host.hub->sendLocal(bytes(T::SAVE_LOAD_COMMIT, "{}"), 8);
+            host.hub->saveFail(8);
+            edit(guests[2], "{9}");
+            check(guests[2].got.empty(), "fence: nothing of it reaches the new owner of the slot");
+            clear();
+            guests[1].hub->saveBegin(0xFFFF);
+            check(host.got.empty(), "fence: a guest cannot begin one");
         }
         clear();
 

@@ -781,6 +781,10 @@ WaterSync.ResetSnapshot = function()
   s.nStartedAt = s.nClock
 end
 
+WaterSync.IsIdle = function()
+  return not s.bDirty and not s.bAbsorb and #s.tPlumb == 0
+end
+
 WaterSync.Update = function(_nDt, _bSending)
   if not s.bInstalled then
     return

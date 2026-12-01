@@ -39,7 +39,7 @@ api = {
   game = {GetEnvironment = function() return tEnv end},
 }
 local noopSync = {Install = function() end, Uninstall = function() end, Update = function() end,
-  ResetSnapshot = function() end, OnPacket = function() return false end, OnPeerConnected = function() end,
+  ResetSnapshot = function() end, IsIdle = function() return true end, OnPacket = function() return false end, OnPeerConnected = function() end,
   Summary = function() return "" end}
 local stubs = {
   ["Environment.ModuleMutators"] = {Manager = function() return function(m) return m end end},

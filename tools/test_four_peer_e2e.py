@@ -29,7 +29,7 @@ LINE = re.compile(r"^(\d+) (\S+) (.*)$", re.S)
 WORLD = r"""
 state.parts, state.chunks, state.heights, state.files = {}, {}, {}, {}
 state.editorBusy, state.editorRefuse, state.stealUndo, state.previewFrames = false, false, false, 0
-state.loadDelay, state.saveTicks, state.loadTicks, state.reloads = 0, 3, 5, 0
+state.loadDelay, state.saveTicks, state.loadTicks, state.reloads, state.saveFails = 0, 3, 5, 0, false
 inbox = {}
 local c_nPartEntity = 1000000
 local loadedBlueprint, pendingLoad = nil, nil
@@ -250,6 +250,7 @@ parkLoadSaveManager.SaveParkToFile = function(_, sPath)
   call("SaveParkToFile", sPath)
   local sJson = worldJson()
   for _ = 1, state.saveTicks do coroutine.yield() end -- vanilla yields until the file is written (LUA_API_MAP.md)
+  if state.saveFails then return false, "disk full" end
   state.files[baseName(sPath) .. ".bin"] = sJson
   return true, "ok"
 end
@@ -386,6 +387,15 @@ class Peer:
         heights = {k: round(float(v), 3) for k, v in sorted(raw["heights"].items())} if isinstance(raw["heights"], dict) else {}
         return {"parts": rows(raw["parts"]), "chunks": rows(raw["chunks"]), "heights": {k: v for k, v in heights.items() if v}}
 
+    def may_build(self):
+        """A park is up, and no remote apply (or its grace time) would swallow the edit: that is flaw A9."""
+        return self.rt.execute('''
+          local s = __PZ2CoopBridgeState
+          if mgr == nil or s.bLoading then return false end
+          local B = require("PZ2Coop.BuildSync")
+          local _, b = debug.getupvalue(B.IsIdle, 1)
+          return B.IsIdle() and not Bridge.IsApplying() and b.nClock > b.nRemoteGraceUntil''')
+
     def part_spots(self, name):
         return sorted((p["x"], p["z"]) for p in map(json.loads, self.world()["parts"]) if p["name"] == name)
 
@@ -406,10 +416,14 @@ class Wire:
         self.now = 0.0
         self.peers = [Peer(i) for i in range(4)]
         self.roles = {}  # connected guests: slot -> "builder" / "viewer"
+        self.saving = set()  # PeerHub::Peer::saving
+        self.echo = {}  # PeerHub::Peer::echo
         self.links = {}  # (from, to) -> [(due, sender, type, body, blob)], in order
         self.sent = []  # (slot, type, data) as each game sent it
         self.got = []  # (slot, sender, type, data) as each game received it
         self.rx = 0
+        self.lose_saves = False
+        self.held = []
         for p in self.peers:
             for _ in range(60):  # past the startup windows
                 p.g.frame()
@@ -446,6 +460,8 @@ class Wire:
 
     def disconnect(self, slot):  # steam_p2p.cpp onClosed, both ends
         del self.roles[slot]
+        self.saving.discard(slot)
+        self.echo.pop(slot, None)
         self.links.pop((0, slot), None)
         self.links.pop((slot, 0), None)
         self.host.event(event="peer_disconnected", slot=slot, id=str(1000 + slot), name=NAMES[slot], connected=bool(self.roles))
@@ -453,7 +469,12 @@ class Wire:
         self.peers[slot].event(event="peer_disconnected", slot=0, id="1000", name=NAMES[0], connected=False)
         self.peers[slot].event(event="left")
 
+    def save_count(self):
+        return sum(1 for c in self.host.g.calls.values() if c["name"] == "SaveParkToFile")
+
     def deliver(self, to, sender, ptype, body, blob):
+        if ptype == 0x02 and self.lose_saves:
+            return
         self.got.append((to, sender, ptype, json.loads(body)))
         if ptype == 0x02:
             if blob is not None:  # the DLL assembles the chunks and hands over the load commit
@@ -465,11 +486,34 @@ class Wire:
     def host_receive(self, slot, ptype, body, blob):  # PeerHub::receive on the host
         if slot not in self.roles or ptype in HOST_ONLY or (self.roles[slot] == "viewer" and ptype not in VIEWER_MAY_SEND):
             return
+        if ptype == 0x06:
+            self.echo[slot] = max(0, self.echo.get(slot, 0) - 1)
+            return
         if ptype != 0x01:
             for other in self.roles:
-                if other != slot:
+                if other != slot or (self.echo.get(slot) and ptype in (0x20, 0x21, 0x22, 0x23, 0x30)):
                     self.put(0, other, slot, ptype, body, blob)
         self.deliver(0, slot, ptype, body, blob)
+
+    def command(self, p, cmd):  # steam_p2p.cpp handleCommand
+        if p.slot and cmd["cmd"] == "leave" and p.slot in self.roles:
+            self.disconnect(p.slot)
+        if p.slot == 0 and cmd["cmd"] in ("save_begin", "save_fail"):
+            to = int(cmd["to"])
+            assert to & 1 == 0 and 0 < to < 1 << 10, cmd
+            for s in self.roles:
+                if not to >> s & 1:
+                    continue
+                if cmd["cmd"] == "save_begin":
+                    self.saving.add(s)
+                    self.echo[s] = self.echo.get(s, 0) + 1
+                    self.put(0, s, 0, 0x05, "{}")
+                elif s in self.saving:
+                    self.saving.discard(s)
+                    self.echo[s] = max(0, self.echo[s] - 1)
+                    self.put(0, s, 0, 0x05, '{"op":"fail"}')
+            if cmd["cmd"] == "save_begin":
+                self.host.event(event="save_fence", n=cmd["n"])
 
     def drain(self, p, send=True):
         for line in list(p.g.drainLines().values()):
@@ -477,6 +521,8 @@ class Wire:
                 cmd = json.loads(line)
                 if cmd.get("cmd") == "diag":
                     p.logs.append(cmd["msg"])
+                elif send:
+                    self.command(p, cmd)
                 continue
             m = LINE.match(line)
             assert m, f"bad bridge line {line!r}"
@@ -490,7 +536,9 @@ class Wire:
                 to = json.loads(body)["to"] if ptype == 0x02 else ALL_SLOTS
                 assert ptype != 0x02 or (to & 1 == 0 and 0 < to < 1 << 10), f"save recipients {to}"
                 for s in self.roles:
-                    if to >> s & 1:
+                    if to >> s & 1 and (ptype != 0x02 or s in self.saving):
+                        if ptype == 0x02:
+                            self.saving.discard(s)
                         self.put(0, s, 0, ptype, body, blob)  # sendLocal: everyone connected, or a save's recipients
             elif p.slot in self.roles and ptype not in HOST_ONLY:  # a guest's own DLL refuses host-only types too
                 self.put(p.slot, 0, p.slot, ptype, body, blob)
@@ -701,15 +749,171 @@ def case_b3():
     w.step(1.5)  # the save for guest 2 has its content, its file is not ready
     w.peers[1].g.placePart("rock", 10, 0, 10)
     w.step(1.5)
-    assert w.host.part_spots("rock"), "the edit did not reach the host during the save"
+    assert not w.host.part_spots("rock"), "the edit did not wait behind the fence"
     w.connect(3)
     w.step(20)
+    w.assert_same("after both joins")
     w.assert_no_errors()
     saves = sum(1 for c in w.host.g.calls.values() if c["name"] == "SaveParkToFile") - 1  # minus guest 1's own join
     assert w.peers[3].g.state["reloads"] >= 1, "the second joiner got no save at all"
     assert w.peers[3].part_spots("rock"), "the second joiner only got the save taken before it connected"
     assert saves == 2, f"{saves} save(s) for 2 joins"
     assert w.peers[2].g.state["reloads"] == 1, "the first joiner was reloaded for the second"
+
+
+def case_b2():
+    """A builder's edit still waits on the host when the host saves for a joiner."""
+    w = session(slots=(1, 2))
+    w.host.g.state["editorBusy"] = True
+    w.peers[1].g.placePart("rock", 10, 0, 10)
+    w.step(3)
+    assert w.host.part_spots("rock") == [] and w.peers[2].part_spots("rock"), "the edit is not waiting on the host only"
+    w.connect(3)
+    w.step(8)
+    w.host.g.state["editorBusy"] = False
+    w.step(10)
+    w.assert_no_errors()
+    assert w.peers[3].g.state["reloads"] == 1, "the joiner did not load the zoo once"
+    assert w.host.part_spots("rock"), "the host never applied the edit"
+    assert w.peers[3].part_spots("rock"), "an edit of another builder is neither in the joiner's save nor replayed"
+    w.assert_same("after the join")
+
+
+def case_b2_during_save():
+    """A builder places a part after the save for a joiner took its content, before the joiner starts holding edits."""
+    w = session(slots=(1,))
+    w.host.g.state["saveTicks"] = 40
+    w.connect(2)
+    w.step(1.5)
+    w.peers[1].g.placePart("rock", 10, 0, 10)
+    w.step(12)
+    w.assert_no_errors()
+    assert w.peers[2].g.state["reloads"] == 1 and w.host.part_spots("rock"), "no join, or the host lacks the edit"
+    assert w.peers[2].part_spots("rock"), "the joiner lost an edit made while its save was written"
+    w.assert_same("after the join")
+
+
+def case_b5():
+    """The host's brush is down when the save for a joiner is taken: the dab is in the save and is also sent afterwards."""
+    w = session(slots=(1,))
+    w.connect(3)
+    w.host.g.dab("push", 0, 90, 1, True)
+    w.step(1)
+    w.host.g.releaseBrush()
+    w.step(15)
+    w.assert_no_errors()
+    assert w.peers[3].g.state["reloads"] == 1 and w.edits_sent(0, 0x23), "no join, or the dab was not sent"
+    heights = [p.world()["heights"].get("0,90") for p in (w.host, w.peers[3])]
+    assert heights[0] == 1, heights
+    assert heights[1] == 1, f"a dab already in the save was applied again: host and joiner have {heights}"
+
+
+def case_resync_both_sides():
+    """Everyone builds while two guests are resynced: nothing is lost, nothing is doubled, the third does not reload."""
+    for seed in range(4):
+        w = session(delays=(0.1, 0.4, 0.8), seed=seed, jitter=0.2)
+        before = [w.peers[s].g.state["reloads"] for s in (1, 2, 3)]
+        w.host.g.state["saveTicks"] = 15
+        w.host.g.mgr._SendBaseline(w.host.g.mgr, 1)
+        w.host.g.mgr._SendBaseline(w.host.g.mgr, 2)
+        n = 0
+        for _ in range(60):
+            for p in w.peers:
+                if w.rng.random() < 0.3 and p.may_build():
+                    n += 1
+                    p.g.placePart(f"rock{n}", 5 * n, 0, 5 * p.slot)
+            w.step(0.1)
+            w.held += [sum(1 for _ in p.g["__PZ2CoopBridgeState"]["tHeldIn"] or ()) for p in w.peers[1:3]]
+        w.step(30)
+        w.assert_no_errors()
+        assert n >= 20 and any(b for b in w.held), f"seed {seed}: {n} edits, held at the guests: {w.held}"
+        assert [w.peers[s].g.state["reloads"] - b for s, b in zip((1, 2, 3), before)] == [1, 1, 0], "reloads"
+        w.assert_same(f"after the resync (seed {seed})")
+        lost = [k for k in range(1, n + 1) if len(w.host.part_spots(f"rock{k}")) != 1]
+        assert not lost, f"seed {seed}: lost or doubled on the host: {lost}"
+
+
+def case_edit_before_load():
+    """A resynced guest draws a path just before its save arrives: it is sent before the zoo is replaced."""
+    w = session(slots=(1, 2))
+    w.host.g.mgr._SendBaseline(w.host.g.mgr, 1)
+    while not w.edits_sent(0, 0x02):
+        w.step(TICK)
+    w.peers[1].g.drawPath(0, 10, 0, 10, "A")
+    w.step(15)
+    w.assert_no_errors()
+    assert [w.peers[s].g.state["reloads"] for s in (1, 2)] == [2, 1], "reloads"
+    assert w.host.path_tags() == ["A"], f"the guest's last path is lost: {w.host.path_tags()}"
+    w.assert_same("after the resync")
+
+
+def case_two_joins_at_once():
+    """Two guests connect in the same moment: one save, shared."""
+    w = session(slots=(1,))
+    saves = w.save_count()
+    w.connect(2)
+    w.connect(3)
+    w.peers[1].g.placePart("rock", 10, 0, 10)
+    w.step(15)
+    w.assert_no_errors()
+    assert w.save_count() - saves == 1, "two joins at once need one save"
+    assert [w.peers[s].g.state["reloads"] for s in (1, 2, 3)] == [1, 1, 1], "reloads"
+    w.assert_same("after the joins")
+
+
+def case_failed_save():
+    """Saving fails: everything that waited goes on; a resynced guest keeps its zoo, a joiner's join ends with an error."""
+    w = session(slots=(1, 2))
+    w.host.g.state["saveFails"] = True
+    w.host.g.state["saveTicks"] = 30
+    w.host.g.mgr._SendBaseline(w.host.g.mgr, 1)
+    w.connect(3)
+    w.step(1)
+    w.host.g.placePart("hostrock", 10, 0, 10)
+    w.peers[1].g.placePart("ownrock", 20, 0, 10)
+    w.peers[2].g.placePart("rock", 30, 0, 10)
+    w.peers[1].g.dab("push", 0, 90, 1, False)
+    w.step(10)
+    w.assert_no_errors()
+    assert w.host.world()["heights"] == {"0,90": 1.0}, f"the dab is lost or doubled: {w.host.world()['heights']}"
+    assert sorted(w.roles) == [1, 2], f"still here: {sorted(w.roles)}"
+    assert w.peers[3].g["__PZ2CoopBridgeState"]["tSession"]["sError"] == "zoo_transfer_failed", "the joiner got no error"
+    assert [w.peers[s].g.state["reloads"] for s in (1, 2)] == [1, 1], "reloads"
+    for name in ("hostrock", "ownrock", "rock"):
+        assert len(w.host.part_spots(name)) == 1, f"{name} lost or doubled"
+    w.assert_same("after the failed save")
+
+
+def case_join_time_limit():
+    """The host never finishes its preview: told who waits, the join ends after 120 s, the edits are applied afterwards."""
+    w = session(slots=(1, 2))
+    w.host.g.dab("push", 50, 90, 1, True)  # the host holds its brush: remote dabs wait
+    w.peers[1].g.dab("push", 0, 90, 1, False)
+    w.step(4)
+    assert "0,90" in w.peers[2].world()["heights"] and "0,90" not in w.host.world()["heights"], "the dab is not waiting on the host only"
+    saves = w.save_count()
+    w.connect(3)
+    w.step(8)
+    texts = [p["tEntry"]["sNotificationString"] for p in w.host.g.popouts.values()]
+    assert any("Cid is waiting for your zoo" in x for x in texts), texts
+    w.peers[2].g.placePart("rock2", 20, 0, 10)
+    w.step(118)
+    w.host.g.releaseBrush()
+    w.step(8)
+    assert w.save_count() == saves and 3 not in w.roles, "the join did not end"
+    texts = [p["tEntry"]["sNotificationString"] for p in w.host.g.popouts.values()]
+    assert any("Could not send your zoo to Cid" in x for x in texts), texts
+    assert w.host.part_spots("rock2"), "an edit that waited behind the fence is lost"
+
+
+def case_lost_save():
+    """The save never arrives: the guest's join ends with an error after the hold time."""
+    w = session(slots=(1,))
+    w.connect(2)
+    w.lose_saves = True
+    w.step(310)
+    assert 2 not in w.roles and 1 in w.roles, f"still here: {sorted(w.roles)}"
+    assert w.peers[2].g["__PZ2CoopBridgeState"]["tSession"]["sError"] == "zoo_transfer_failed", "no error"
 
 
 def case_version_mismatch():
@@ -879,54 +1083,10 @@ def flaw_a9():
     flaw_unless(all(p.part_spots("own_rock") for p in w.peers), "a part placed during a remote apply was never sent")
 
 
-def flaw_b2():
-    """A builder's edit still waits on the host when the host saves for a joiner."""
-    w = session(slots=(1, 2))
-    w.host.g.state["editorBusy"] = True
-    w.peers[1].g.placePart("rock", 10, 0, 10)
-    w.step(3)
-    assert w.host.part_spots("rock") == [] and w.peers[2].part_spots("rock"), "the edit is not waiting on the host only"
-    w.connect(3)
-    w.step(8)
-    w.host.g.state["editorBusy"] = False
-    w.step(10)
-    w.assert_no_errors()
-    assert w.peers[3].g.state["reloads"] == 1, "the joiner did not load the zoo once"
-    assert w.host.part_spots("rock"), "the host never applied the edit"
-    flaw_unless(w.peers[3].part_spots("rock"), "an edit of another builder is neither in the joiner's save nor replayed")
-
-
-def flaw_b2_during_save():
-    """A builder places a part after the save for a joiner took its content, before the joiner starts holding edits."""
-    w = session(slots=(1,))
-    w.host.g.state["saveTicks"] = 40
-    w.connect(2)
-    w.step(1.5)
-    w.peers[1].g.placePart("rock", 10, 0, 10)
-    w.step(12)
-    w.assert_no_errors()
-    assert w.peers[2].g.state["reloads"] == 1 and w.host.part_spots("rock"), "no join, or the host lacks the edit"
-    flaw_unless(w.peers[2].part_spots("rock"), "the joiner lost an edit made while its save was written")
-
-
-def flaw_b5():
-    """The host's brush is down when the save for a joiner is taken: the dab is in the save and is also sent afterwards."""
-    w = session(slots=(1,))
-    w.connect(3)
-    w.host.g.dab("push", 0, 90, 1, True)
-    w.step(1)
-    w.host.g.releaseBrush()
-    w.step(15)
-    w.assert_no_errors()
-    assert w.peers[3].g.state["reloads"] == 1 and w.edits_sent(0, 0x23), "no join, or the dab was not sent"
-    heights = [p.world()["heights"].get("0,90") for p in (w.host, w.peers[3])]
-    assert heights[0] == 1, heights
-    flaw_unless(heights[1] == 1, f"a dab already in the save was applied again: host and joiner have {heights}")
-
-
-CASES = [case_relay, case_hub_rules, case_orders, case_controls, case_b4, case_version_mismatch, case_b6, case_b1, case_b3]
-KNOWN_FAILURES = [flaw_a2, flaw_a3, flaw_a4, flaw_a5_editor_busy, flaw_a5_refused, flaw_a5_undo_retries, flaw_a8, flaw_a9,
-                  flaw_b2, flaw_b2_during_save, flaw_b5]
+CASES = [case_relay, case_hub_rules, case_orders, case_controls, case_b4, case_version_mismatch, case_b6, case_b1, case_b3, case_b2,
+         case_b2_during_save, case_b5, case_resync_both_sides, case_edit_before_load, case_two_joins_at_once, case_failed_save, case_join_time_limit,
+         case_lost_save]
+KNOWN_FAILURES = [flaw_a2, flaw_a3, flaw_a4, flaw_a5_editor_busy, flaw_a5_refused, flaw_a5_undo_retries, flaw_a8, flaw_a9]
 
 
 def verdict(fn, known):

@@ -38,7 +38,7 @@ local c_sEnginePrefix = "/run/PZ2Coop/"
 -- Solo test mode (Bridge.SetLoopback): mirror offset and a cap so a leaking echo cannot loop forever.
 local c_nLoopOffsetCm = 5000 -- 50 m: wider than the prefab aquariums (29 m)
 local c_nLoopLimit = 200
-local c_nPlayerList = 0x04
+local c_nPlayerList, c_nSaveBegin, c_nSaveLoading = 0x04, 0x05, 0x06
 local c_nHandshakeHello, c_nSaveChunkData, c_nSaveLoadCommit, c_nCursor, c_nLedgerSync, c_nPresenceAvatar, c_nVehiclePose =
   0x01, 0x02, 0x03, 0x10, 0x11, 0x12, 0x13
 local c_sModVersion = "0.5.0-beta.1"
@@ -246,6 +246,42 @@ Bridge.HoldEdits = function()
   s.tHeldOut = s.tHeldOut or {}
 end
 
+-- Join fence (host). The DLL splits the guests' edits at one place: those before it are in the save, those after it wait
+-- here, and at the guests the save is for, until the save is sent. Our own edits need no fence: until HoldEdits they are
+-- in the save and the recipient drops them, after it they leave behind the save.
+Bridge.StartFence = function(_nTo)
+  s.nFence = (s.nFence or 0) + 1
+  s.tFenceIn = nil
+  if _nTo == 0 then
+    s.tFenceIn = {} -- solo Test join: nobody to split from
+  else
+    Bridge.SendCommand("save_begin", {to = _nTo, n = s.nFence})
+  end
+end
+
+-- Guest: the host's zoo replaces ours now. The host's DLL stops sending our own edits back to us.
+Bridge.BeginLoad = function()
+  if s.sRole == "client" and not s.bLoopback and s.tHeldIn ~= nil then
+    Bridge.SendPacket(c_nSaveLoading, nil, {})
+    s.bLoading = true
+  end
+end
+
+Bridge.IsFenced = function()
+  return s.tFenceIn ~= nil
+end
+
+Bridge.EndFence = function()
+  local tHeld = s.tFenceIn
+  s.tFenceIn = nil
+  s.nFence = (s.nFence or 0) + 1 -- a fence still on its way is not ours any more
+  if s.fnHandler ~= nil then
+    for _, tMsg in ipairs(tHeld or {}) do
+      s.fnHandler(tMsg)
+    end
+  end
+end
+
 Bridge.ReleaseEdits = function()
   local tHeld = s.tHeldOut
   s.tHeldOut = nil
@@ -261,6 +297,9 @@ Bridge.SendPacket = function(_nType, _sFile, _tData)
   end
   if _nType >= 0x20 and s.bApplying then
     return false
+  end
+  if s.bLoading and not s.bLoopback and IsZooEdit(_nType, _tData) then
+    return false -- made in the zoo that is being replaced
   end
   if s.tHeldOut ~= nil and IsZooEdit(_nType, _tData) then
     table.insert(s.tHeldOut, {nType = _nType, sFile = _sFile, tData = _tData})
@@ -380,6 +419,10 @@ end
 
 Bridge.SetGuestWorld = function(_bGuest)
   s.bGuestWorld = (_bGuest == true and not s.bLoopback)
+end
+
+Bridge.HasHostZoo = function()
+  return s.bGuestWorld == true
 end
 
 Bridge.IsGuestWorld = function()
@@ -601,8 +644,9 @@ end
 -- The park manager registers while a park is loaded; nil = messages are only logged.
 Bridge.SetHandler = function(_fnHandler)
   s.fnHandler = _fnHandler
-  if _fnHandler ~= nil and s.tHeldIn ~= nil then
-    s.bHeldInReady = true -- the host's zoo is up; Pump hands the waiting edits over
+  if _fnHandler ~= nil then
+    s.bLoading = false
+    s.bHeldInReady = s.tHeldIn ~= nil -- the host's zoo is up; Pump hands the waiting edits over
   end
 end
 
@@ -612,6 +656,8 @@ local DropHeldIn = function(_sWhy)
   end
   s.tHeldIn = nil
   s.bHeldInReady = false
+  s.bTransfer = false
+  s.bLoading = false
 end
 
 -- Details for the co-op screen (pz2coop.ui.lua); role/connected stay in s.sRole / s.bPeerConnected.
@@ -726,7 +772,12 @@ local TrackSession = function(_tEvent)
     if type(_tEvent.rgb) == "string" and type(_tEvent.size) == "number" then
       tSession.tAvatars[tostring(_tEvent.id)] = {nSize = _tEvent.size, sRgb = _tEvent.rgb}
     end
+  elseif sEvent == "save_fence" then
+    if tonumber(_tEvent.n) == s.nFence and s.tFenceIn == nil then
+      s.tFenceIn = {}
+    end
   elseif sEvent == "save_progress" then
+    s.nHeldInAge = 0 -- still arriving
     -- Guest: the host's park arriving chunk by chunk (version.dll file_bridge.cpp).
     tSession.tZoo = {nGot = tonumber(_tEvent.got) or 0, nTotal = tonumber(_tEvent.total) or 0,
       nBytes = tonumber(_tEvent.bytes) or 0, bReceived = false}
@@ -784,6 +835,8 @@ Bridge.GetPlayerName = function(_nSlot)
   return sPartner ~= "" and sPartner or nil
 end
 
+local c_tHostTypes = {[c_nSaveChunkData] = true, [c_nSaveLoadCommit] = true, [c_nPlayerList] = true, [c_nSaveBegin] = true,
+  [c_nLedgerSync] = true, [0x31] = true}
 local c_tHostKinds = {roster = true, crowd = true, mobs = true}
 local c_tHostSessionOps = {rep = true, host_left_world = true}
 local c_tViewerKinds = {action = true, vehicle = true, avatar_req = true}
@@ -795,7 +848,7 @@ local IsAllowedFromSender = function(_tMsg)
     return true -- the host, or a solo-test loopback
   end
   local d = type(_tMsg.tData) == "table" and _tMsg.tData or {}
-  if c_tHostKinds[d.k] or (d.k == "session" and c_tHostSessionOps[d.op]) then
+  if c_tHostTypes[_tMsg.nType] or c_tHostKinds[d.k] or (d.k == "session" and c_tHostSessionOps[d.op]) then
     return false
   end
   local tPlayer = s.tPlayers and s.tPlayers[nSender]
@@ -804,6 +857,61 @@ local IsAllowedFromSender = function(_tMsg)
       (_tMsg.nType == c_nPresenceAvatar and (d.k == nil or c_tViewerKinds[d.k] == true))
   end
   return true
+end
+
+-- Guest: the host's zoo will not come, so the join ends instead of playing on without it.
+local FailJoin = function(_sWhy)
+  DropHeldIn(_sWhy)
+  Bridge.Log("join failed: " .. _sWhy)
+  local tError = {event = "error", code = "zoo_transfer_failed"}
+  TrackSession(tError)
+  if s.fnHandler ~= nil then
+    s.fnHandler({sKind = "event", tData = tError})
+  end
+  Bridge.SendCommand("leave")
+end
+
+-- Guest: SAVE_BEGIN from the host. A save for us follows, or was given up.
+local OnSaveBegin = function(_tData)
+  if s.sRole ~= "client" then
+    return
+  end
+  if type(_tData) ~= "table" or _tData.op ~= "fail" then
+    s.tHeldIn = s.tHeldIn or {}
+    s.nHeldMark = #s.tHeldIn -- what waits for an earlier save stays until this one is complete
+    s.nHeldInAge = 0
+    s.bTransfer = true
+  elseif s.bTransfer then
+    s.bTransfer = false
+    if not (s.bGuestWorld or s.bLoading) then
+      FailJoin("the host could not send its zoo")
+      return
+    end
+    for i = #s.tHeldIn, s.nHeldMark + 1, -1 do
+      if s.tHeldIn[i].nSender == s.nSelfSlot then
+        table.remove(s.tHeldIn, i) -- our own edits came back, but the zoo they stand in stays
+      end
+    end
+    s.bHeldInReady = not s.bLoading
+  end
+end
+
+-- Guest: a complete save arrived. Held edits it contains are dropped: those from before its fence, and the host's own
+-- (the host holds its edits from the save on, so whatever came from it before the save is in it).
+local OnSaveArrived = function()
+  local tKeep = {}
+  for i = (s.bTransfer and s.nHeldMark or #(s.tHeldIn or {})) + 1, #(s.tHeldIn or {}) do
+    if (s.tHeldIn[i].nSender or 0) ~= 0 then
+      table.insert(tKeep, s.tHeldIn[i])
+    end
+  end
+  s.tHeldIn = tKeep
+  s.nHeldInAge = 0
+  s.bHeldInReady = false
+  s.bTransfer = false
+  if s.fnHandler == nil then
+    Bridge.BeginLoad() -- at the main menu, or still loading an earlier save; a park's manager does it itself
+  end
 end
 
 -- Called every frame by the background task spawned in database.pz2coopluadatabase.lua.
@@ -821,7 +929,7 @@ Bridge.Pump = function(_nDeltaTime)
   end
   if s.tHeldIn ~= nil then
     s.nHeldInAge = s.nHeldInAge + _nDeltaTime
-    if s.bHeldInReady and s.fnHandler ~= nil then
+    if s.bHeldInReady and s.fnHandler ~= nil and not s.bTransfer then
       local tHeld = s.tHeldIn
       s.tHeldIn = nil
       s.bHeldInReady = false
@@ -833,23 +941,33 @@ Bridge.Pump = function(_nDeltaTime)
         s.fnHandler(tMsg)
       end
     elseif s.nHeldInAge > c_nJoinHoldTimeout then
-      DropHeldIn("the zoo did not load in " .. c_nJoinHoldTimeout .. " s")
+      FailJoin("the zoo did not load in " .. c_nJoinHoldTimeout .. " s")
     end
   end
   for _, tMsg in ipairs(tMessages) do
     local bRefused = tMsg.sKind == "packet" and not IsAllowedFromSender(tMsg)
-    local bHold = not bRefused and s.tHeldIn ~= nil and tMsg.sKind == "packet" and IsZooEdit(tMsg.nType, tMsg.tData)
+    local tHold = s.tHeldIn
+    if s.sRole == "host" and not s.bLoopback then
+      tHold = s.tFenceIn
+    end
+    local bHold = not bRefused and tHold ~= nil and tMsg.sKind == "packet" and IsZooEdit(tMsg.nType, tMsg.tData)
     if bRefused then
       s.nRefused = (s.nRefused or 0) + 1
       if s.nRefused <= 20 then
         Bridge.Log("refused packet type " .. tostring(tMsg.nType) .. " from player " .. tostring(tMsg.nSender))
       end
     elseif bHold then
-      table.insert(s.tHeldIn, tMsg)
+      table.insert(tHold, tMsg)
     elseif tMsg.sKind == "event" then
       TrackSession(tMsg.tData)
+      if tMsg.tData.event == "error" and tMsg.tData.code == "zoo_transfer_failed" and s.sRole == "client" then
+        DropHeldIn("incomplete save")
+        Bridge.SendCommand("leave")
+      end
     elseif tMsg.nType == c_nPlayerList then
       SetPlayers(tMsg.tData)
+    elseif tMsg.nType == c_nSaveBegin then
+      OnSaveBegin(tMsg.tData)
     elseif tMsg.nType == c_nHandshakeHello and type(tMsg.tData) == "table" then
       if type(tMsg.tData.mode) == "string" and c_tAllowedModes[tMsg.tData.mode] then
         s.sHostMode = tMsg.tData.mode
@@ -884,11 +1002,7 @@ Bridge.Pump = function(_nDeltaTime)
       s.tPeerAvatars = s.tPeerAvatars or {}
       s.tPeerAvatars[tMsg.nSender or 0] = tMsg.tData
     elseif tMsg.nType == c_nSaveLoadCommit and (s.sRole == "client" or s.bLoopback) then
-      -- The host's edits from here on belong to the zoo being loaded, not to the one still open. A newer save
-      -- (Resync) already holds whatever was waiting for the previous one.
-      s.tHeldIn = {}
-      s.nHeldInAge = 0
-      s.bHeldInReady = false
+      OnSaveArrived()
       local tZoo = Session().tZoo or {nGot = 0, nTotal = 0, nBytes = 0}
       tZoo.bReceived = true
       Session().tZoo = tZoo
