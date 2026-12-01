@@ -655,6 +655,19 @@ private:
                     emitError("ban_list_full");
                 }
             }
+        } else if (cmd == "save_begin" || cmd == "save_fail") {
+            const std::uint16_t to = saveRecipients(json);
+            if (role_ != Role::Host || to == 0) {
+                return;
+            }
+            if (cmd == "save_fail") {
+                hub_.saveFail(to);
+                return;
+            }
+            // Both on this thread: the fence splits the edits of the guests at the same place for them and for our game.
+            hub_.saveBegin(to);
+            emit(R"({"event":"save_fence","n":)" +
+                 std::to_string(static_cast<std::uint32_t>(std::clamp(jsonGetNumber(json, "n").value_or(0), 0.0, 4e9))) + "}");
         } else if (cmd == "unban") {
             const auto id = parseU64(jsonGetString(json, "id"));
             if (id && prefs_.unban(*id)) {

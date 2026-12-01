@@ -25,7 +25,7 @@ and do not "repair" it.
 | Step | Document | Closes | Status |
 |---|---|---|---|
 | 0 | [Test base](four_player/step_0_test_base.md) | - | 0.1 and 0.2 done; 0.3 (two-PC baseline, user) open |
-| 1 | [Joining and leaving](four_player/step_1_join_leave.md) | B1-B7 | 1.1, 1.2 done (B1, B3, B4, B6 closed offline; not proven between PCs); 1.3, 1.4 open |
+| 1 | [Joining and leaving](four_player/step_1_join_leave.md) | B1-B7 | 1.1-1.3 done (B1-B6 closed offline; not proven between PCs); 1.4, B7 open |
 | 2 | [No lost edits](four_player/step_2_no_lost_edits.md) | A5, A8, A9 | not started |
 | 3 | [Conflicting edits](four_player/step_3_conflicts.md) | A1-A4 | not started |
 | 4 | [Drift check and viewers](four_player/step_4_drift_viewers.md) | A6, A7 | not started |
@@ -77,8 +77,11 @@ Differences from the tables above:
 - **A9:** a part placed during a long remote apply never reaches `SendPacket`. Its commit message is counted as the remote
   action's own (`MsgType_PlacementPartCommittedMessage` while `IsApplying`), so task 2.1 must start at detection.
 - **B1 and B3 are closed** (task 1.2; selftest `b1`, `case_b1`, `case_b3`).
-- **B2** has a second form (found in 1.2, `flaw_b2_during_save`): an edit relayed to the joiner while its save is being
-  written is neither in the save nor held by the joiner.
+- **B2 and B5 are closed** (task 1.3; `case_b2`, `case_b2_during_save`, `case_b5`, `case_resync_both_sides` and the cases
+  around it). Beyond the step document: a recipient's own edits after the fence come back to it, and it waits for its last
+  edits to be sent before it loads. Limits: an edit the host gives up (A5) counts as applied, an edit swallowed during a
+  remote apply (A9) is still never sent, and habitat animals are found by polling, so one added in the moment of the save
+  can be sent as well.
 - **B3** (as recorded in step 0): "no save" did not reproduce. The running save goes to everyone connected, so the second joiner gets it, but it was
   taken before that player connected: edits relayed in between are missing. "Part of a save" was not tested (DLL timing).
 - **B4 and B6 are closed** (task 1.1; `case_b4`, `case_b6`). The same task made the mod version mismatch per player

@@ -15,6 +15,8 @@ enum class PacketType : std::uint8_t {
     HANDSHAKE_HELLO = 0x01,
     SAVE_CHUNK_DATA = 0x02,
     SAVE_LOAD_COMMIT = 0x03,
+    SAVE_BEGIN = 0x05,   // host -> guest: a park save for you follows ({}), or was given up ({"op":"fail"})
+    SAVE_LOADING = 0x06, // guest -> host: edits sent from here on are made in the new zoo; not relayed
     PLAYER_LIST = 0x04, // host -> guest JSON: {"self":slot,"list":[{slot,id,name,role}]}
     CURSOR_TRANSFORM_20HZ = 0x10,
     LEDGER_SYNC_1HZ = 0x11,
@@ -62,8 +64,9 @@ static_assert(sizeof(LedgerSyncPayload) == 20);
 
 inline constexpr std::uint32_t kPacketMagic = 0x505A3243; // 'PZ2C'
 // v2: ACTION_DELETE_SPATIAL carries JSON (part name, peer-owned flag) instead of a fixed struct.
+// v4: join fence (SAVE_BEGIN, SAVE_LOADING).
 // v3: sender slot + edit order in the header, player list; the host relays and checks what guests send.
-inline constexpr std::uint8_t kProtocolVersion = 0x03;
+inline constexpr std::uint8_t kProtocolVersion = 0x04;
 inline constexpr std::uint16_t kFlagLz4 = 0x0001;
 inline constexpr std::uint32_t kMaxPacketSize = 512 * 1024; // Steam's max reliable message size
 inline constexpr std::uint32_t kMaxPayloadSize = kMaxPacketSize - sizeof(PacketHeader);
@@ -74,6 +77,8 @@ constexpr bool isKnownPacketType(std::uint8_t t) {
     case PacketType::SAVE_CHUNK_DATA:
     case PacketType::SAVE_LOAD_COMMIT:
     case PacketType::PLAYER_LIST:
+    case PacketType::SAVE_BEGIN:
+    case PacketType::SAVE_LOADING:
     case PacketType::CURSOR_TRANSFORM_20HZ:
     case PacketType::LEDGER_SYNC_1HZ:
     case PacketType::PRESENCE_AVATAR:
@@ -98,6 +103,7 @@ constexpr bool isUnreliable(PacketType t) {
 // Only the host may originate these (host-authoritative save, ledger, player list, animal / staff / visitor poses).
 constexpr bool isHostOnly(PacketType t) {
     return t == PacketType::SAVE_CHUNK_DATA || t == PacketType::SAVE_LOAD_COMMIT || t == PacketType::PLAYER_LIST ||
+           t == PacketType::SAVE_BEGIN ||
            t == PacketType::LEDGER_SYNC_1HZ || t == PacketType::ANIMAL_WAYPOINT_10HZ;
 }
 

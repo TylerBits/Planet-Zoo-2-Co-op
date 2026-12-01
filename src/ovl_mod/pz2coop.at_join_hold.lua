@@ -52,11 +52,19 @@ Plan.Register = function(ctx)
       -- tSaved stands in the zoo before it is saved; tNew is built while the guest loads.
       jh = {sPhase = "place", nAt = 0, tSaved = Part(0), tNew = Part(8)}
       require("PZ2Coop.BuildSync").OnPacket({nType = 0x20, tData = Mirrored(jh.tSaved)})
+      Bridge.StartFence(2) -- slot 1 is empty, but the DLL answers with its fence all the same
+      jh.bFencedAtOnce = Bridge.IsFenced()
       return
     end
     local nT = s.nStageTime - jh.nAt
     if jh.sPhase == "place" then
       if nT >= 6.0 then
+        Record("jh_fence", not jh.bFencedAtOnce and Bridge.IsFenced(),
+          "fence from the DLL: at once=" .. tostring(jh.bFencedAtOnce) .. " after 6 s=" .. tostring(Bridge.IsFenced()))
+        Bridge.EndFence()
+        Record("jh_settled", require("PZ2Coop.BuildSync").IsIdle() and require("PZ2Coop.RegionSync").IsIdle() and
+          require("PZ2Coop.WaterSync").IsIdle() and require("PZ2Coop.TerrainSync").IsIdle() and
+          require("PZ2Coop.StaffSync").IsIdle(), "nothing waits before the save")
         jh.nBefore, jh.nThere = Applied(), Stat("already there")
         Record("jh_saved_part", jh.nBefore >= 1, "placed before the save=" .. jh.nBefore)
         Bridge.RequestTestJoin()

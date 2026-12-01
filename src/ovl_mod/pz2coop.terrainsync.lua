@@ -1010,6 +1010,10 @@ TerrainSync.ResetSnapshot = function()
   s.nFlushTimer = 0
 end
 
+TerrainSync.IsIdle = function()
+  return #s.tPendingDabs == 0 and #s.tRemoteDabQueue == 0 and #s.tRemoteStampQueue == 0 and not s.bRemoteJobQueued
+end
+
 TerrainSync.Update = function(_nDt, _bSending)
   if not s.bInstalled then
     return

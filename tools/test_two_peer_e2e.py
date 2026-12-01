@@ -5,7 +5,7 @@ Spins up TWO completely independent Lua VMs (Host and Guest), each running the r
 (Bridge, BuildSync, RegionSync, WaterSync, StaffSync, Presence, PZ2CoopManager), connected over a
 simulated Steam P2P wire that enforces:
   - real JSON serialization + deserialization on every packet (catching non-serializable tables/keys),
-  - host-only enforcement (0x02, 0x03, 0x04, 0x11, 0x31 dropped if sent by guest),
+  - host-only enforcement (0x02, 0x03, 0x04, 0x05, 0x11, 0x31 dropped if sent by guest),
   - echo-guard enforcement (CLAUDE.md rule 2: packets >= 0x20 dropped while applying),
   - zero echo loops across both peers.
 
@@ -47,7 +47,7 @@ MODULE_FILES = {
     "Managers.PZ2CoopManager": "managers.pz2coopmanager.lua",
 }
 
-HOST_ONLY = {0x02, 0x03, 0x04, 0x11, 0x31}  # docs/NETWORK_PROTOCOL.md section 3
+HOST_ONLY = {0x02, 0x03, 0x04, 0x05, 0x11, 0x31}  # docs/NETWORK_PROTOCOL.md section 3
 
 
 def lua_to_py(val):
@@ -441,6 +441,9 @@ if not PEER_REAL_BRIDGE then
     table.insert(outbox, {nType = nType, sFile = sFile, json = PY_JSON_DUMPS(tData or {})})
     return true
   end
+  -- The DLL's fence answer; the real one runs in test_four_peer_e2e.py.
+  local StartFence = Bridge.StartFence
+  Bridge.StartFence = function() StartFence(0) end
 end
 
 ManagerMod = require("Managers.PZ2CoopManager")

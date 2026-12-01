@@ -2078,6 +2078,10 @@ RegionSync.Uninstall = function()
   s.bInstalled = false
 end
 
+RegionSync.IsIdle = function()
+  return next(s.tAcc) == nil
+end
+
 RegionSync.Update = function(_nDeltaTime, _bSending)
   s.nClock = s.nClock + _nDeltaTime
   s.bSending = _bSending

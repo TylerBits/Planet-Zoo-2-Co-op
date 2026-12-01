@@ -2165,6 +2165,11 @@ BuildSync.Breadcrumb = Breadcrumb
 BuildSync.NextClipFile = NextClipFile
 BuildSync.IsUndoFree = IsUndoFree
 BuildSync.Count = Count
+-- No remote job waits or runs, and no own commit is still to be processed.
+BuildSync.IsIdle = function()
+  return s.worker == nil and #s.tJobs == 0 and #s.tTouched == 0 and #s.tRemoteTouched == 0 and #s.tCommitTokens == 0 and
+    s.nUndoRedoTimer == nil
+end
 BuildSync.RequestRetry = function()
   s.bRetry = true
 end

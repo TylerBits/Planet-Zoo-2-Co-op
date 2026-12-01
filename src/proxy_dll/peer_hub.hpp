@@ -15,6 +15,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -32,7 +33,8 @@ constexpr bool mayGuestSend(PeerRole role, PacketType t) {
     if (role == PeerRole::Builder) {
         return true;
     }
-    return t == PacketType::HANDSHAKE_HELLO || t == PacketType::CURSOR_TRANSFORM_20HZ || t == PacketType::PRESENCE_AVATAR;
+    return t == PacketType::HANDSHAKE_HELLO || t == PacketType::SAVE_LOADING || t == PacketType::CURSOR_TRANSFORM_20HZ ||
+           t == PacketType::PRESENCE_AVATAR;
 }
 
 enum class SendResult { Ok, Full, Failed };
@@ -54,6 +56,8 @@ public:
         std::deque<std::shared_ptr<const std::vector<std::uint8_t>>> backlog;
         std::size_t backlogBytes = 0; // park saves not counted
         bool dropping = false;
+        bool saving = false;    // between SAVE_BEGIN and SAVE_LOAD_COMMIT: the only guests that get save packets
+        std::uint32_t echo = 0; // saves begun whose SAVE_LOADING is still to come; while not 0, its edits come back to it
     };
 
     explicit PeerHub(Callbacks callbacks) : cb_(std::move(callbacks)) {}
@@ -134,10 +138,38 @@ public:
         }
         const auto frame = makeFrame(type, data.data() + 1, size, 0, nextOp(type));
         for (std::size_t i = 0; i < kMaxPlayers; ++i) {
-            if (peers_[i] && ((to >> i) & 1) != 0) {
+            if (peers_[i] && ((to >> i) & 1) != 0 && (countsAsBacklog(type) || peers_[i]->saving)) {
+                peers_[i]->saving = peers_[i]->saving && type != PacketType::SAVE_LOAD_COMMIT;
                 queueReliable(*peers_[i], type, frame);
             }
         }
+    }
+
+    // Join fence: what is relayed before this call is in the save these guests get, what comes after is not. Until a
+    // guest says that it loads the save, its own edits are sent back to it: its zoo is about to be replaced.
+    void saveBegin(std::uint16_t to) {
+        for (std::size_t i = 1; host_ && i < kMaxPlayers; ++i) {
+            if (peers_[i] && ((to >> i) & 1) != 0) {
+                peers_[i]->saving = true;
+                ++peers_[i]->echo;
+                sendText(i, PacketType::SAVE_BEGIN, "{}");
+            }
+        }
+    }
+
+    // The save of these guests was given up.
+    void saveFail(std::uint16_t to) {
+        for (std::size_t i = 1; host_ && i < kMaxPlayers; ++i) {
+            if (peers_[i] && ((to >> i) & 1) != 0 && peers_[i]->saving) {
+                peers_[i]->saving = false;
+                peers_[i]->echo -= peers_[i]->echo != 0 ? 1 : 0;
+                sendText(i, PacketType::SAVE_BEGIN, R"({"op":"fail"})");
+            }
+        }
+    }
+
+    void sendText(std::size_t slot, PacketType type, std::string_view json) {
+        sendTo(slot, type, reinterpret_cast<const std::uint8_t*>(json.data()), static_cast<std::uint32_t>(json.size()));
     }
 
     // One guest only (host), or the host (guest).
@@ -221,6 +253,10 @@ public:
         if (fixed != 0 && fixed != bodySize) {
             return;
         }
+        if (type == PacketType::SAVE_LOADING) {
+            from.echo -= host_ && from.echo != 0 ? 1 : 0;
+            return;
+        }
         // The hello describes one game to its direct partner (zoo mode, version), so it is never passed on.
         if (host_ && type != PacketType::HANDSHAKE_HELLO) {
             relay(from, type, static_cast<std::uint8_t>(sender), body, bodySize);
@@ -240,7 +276,7 @@ private:
         Frame frame;
         const std::uint32_t op = nextOp(type);
         for (auto& p : peers_) {
-            if (!p || p.get() == &from) {
+            if (!p || (p.get() == &from && (from.echo == 0 || !isEchoGuarded(type) || isUnreliable(type)))) {
                 continue;
             }
             if (isUnreliable(type)) {
