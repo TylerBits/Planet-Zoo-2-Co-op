@@ -1997,6 +1997,29 @@ local Job_ApplyGround = function(_tData)
   BuildSync.Count("applied ground repair")
 end
 
+-- ---- what stands here (DriftSync) --------------------------------------------------------------------------------
+RegionSync.GroundY = TerrainY
+
+RegionSync.HasPath = function(_r)
+  return #QueryHits(_r, s.tFlags.path) > 0
+end
+
+-- Fence posts with their position (cm).
+RegionSync.ListPosts = function(_r)
+  local tOut = {}
+  if type(s.tFlags.fence) ~= "number" or api.world.GetWorldAPIs().habitatboundary == nil then
+    return tOut
+  end
+  local bOk, tPosts = pcall(QueryFencePieces, _r)
+  for _, o in pairs(bOk and tPosts or {}) do
+    pcall(function()
+      local x, y, z = Vec3(o:GetAllData().vPos)
+      table.insert(tOut, {sName = "", x = Cm(x), y = Cm(y), z = Cm(z)})
+    end)
+  end
+  return tOut
+end
+
 -- _fnReport(what): this part cannot be repaired by sending an area.
 RegionSync.SendRepair = function(_r, _bPath, _bFence, _fnReport)
   Log("repair of " .. RegionText(_r) .. (_bPath and " path" or "") .. (_bFence and " fence" or "") .. " ground")

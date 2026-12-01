@@ -340,6 +340,7 @@ function driftPart(name, dx, nCopies)
     end
   end
 end
+function addPart(name, x, y, z) state.parts[newId()] = {name = name, pos = vec(x, y, z)} end
 function openPremade(n) -- BlueprintPlacementMode.OnTryCommitCheck, half size n
   require("PZ2Coop.BuildSync").NotePremadeCommit({blueprintID = 42}, {GetTransform = function() return {
     GetPosition = function() return vec(0, 0, 0) end,
@@ -1600,7 +1601,120 @@ def case_repair_forged():
     assert all(not p.world()["heights"] for p in w.peers[:3]), "a guest changed the ground with a repair"
 
 
-CASES = [case_a2, case_a2_host, case_a3, case_a4, case_a4_groups, case_no_false_repairs, case_conflict_after_join, case_slot_reused,
+def digests(w):
+    """(sent by the host, compared by all guests)"""
+    n = [w.peers[s].rt.execute('local a, b = require("PZ2Coop.DriftSync").Counts() return a * 100000 + b') for s in range(4)]
+    return int(n[0]) // 100000, sum(int(x) % 100000 for x in n[1:])
+
+
+def marked(w):
+    return [bool(w.host.g.Bridge.NeedsRepair(s)) for s in (1, 2, 3)]
+
+
+def case_a6_no_alarm():
+    """Random edits by everyone: cells are compared, and no zoo is called different."""
+    for seed in range(2):
+        w = session(delays=(0.1, 0.4, 0.8), seed=seed, jitter=0.3)
+        n = 0
+        for _ in range(60):
+            for p in w.peers:
+                if w.rng.random() < 0.2 and p.may_build():
+                    n += 1
+                    x, z = w.rng.randrange(0, 70), w.rng.randrange(0, 70)
+                    if w.rng.random() < 0.6:
+                        p.g.placePart(f"rock{n}", x + 0.005, 0, z + 0.005)
+                    else:
+                        p.g.drawPath(x, x + 4, z, z + 2, f"p{n}")
+            w.step(0.4)
+        w.step(90)
+        w.assert_no_errors()
+        sent, compared = digests(w)
+        assert sent >= 8 and compared >= 12, f"seed {seed}: {sent} sent, {compared} compared"
+        assert marked(w) == [False] * 3, f"seed {seed}: false alarm, {[l for p in w.peers for l in p.logs if 'drift:' in l][:4]}"
+        assert not any("differs" in l for p in w.peers for l in p.logs), [l for p in w.peers for l in p.logs if "differs" in l][:4]
+
+
+def case_a6_found():
+    """One missing, extra, moved and slightly moved object: found only where it should be, and only that guest is named."""
+    for what in ("missing", "extra", "moved", "rounded"):
+        w = session()
+        for k in range(3):
+            w.host.g.placePart(f"rock{k}", 5 + 4 * k, 0, 5)
+        w.step(4)
+        g = w.peers[2]
+        if what == "missing":
+            g.rt.execute('for id, p in pairs(state.parts) do if p.name == "rock1" then state.parts[id] = nil end end')
+        elif what == "extra":
+            g.g.addPart("rock9", 8, 0, 8)
+        else:
+            g.g.driftPart("rock1", 3.0 if what == "moved" else 0.3, 1)
+        w.step(60)
+        w.assert_no_errors()
+        assert marked(w) == [False, what != "rounded", False], f"{what}: {marked(w)}"
+        if what != "rounded":
+            w.host.g.Bridge.RequestResync("1002")
+            w.step(12)
+            assert marked(w) == [False] * 3
+            w.assert_same("after the resync")
+
+
+def case_a6_path():
+    """A path one guest lacks is repaired without a Resync; the others do not reload."""
+    w = session()
+    w.host.g.drawPath(4, 14, 4, 12, "A")
+    w.step(5)
+    g = w.peers[3]
+    g.rt.execute("state.chunks = {}")
+    before = [p.g.state["reloads"] for p in w.peers]
+    w.step(80)
+    w.assert_no_errors()
+    w.assert_same("after the repair")
+    assert marked(w) == [False] * 3 and [p.g.state["reloads"] for p in w.peers] == before
+
+
+def case_a6_pending():
+    """A guest that still waits with an edit is not compared."""
+    w = session()
+    w.peers[3].g.state["editorBusy"] = True
+    w.host.g.placePart("rock", 10, 0, 10)
+    w.step(60)
+    assert marked(w) == [False] * 3, "a waiting edit counts as a difference"
+    w.peers[3].g.state["editorBusy"] = False
+    w.step(40)
+    assert marked(w) == [False] * 3
+    w.assert_same("after the wait")
+
+
+def case_a7_viewer():
+    """A viewer builds: it is told, nobody gets it, and on promotion the host is offered a Resync of that player only."""
+    w = session()
+    w.roles[2] = "viewer"
+    w.player_list()
+    w.step(1)
+    v = w.peers[2]
+    v.g.placePart("viewer_rock", 5, 0, 5)
+    v.g.placePart("viewer_rock2", 9, 0, 5)
+    w.step(5)
+    texts = [x["tEntry"]["sNotificationString"] for x in v.g.popouts.values()]
+    assert sum("not shared" in x and "You are a guest" in x for x in texts) == 1, texts
+    assert marked(w) == [False] * 3, "offered before the promotion"
+    w.roles[2] = "builder"
+    w.player_list()
+    w.step(2)
+    assert marked(w) == [False, True, False], marked(w)
+    w.host.g.Bridge.RequestResync("1002")
+    w.step(12)
+    w.assert_same("after the resync")
+    v.g.placePart("rock", 20, 0, 5)
+    w.step(6)
+    w.assert_same("a builder again")
+    w.roles[2] = "viewer"
+    w.player_list()
+    w.step(8)
+    assert all(p.part_spots("rock") for p in w.peers), "a demotion lost an edit already sent"
+
+
+CASES = [case_a6_no_alarm, case_a6_found, case_a6_path, case_a6_pending, case_a7_viewer, case_a2, case_a2_host, case_a3, case_a4, case_a4_groups, case_no_false_repairs, case_conflict_after_join, case_slot_reused,
          case_conflict_pairs, case_repair_forged, case_r5_margin, case_r10_footprint, case_relay, case_hub_rules, case_orders, case_controls, case_b4, case_version_mismatch, case_b6, case_b1, case_b3, case_b2,
          case_b2_during_save, case_b5, case_resync_both_sides, case_resync_one, case_edit_before_load, case_two_joins_at_once, case_failed_save, case_join_time_limit,
          case_lost_save, case_b7, case_a8, case_a8_footprint, case_a8_delete, case_a9, case_a9_commit,
