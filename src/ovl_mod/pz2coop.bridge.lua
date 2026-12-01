@@ -387,7 +387,8 @@ Bridge.IsGuestWorld = function()
 end
 
 Bridge.GetVersionMismatch = function()
-  return s.sVersionMismatch
+  local _, sMismatch = next(s.tVersionMismatch or {})
+  return sMismatch
 end
 
 -- Newest avatar packet of each remote player: slot -> table (unvalidated).
@@ -661,11 +662,22 @@ local TrackSession = function(_tEvent)
     SetPlayers(_tEvent)
   elseif sEvent == "peer_connected" then
     s.bPeerConnected = true
+  elseif sEvent == "peer_disconnected" and _tEvent.connected == true then
+    -- Host: one guest left, the others are still here.
+    local nSlot = tonumber(_tEvent.slot)
+    if nSlot ~= nil then
+      (s.tPeerAvatars or {})[nSlot] = nil;
+      (s.tVersionMismatch or {})[nSlot] = nil
+    end
+    if tSession.sPartnerId == _tEvent.id then
+      tSession.sPartner = nil -- the next status names another guest
+      tSession.nPing = nil
+    end
   elseif sEvent == "peer_disconnected" then
     DropHeldIn("peer disconnected")
     s.bPeerConnected = false
     s.tPeerAvatars = nil
-    s.sVersionMismatch = nil
+    s.tVersionMismatch = nil
     s.sHostMode = nil
     s.sHostScenario = nil
     s.sHostDifficulty = nil
@@ -680,7 +692,7 @@ local TrackSession = function(_tEvent)
     s.bPeerConnected = false
     s.tPeerAvatars = nil
     s.sRole = "none"
-    s.sVersionMismatch = nil
+    s.tVersionMismatch = nil
     s.sHostMode = nil
     s.sHostScenario = nil
     s.sHostDifficulty = nil
@@ -859,10 +871,12 @@ Bridge.Pump = function(_nDeltaTime)
         s.bHostWildArea = false
       end
       if type(tMsg.tData.ver) == "string" and tMsg.tData.ver ~= "" and tMsg.tData.ver ~= c_sModVersion then
-        s.sVersionMismatch = "peer " .. string.sub(tMsg.tData.ver, 1, 16) .. " vs local " .. c_sModVersion
-        Bridge.Log("WARNING: mod version mismatch (" .. s.sVersionMismatch .. ")")
-      else
-        s.sVersionMismatch = nil
+        local sMismatch = "peer " .. string.sub(tMsg.tData.ver, 1, 16) .. " vs local " .. c_sModVersion
+        s.tVersionMismatch = s.tVersionMismatch or {}
+        s.tVersionMismatch[tMsg.nSender or 0] = sMismatch
+        Bridge.Log("WARNING: mod version mismatch (" .. sMismatch .. ")")
+      elseif s.tVersionMismatch ~= nil then
+        s.tVersionMismatch[tMsg.nSender or 0] = nil
       end
     elseif tMsg.nType == c_nPresenceAvatar and type(tMsg.tData) == "table" and tMsg.tData.k == nil and type(tMsg.tData.group) == "string" then
       -- Cache the peer's avatar look across environment transitions (main menu join, park load, resync)

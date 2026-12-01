@@ -436,18 +436,18 @@ class Wire:
         self.roles[slot] = role
         guest = self.peers[slot]
         guest.event(event="lobby_joined")
-        guest.event(event="peer_connected")
+        guest.event(event="peer_connected", slot=0, id="1000", name=NAMES[0])
         self.put(0, slot, 0, 0x01, "{}")
         self.player_list()
-        self.host.event(event="peer_connected")
+        self.host.event(event="peer_connected", slot=slot, id=str(1000 + slot), name=NAMES[slot])
 
     def disconnect(self, slot):  # steam_p2p.cpp onClosed, both ends
         del self.roles[slot]
         self.links.pop((0, slot), None)
         self.links.pop((slot, 0), None)
-        self.host.event(event="peer_disconnected")
+        self.host.event(event="peer_disconnected", slot=slot, id=str(1000 + slot), name=NAMES[slot], connected=bool(self.roles))
         self.player_list()
-        self.peers[slot].event(event="peer_disconnected")
+        self.peers[slot].event(event="peer_disconnected", slot=0, id="1000", name=NAMES[0], connected=False)
         self.peers[slot].event(event="left")
 
     def deliver(self, to, sender, ptype, body, blob):
@@ -633,6 +633,66 @@ def case_controls():
     w.assert_no_errors()
 
 
+def case_b4():
+    """One of two guests leaves."""
+    w = session(slots=(1, 2))
+    s = w.host.g["__PZ2CoopBridgeState"]
+    w.host.event(event="status", role="host", connected=True, partner_name=NAMES[1])  # emitStatus names one guest only
+    w.step(TICK)
+    assert s["bPeerConnected"] and s["tPeerAvatars"][1] and s["tPeerAvatars"][2], "both guests' looks are not known"
+    w.disconnect(2)
+    w.step(TICK)  # one frame: the remaining guest's look is sent again soon after
+    assert s["bPeerConnected"], "bPeerConnected is false with Ann still there"
+    assert s["tPeerAvatars"] and s["tPeerAvatars"][1], "Ann's look is cleared"
+    assert s["tPeerAvatars"][2] is None, "Bob's look is kept"
+
+    def left():
+        texts = [p["tEntry"]["sNotificationString"] for p in w.host.g.popouts.values()]
+        return [t for t in texts if "left" in t]
+    assert len(left()) == 1 and "Bob" in left()[0], f"the notice does not name Bob: {left()}"
+    w.disconnect(1)
+    w.step(TICK)
+    assert not s["bPeerConnected"] and s["tPeerAvatars"] is None, "the last guest left, but the session goes on"
+    assert len(left()) == 2 and "Ann" in left()[1], left()
+    assert not w.peers[1].g["__PZ2CoopBridgeState"]["bPeerConnected"], "a guest without the host still counts as connected"
+
+
+def case_version_mismatch():
+    """One guest's mod version differs: the other guest's hello and leave do not hide it; its own leave does."""
+    w = session(slots=(1, 2))
+    mismatch = w.host.g.Bridge.GetVersionMismatch
+    w.host.packet(2, 0x01, json.dumps({"ver": "0.0.1"}), None, "")
+    w.host.packet(1, 0x01, "{}", None, "")
+    w.step(TICK)
+    assert "0.0.1" in (mismatch() or ""), "Ann's hello hides Bob's version mismatch"
+    w.disconnect(1)
+    w.step(TICK)
+    assert "0.0.1" in (mismatch() or ""), "Ann's leave hides Bob's version mismatch"
+    w.connect(1)
+    w.step(TICK)
+    w.disconnect(2)
+    w.step(TICK)
+    assert mismatch() is None, "Bob's mismatch stays after he left"
+
+
+def case_b6():
+    """One of two riders leaves the session."""
+    w = session(slots=(1, 2))
+    w.peers[1].g.Bridge.SendPacket(0x12, None, py_to_lua(w.peers[1].rt, {"k": "vehicle", "op": "seat", "seat": 2}))
+    w.peers[2].g.Bridge.SendPacket(0x12, None, py_to_lua(w.peers[2].rt, {"k": "vehicle", "op": "seat", "seat": 1}))
+    w.step(1)
+    seats = w.host.g["__PZ2CoopVehiclesState"]["tSeats"]
+    assert seats[2] and seats[2]["peer"] == 1 and seats[1] and seats[1]["peer"] == 2, "riders not seated on the host"
+    w.disconnect(1)
+    w.step(0.5)
+    seats = w.host.g["__PZ2CoopVehiclesState"]["tSeats"]
+    assert seats[2] is None, "the leaver keeps its seat"
+    assert (seats[1] and seats[1]["peer"] == 2), "the remaining rider (the driver) lost its seat"
+    w.disconnect(2)
+    w.step(0.5)
+    assert w.host.g["__PZ2CoopVehiclesState"]["tSeats"][1] is None, "the driver who left keeps its seat"
+
+
 # ---- the flaws (docs/FOUR_PLAYER_PLAN.md) ------------------------------------------------------------------------------
 def flaw_a2():
     """Two guests redraw the same path at the same time."""
@@ -799,28 +859,6 @@ def flaw_b3():
                 f"the second joiner only got the save taken before it connected ({saves} save for 2 joins)")
 
 
-def flaw_b4():
-    """One of two guests leaves."""
-    w = session(slots=(1, 2))
-    s = w.host.g["__PZ2CoopBridgeState"]
-    w.host.event(event="status", role="host", connected=True, partner_name=NAMES[1])  # emitStatus names one guest only
-    w.step(TICK)
-    assert s["bPeerConnected"] and s["tPeerAvatars"][1] and s["tPeerAvatars"][2], "both guests' looks are not known"
-    w.disconnect(2)
-    w.step(TICK)  # one frame: the remaining guest's look is sent again soon after
-    wrong = []
-    if not s["bPeerConnected"]:
-        wrong.append("bPeerConnected is false with Ann still there")
-    if s["tPeerAvatars"] is None or s["tPeerAvatars"][1] is None:
-        wrong.append("Ann's look is cleared")
-    texts = [p["tEntry"]["sNotificationString"] for p in w.host.g.popouts.values()]
-    left = [t for t in texts if "left" in t]
-    assert len(left) == 1, texts
-    if "Bob" not in left[0]:
-        wrong.append(f"the notice does not name Bob: {left[0]!r}")
-    flaw_unless(not wrong, "; ".join(wrong))
-
-
 def flaw_b5():
     """The host's brush is down when the save for a joiner is taken: the dab is in the save and is also sent afterwards."""
     w = session(slots=(1,))
@@ -836,24 +874,9 @@ def flaw_b5():
     flaw_unless(heights[1] == 1, f"a dab already in the save was applied again: host and joiner have {heights}")
 
 
-def flaw_b6():
-    """One of two riders leaves the session."""
-    w = session(slots=(1, 2))
-    w.peers[1].g.Bridge.SendPacket(0x12, None, py_to_lua(w.peers[1].rt, {"k": "vehicle", "op": "seat", "seat": 2}))
-    w.peers[2].g.Bridge.SendPacket(0x12, None, py_to_lua(w.peers[2].rt, {"k": "vehicle", "op": "seat", "seat": 1}))
-    w.step(1)
-    seats = w.host.g["__PZ2CoopVehiclesState"]["tSeats"]
-    assert seats[2] and seats[2]["peer"] == 1 and seats[1] and seats[1]["peer"] == 2, "riders not seated on the host"
-    w.disconnect(1)
-    w.step(0.5)
-    seats = w.host.g["__PZ2CoopVehiclesState"]["tSeats"]
-    assert seats[2] is None, "the leaver keeps its seat"
-    flaw_unless(seats[1] and seats[1]["peer"] == 2, "the remaining rider (the driver) lost its seat")
-
-
-CASES = [case_relay, case_hub_rules, case_orders, case_controls]
+CASES = [case_relay, case_hub_rules, case_orders, case_controls, case_b4, case_version_mismatch, case_b6]
 KNOWN_FAILURES = [flaw_a2, flaw_a3, flaw_a4, flaw_a5_editor_busy, flaw_a5_refused, flaw_a5_undo_retries, flaw_a8, flaw_a9,
-                  flaw_b2, flaw_b3, flaw_b4, flaw_b5, flaw_b6]
+                  flaw_b2, flaw_b3, flaw_b5]
 
 
 def verdict(fn, known):

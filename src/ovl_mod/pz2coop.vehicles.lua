@@ -2753,17 +2753,23 @@ Vehicles.OnPeerConnected = function()
   end
 end
 
-Vehicles.OnPeerDisconnected = function()
+-- _nSlot: the player who left; nil = the session ended.
+Vehicles.OnPeerDisconnected = function(_nSlot)
+  local bDriverLeft = _nSlot == nil
   for i = 1, 4 do
-    if s.tSeats[i] ~= nil and s.tSeats[i].peer ~= "local" then
+    local tOcc = s.tSeats[i]
+    if tOcc ~= nil and tOcc.peer ~= "local" and (_nSlot == nil or tOcc.peer == _nSlot) then
       s.tSeats[i] = nil
+      bDriverLeft = bDriverLeft or i == 1
     end
   end
-  DestroyFriendDriver("peer disconnected")
-  s.tRemotePose = nil
-  s.tSmoothPose = nil
+  if bDriverLeft then
+    DestroyFriendDriver("peer disconnected")
+    s.tRemotePose = nil
+    s.tSmoothPose = nil
+  end
   if Presence.SetVehicleFriendOverride ~= nil then
-    Presence.SetVehicleFriendOverride(nil)
+    Presence.SetVehicleFriendOverride(nil, _nSlot)
   end
 end
 

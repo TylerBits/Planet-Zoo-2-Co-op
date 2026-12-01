@@ -154,7 +154,6 @@ PZ2CoopManager.Init = function(self, _tProperties, _tEnvironment)
   self.saveJob = nil
   self.tProbeCounts = {}
   self.tReceivers = {}
-  self.sLastPartner = nil
   self.sGameMode = "Sandbox"
   self.sScenarioCode = nil
   self.sGameDifficulty = nil
@@ -530,15 +529,11 @@ end
 
 PZ2CoopManager._OnSessionEvent = function(self, _tEvent)
   local sEvent = _tEvent.event
-  local tSession = Bridge.GetSession()
-  if type(tSession.sPartner) == "string" and tSession.sPartner ~= "" then
-    self.sLastPartner = tSession.sPartner
-  end
+  local sName = type(_tEvent.name) == "string" and _tEvent.name ~= "" and _tEvent.name or nil
   if sEvent == "peer_connected" then
     self.bMismatchNotified = false
     self.nHostSpeed = nil
     self.nReturnToMenuTimer = nil
-    local sName = self.sLastPartner
     self:_SendHandshakeHello()
     CareerSync.OnPeerConnected()
     Vehicles.OnPeerConnected()
@@ -550,12 +545,14 @@ PZ2CoopManager._OnSessionEvent = function(self, _tEvent)
       self:_Notify(sName and ("Connected to " .. sName .. "'s zoo") or "Connected to host's zoo", "Green")
     end
   elseif sEvent == "peer_disconnected" then
-    Vehicles.OnPeerDisconnected()
-    local sName = self.sLastPartner or "Your friend"
-    self.sLastPartner = nil
-    self:_ClearHostOverrides()
-    self.bMismatchNotified = false
-    SaveGuard.SyncAutosaveState()
+    if _tEvent.connected == true then
+      Vehicles.OnPeerDisconnected(tonumber(_tEvent.slot) or -1) -- the other guests are still here
+    else
+      Vehicles.OnPeerDisconnected()
+      self:_ClearHostOverrides()
+      self.bMismatchNotified = false
+      SaveGuard.SyncAutosaveState()
+    end
     local sRemoved = _tEvent.reason == "banned" and "banned" or (_tEvent.reason == "kicked" and "removed" or nil)
     local sRemovedSelf = sRemoved ~= nil and Bridge.GetRole() == "client" and ("The host " .. sRemoved .. " you") or nil
     if Bridge.IsGuestWorld() and not Bridge.IsLoopback() then
@@ -564,7 +561,7 @@ PZ2CoopManager._OnSessionEvent = function(self, _tEvent)
     elseif sRemovedSelf ~= nil then
       self:_Notify(sRemovedSelf, "Red")
     else
-      self:_Notify(sName .. (sRemoved and (" was " .. sRemoved .. " from your zoo") or " left the co-op session"), "Red")
+      self:_Notify((sName or "Your friend") .. (sRemoved and (" was " .. sRemoved .. " from your zoo") or " left the co-op session"), "Red")
     end
   elseif sEvent == "role_changed" then
     if _tEvent.role == "viewer" then
@@ -574,7 +571,6 @@ PZ2CoopManager._OnSessionEvent = function(self, _tEvent)
     end
   elseif sEvent == "left" then
     Vehicles.OnPeerDisconnected()
-    self.sLastPartner = nil
     self:_ClearHostOverrides()
     self.bMismatchNotified = false
     SaveGuard.SyncAutosaveState()

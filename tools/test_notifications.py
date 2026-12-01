@@ -2,8 +2,8 @@
 
 Loads Bridge + PZ2CoopManager in stock Lua (lupa) with a fake INotificationManager and verifies:
   - peer_connected (host) queues a Green pop-out with the friend's name (sanitizing tag-breaking chars | [ ]).
-  - peer_disconnected queues a Red pop-out that still carries the friend's last known name even though
-    Bridge.TrackSession clears sPartner first.
+  - peer_disconnected queues a Red pop-out with the leaver's name from the event (the session's partner is
+    already cleared, or may be another guest).
   - connection_lost / connect_failed / zoo_transfer_failed errors queue Red pop-outs.
   - Entries use bActionable = false and valid vanilla audio key "VIPEntered".
 """
@@ -92,7 +92,7 @@ local s = __PZ2CoopBridgeState
 s.sRole = "host"
 Bridge.GetSession().sPartner = "Alice|Bob[1]"
 s.fnHandler({sKind = "event", tData = {event = "status", role = "host", connected = true, partner_name = "Alice|Bob[1]"}})
-s.fnHandler({sKind = "event", tData = {event = "peer_connected"}})
+s.fnHandler({sKind = "event", tData = {event = "peer_connected", slot = 1, id = "222", name = "Alice|Bob[1]"}})
 assert(#popouts == 1, "join popout missing")
 assert(popouts[1].sColour == "Green" and popouts[1].bActionable == false, "wrong join popout style")
 assert(popouts[1].tEntry.sTimelineEntryName == "VIPEntered", "wrong audio key")
@@ -100,8 +100,8 @@ assert(popouts[1].tEntry.sNotificationString == "[STRING_LITERAL:Value=|AliceBob
   "bad literal/sanitization: " .. tostring(popouts[1].tEntry.sNotificationString))
 
 -- 2) peer_disconnected after TrackSession already cleared sPartner
-Bridge.GetSession().sPartner = nil
-s.fnHandler({sKind = "event", tData = {event = "peer_disconnected"}})
+Bridge.GetSession().sPartner = "Somebody else"
+s.fnHandler({sKind = "event", tData = {event = "peer_disconnected", slot = 1, id = "222", name = "Alice|Bob[1]", connected = false}})
 assert(#popouts == 2, "leave popout missing")
 assert(popouts[2].sColour == "Red", "wrong leave popout colour")
 assert(popouts[2].tEntry.sNotificationString == "[STRING_LITERAL:Value=|AliceBob1 left the co-op session|]",

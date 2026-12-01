@@ -477,9 +477,10 @@ function deliverPacket(nType, sFile, sJson)
     if tData.wild ~= nil then s.bHostWildArea = tData.wild == true end
     local localVer = Bridge.GetModVersion and Bridge.GetModVersion() or nil
     if type(tData.ver) == "string" and tData.ver ~= "" and localVer ~= nil and tData.ver ~= localVer then
-      s.sVersionMismatch = "peer " .. string.sub(tData.ver, 1, 16) .. " vs local " .. localVer
-    else
-      s.sVersionMismatch = nil
+      s.tVersionMismatch = s.tVersionMismatch or {}
+      s.tVersionMismatch[0] = "peer " .. string.sub(tData.ver, 1, 16) .. " vs local " .. localVer
+    elseif s.tVersionMismatch ~= nil then
+      s.tVersionMismatch[0] = nil
     end
   end
   if __PZ2CoopBridgeState.fnHandler ~= nil then
@@ -625,8 +626,8 @@ def main() -> int:
     guest.globals().state["simSpeedIdx"] = 1
     host.globals().deliverEvent(py_to_lua(host, {"event": "status", "role": "host", "connected": True, "partner_name": "GuestPlayer", "partner_id": "222"}))
     guest.globals().deliverEvent(py_to_lua(guest, {"event": "status", "role": "client", "connected": True, "partner_name": "HostPlayer", "partner_id": "111"}))
-    host.globals().deliverEvent(py_to_lua(host, {"event": "peer_connected"}))
-    guest.globals().deliverEvent(py_to_lua(guest, {"event": "peer_connected"}))
+    host.globals().deliverEvent(py_to_lua(host, {"event": "peer_connected", "slot": 1, "id": "222", "name": "GuestPlayer"}))
+    guest.globals().deliverEvent(py_to_lua(guest, {"event": "peer_connected", "slot": 0, "id": "111", "name": "HostPlayer"}))
 
     sent_h, sent_g = pump_wire(host, guest, rounds=15)
 
@@ -771,8 +772,8 @@ def main() -> int:
     assert host.globals().staffCount() == 0, "malicious staff prefab was spawned!"
 
     # 5. Disconnect notification preserves partner name + clean reconnect re-handshakes & syncs cash
-    host.globals().deliverEvent(py_to_lua(host, {"event": "peer_disconnected"}))
-    guest.globals().deliverEvent(py_to_lua(guest, {"event": "peer_disconnected"}))
+    host.globals().deliverEvent(py_to_lua(host, {"event": "peer_disconnected", "slot": 1, "id": "222", "name": "GuestPlayer", "connected": False}))
+    guest.globals().deliverEvent(py_to_lua(guest, {"event": "peer_disconnected", "slot": 0, "id": "111", "name": "HostPlayer", "connected": False}))
     h_pop2 = lua_to_py(host.globals().popouts)
     assert any("GuestPlayer left the co-op session" in p["tEntry"]["sNotificationString"] and p["sColour"] == "Red" for p in h_pop2), (
         f"host disconnect notify missing: {h_pop2}"
@@ -780,8 +781,8 @@ def main() -> int:
     host.globals().state["cash"] = 54321.0
     host.globals().deliverEvent(py_to_lua(host, {"event": "status", "role": "host", "connected": True, "partner_name": "GuestPlayer", "partner_id": "222"}))
     guest.globals().deliverEvent(py_to_lua(guest, {"event": "status", "role": "client", "connected": True, "partner_name": "HostPlayer", "partner_id": "111"}))
-    host.globals().deliverEvent(py_to_lua(host, {"event": "peer_connected"}))
-    guest.globals().deliverEvent(py_to_lua(guest, {"event": "peer_connected"}))
+    host.globals().deliverEvent(py_to_lua(host, {"event": "peer_connected", "slot": 1, "id": "222", "name": "GuestPlayer"}))
+    guest.globals().deliverEvent(py_to_lua(guest, {"event": "peer_connected", "slot": 0, "id": "111", "name": "HostPlayer"}))
     sent_h_re, _ = pump_wire(host, guest, rounds=15)
     assert any(t == 0x01 for t, _, _ in sent_h_re), "reconnect did not send fresh 0x01 handshake"
     assert any(t == 0x02 for t, _, _ in sent_h_re), "reconnect did not send fresh 0x02 baseline"
