@@ -6,6 +6,9 @@ Read first: [master plan](../FOUR_PLAYER_PLAN.md). Needs steps 0-5 and the user'
 Allow 4 players in development builds, using the project's existing dev/release build switch. Release builds stay at 2. Show
 the real maximum in the UI; search for "2-player", "partner" and "friend" texts that are wrong with more players.
 
+Done: `python tools/build_dll.py --players 4`, then `python tools/build_ovl_mod.py --install`. `dev_cycle.py` builds 2 again when
+the DLL sources changed. Every PC needs the same build (DLL and pack); the host's DLL sets the limit.
+
 ## Task 6.2: three PCs, then four
 Install the same build on each PC. Keep every `diag.log`. Run the list with 3 PCs first; repair problems before adding the
 fourth.

@@ -5,12 +5,12 @@ This file corrects the claim "A5, A8 and A9 are closed" made after step 2. Secti
 
 **Corrected since (offline cases, failing before):** R1 `case_r1_premade`, live `bq_premade_outside`; R2 `case_r2_*`; R3
 `case_r3_missed_delete`; R4 `case_r4_areas`; R6 `case_r6_order`; R7 (no case: the simulator has no lakes).
-**Open:** A2-A4, R5, R8, R9, R10, and these limits:
+**Closed offline since:** R5 (margin now 5 m), R8, R9, R10, A2-A4 (step 3). **Open limits:**
 - R1: an own edit inside a blueprint's box in the 3 s after it is still withheld (at most 10 s while pieces keep arriving).
 - R2: recovery is by hand. The edit stays where it is, host and author are told, and Resync asks first. Without a
   comparison of zoos (A6) only failures the mod itself notices are reported.
 - R3: an object more than 60 cm off, or one of several, is reported instead of deleted.
-- R4: height stamps and lakes still have no area; the 25 m margin (R5) applies to the rest.
+- R4: height stamps and lakes still have no area; the 5 m margin (R5) applies to the rest.
 
 **Evidence levels.** *Simulator*: reproduced with the four-peer simulator (`tools/test_four_peer_e2e.py`, probes of
 2026-12-01). It models the mod's logic, not the engine. *Code*: read in the source, not reproduced. *Live*: seen in the game,
@@ -127,7 +127,7 @@ control points (65 % of its half size), so the box is doubled plus 5 m. Large ha
   real extent; fallback: the blocked "whole zoo" only for lakes.
 - One terrain queue in arrival order. A waiting area blocks later jobs that touch it, as for parts.
 
-### Task 2.9: identity instead of margin (R5, R8, R10)
+### Task 2.9: identity instead of margin (R5, R8, R10) (done; R5 by a margin of 5 m, inside it own parts are still withheld)
 - Parts and groups: collect the IDs that the remote job creates or edits (preview groups, the created part) and match commits
   by ID. Keep the area only for changes the engine reports without an object, with a margin as small as the live plans allow.
 - Lakes: learn only lakes near the remote one; send the rest.
@@ -135,7 +135,7 @@ control points (65 % of its half size), so the box is doubled plus 5 m. Large ha
   by a path tool, so it cannot undo another edit. Reproduce live first (`bw_pump_edit` with a check that no path is sent).
 - Keep zero echoes: the four-peer echo counts and `mirror_place` must stay clean. An echo is worse than a held edit.
 
-### Task 2.10: animals, staff, research (R9)
+### Task 2.10: animals, staff, research (R9) (done)
 Give these jobs the area of their habitat or exhibit so they wait for it, and use `FinishRemote` (retry, then repair). Check for the
 animal or staff member before each retry.
 

@@ -12,7 +12,7 @@ and do not "repair" it.
 1. Read `AGENTS.md`, then this file, then only the step you are on.
 2. Do one task per session and commit it. Do not start a step before the previous step's exit criteria are met. If one
    needs more PCs than the user has available, stop and ask.
-3. Keep `kLobbyPlayers = 2` (`src/proxy_dll/steam_p2p.cpp:523`) until step 6.
+3. Release builds keep 2 players (`PZ2COOP_LOBBY_PLAYERS` in `src/proxy_dll/CMakeLists.txt`); `make_installer.py` refuses others.
 4. Write the failing test first. Never loosen a check (rule 10).
 5. Engine behaviour marked **PROBE** is unknown. Test it with an eval probe in the live game before writing code that
    depends on it. Never invent an `api.*` name (rule 7). If the probe fails, use the stated fallback.
@@ -26,11 +26,11 @@ and do not "repair" it.
 |---|---|---|---|
 | 0 | [Test base](four_player/step_0_test_base.md) | - | 0.1 and 0.2 done; 0.3 (two-PC baseline, user) open |
 | 1 | [Joining and leaving](four_player/step_1_join_leave.md) | B1-B7 | 1.1-1.4 done (B1-B6 closed offline; not proven between PCs); B7 closed offline (`case_b7`); the 2-PC join and Resync test is open (the user has no second PC for now and asked on 2026-12-01 to continue) |
-| 2 | [No lost edits](four_player/step_2_no_lost_edits.md) | A5, A8, A9 | cases pass offline and solo live (`build_queue`); losses R5 and R8-R10 open ([analysis](four_player/analysis_remaining_losses.md)); not proven between PCs |
-| 3 | [Conflicting edits](four_player/step_3_conflicts.md) | A1-A4 | not started |
-| 4 | [Drift check and viewers](four_player/step_4_drift_viewers.md) | A6, A7 | not started |
-| 5 | [Speed](four_player/step_5_speed.md) | C1-C5 | not started |
-| 6 | [Raise the cap](four_player/step_6_raise_cap.md) | - | not started |
+| 2 | [No lost edits](four_player/step_2_no_lost_edits.md) | A5, A8, A9 | done offline (`case_r5_margin`, `case_r10_footprint`, R8 in `test_watersync.py`, R9 in `test_animalsync.py`); not proven between PCs. Limits: [analysis](four_player/analysis_remaining_losses.md) |
+| 3 | [Conflicting edits](four_player/step_3_conflicts.md) | A1-A4 | done offline (`case_a2`, `case_a2_host`, `case_a3`, `case_a4*`, `case_conflict_*`); ground repair measured live, solo; fences have no simulator case; habitats and areas over 200 m are reported instead. The 2-PC session is open |
+| 4 | [Drift check and viewers](four_player/step_4_drift_viewers.md) | A6, A7 | done offline (`case_a6_*`, `case_a7_viewer`); cost measured live, solo. The 2-PC checks and 30 minutes without a false alarm are open |
+| 5 | [Speed](four_player/step_5_speed.md) | C1-C5 | 5.1 log lines and 5.4 done; 5.2, 5.3, 5.5 and 5.6 not done (need measured numbers with 3-4 players; limits to be agreed with the user) |
+| 6 | [Raise the cap](four_player/step_6_raise_cap.md) | - | 6.1 done (`build_dll.py --players 4`); 6.2 and 6.3 open (need the PCs) |
 
 Steps 1-3 are required before any 3-PC session. Set `kProtocolVersion` to 4 with the first wire change in step 1. Steps 1-3
 all belong to v4, so do not release between them.
@@ -98,6 +98,19 @@ Differences from the tables above:
 - **Terrain is repaired by heights.** `heightstamp` replays a named stamp asset and cannot repair arbitrary ground. Start
   from `SampleGround` / `Yielding_RestoreGround` in `regionsync.lua`.
 - **`ClearHistory` stays.** No undo-free commit is known.
+
+## How steps 3 and 4 were done
+- **Edit counts instead of `op` (task 3.1):** each edit carries `q` and `b` (`docs/NETWORK_PROTOCOL.md`). The host's own edits then
+  need no `own_op` event, whose pairing a dropped line would break. The DLL is unchanged by steps 3 and 4.
+- **Repairs (`pz2coop.conflictsync.lua`):** path, fence and ground of both edits' area, sent by the host to everyone.
+- **PROBE 3.4** (`tools/eval_probes/ground_repair.lua`, flat zoo, 30 x 30 m, 2026-12-01): ground sculpted up to 84 cm came back
+  to 7.4 cm at worst, 0.7 cm on average, in 0.4 s. Tunnels and caves: not covered by a height grid, not tested.
+- **PROBE 3.3 (habitats):** not run. The stated fallback is used.
+- **PROBE 4.3 (stop a viewer from building):** none found in the vanilla Lua; the fallback is used.
+- **Comparison (`pz2coop.driftsync.lua`):** the keys of a cell are sent instead of a hash. Not compared: ground, lakes, habitats,
+  what is over 25 m above or below the ground, and cells that are empty on the host and were not edited in this session.
+  Cost: 25 cells with 10,714 objects at 23.4 ms a frame, the same as without it.
+- **Objects and terrain:** two players customising one object at once can leave different looks; the comparison does not see it.
 
 ## Out of scope
 Object locking, host migration, more than 4 players, sync of Franchise zoos.

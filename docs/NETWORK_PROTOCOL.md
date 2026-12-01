@@ -64,7 +64,7 @@ struct PacketHeader {
 
 ```
 
-### Lobby, relay and roles (`src/proxy_dll/peer_hub.hpp`) `[IMPLEMENTED]` (offline-tested; lobby size is still 2)
+### Lobby, relay and roles (`src/proxy_dll/peer_hub.hpp`) `[IMPLEMENTED]` (offline-tested; release lobbies hold 2, `build_dll.py --players` makes test builds)
 - Every guest is connected to the host only. The host stamps `sender` from the connection, checks the sender's role, and
   forwards to the other guests. `0x01` is never forwarded. Host-only types: `0x02 0x03 0x04 0x05 0x11 0x31`.
 - `PLAYER_LIST` (`0x04`, host -> guest): `{self, list = [{slot, role = "host" | "builder" | "viewer", id, name}]}`.
@@ -76,8 +76,8 @@ struct PacketHeader {
   or banned guest's connection is closed with reason 1001 / 1002, which its game shows. A banned Steam ID is refused before
   it is accepted; Steam has no way to remove someone from the lobby itself, so a modified client could keep a lobby slot.
 - A guest more than 64 MB behind on edits is disconnected; a park save does not count.
-- The game's Lua keeps remote players by slot (presence, emotes / props / seats / gates, vehicle seats). `kLobbyPlayers` in
-  `steam_p2p.cpp` stays 2 until edits carry a shared order and a 3-PC session has passed.
+- The game's Lua keeps remote players by slot (presence, emotes / props / seats / gates, vehicle seats). Release builds stay at
+  2 players (`PZ2COOP_LOBBY_PLAYERS`) until a 4-PC session has passed.
 
 ## 4. Core Payload Schemas
 
@@ -115,6 +115,9 @@ handled by `managers.pz2coopmanager.lua` / `pz2coop.bridge.lua`):
 - `op = "repair"`, `w` (guest -> host, also from a viewer): this guest could not apply an edit, or could not send one; the
   host marks the player for Resync. Nothing in it is used but the sender.
 - `op = "unsent"`, `w` (guest -> host, also from a viewer): an own edit of this guest could not be sent; the host lacks it.
+- `op = "base"`, `slot`, `b` (host -> guests, after a save): the edits that save holds; only that player applies it.
+- `op = "drift"`, `cx`, `cz` (cell), `w` (`object` | `path` | `fence`), `first` (guest -> host): a compared cell differs.
+- `op = "viewer_edit"` (guest -> host): a viewer built something in its own zoo.
 - `op = "host_missing"`, `slot`, `w` (host -> guests): the host could not apply an edit of player `slot`; only that player is told.
   `w` is shown only if it is at most 40 letters, digits, spaces or parentheses.
 - `0x20 k = "bp"` also carries `ex`, `ez` (cm): the box in which the blueprint's pieces are expected.
@@ -187,6 +190,13 @@ A save packet reaches only guests with a `SAVE_BEGIN` of their own, so a new own
 `SAVE_LOAD_COMMIT` payload: `{}` (JSON). The client writes the reassembled file as `PZ2Coop/rx_save.bin`
 and only accepts it if every chunk arrived in sequence. Reliable sends that hit Steam's send-buffer
 limit (`k_EResultLimitExceeded`) wait in an ordered backlog instead of being dropped.
+
+### Edit counts (`0x20`-`0x23`) `[IMPLEMENTED]`, 2-PC untested
+- `q`: the sender's n-th edit of the session. `b`: array, index = slot + 1, the newest `q` of each player that the sender's zoo held when
+  the edit was made. Both are integers; anything else is ignored. A count starts again when a slot gets a new owner.
+- `mv` on a `0x21` and a `0x20`: the two halves of one move. `0x22 k="ground"` (host only): `x0..z1` and `tg`, heights of open ground.
+- `0x30 k="digest"` (host only): `x`, `z`, `y`, `b`, `o` = {name, x, y, z, ...}, `f` = fence posts {x, y, z, ...}, `p` = 256 path samples.
+- `0x30 k="crowd"` field `m`: further areas {x, z, r} when several players are in the zoo.
 
 ### Variable-size action packets (`0x20`, `0x22`, `0x23`, `0x30`, `0x31`)
 Payload: UTF-8 JSON object, optionally followed by `0x00` and a binary attachment (e.g. a blueprint
