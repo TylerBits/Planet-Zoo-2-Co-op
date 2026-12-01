@@ -2562,8 +2562,8 @@ Vehicles.ValidateEventPacket = function(_d)
     return {op = "seat", seat = nSeat}
   elseif sOp == "lights" then
     return {op = "lights", on = _d.on == true}
-  elseif sOp == "respawn" then
-    return {op = "respawn"}
+  elseif sOp == "respawn" or sOp == "seats" then
+    return {op = sOp}
   elseif sOp == "recall" then
     if not (IsFinite(_d.x) and IsFinite(_d.y) and IsFinite(_d.z)) then
       return nil
@@ -2649,6 +2649,7 @@ Vehicles.Install = function()
     return
   end
   s.bInstalled = true
+  s.bSeatsAsked = false
   InstallDriveModeWrap()
   InstallVehicleCameraWrap()
   InstallPhotoModeWrap()
@@ -2714,6 +2715,7 @@ Vehicles.Reset = function()
   s.nPhotoReturnSeat = nil
   s.bInPhotoFromVehicle = false
   s.tSeats = {}
+  s.bSeatsAsked = false
   s.tSeatCache = {}
   s.tLiveSitNeck = nil
   s.bCalibLogged = false
@@ -2779,6 +2781,13 @@ Vehicles.Update = function(_nDt, _bActive)
   end
   local nDt = type(_nDt) == "number" and _nDt > 0 and _nDt or (1 / 60)
   s.nClock = (s.nClock or 0) + nDt
+
+  -- A guest whose park just started knows no riders, and whoever saw it ride before the load still has it seated.
+  if not s.bSeatsAsked and _bActive and Bridge.GetRole() == "client" and Bridge.IsPeerConnected() then
+    s.bSeatsAsked = true
+    SendVehicleEvent({op = "seats"})
+    Vehicles.OnPeerConnected()
+  end
 
   if not s.bPromptsAdded then
     local bOk, bAdded = pcall(AddVehiclePrompts)
@@ -2862,13 +2871,13 @@ Vehicles.OnPacket = function(_tMsg)
       return true
     end
     -- In solo loopback, never treat our own echoed seat packet as a separate friend locking our seat.
-    if Bridge.IsLoopback() and tEv.op == "seat" then
+    if Bridge.IsLoopback() and (tEv.op == "seat" or tEv.op == "seats") then
       return true
     end
     local nVeh = DiscoverVehicleEntity()
     local nSlot = _tMsg.nSender or 0
-    if tEv.op == "seat" then
-      if tEv.seat == 0 then
+    if tEv.op == "seat" or tEv.op == "seats" then
+      if tEv.op == "seats" or tEv.seat == 0 then
         if s.tSeats[1] == nil or s.tSeats[1].peer == nSlot then
           s.tRemotePose = nil
           s.tSmoothPose = nil
@@ -2878,6 +2887,9 @@ Vehicles.OnPacket = function(_tMsg)
           Presence.SetVehicleFriendOverride(nil, nSlot)
         end
         Log("friend exited vehicle")
+        if tEv.op == "seats" then
+          Vehicles.OnPeerConnected()
+        end
       else
         local sName = Bridge.GetPlayerName ~= nil and Bridge.GetPlayerName(nSlot) or "Friend"
         -- If a player claimed the seat we're in (simultaneous race), the higher slot yields (the host is slot 0).
