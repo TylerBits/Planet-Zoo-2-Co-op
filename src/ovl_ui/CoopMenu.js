@@ -290,7 +290,7 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
     _timer = undefined;
     _componentName = 'UI_PZ2CoopMenu';
     _radialRequestName = Symbol('UI_PZ2CoopMenu');
-    state = { joinCode: '', search: '', privacyChoice: undefined, privacyAt: 0, invitedNow: {}, copiedAt: 0, resyncedAt: 0, roleChoice: {}, confirm: undefined };
+    state = { joinCode: '', search: '', privacyChoice: undefined, privacyAt: 0, invitedNow: {}, copiedAt: 0, resyncedAt: {}, roleChoice: {}, confirm: undefined };
     componentWillMount() {
         bindDSPropsToState(this, UI_CONTEXT, this._dataHelper, 'pz2coopState');
         this._dataHelper.getAllPropertiesNow();
@@ -369,6 +369,7 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
                         `${ROLE_LABEL[role] ?? ''}${p.me ? ' (you)' : ''}${ping}`)),
                 !p.me && icon(ICON.camera, p.pose ? 'Jump camera to this player' : 'Waiting for their position', 'white', () => this.send('viewfriend', p.slot), !p.pose),
                 !p.me && icon(ICON.walk, p.pose ? 'Walk beside this player' : 'Waiting for their position', 'white', () => this.send('gotofriend', p.slot), !p.pose),
+                manage && s.connected && icon(ICON.refresh, this.resynced(p.id) ? 'Sending fresh zoo snapshot...' : 'Resync zoo for this player', 'white', () => this.resyncZoo(p.id), this.resynced(p.id)),
                 manage && icon(ICON.leave, 'Kick', 'white', () => this.setState({ confirm: { cmd: 'kick', id: p.id, name: p.name } })),
                 manage && icon(ICON.ban, 'Ban', 'negative', () => this.setState({ confirm: { cmd: 'ban', id: p.id, name: p.name } }))),
             manage && preact.h("div", { className: 'CoopMenu_segmented' }, roleButton('builder'), roleButton('viewer')));
@@ -470,10 +471,14 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
         this.setState({ copiedAt: Date.now() });
         this.refreshLater(2000);
     }
-    resyncZoo() {
-        this.send('resync');
-        this.setState({ resyncedAt: Date.now() });
-        this.refreshLater(4000);
+    // One player, or everyone without an ID.
+    resyncZoo(id) {
+        this.send('resync', id);
+        this.setState({ resyncedAt: { ...this.state.resyncedAt, [id ?? 'all']: Date.now() } });
+        this.refreshLater(OPTIMISTIC_MS);
+    }
+    resynced(id) {
+        return Date.now() - Math.max(this.state.resyncedAt[id] ?? 0, this.state.resyncedAt.all ?? 0) < OPTIMISTIC_MS;
     }
     choosePrivacy(choice) {
         this.send('privacy', choice);
@@ -513,8 +518,8 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
                         preact.h("div", { className: 'CoopMenu_detail' }, 'Waiting for a friend'))),
             s.loopback && this.renderTogether(s),
             s.connected && preact.h("div", { className: 'CoopMenu_hint' }, 'On foot, press C to switch between first and third person.'),
-            s.connected && preact.h(Button, { icon: ICON.refresh, label: literal(now - this.state.resyncedAt < 4000 ? 'Sending fresh zoo snapshot...' : 'Resync zoo for guest'), modifiers: 'stretch white', disabled: now - this.state.resyncedAt < 4000, onSelect: () => this.resyncZoo() }),
-            s.connected && preact.h("div", { className: 'CoopMenu_hint' }, 'Saves and re-sends your current zoo if anything ever drifts out of sync.'),
+            s.connected && preact.h(Button, { icon: ICON.refresh, label: literal(this.resynced('all') ? 'Sending fresh zoo snapshot...' : 'Resync zoo for everyone'), modifiers: 'stretch white', disabled: this.resynced('all'), onSelect: () => this.resyncZoo() }),
+            s.connected && preact.h("div", { className: 'CoopMenu_hint' }, 'Saves and re-sends your current zoo if anything ever drifts out of sync. To reload one player only, use the button next to their name.'),
             preact.h(SectionHeader, { text: 'Who can join' }),
             preact.h("div", { className: 'CoopMenu_segmented' },
                 privacyButton('friends', 'Friends only', ICON.lock),

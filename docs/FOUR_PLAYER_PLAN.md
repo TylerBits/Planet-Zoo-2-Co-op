@@ -25,7 +25,7 @@ and do not "repair" it.
 | Step | Document | Closes | Status |
 |---|---|---|---|
 | 0 | [Test base](four_player/step_0_test_base.md) | - | 0.1 and 0.2 done; 0.3 (two-PC baseline, user) open |
-| 1 | [Joining and leaving](four_player/step_1_join_leave.md) | B1-B7 | 1.1-1.3 done (B1-B6 closed offline; not proven between PCs); 1.4, B7 open |
+| 1 | [Joining and leaving](four_player/step_1_join_leave.md) | B1-B7 | 1.1-1.4 done (B1-B6 closed offline; not proven between PCs); B7 and the 2-PC join and Resync test open |
 | 2 | [No lost edits](four_player/step_2_no_lost_edits.md) | A5, A8, A9 | not started |
 | 3 | [Conflicting edits](four_player/step_3_conflicts.md) | A1-A4 | not started |
 | 4 | [Drift check and viewers](four_player/step_4_drift_viewers.md) | A6, A7 | not started |

@@ -45,6 +45,7 @@ Rules:
 
 ## Task 1.4: Resync one player
 `Resync zoo` takes one player or all. The UI shows it per player. Only the chosen players reload.
+Done offline (`case_resync_one`): the player row sends `resync:<Steam ID>`, the button below the list `resync`.
 
 ## Tests
 - Selftest: recipients, fence position, guest-sent `SAVE_BEGIN` refused, recipient leaving mid-transfer.
