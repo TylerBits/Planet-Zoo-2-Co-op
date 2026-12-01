@@ -190,6 +190,7 @@ local FlushPending = function()
   Bridge.SendPacket(c_nTerrainPacket, nil, {
     k = "terrain",
     dabs = tDabs,
+    b = s.tDabBase,
   })
 end
 
@@ -199,6 +200,9 @@ local RecordDab = function(_mode, _tDab)
   end
   if _mode == nil or not _mode.bMouseHeld then
     return
+  end
+  if #s.tPendingDabs == 0 then
+    s.tDabBase = Bridge.GetBase()
   end
   table.insert(s.tPendingDabs, _tDab)
   if #s.tPendingDabs >= c_nMaxDabsPerPacket then
@@ -985,7 +989,7 @@ local AreaOf = function(_tEntries)
   for _, t in ipairs(_tEntries) do
     local d = t.stamp
     if d ~= nil and d.op == "shapestamp" and IsFinite(d.sx) and IsFinite(d.sy) and IsFinite(d.sz) then
-      Add(d.x + (IsFinite(d.ox) and d.ox or 0), d.z, math.min(c_nMaxBrushSizeM * 100, math.max(d.sx, d.sy, d.sz)))
+      Add((IsFinite(d.x) and d.x or 0) + (IsFinite(d.ox) and d.ox or 0), d.z, math.min(c_nMaxBrushSizeM * 100, math.max(d.sx, d.sy, d.sz)))
     elseif d ~= nil then
       return nil
     elseif type(t.dab) == "table" and IsFinite(t.dab.x) and IsFinite(t.dab.sz) then
@@ -993,6 +997,28 @@ local AreaOf = function(_tEntries)
     end
   end
   return a
+end
+
+-- The area (cm) and height (cm) of a received terrain packet; nil for a height stamp.
+TerrainSync.PacketArea = function(_d)
+  if type(_d.dabs) ~= "table" then
+    return AreaOf({{stamp = _d}}), _d.y
+  end
+  local tEntries = {}
+  for i = 1, math.min(#_d.dabs, c_nMaxReceiveDabs) do
+    table.insert(tEntries, {dab = _d.dabs[i], ox = 0})
+  end
+  return AreaOf(tEntries), type(_d.dabs[1]) == "table" and _d.dabs[1].y or nil
+end
+
+TerrainSync.LowestWaiting = function(_nSlot)
+  local n = nil
+  for _, t in ipairs(s.tRemoteQueue) do
+    if t.nSender == _nSlot and type(t.nQ) == "number" then
+      n = math.min(n or t.nQ, t.nQ)
+    end
+  end
+  return n
 end
 
 local PumpRemoteQueue = function()
@@ -1012,7 +1038,7 @@ local PumpRemoteQueue = function()
     return
   end
   s.bRemoteJobQueued = true
-  BuildSync.SetSender(tBatch[1].nSender)
+  BuildSync.SetSender(tBatch[1].nSender, tBatch[1].nQ)
   BuildSync.QueueRemote(function()
     local bOk, sError
     if tBatch[1].stamp ~= nil then
@@ -1098,7 +1124,7 @@ TerrainSync.OnPacket = function(_tMsg)
       return true
     end
     if #s.tRemoteQueue < c_nMaxRemoteQueueDabs then
-      table.insert(s.tRemoteQueue, {stamp = d, nSender = _tMsg.nSender})
+      table.insert(s.tRemoteQueue, {stamp = d, nSender = _tMsg.nSender, nQ = d.q})
     else
       BuildSync.NeedRepair("terrain", nil, _tMsg.nSender)
     end
@@ -1112,7 +1138,7 @@ TerrainSync.OnPacket = function(_tMsg)
   local nOxCm = IsFinite(d.ox) and d.ox or 0
   for i = 1, math.min(#d.dabs, c_nMaxReceiveDabs) do
     if #s.tRemoteQueue < c_nMaxRemoteQueueDabs then
-      table.insert(s.tRemoteQueue, {dab = d.dabs[i], ox = nOxCm, nSender = _tMsg.nSender})
+      table.insert(s.tRemoteQueue, {dab = d.dabs[i], ox = nOxCm, nSender = _tMsg.nSender, nQ = d.q})
     else
       BuildSync.NeedRepair("terrain", nil, _tMsg.nSender)
       break

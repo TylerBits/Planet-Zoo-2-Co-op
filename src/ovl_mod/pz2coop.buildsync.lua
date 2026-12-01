@@ -624,10 +624,10 @@ end
 
 -- ponytail: a part is sent as name + transform + scale + custom texture / sign text; custom colours are not
 -- carried yet, and a texture from the player's own image folder shows only if the friend has the same file.
-local SendPlacePart = function(_obj, _tKey)
+local SendPlacePart = function(_obj, _tKey, _nMv)
   Count("sent part")
   Bridge.SendPacket(c_nPlaceObject, nil, {x = _tKey.x, y = _tKey.y, z = _tKey.z, k = "p", n = _tKey.sName,
-    yaw = _tKey.yaw, pitch = _tKey.pitch, roll = _tKey.roll, sc = _tKey.sc ~= 1000 and _tKey.sc or nil,
+    yaw = _tKey.yaw, pitch = _tKey.pitch, roll = _tKey.roll, sc = _tKey.sc ~= 1000 and _tKey.sc or nil, mv = _nMv,
     ts = _tKey.ts, tn = _tKey.tn, st = _tKey.st, sf = _tKey.sf})
 end
 
@@ -661,20 +661,21 @@ Job_SendPlace = function(_obj, _tKey, _op, _bNoSend, _nTry)
     return
   end
   Count("sent group")
-  Bridge.SendPacket(c_nPlaceObject, sFile, {x = _tKey.x, y = _tKey.y, z = _tKey.z, ex = _tKey.ex, ez = _tKey.ez})
+  Bridge.SendPacket(c_nPlaceObject, sFile, {x = _tKey.x, y = _tKey.y, z = _tKey.z, ex = _tKey.ex, ez = _tKey.ez,
+    mv = _op and _op.mv, b = _op and _op.b})
 end
 
 -- h carries the sender's group/part ID as a lookup hint; the receiver only trusts it if its own object with
 -- that ID sits at the sent position (NETWORK_PROTOCOL.md, ACTION_DELETE_SPATIAL). Parts carry their
 -- resource name instead (k = "p", n = name).
-local SendDelete = function(_tKey, _obj)
+local SendDelete = function(_tKey, _obj, _nMv)
   local tNet = s.tNetKey[_obj]
   local tPos = tNet or _tKey
   local bPart = IsPart(_obj)
   local nHint = bPart and (PartIDOf(_obj) or 0) or _obj
   Count(bPart and "sent part delete" or "sent group delete")
   Bridge.SendPacket(c_nDeleteSpatial, nil, {h = nHint, x = tPos.x, y = tPos.y, z = tPos.z,
-    r = c_nSearchRadiusMm, p = tNet and 1 or nil, k = bPart and "p" or nil, n = bPart and _tKey.sName or nil})
+    r = c_nSearchRadiusMm, mv = _nMv, p = tNet and 1 or nil, k = bPart and "p" or nil, n = bPart and _tKey.sName or nil})
 end
 
 local InPremade = function(_x0, _z0, _x1, _z1, _nLonger)
@@ -708,7 +709,8 @@ local NoteGone = function(_tPos, _sName)
   table.insert(s.tGone, {x = _tPos.x, y = _tPos.y, z = _tPos.z, sName = _sName, nTime = s.nClock})
 end
 
-local Emit = function(_sWhat, _obj, _tKey, _bSending)
+-- _nMv: the delete and the place of one move share it.
+local Emit = function(_sWhat, _obj, _tKey, _bSending, _nMv)
   local tRemote = IsRemoteEcho(_sWhat, _tKey)
   if tRemote ~= nil then
     -- A replayed remote action: never sent back; a placed object keeps the position the peer knows it by.
@@ -745,17 +747,17 @@ local Emit = function(_sWhat, _obj, _tKey, _bSending)
     return false
   end
   local op = {sKind = IsPart(_obj) and "part" or "group", sWhat = _sWhat, tKey = _tKey,
-    sFile = (not IsPart(_obj)) and s.tGroupFile[_obj] or nil}
+    sFile = (not IsPart(_obj)) and s.tGroupFile[_obj] or nil, mv = _nMv, b = Bridge.GetBase()}
   table.insert(s.tPendingOps, op)
   if _sWhat == "delete" then
     NoteGone(s.tNetKey[_obj] or _tKey, _tKey.sName)
-    SendDelete(_tKey, _obj)
+    SendDelete(_tKey, _obj, _nMv)
     s.tNetKey[_obj] = nil
   else
     -- Placed or moved here: this client's own position is now the shared one.
     s.tNetKey[_obj] = nil
     if IsPart(_obj) then
-      SendPlacePart(_obj, _tKey)
+      SendPlacePart(_obj, _tKey, _nMv)
     else
       table.insert(s.tJobs, {fn = function() Job_SendPlace(_obj, _tKey, op) end})
     end
@@ -938,11 +940,16 @@ local ProcessSettled = function(_bSending, _bLocal)
       for _, tAt in ipairs(tNow ~= nil and {tNow, tBefore or tNow} or {}) do
         table.insert(s.tMoved, {x = tAt.x, z = tAt.z, nTime = s.nClock})
       end
+      local nMv = nil
+      if tBefore ~= nil and tNow ~= nil then
+        s.nMove = (s.nMove or 0) + 1
+        nMv = s.nMove
+      end
       if tBefore ~= nil then
-        bChanged = Emit("delete", obj, tBefore, _bSending) or bChanged
+        bChanged = Emit("delete", obj, tBefore, _bSending, nMv) or bChanged
       end
       if tNow ~= nil then
-        bChanged = Emit("place", obj, tNow, _bSending) or bChanged
+        bChanged = Emit("place", obj, tNow, _bSending, nMv) or bChanged
       end
     end
     s.tKnown[obj] = tNow
@@ -1892,7 +1899,8 @@ end
 -- job and no waiting for the player's preview (loose parts: the editor's own change is guarded).
 QueueRemote = function(_fnJob, _bSlot, _bEditorOk, _tArea, _bFront, _bOpen)
   local tJob = {bRemote = true, bSlot = _bSlot, bPreview = not _bOpen, bEditorOnly = _bOpen, bEditorOk = _bEditorOk == true, tArea = _tArea,
-    nSender = s.nRxSender or (s.tWorkerJob ~= nil and s.tWorkerJob.nSender or nil)}
+    nSender = s.nRxSender or (s.tWorkerJob ~= nil and s.tWorkerJob.nSender or nil),
+    nQ = s.nRxSender ~= nil and s.nRxQ or (s.nRxSender == nil and s.tWorkerJob ~= nil and s.tWorkerJob.nQ or nil)}
   tJob.fn = function()
     s.bRetry = false
     s.tFail = nil
@@ -2386,8 +2394,40 @@ BuildSync.Fail = function(_sWhy, _bFinal)
   s.tFail = {sWhy = _sWhy, bFinal = _bFinal}
 end
 -- The player whose packet is being handled; jobs queued meanwhile are theirs.
-BuildSync.SetSender = function(_nSlot)
+BuildSync.SetSender = function(_nSlot, _nQ)
   s.nRxSender = _nSlot
+  s.nRxQ = type(_nQ) == "number" and _nQ or nil
+end
+-- The lowest edit count of that player's edits that wait or run here (Bridge.GetBase).
+BuildSync.LowestWaiting = function(_nSlot)
+  local n = s.tWorkerJob ~= nil and s.tWorkerJob.nSender == _nSlot and s.tWorkerJob.nQ or nil
+  for _, tJob in ipairs(s.tJobs) do
+    if tJob.nSender == _nSlot and tJob.nQ ~= nil then
+      n = math.min(n or tJob.nQ, tJob.nQ)
+    end
+  end
+  return n
+end
+-- Host: removes the copy a losing move left behind, here and for everyone. _d: that move's place packet. _fnMissing: it
+-- is not there any more (moved again).
+BuildSync.RemoveMoved = function(_d, _fnMissing)
+  local bPart = _d.k == "p"
+  if not IsNum(_d.x) or not IsNum(_d.y) or not IsNum(_d.z) then
+    return
+  end
+  local tDel = {x = _d.x, y = _d.y, z = _d.z, r = c_nSearchRadiusMm, k = bPart and "p" or nil, n = bPart and _d.n or nil}
+  local bSent = false
+  QueueRemote(function()
+    if not bSent and FindNear(tDel) == nil then
+      _fnMissing()
+      return
+    end
+    if not bSent then
+      bSent = true
+      Bridge.SendOwnEdit(c_nDeleteSpatial, nil, {h = 0, x = tDel.x, y = tDel.y, z = tDel.z, r = tDel.r, k = tDel.k, n = tDel.n})
+    end
+    Job_ApplyDelete(tDel, true)
+  end, false, true, DeleteArea(tDel), false, bPart)
 end
 BuildSync.SetRepairListener = function(_fn)
   s.fnOnRepair = _fn

@@ -23,6 +23,7 @@ local BuildSync = require("PZ2Coop.BuildSync")
 local RegionSync = require("PZ2Coop.RegionSync")
 local WaterSync = require("PZ2Coop.WaterSync")
 local TerrainSync = require("PZ2Coop.TerrainSync")
+local ConflictSync = require("PZ2Coop.ConflictSync")
 local StaffSync = require("PZ2Coop.StaffSync")
 local AnimalSync = require("PZ2Coop.AnimalSync")
 local MobSync = require("PZ2Coop.MobSync")
@@ -283,7 +284,7 @@ PZ2CoopManager._Start = function(self)
   s_tActive = self
   SaveGuard.OnParkStart()
   Bridge.SetHandler(function(_tMsg)
-    BuildSync.SetSender(_tMsg.nSender)
+    BuildSync.SetSender(_tMsg.nSender, type(_tMsg.tData) == "table" and _tMsg.tData.q or nil)
     local bOk, sError = pcall(self._OnMessage, self, _tMsg)
     BuildSync.SetSender(nil)
     if not bOk then
@@ -295,6 +296,16 @@ PZ2CoopManager._Start = function(self)
   end)
   BuildSync.SetRepairListener(function(_sWhat, _nSender, _bOwn)
     self:_OnRepairNeeded(_sWhat, _nSender, _bOwn)
+  end)
+  Bridge.SetWaitingQuery(function(_nSlot)
+    local a, b = BuildSync.LowestWaiting(_nSlot), TerrainSync.LowestWaiting(_nSlot)
+    return a ~= nil and b ~= nil and math.min(a, b) or a or b
+  end)
+  ConflictSync.Reset()
+  Bridge.SetEditListener(ConflictSync.OnEdit)
+  Bridge.SetForgetListener(ConflictSync.ForgetSlot)
+  ConflictSync.SetReportListener(function(_tSlots, _sWhat)
+    self:_OnDifference(_tSlots, _sWhat)
   end)
   RegionSync.Install()
   WaterSync.Install()
@@ -411,6 +422,7 @@ PZ2CoopManager._Advance = function(self)
   RegionSync.Update(nDt, Bridge.GetRole() ~= "none")
   WaterSync.Update(nDt, Bridge.GetRole() ~= "none")
   TerrainSync.Update(nDt, Bridge.GetRole() ~= "none")
+  ConflictSync.Update(nDt)
   StaffSync.Update(nDt, Bridge.GetRole() ~= "none")
   AnimalSync.Update(nDt, Bridge.GetRole() ~= "none")
   MobSync.Update(nDt)
@@ -733,12 +745,16 @@ PZ2CoopManager._StartSaveJob = function(self)
     end
     local parkLoadSaveManager = api.game.GetEnvironment():RequireInterface("Interfaces.IParkLoadSaveManager")
     Bridge.HoldEdits()
+    local tBase = Bridge.GetBase()
     local bOk, sResult = parkLoadSaveManager:SaveParkToFile(Bridge.GetPrefix() .. c_sBaselineName, false, true)
     Bridge.Log("baseline save ok=" .. tostring(bOk) .. " result=" .. tostring(sResult))
     if bOk then
       local nTo = Recipients() -- may have left while saving
       if nTo ~= 0 or Bridge.IsLoopback() then
         Bridge.SendPacket(c_nSaveChunkData, c_sBaselineName .. ".bin", {to = nTo})
+        for nSlot in pairs(tTo) do -- which edits that save holds
+          Bridge.SendPacket(c_nSessionPacket, nil, {k = "session", op = "base", slot = nSlot, b = tBase})
+        end
         self.bLedgerDirty = true
         self.nSaveTo = 0 -- sent: nothing to take back
         local bAll = true
@@ -1043,6 +1059,20 @@ PZ2CoopManager._OnRepairNeeded = function(self, _sWhat, _nSender, _bOwn)
     Bridge.SendPacket(c_nSessionPacket, nil, {k = "session", op = "host_missing", slot = _nSender or 0, w = _sWhat})
     self:_NotifyRepair("host", (Bridge.GetPlayerName(_nSender or -1) or "A friend") .. "'s change could not be made here (" ..
       _sWhat .. "). A Resync would remove it for them")
+  end
+end
+
+-- Host: the zoos of these players differ from its own in a way only a Resync mends.
+PZ2CoopManager._OnDifference = function(self, _tSlots, _sWhat)
+  for nSlot in pairs(_tSlots) do
+    if nSlot > 0 and Bridge.GetPlayers()[nSlot] ~= nil then
+      local bKnown = Bridge.NeedsRepair(nSlot)
+      Bridge.MarkRepair(nSlot)
+      if not bKnown then
+        self:_Notify((Bridge.GetPlayerName(nSlot) or "A friend") .. "'s zoo differs from yours (" .. _sWhat ..
+          "): resync them in the Co-op menu", "Red")
+      end
+    end
   end
 end
 

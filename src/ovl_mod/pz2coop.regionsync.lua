@@ -69,6 +69,7 @@ local c_bLiveFences = global.rawget(global, "PZ2COOP_LIVE_FENCES") ~= false
 local s = {
   bInstalled = false,
   tFlags = {}, -- kind -> spatial flag bit
+  tAccBase = {}, -- kind -> Bridge.GetBase() when the player began
   tAcc = {}, -- kind -> {x0,y0,z0,x1,y1,z1} metres, accumulated since the last flush
   nLastChange = -1,
   bSettled = false,
@@ -1082,13 +1083,13 @@ local IsOwnTool = function(_sKind)
 end
 
 -- _bReplay: an own undo/redo being sent; not journaled again.
-Job_SendPath = function(_r, _bReplay, _nTry)
+Job_SendPath = function(_r, _bReplay, _nTry, _b)
   BuildSync.Breadcrumb("path region " .. RegionText(_r) .. ": query")
   local sFile, tData, bOk = Yielding_CaptureRegion(_r)
   if not bOk then
     BuildSync.Count("path send failed")
     Log("path not sent (save failed or chunks have no box)")
-    BuildSync.RetrySend("path", _nTry, function(_nNext) Job_SendPath(_r, _bReplay, _nNext) end)
+    BuildSync.RetrySend("path", _nTry, function(_nNext) Job_SendPath(_r, _bReplay, _nNext, _b) end)
     return
   end
   local bPathTool = IsOwnTool("path")
@@ -1115,6 +1116,7 @@ Job_SendPath = function(_r, _bReplay, _nTry)
   Log("local path change " .. RegionText(_r) .. ": " .. tData.n .. " chunks" ..
     (sFile and (", blueprint " .. sFile) or ", area now empty") .. (_bReplay and " (own undo/redo)" or "") ..
     " [tool " .. BuildSync.GetTool() .. "]")
+  tData.b = _b
   Bridge.SendPacket(c_nRegionPacket, sFile, tData)
 end
 
@@ -1213,7 +1215,7 @@ local Pack = function(_tAll, _tFields)
 end
 
 -- _tGates (optional): gates the receiver places on the rebuilt walls, {f = {sPropName, nTop}, v = {vPos, vDir}}.
-SendFencePieces = function(_r, _tPosts, _tPanels, _tGates)
+SendFencePieces = function(_r, _tPosts, _tPanels, _tGates, _b, _bRepair)
   CollectConnected(_tPosts, _tPanels)
   local tData = {k = "fence", mode = "pieces", posts = Arr(), panels = Arr(), gates = _tGates}
   local tIndex, tBox = {}, nil
@@ -1241,14 +1243,18 @@ SendFencePieces = function(_r, _tPosts, _tPanels, _tGates)
   RegionFields(tData, r)
   tData.n = #tData.posts + #tData.panels
   BuildSync.Count("sent fence pieces")
-  BuildSync.JournalRegion("fence")
+  if not _bRepair then
+    BuildSync.JournalRegion("fence")
+  end
+  tData.b = _b
   Log("local open fence change " .. RegionText(r) .. ": " .. #tData.posts .. " posts, " .. #tData.panels ..
     " panels, " .. (_tGates and #_tGates or 0) .. " gates (no habitat record) [tool " .. BuildSync.GetTool() .. "]")
   Bridge.SendPacket(c_nRegionPacket, nil, tData)
 end
 
 local Job_SendFence
-Job_SendFence = function(_r, _nTry)
+-- _bRepair: not an edit of the player's own.
+Job_SendFence = function(_r, _nTry, _b, _bRepair)
   BuildSync.Breadcrumb("fence region " .. RegionText(_r) .. ": query")
   local tWorldAPIs = api.world.GetWorldAPIs()
   local tPosts, tPanels, tHabitats, nHits = QueryFencePieces(_r)
@@ -1305,7 +1311,7 @@ Job_SendFence = function(_r, _nTry)
   end
   if tGates ~= nil then
     Log("fence send: a habitat lists part of its ring, sending its walls as pieces with " .. #tGates .. " gates")
-    return SendFencePieces(_r, tPosts, tPanels, tGates)
+    return SendFencePieces(_r, tPosts, tPanels, tGates, _b, _bRepair)
   end
   -- The whole habitat boundary is replaced, so the area grows to cover it.
   local r = BoxUnion(_r, tBox and Expand(tBox, c_nMarginM) or nil)
@@ -1334,17 +1340,20 @@ Job_SendFence = function(_r, _nTry)
     if sFile == nil or tBox == nil then
       BuildSync.Count("fence send failed")
       Log("fence not sent (" .. (sFile == nil and "save failed" or "boundary has no box") .. ")")
-      BuildSync.RetrySend("fence", _nTry, function(_nNext) Job_SendFence(_r, _nNext) end)
+      BuildSync.RetrySend("fence", _nTry, function(_nNext) Job_SendFence(_r, _nNext, _b, _bRepair) end)
       return
     end
     local c = Centre(tBox)
     tData.cx, tData.cy, tData.cz = c.x, c.y, c.z
     tData.by0 = Cm(tBox.y0)
   elseif nPieces > 0 then
-    return SendFencePieces(_r, tPosts, tPanels)
+    return SendFencePieces(_r, tPosts, tPanels, nil, _b, _bRepair)
   end
   BuildSync.Count("sent fence region")
-  BuildSync.JournalRegion("fence")
+  if not _bRepair then
+    BuildSync.JournalRegion("fence")
+  end
+  tData.b = _b
   Log("local fence change " .. RegionText(r) .. ": " .. nPieces .. " pieces, " .. #tHabitatEntities ..
     " habitats (" .. nHits .. " hits)" .. (sFile and (", blueprint " .. sFile) or ", area now empty") ..
     " [tool " .. BuildSync.GetTool() .. "]")
@@ -1942,6 +1951,79 @@ RegionSync.TakeLastPathDy = function()
   return n
 end
 
+-- ---- repairs: the host's state of an area, for everyone (ConflictSync) ------------------------------------------
+local c_nGroundTileM = 40
+local c_nGroundRepairMarginM = 2 -- brushes fall off past their size
+local c_nGroundMaxTiles = 36
+
+-- Ground no path covers, as height grids; what lies under a path travels with the path.
+local Job_SendGround = function(_r)
+  for x = _r.x0, _r.x1, c_nGroundTileM do
+    for z = _r.z0, _r.z1, c_nGroundTileM do
+      -- Whole metres: the receiver's grid must name the same points.
+      local rTile = {x0 = math.floor(x), z0 = math.floor(z), x1 = math.floor(math.min(x + c_nGroundTileM - 1, _r.x1)),
+        z1 = math.floor(math.min(z + c_nGroundTileM - 1, _r.z1)), y0 = _r.y0, y1 = _r.y1}
+      local g = SampleGround(rTile)
+      local c = {}
+      for k = 1, g.nx * g.nz do
+        if type(g.tH[k]) == "number" then
+          table.insert(c, k)
+          table.insert(c, Cm(g.tH[k]))
+        end
+      end
+      if #c > 0 then
+        local fnArr = api.json.GetArrayMetatable
+        local tData = RegionFields({k = "ground"}, rTile)
+        tData.tg = {x0 = Cm(g.x0), z0 = Cm(g.z0), nx = g.nx, nz = g.nz, c = setmetatable(c, fnArr and fnArr() or nil)}
+        Bridge.SendPacket(c_nRegionPacket, nil, tData)
+      end
+      coroutine.yield()
+    end
+  end
+end
+
+local Job_ApplyGround = function(_tData)
+  local g = Logic.GroundTarget(_tData.tg, 0, c_nGroundStepM)
+  if g == nil then
+    Log("malformed ground repair dropped")
+    return
+  end
+  local r = RegionFromData(_tData)
+  if not BuildSync.IsUndoFree() then
+    BuildSync.RequestRetry()
+    return
+  end
+  Yielding_RestoreGround(r, g, function(_x, _z) return Logic.GroundTargetY(g, _x, _z) end)
+  BuildSync.Count("applied ground repair")
+end
+
+-- _fnReport(what): this part cannot be repaired by sending an area.
+RegionSync.SendRepair = function(_r, _bPath, _bFence, _fnReport)
+  Log("repair of " .. RegionText(_r) .. (_bPath and " path" or "") .. (_bFence and " fence" or "") .. " ground")
+  BuildSync.Count("sent repair")
+  local r = Expand(_r, c_nMarginM)
+  if _bPath then
+    BuildSync.QueueJob(function() Job_SendPath(r, true) end)
+  end
+  if _bFence then
+    BuildSync.QueueJob(function()
+      local _, _, tHabitats = QueryFencePieces(r)
+      if next(tHabitats) ~= nil then
+        _fnReport("habitat") -- replacing a whole habitat for a conflict: not proven safe for its animals
+        return
+      end
+      Job_SendFence(r, nil, nil, true)
+    end)
+  end
+  local rGround = Expand(_r, c_nGroundRepairMarginM)
+  local nTiles = math.ceil((rGround.x1 - rGround.x0 + 1) / c_nGroundTileM) * math.ceil((rGround.z1 - rGround.z0 + 1) / c_nGroundTileM)
+  if nTiles > c_nGroundMaxTiles then
+    _fnReport("terrain")
+  else
+    BuildSync.QueueJob(function() Job_SendGround(rGround) end)
+  end
+end
+
 RegionSync.OnPacket = function(_tMsg)
   if _tMsg.nType ~= c_nRegionPacket or type(_tMsg.tData) ~= "table" then
     return false
@@ -1958,7 +2040,11 @@ RegionSync.OnPacket = function(_tMsg)
     tArea = {x0 = tData.x0 + nDx, x1 = tData.x1 + nDx, z0 = tData.z0, z1 = tData.z1}
   end
   local fnMine = BuildSync.ClaimFile(sFile)
-  if tData.k == "path" then
+  if tData.k == "ground" then
+    if tArea ~= nil and type(tData.y0) == "number" and type(tData.y1) == "number" then
+      BuildSync.QueueRemote(function() Job_ApplyGround(tData) end, false, false, tArea)
+    end
+  elseif tData.k == "path" then
     BuildSync.QueueRemote(function()
       if fnMine() then
         Job_ApplyPath(sFile, tData)
@@ -2018,6 +2104,7 @@ local TakeDoubt = function()
     local tAcc = s.tAcc[t.sKind]
     if bTool and s.nClock - t.nTime <= c_nDoubtWindow and (tAcc == nil or Overlaps(Expand(tAcc, c_nDoubtMarginM), t.r)) then
       s.tAcc[t.sKind] = BoxUnion(tAcc, t.r)
+      s.tAccBase[t.sKind] = s.tAccBase[t.sKind] or t.b
       s.nLastChange = s.nClock
     end
   end
@@ -2038,7 +2125,7 @@ local OnSpatialChanged = function(_tMessages)
       for sKind, nBit in pairs(s.tFlags) do
         if HasFlag(tMessage.nFlags, nBit) and not IsIgnored(tBox, true) and
             not (sKind == "fence" and s.nClock < s.nIgnoreFenceUntil) then
-          table.insert(s.tDoubt, {sKind = sKind, r = tBox, nTime = s.nClock})
+          table.insert(s.tDoubt, {sKind = sKind, r = tBox, nTime = s.nClock, b = Bridge.GetBase()})
         end
       end
     elseif type(tMessage) == "table" and tMessage.sType == "SpatialDatabase" and tMessage.nFlags ~= nil and
@@ -2049,6 +2136,7 @@ local OnSpatialChanged = function(_tMessages)
       for sKind, nBit in pairs(s.tFlags) do
         if HasFlag(tMessage.nFlags, nBit) and not (sKind == "fence" and s.nClock < s.nIgnoreFenceUntil) then
           local tBefore = s.tAcc[sKind]
+          s.tAccBase[sKind] = s.tAccBase[sKind] or Bridge.GetBase()
           s.tAcc[sKind] = Grow(s.tAcc[sKind], tMessage.vAABBMin, tMessage.vAABBMax)
           if s.tAcc[sKind] ~= nil then
             s.nLastChange = s.nClock
@@ -2078,6 +2166,7 @@ local OnHabitatEvent = function(_tMessages)
       local tBox = HabitatBoundaryBox(nHabID)
       if tBox ~= nil and not IsPremadeQuiet(tBox) and not IsRemoteChange(tBox) and not IsIgnored(tBox) then
         s.tAcc.fence = BoxUnion(s.tAcc.fence, tBox)
+        s.tAccBase.fence = s.tAccBase.fence or Bridge.GetBase()
         s.nLastChange = s.nClock
         bFoundExplicit = true
       end
@@ -2196,12 +2285,14 @@ RegionSync.Update = function(_nDeltaTime, _bSending)
   s.tSeenFlags = {}
   for sKind, tRegion in pairs(s.tAcc) do
     local r = Expand(tRegion, c_nMarginM)
+    local b = s.tAccBase[sKind]
+    s.tAccBase[sKind] = nil
     Log(sKind .. " change detected in " .. RegionText(r) .. " (settled=" .. tostring(s.bSettled) .. ", flags " ..
       table.concat(tSeen, " ") .. ")")
     if sKind == "path" then
-      BuildSync.QueueJob(function() Job_SendPath(r) end)
+      BuildSync.QueueJob(function() Job_SendPath(r, false, nil, b) end)
     else
-      BuildSync.QueueJob(function() Job_SendFence(r) end)
+      BuildSync.QueueJob(function() Job_SendFence(r, nil, b) end)
     end
   end
   s.tAcc = {}

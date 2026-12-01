@@ -123,6 +123,7 @@ api = {
 local Bridge = {
   Log = function(s) table.insert(log, s) end, Flush = function() end,
   IsApplying = function() return Bridge_applying end,
+  GetBase = function() return nil end,
   BeginApply = function() Bridge_applying = true end, EndApply = function() Bridge_applying = false end,
   GetPrefix = function() return "/run/PZ2Coop/" end,
   GetRole = function() return "host" end,
