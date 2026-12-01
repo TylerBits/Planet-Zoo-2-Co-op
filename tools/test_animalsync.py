@@ -298,6 +298,19 @@ tick(10)
 assert(count30() == 0, "guest death sent")
 AnimalSync.SetGuestMirror(false)
 
+-- 9) R9: the animal's habitat is there only a moment later: added once it is
+local nAdds, pos803 = 0, vec(700, 1, 700)
+tWorldAPIs.facilities.CreateAnimalInHabitat = function()
+  nAdds = nAdds + 1
+  return {completionToken = 3, nEntityID = 740}
+end
+AnimalSync.OnPacket({nType = 0x30, tData = {k = "animal", op = "add", id = "Ibex_9", s = "Ibex", g = 0, age = 1,
+  x = 900000, y = 0, z = 900000, hx = 70000, hy = 100, hz = 70000}})
+tick(5)
+assert(nAdds == 0, "added without a habitat")
+habitatPos[802] = pos803
+tick(40)
+assert(nAdds == 1, "R9: not added after its habitat appeared: " .. nAdds)
 assert(not has("error") and not has("failed"), dump())
 return "ok: animal sync"
 """

@@ -168,6 +168,7 @@ local Job_ApplyResearch = function(_tData)
   Bridge.EndApply()
   if not bOk then
     BuildSync.Count("research failed")
+    BuildSync.Fail("research")
     Log("remote research apply failed: " .. tostring(sErr))
     return
   end
@@ -236,6 +237,6 @@ ResearchSync.OnPacket = function(_tMsg)
     return false
   end
   local d = _tMsg.tData
-  BuildSync.QueueJob(function() Job_ApplyResearch(d) end)
+  BuildSync.QueueEvent(function() Job_ApplyResearch(d) end)
   return true
 end

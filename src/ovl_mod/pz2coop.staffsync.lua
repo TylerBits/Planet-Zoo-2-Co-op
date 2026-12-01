@@ -303,6 +303,10 @@ local Job_ApplyHire = function(_tData)
   end
   local x, y, z = _tData.x, _tData.y, _tData.z
   local sSyncId = IsSafeSyncId(_tData.id) and _tData.id or nil
+  if BuildSync.IsRetry() and sSyncId ~= nil and s.tBySyncId[sSyncId] ~= nil then
+    BuildSync.Count("already there")
+    return
+  end
   local vPos = Vector3:new(x / 100, y / 100, z / 100)
   NoteRemote(sType, x, y, z)
   BuildSync.Breadcrumb(string.format("apply staff hire %s at %.1f,%.1f,%.1f", sType, x / 100, y / 100, z / 100))
@@ -345,6 +349,7 @@ local Job_ApplyHire = function(_tData)
       pcall(api.entity.DestroyEntity, nEntityID)
     end
     BuildSync.Count("staff hire failed")
+    BuildSync.Fail("staff")
     Log("remote staff hire failed: " .. tostring(sError))
     return
   end
@@ -414,6 +419,7 @@ local Job_ApplyFire = function(_tData)
   Bridge.EndApply()
   if not bOk then
     BuildSync.Count("staff fire failed")
+    BuildSync.Fail("staff")
     Log("remote staff fire failed: " .. tostring(sError))
     return
   end
@@ -604,9 +610,9 @@ StaffSync.OnPacket = function(_tMsg)
     return true
   end
   if d.op == "hire" then
-    BuildSync.QueueJob(function() Job_ApplyHire(d) end)
+    BuildSync.QueueEvent(function() Job_ApplyHire(d) end, BuildSync.AreaAround(d.x, d.z, 300))
   elseif d.op == "fire" then
-    BuildSync.QueueJob(function() Job_ApplyFire(d) end)
+    BuildSync.QueueEvent(function() Job_ApplyFire(d) end, BuildSync.AreaAround(d.x, d.z, 300))
   else
     Log("unknown staff op " .. tostring(d.op))
   end

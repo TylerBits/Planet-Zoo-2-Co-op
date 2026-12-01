@@ -70,7 +70,7 @@ local c_nEchoWindow = 10.0
 -- still counted as the replay's own. ponytail: a genuine local edit inside this window is not sent.
 local c_nRemoteGrace = 0.5
 -- What happens further than this from every remote job of the last c_nRemoteAreaKeep seconds is the player's own.
-local c_nRemoteMarginCm = 2500
+local c_nRemoteMarginCm = 500
 local c_nRemoteAreaKeep = 2.0
 -- A previewed remote placement further than this from its target is shifted before commit.
 local c_nDriftToleranceCm = 2
@@ -91,6 +91,7 @@ local c_nMaxFails = 3 -- retries of a refused remote edit; then the host is aske
 -- within 0.1 s, at most 4.1 m outside the box of the move object's control points (65 % of its half size).
 -- ponytail: a genuine edit inside that box in this time is not sent either.
 local c_nPremadeQuiet = 3.0
+local c_nMovedWindow = 5.0 -- s in which an own object explains a path change under it
 local c_nPremadePiece = 1.0 -- a piece keeps the window open this long
 local c_nPremadeCap = 10.0 -- at most this long after the commit
 local c_nPremadeMarginCm = 500
@@ -139,6 +140,7 @@ local s = {
   nPremadeID = nil,
   tPremadeBox = nil, -- footprint (cm) of that blueprint; nothing outside it is absorbed
   nPremadeFrom = -1e9,
+  tMoved = {}, -- where own objects were placed or moved to / from moments ago: {x, z (cm), nTime}
   bPremadeRemote = false, -- the window belongs to a premade applied from the partner
   bSending = false,
   worker = nil,
@@ -919,6 +921,11 @@ local ProcessSettled = function(_bSending, _bLocal)
       " tool=" .. s.sTool)
   end
   local bChanged = false
+  for i = #s.tMoved, 1, -1 do
+    if s.nClock - s.tMoved[i].nTime > c_nMovedWindow then
+      table.remove(s.tMoved, i)
+    end
+  end
   for obj in pairs(tObjs) do
     local tBefore = tPre[obj]
     if tBefore == nil then
@@ -928,6 +935,9 @@ local ProcessSettled = function(_bSending, _bLocal)
     end
     local tNow = KeyOf(obj)
     if not SameKey(tBefore, tNow) then
+      for _, tAt in ipairs(tNow ~= nil and {tNow, tBefore or tNow} or {}) do
+        table.insert(s.tMoved, {x = tAt.x, z = tAt.z, nTime = s.nClock})
+      end
       if tBefore ~= nil then
         bChanged = Emit("delete", obj, tBefore, _bSending) or bChanged
       end
@@ -2186,6 +2196,7 @@ BuildSync.ResetSnapshot = function()
   s.tTouched = {}
   s.tRemoteTouched = {}
   s.tRemoteAreas = {}
+  s.tMoved = {}
   s.tGone = {}
   s.tPremadeBox = nil
   s.tNetKey = {}
@@ -2348,6 +2359,19 @@ end
 BuildSync.QueueJob = function(_fn)
   table.insert(s.tJobs, {fn = _fn})
 end
+-- A remote animal, staff or research event. Waits for jobs touching _tArea (cm), e.g. the habitat it needs; retried and
+-- reported like an edit. Guards its own engine calls, needs neither the editor nor the undo system.
+BuildSync.QueueEvent = function(_fnJob, _tArea)
+  local tJob = {bRemote = true, bEvent = true, tArea = _tArea, nSender = s.nRxSender}
+  tJob.fn = function()
+    s.bRetry = false
+    s.tFail = nil
+    _fnJob()
+    FinishRemote(tJob)
+  end
+  table.insert(s.tJobs, tJob)
+end
+BuildSync.AreaAround = AreaAround
 BuildSync.QueueRemote = QueueRemote
 BuildSync.ClaimFile = ClaimFile
 BuildSync.RetrySend = RetrySend
@@ -2486,6 +2510,21 @@ BuildSync.IsNearRecentRemote = function(_vMin, _vMax)
   return false
 end
 
+-- RegionSync: an own object was placed or moved in this box (cm) moments ago.
+BuildSync.MovedIn = function(_x0, _z0, _x1, _z1)
+  for _, t in ipairs(s.tMoved) do
+    if s.nClock - t.nTime <= c_nMovedWindow and t.x >= _x0 and t.x <= _x1 and t.z >= _z0 and t.z <= _z1 then
+      return true
+    end
+  end
+  return false
+end
+
+-- A vanilla undo / redo of an own path edit is running (see HandleUndoRedo).
+BuildSync.IsNativeUndo = function()
+  return s.nClock < s.nJournalMuteUntil
+end
+
 BuildSync.IsPremadeQuiet = function()
   return s.nClock < s.nPremadeUntil
 end
@@ -2599,7 +2638,7 @@ BuildSync.Update = function(_nDeltaTime, _bSending)
       local tJob = table.remove(s.tJobs, nNext)
       s.worker = coroutine.create(tJob.fn)
       s.tWorkerJob = tJob
-      if tJob.bRemote then
+      if tJob.bRemote and not tJob.bEvent then
         s.tWorkerArea = {tArea = tJob.tArea}
         table.insert(s.tRemoteAreas, s.tWorkerArea)
       end

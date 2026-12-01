@@ -1424,7 +1424,43 @@ def case_a9_commit():
     assert len(w.edits_sent(2, 0x20)) == 1, w.edits_sent(2, 0x20)
 
 
-CASES = [case_relay, case_hub_rules, case_orders, case_controls, case_b4, case_version_mismatch, case_b6, case_b1, case_b3, case_b2,
+def case_r5_margin():
+    """Parts a guest places 6-40 m from a part in the frames in which that part is applied there are sent."""
+    w = session()
+    other = w.peers[2]
+    other.rt.execute("""local fn = editMode.RequestUndoOperation
+      editMode.RequestUndoOperation = function(self, f, b, post)
+        return fn(self, function(h)
+          f(h)
+          for _, n in ipairs({6, 10, 24, 40}) do placePart("own_" .. n, 10 + n, 0, 10) end
+        end, b, post)
+      end""")
+    w.peers[1].g.placePart("rock", 10, 0, 10)
+    w.step(8)
+    w.assert_no_errors()
+    for n in (6, 10, 24, 40):
+        assert [len(p.part_spots(f"own_{n}")) for p in w.peers] == [1] * 4, f"the part {n} m away was not sent"
+    assert len(w.edits_sent(2, 0x20)) == 4, w.edits_sent(2, 0x20)
+
+
+def case_r10_footprint():
+    """An own object's footprint is no path edit and the undo history is not touched; a path tool's edit is sent."""
+    w = session(slots=(1, 2))
+    g = w.peers[1]
+    g.rt.execute("""undone = 0
+      api.undo.CanUndo = function() return true end
+      api.undo.Undo = function() undone = undone + 1 return 1 end""")
+    g.g.placePart("shop", 10, 0, 10)
+    g.g.footprint(9, 11, 9, 11)
+    w.step(6)
+    assert not w.edits_sent(1, 0x22) and g.g["undone"] == 0, (w.edits_sent(1, 0x22), g.g["undone"])
+    g.g.drawPath(60, 64, 0, 2, "own")
+    w.step(8)
+    assert w.host.path_tags() == ["own"]
+    w.assert_no_errors()
+
+
+CASES = [case_r5_margin, case_r10_footprint, case_relay, case_hub_rules, case_orders, case_controls, case_b4, case_version_mismatch, case_b6, case_b1, case_b3, case_b2,
          case_b2_during_save, case_b5, case_resync_both_sides, case_resync_one, case_edit_before_load, case_two_joins_at_once, case_failed_save, case_join_time_limit,
          case_lost_save, case_b7, case_a8, case_a8_footprint, case_a8_delete, case_a9, case_a9_commit,
          case_a5_editor_busy, case_a5_refused, case_a5_repair, case_a5_already_there, case_a5_undo_retries, case_a5_file_reused,

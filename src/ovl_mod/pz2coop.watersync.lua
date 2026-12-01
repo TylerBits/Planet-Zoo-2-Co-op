@@ -274,6 +274,37 @@ local RefreshSnapshot = function()
   return true
 end
 
+-- After a remote lake job: only the lakes that job made or removed are learned. _tBefore: the lakes that stood when it
+-- started. A lake the player made or removed around it stays unknown, so the next diff sends it.
+local LearnRemote = function(_tBefore)
+  local tLakes, gameterrain = ListLakes()
+  if tLakes == nil then
+    return
+  end
+  local tNow = {}
+  for _, nLakeID in ipairs(tLakes) do
+    tNow[nLakeID] = true
+    if not _tBefore[nLakeID] and s.tKnown[nLakeID] == nil then
+      s.tKnown[nLakeID] = SnapshotLake(gameterrain, nLakeID)
+    end
+  end
+  for nLakeID in pairs(_tBefore) do
+    if not tNow[nLakeID] then
+      s.tKnown[nLakeID] = nil
+    end
+  end
+  s.bDirty = true
+  s.nLastChange = s.nClock
+end
+
+local LakeSet = function()
+  local t = {}
+  for _, nLakeID in ipairs(ListLakes() or {}) do
+    t[nLakeID] = true
+  end
+  return t
+end
+
 -- ---- echo suppression ------------------------------------------------------------------------------------
 local NoteRemote = function(_sOp, _x, _y, _z)
   table.insert(s.tRecentRemote, {sOp = _sOp, x = _x, y = _y, z = _z, nTime = s.nClock})
@@ -340,11 +371,9 @@ local Job_ApplyAddLake = function(_tData)
     return
   end
   -- A retry: only a lake that was not here before the first attempt is this one.
+  local tBefore = LakeSet()
   if _tData.tBefore == nil then
-    _tData.tBefore = {}
-    for _, nLakeID in ipairs(ListLakes() or {}) do
-      _tData.tBefore[nLakeID] = true
-    end
+    _tData.tBefore = tBefore
   elseif BuildSync.IsRetry() then
     local bFound, tLakes = pcall(gameterrain.FindLakesWithSphereCheck, gameterrain, vFill, c_nRemoveSearchRadiusM)
     for _, nLakeID in ipairs(bFound and type(tLakes) == "table" and tLakes or {}) do
@@ -383,7 +412,7 @@ local Job_ApplyAddLake = function(_tData)
         Log("aquarium fill error: " .. tostring(sAqErr))
       end
       s.nIgnoreUntil = s.nClock + c_nIgnoreAfterApply
-      RefreshSnapshot()
+      LearnRemote(tBefore)
       if bFilled then
         BuildSync.Count("applied water add")
       else
@@ -427,7 +456,7 @@ local Job_ApplyAddLake = function(_tData)
     Log("lake add error: " .. tostring(sError))
   end
   s.nIgnoreUntil = s.nClock + c_nIgnoreAfterApply
-  RefreshSnapshot()
+  LearnRemote(tBefore)
   if bTaken then
     return -- Yielding_CommitChangeList asked for a retry
   end
@@ -473,6 +502,7 @@ local Job_ApplyRemoveLake = function(_tData)
     Log(string.format("remote water remove: found no lake near (%.1f,%.1f,%.1f)", xCm / 100, yCm / 100, zCm / 100))
     return
   end
+  local tBefore = LakeSet()
   local bOp, oChangeList = pcall(function()
     return gameterrain:CreateLakeRemoveOperation(nLakeID)
   end)
@@ -486,7 +516,7 @@ local Job_ApplyRemoveLake = function(_tData)
     return
   end
   s.nIgnoreUntil = s.nClock + c_nIgnoreAfterApply
-  RefreshSnapshot()
+  LearnRemote(tBefore)
   if bCommitted then
     BuildSync.Count("applied water remove")
   else
@@ -557,7 +587,7 @@ local ProcessDiff = function()
 end
 
 local OnLakeUpdate = function()
-  if not s.bSending or Bridge.IsApplying() or s.nClock < s.nIgnoreUntil or s.nClock < s.nStartedAt + c_nStartupIgnore then
+  if not s.bSending or s.nClock < s.nStartedAt + c_nStartupIgnore then
     return
   end
   s.bDirty = true
