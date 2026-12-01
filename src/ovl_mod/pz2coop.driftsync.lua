@@ -35,7 +35,8 @@ local c_nSamplesPerFrame = 24
 local c_nEditDelay = 8.0 -- s after the last edit in a cell
 local c_nRecheckDelay = 5.0
 local c_nSweepInterval = 2.0
-local c_nSweepCells = 16 -- to each side of the map's centre (1 km square)
+local c_nSweepCells = 80 -- to each side of the map's centre; maps reach past 1.5 km (live 2026-12-01)
+local c_nSweepPerFrame = 4
 local c_nObjTolCm, c_nPostTolCm = 60, 100
 local c_nMaxObjects = 1500 -- a fuller cell is not compared
 local c_nMaxRepairsPerCell = 2
@@ -133,7 +134,7 @@ end
 -- Objects and fence posts in and around the cell.
 local Yielding_Objects = function(_x, _z, _y)
   local xc, zc = _x + c_nCellCm / 2, _z + c_nCellCm / 2
-  local tObjs = BuildSync.Yielding_ListNear(xc, _y, zc, 4500)
+  local tObjs = BuildSync.Yielding_ListNear(xc, _y, zc, 3600)
   local r = {x0 = _x / 100 - 2, x1 = (_x + c_nCellCm) / 100 + 2, z0 = _z / 100 - 2, z1 = (_z + c_nCellCm) / 100 + 2,
     y0 = (_y - c_nHalfHeightCm) / 100, y1 = (_y + c_nHalfHeightCm) / 100}
   return tObjs, RegionSync.ListPosts(r)
@@ -400,10 +401,20 @@ local NextCell = function()
   if s.nClock - s.nSweepAt < c_nSweepInterval then
     return nil
   end
-  s.nSweepAt = s.nClock
+  -- shortcut: empty cells are skipped, so an object only a guest has in one is found only if it was edited there.
   local nSide = 2 * c_nSweepCells
-  s.nSweep = (s.nSweep + 1) % (nSide * nSide)
-  return s.nSweep % nSide - c_nSweepCells, s.nSweep // nSide - c_nSweepCells
+  for _ = 1, c_nSweepPerFrame do
+    s.nSweep = (s.nSweep + 1) % (nSide * nSide)
+    local cx, cz = s.nSweep % nSide - c_nSweepCells, s.nSweep // nSide - c_nSweepCells
+    local x, z = (cx + 0.5) * c_nCellCm, (cz + 0.5) * c_nCellCm
+    local y = RegionSync.GroundY(x / 100, z / 100)
+    if y ~= nil and (BuildSync.HasObjects(x, y * 100, z, 2400) or RegionSync.HasPath({x0 = x / 100 - 16, x1 = x / 100 + 16,
+      z0 = z / 100 - 16, z1 = z / 100 + 16, y0 = y - 25, y1 = y + 25})) then
+      s.nSweepAt = s.nClock
+      return cx, cz
+    end
+  end
+  return nil
 end
 
 DriftSync.Update = function(_nDt)

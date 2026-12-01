@@ -1601,7 +1601,7 @@ local AddSpatialCandidates = function(_tCandidates, _bPart, _xCm, _yCm, _zCm, _n
 end
 
 -- Buildings and loose parts around a point (DriftSync): {sName ("" = building), x, y, z (cm)}. Yields.
-local c_nListMaxHits, c_nListPerFrame = 4096, 60
+local c_nListMaxHits, c_nListPerFrame = 4096, 12 -- 60 cost about 24 ms a frame (live 2026-12-01)
 local Yielding_ListNear = function(_xCm, _yCm, _zCm, _nRadiusCm)
   local tOut, tSeen = {}, {}
   local tWorld = api.world.GetWorldAPIs()
@@ -2428,6 +2428,12 @@ BuildSync.QueueEvent = function(_fnJob, _tArea)
 end
 BuildSync.AreaAround = AreaAround
 BuildSync.Yielding_ListNear = Yielding_ListNear
+BuildSync.HasObjects = function(_xCm, _yCm, _zCm, _nRadiusCm)
+  local spatial = api.world.GetWorldAPIs().spatial
+  local bOk, tHits = pcall(spatial.SphereQuery, spatial, Vector3:new(_xCm / 100, _yCm / 100, _zCm / 100), _nRadiusCm / 100,
+    SceneryFlags(spatial), 0, 1)
+  return bOk and type(tHits) == "table" and tHits[1] ~= nil
+end
 BuildSync.QueueRemote = QueueRemote
 BuildSync.ClaimFile = ClaimFile
 BuildSync.RetrySend = RetrySend

@@ -1620,7 +1620,7 @@ def case_a6_no_alarm():
             for p in w.peers:
                 if w.rng.random() < 0.2 and p.may_build():
                     n += 1
-                    x, z = w.rng.randrange(0, 70), w.rng.randrange(0, 70)
+                    x, z = w.rng.randrange(0, 130), w.rng.randrange(0, 130)
                     if w.rng.random() < 0.6:
                         p.g.placePart(f"rock{n}", x + 0.005, 0, z + 0.005)
                     else:
