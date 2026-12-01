@@ -1093,16 +1093,16 @@ Job_SendPath = function(_r, _bReplay, _nTry, _b)
     return
   end
   local bPathTool = IsOwnTool("path")
-  if not _bReplay and tData.n == 0 and not bPathTool and not BuildSync.IsNativeUndo() and
-      BuildSync.MovedIn(tData.x0, tData.z0, tData.x1, tData.z1) then
+  local bObject = not bPathTool and BuildSync.MovedIn(tData.x0, tData.z0, tData.x1, tData.z1)
+  if not _bReplay and tData.n == 0 and bObject and not BuildSync.IsNativeUndo() then
     Log("path change " .. RegionText(_r) .. " is the footprint of an own object, not sent")
     return
   end
   BuildSync.Count("sent path region")
   if not _bReplay then
     local rArea = Logic.RegionFromData(tData)
-    -- Another tool's commit: the newest undo step would be an object, not this path.
-    local tBefore = bPathTool and Yielding_CaptureBefore(rArea, sFile, tData) or nil
+    -- The newest undo step would be that object, not this path.
+    local tBefore = not bObject and Yielding_CaptureBefore(rArea, sFile, tData) or nil
     local tEntry = nil
     if tBefore ~= nil then
       -- Both states cover both areas: undo removes the edit's chunks, redo removes the restored ones.
