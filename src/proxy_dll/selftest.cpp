@@ -31,14 +31,6 @@ void check(bool ok, const char* what) {
         ++g_failures;
     }
 }
-
-// A flaw of docs/FOUR_PLAYER_PLAN.md that is still open. Once it is repaired this fails: turn it into check() then.
-void knownFailure(bool ok, const char* what) {
-    if (ok) {
-        std::printf("FAIL: no longer a known failure: %s\n", what);
-        ++g_failures;
-    }
-}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -334,10 +326,10 @@ int main(int argc, char** argv) {
             pz2::FileBridge bridge;
             check(bridge.open(dir), "b1: bridge opens");
             std::ofstream(dir / "save.bin", std::ios::binary) << "PARK";
-            bridge.ingestFromLua("{\"cmd\":\"hello\",\"sid\":\"b1\"}\n2 save.bin {\"to\":[2]}\n",
-                                 [&](bool text, std::string_view d) {
+            bridge.ingestFromLua("{\"cmd\":\"hello\",\"sid\":\"b1\"}\n2 save.bin {\"to\":4}\n",
+                                 [&](bool text, std::string_view d, std::uint16_t to) {
                                      if (!text) {
-                                         host.hub->sendLocal(std::vector<std::uint8_t>(d.begin(), d.end()));
+                                         host.hub->sendLocal(std::vector<std::uint8_t>(d.begin(), d.end()), to);
                                      }
                                  },
                                  pz2::FileBridge::Clock::now());
@@ -346,7 +338,15 @@ int main(int argc, char** argv) {
                 return std::count_if(g.got.begin(), g.got.end(), [](const Got& m) { return m.type == T::SAVE_LOAD_COMMIT; });
             };
             check(saves(guests[1]) == 1, "b1: the chosen guest gets the save");
-            knownFailure(saves(guests[0]) == 0 && saves(guests[2]) == 0, "B1: a save for one guest reaches every guest");
+            check(saves(guests[0]) == 0 && saves(guests[2]) == 0, "b1: a save for one guest reaches nobody else");
+            for (const char* bad : {R"({})", R"({"to":0})", R"({"to":1})", R"({"to":3})", R"({"to":-2})", R"({"to":2.5})",
+                                    R"({"to":1024})", R"({"to":65535})", R"({"to":1e300})", R"({"to":[2]})", R"({"to":"2"})"}) {
+                check(pz2::saveRecipients(bad) == 0, "b1: invalid recipients refused");
+            }
+            check(pz2::saveRecipients(R"({"to":2})") == 2 && pz2::saveRecipients(R"({"to":1022.0})") == 1022,
+                  "b1: valid recipients");
+            host.hub->sendLocal(bytes(T::SAVE_LOAD_COMMIT, "{}"), 2 | 8);
+            check(saves(guests[0]) == 1 && saves(guests[1]) == 1 && saves(guests[2]) == 1, "b1: one save for two guests");
             fs::remove_all(dir, ec);
         }
         clear();
@@ -481,11 +481,11 @@ int main(int argc, char** argv) {
         writeText(dir / "out_1.txt", "{\"cmd\":\"hello\",\"sid\":\"t1\"}\n"
                                      "17 - {\"cash\":5,\"cc\":1,\"speed\":1,\"tod\":0}\n"
                                      "33 - {\"h\":0,\"x\":1,\"y\":2,\"z\":3,\"r\":250,\"k\":\"p\",\"n\":\"Rock_A\"}\n"
-                                     "2 save.bin {}\n#end\n");
+                                     "2 save.bin {\"to\":2}\n#end\n");
         const std::string deleteJson = "{\"h\":0,\"x\":1,\"y\":2,\"z\":3,\"r\":250,\"k\":\"p\",\"n\":\"Rock_A\"}";
         std::vector<std::string> sent;
         const auto t0 = pz2::FileBridge::Clock::now();
-        bridge.poll([&](bool, std::string_view d) { sent.emplace_back(d); }, t0);
+        bridge.poll([&](bool, std::string_view d, std::uint16_t) { sent.emplace_back(d); }, t0);
         check(bridge.alive() && !fs::exists(dir / "out_1.txt"), "hello accepted, out file consumed");
         check(sent.size() == 1 + 1 + 3 + 1 && sent[0].size() == 1 + sizeof(pz2::LedgerSyncPayload) &&
                   sent[1] == "\x21" + deleteJson && sent[2][0] == 2 && sent[5] == std::string_view("\x03{}", 3),
@@ -500,7 +500,7 @@ int main(int argc, char** argv) {
         bridge.forward({pz2::MsgKind::Packet, std::vector<std::uint8_t>(place.begin(), place.end())});
         bridge.forward({pz2::MsgKind::Json, std::vector<std::uint8_t>{'{', '}'}});
         bridge.forward({pz2::MsgKind::Packet, std::vector<std::uint8_t>{0x21, '{', '}'}, 3});
-        bridge.poll([](bool, std::string_view) {}, t0 + std::chrono::milliseconds(50));
+        bridge.poll([](bool, std::string_view, std::uint16_t) {}, t0 + std::chrono::milliseconds(50));
         // 100 attachments waiting while the player holds a blueprint: none may take another one's file.
         {
             const fs::path rxDir = fs::temp_directory_path() / "pz2coop_selftest_rx";
@@ -525,17 +525,17 @@ int main(int argc, char** argv) {
         check(fs::file_size(dir / "rx_save.bin", ec) == 600 * 1024 && readText(dir / "rx_0.bin") == "BLUEPRINT",
               "save + attachment written");
         writeText(dir / "out_2.txt", "{\"cmd\":\"ack\",\"n\":\"1\"}\n#end\n");
-        bridge.poll([](bool, std::string_view) {}, t0 + std::chrono::milliseconds(100));
+        bridge.poll([](bool, std::string_view, std::uint16_t) {}, t0 + std::chrono::milliseconds(100));
         check(!fs::exists(dir / "in_1.txt"), "ack deletes in file");
         // A commit without its chunks tells the guest's UI instead of leaving it waiting.
         bridge.forward({pz2::MsgKind::Packet, std::vector<std::uint8_t>{0x03, '{', '}'}});
-        bridge.poll([](bool, std::string_view) {}, t0 + std::chrono::milliseconds(150));
+        bridge.poll([](bool, std::string_view, std::uint16_t) {}, t0 + std::chrono::milliseconds(150));
         check(readText(dir / "in_2.txt") == "sid t1\n{\"event\":\"error\",\"code\":\"zoo_transfer_failed\"}\n#end\n",
               "incomplete save reports zoo_transfer_failed");
 
         // 0x01 HANDSHAKE_HELLO forwards JSON metadata (mode, scenario, diff, wild, ver) and keeps empty hello.
         writeText(dir / "out_3.txt", "{\"cmd\":\"ack\",\"n\":\"2\"}\n#end\n");
-        bridge.poll([](bool, std::string_view) {}, t0 + std::chrono::milliseconds(160));
+        bridge.poll([](bool, std::string_view, std::uint16_t) {}, t0 + std::chrono::milliseconds(160));
         const std::string helloJson = R"({"mode":"ScenarioCareer","scenario":"Scenario_01","diff":"Default","wild":false,"ver":"0.4.0"})";
         std::vector<std::uint8_t> helloPkt{0x01};
         helloPkt.insert(helloPkt.end(), helloJson.begin(), helloJson.end());
@@ -549,11 +549,11 @@ int main(int argc, char** argv) {
         bigHello[1] = '{';
         bigHello.back() = '}';
         bridge.forward({pz2::MsgKind::Packet, bigHello});
-        bridge.poll([](bool, std::string_view) {}, t0 + std::chrono::milliseconds(200));
+        bridge.poll([](bool, std::string_view, std::uint16_t) {}, t0 + std::chrono::milliseconds(200));
         check(readText(dir / "in_3.txt") == "sid t1\n1 - {}\n1 - " + helloJson + "\n#end\n",
               "HANDSHAKE_HELLO forwards valid JSON and rejects malformed/oversize payloads");
 
-        bridge.poll([](bool, std::string_view) {}, t0 + std::chrono::seconds(30));
+        bridge.poll([](bool, std::string_view, std::uint16_t) {}, t0 + std::chrono::seconds(30));
         check(!bridge.alive(), "silent Lua times out");
         fs::remove_all(dir, ec);
     }
@@ -585,7 +585,7 @@ int main(int argc, char** argv) {
         protocol.open(dir);
         pz2::MemBridge mem;
         std::vector<std::string> delivered;
-        const auto deliver = [&](bool, std::string_view d) { delivered.emplace_back(d); };
+        const auto deliver = [&](bool, std::string_view d, std::uint16_t) { delivered.emplace_back(d); };
         auto now = pz2::MemBridge::Clock::now();
         for (int i = 0; i < 400 && !mem.connected(); ++i) {
             ++*slot(6);

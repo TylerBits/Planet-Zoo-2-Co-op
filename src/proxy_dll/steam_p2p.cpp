@@ -1240,7 +1240,7 @@ private:
             if (msg->kind == MsgKind::Json) {
                 handleCommand(std::string_view(reinterpret_cast<const char*>(msg->data.data()), msg->data.size()));
             } else if (ready_ && hub_.count() != 0) {
-                hub_.sendLocal(std::move(msg->data));
+                hub_.sendLocal(std::move(msg->data), msg->to);
             }
             // No peer yet: local actions are simply dropped.
         }

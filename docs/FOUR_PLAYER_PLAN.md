@@ -25,7 +25,7 @@ and do not "repair" it.
 | Step | Document | Closes | Status |
 |---|---|---|---|
 | 0 | [Test base](four_player/step_0_test_base.md) | - | 0.1 and 0.2 done; 0.3 (two-PC baseline, user) open |
-| 1 | [Joining and leaving](four_player/step_1_join_leave.md) | B1-B7 | 1.1 done (B4, B6 closed offline; solo live plans pass, not proven between PCs); 1.2-1.4 open |
+| 1 | [Joining and leaving](four_player/step_1_join_leave.md) | B1-B7 | 1.1, 1.2 done (B1, B3, B4, B6 closed offline; not proven between PCs); 1.3, 1.4 open |
 | 2 | [No lost edits](four_player/step_2_no_lost_edits.md) | A5, A8, A9 | not started |
 | 3 | [Conflicting edits](four_player/step_3_conflicts.md) | A1-A4 | not started |
 | 4 | [Drift check and viewers](four_player/step_4_drift_viewers.md) | A6, A7 | not started |
@@ -70,13 +70,16 @@ all belong to v4, so do not release between them.
 | C5 | The host uploads each stream once per guest | Unmeasured upload cost |
 
 ### Reproduced offline (step 0)
-Cases: `flaw_*` in `tools/test_four_peer_e2e.py` (`KNOWN_FAILURES`), and `knownFailure` (B1) in `src/proxy_dll/selftest.cpp`.
-Both fail as soon as a flaw stops showing: move the case to `CASES` (or `check`) in the commit that repairs it.
+Cases: `flaw_*` in `tools/test_four_peer_e2e.py` (`KNOWN_FAILURES`).
+They fail as soon as a flaw stops showing: move the case to `CASES` in the commit that repairs it.
 The test zoo models loose parts, path chunks and one ground cell per dab. It proves the mod's logic, not the engine.
 Differences from the tables above:
 - **A9:** a part placed during a long remote apply never reaches `SendPacket`. Its commit message is counted as the remote
   action's own (`MsgType_PlacementPartCommittedMessage` while `IsApplying`), so task 2.1 must start at detection.
-- **B3:** "no save" did not reproduce. The running save goes to everyone connected, so the second joiner gets it, but it was
+- **B1 and B3 are closed** (task 1.2; selftest `b1`, `case_b1`, `case_b3`).
+- **B2** has a second form (found in 1.2, `flaw_b2_during_save`): an edit relayed to the joiner while its save is being
+  written is neither in the save nor held by the joiner.
+- **B3** (as recorded in step 0): "no save" did not reproduce. The running save goes to everyone connected, so the second joiner gets it, but it was
   taken before that player connected: edits relayed in between are missing. "Part of a save" was not tested (DLL timing).
 - **B4 and B6 are closed** (task 1.1; `case_b4`, `case_b6`). The same task made the mod version mismatch per player
   (`case_version_mismatch`). As recorded in step 0, B4: the cleared avatar looks come back when the players send them again; `bPeerConnected` stays false. The leave

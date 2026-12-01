@@ -457,8 +457,13 @@ function deliverEvent(tEvent)
     Bridge.GetSession().sPartnerId = tEvent.partner_id
   elseif tEvent.event == "peer_connected" then
     s.bPeerConnected = true
+    tEvent.slot = tEvent.slot or (s.sRole == "host" and 1 or 0)
+    if tEvent.slot > 0 then -- the host's player list, as the DLL sends it before this event
+      s.tPlayers = {[tEvent.slot] = {nSlot = tEvent.slot, sRole = "builder", sId = tEvent.id or "222", sName = tEvent.name or "Friend"}}
+    end
   elseif tEvent.event == "peer_disconnected" then
     s.bPeerConnected = false
+    s.tPlayers = nil
     Bridge.GetSession().sPartner = nil
   end
   if s.fnHandler ~= nil then

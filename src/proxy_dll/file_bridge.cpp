@@ -1,4 +1,5 @@
 #include "file_bridge.hpp"
+#include "peer_hub.hpp"
 
 #include "diag.hpp"
 
@@ -127,6 +128,15 @@ std::string_view asView(const std::vector<std::uint8_t>& v) {
 }
 
 } // namespace
+
+std::uint16_t saveRecipients(std::string_view json) {
+    const auto to = jsonGetNumber(json, "to");
+    if (!to || *to < 2 || *to >= (1 << kMaxPlayers)) {
+        return 0;
+    }
+    const auto mask = static_cast<std::uint16_t>(*to);
+    return mask == *to && (mask & 1) == 0 ? mask : std::uint16_t{0};
+}
 
 std::optional<double> jsonGetNumber(std::string_view json, std::string_view key) {
     const std::string needle = "\"" + std::string(key) + "\"";
@@ -414,7 +424,7 @@ void FileBridge::handleLuaLine(std::string_view line, const Deliver& deliver) {
             return;
         }
         if (alive()) {
-            deliver(true, line);
+            deliver(true, line, kToAll);
         } else {
             diagLog("file bridge: dropped Lua command (no session): " + std::string(line.substr(0, 120)));
         }
@@ -431,13 +441,16 @@ void FileBridge::handleLuaLine(std::string_view line, const Deliver& deliver) {
     const auto type = static_cast<PacketType>(parsed->type);
     if (fixedPayloadSize(type) != 0) {
         if (const auto packet = packFixed(type, parsed->json)) {
-            deliver(false, asView(*packet));
+            deliver(false, asView(*packet), kToAll);
         }
         return;
     }
     if (type == PacketType::SAVE_CHUNK_DATA) {
-        if (!parsed->file.empty()) {
-            sendSave(deliver, parsed->file);
+        const std::uint16_t to = saveRecipients(parsed->json);
+        if (to == 0) {
+            diagLog("join: park save not sent, it names no guest");
+        } else if (!parsed->file.empty()) {
+            sendSave(deliver, parsed->file, to);
         }
         return;
     }
@@ -456,10 +469,10 @@ void FileBridge::handleLuaLine(std::string_view line, const Deliver& deliver) {
         debugLog("file bridge: packet too large");
         return;
     }
-    deliver(false, payload);
+    deliver(false, payload, kToAll);
 }
 
-void FileBridge::sendSave(const Deliver& deliver, const std::string& file) {
+void FileBridge::sendSave(const Deliver& deliver, const std::string& file, std::uint16_t to) {
     std::string data;
     if (!readFile(dir_ / file, kMaxSaveFile, data)) {
         diagLog("join: park save for the guest missing or too large");
@@ -475,9 +488,9 @@ void FileBridge::sendSave(const Deliver& deliver, const std::string& file) {
         put(packet, count);
         packet.insert(packet.end(), data.begin() + static_cast<std::ptrdiff_t>(offset),
                       data.begin() + static_cast<std::ptrdiff_t>(offset + len));
-        deliver(false, asView(packet));
+        deliver(false, asView(packet), to);
     }
-    deliver(false, std::string_view("\x03{}", 3));
+    deliver(false, std::string_view("\x03{}", 3), to);
 }
 
 void FileBridge::start(std::string sid) {

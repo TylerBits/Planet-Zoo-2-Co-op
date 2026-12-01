@@ -28,7 +28,8 @@ namespace pz2 {
 //   <type> <file|-> <json>           packet. Fixed-size types are packed from flat JSON numbers
 //                                    (16 cursor: cx cy cz px py pz yaw | 17 ledger: cash cc speed tod |
 //                                     33 delete: h x y z r). Other types send <json>['\0'<file bytes>].
-//                                    "2 <file> {}" streams a park save (SAVE_CHUNK_DATA + SAVE_LOAD_COMMIT).
+//                                    "2 <file> {"to":m}" streams a park save (SAVE_CHUNK_DATA + SAVE_LOAD_COMMIT)
+//                                    to the guests in slots m (bit n = slot n, never the host's bit 0).
 //
 // DLL -> Lua   in_<n>.txt   first line "sid <id>", then messages, last line "#end". Written atomically.
 //   {"event":...}                    status events from the Steam thread
@@ -51,6 +52,8 @@ struct LuaLine {
 std::optional<double> jsonGetNumber(std::string_view json, std::string_view key);
 bool isSafeFileName(std::string_view name);
 std::optional<LuaLine> parseLuaLine(std::string_view line);
+// Recipient slots of a save line; 0 = invalid.
+std::uint16_t saveRecipients(std::string_view json);
 // [type][payload] for a fixed-size packet type, built from flat JSON numbers; nullopt if invalid.
 std::optional<std::vector<std::uint8_t>> packFixed(PacketType type, std::string_view json);
 // Flat JSON for a fixed-size payload; "" if the size is wrong or a value is not finite.
@@ -60,7 +63,8 @@ class FileBridge {
 public:
     using Clock = std::chrono::steady_clock;
     // Same contract as IpcServer::deliver: text = control JSON, binary = [PacketType][payload].
-    using Deliver = std::function<void(bool isText, std::string_view data)>;
+    // to = recipient slots of a packet (NetMessage::to).
+    using Deliver = std::function<void(bool isText, std::string_view data, std::uint16_t to)>;
 
     // Creates the directory, clears stale exchange files and writes the beacon.
     bool open(const std::filesystem::path& dir);
@@ -83,7 +87,7 @@ public:
 private:
     void readLuaFiles(const Deliver& deliver, Clock::time_point now);
     void handleLuaLine(std::string_view line, const Deliver& deliver);
-    void sendSave(const Deliver& deliver, const std::string& file);
+    void sendSave(const Deliver& deliver, const std::string& file, std::uint16_t to);
     void start(std::string sid);
     void ack(std::uint32_t upTo);
     void dropClient();
