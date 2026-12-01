@@ -986,6 +986,28 @@ def case_b6():
     assert w.host.g["__PZ2CoopVehiclesState"]["tSeats"][1] is None, "the driver who left keeps its seat"
 
 
+def case_b7():
+    """A guest rides; another guest joins later; the rider is resynced (it gets out) and the joiner must see that too."""
+    w = session(slots=(1,))
+
+    def seat(peer, n):
+        s = w.peers[peer].g["__PZ2CoopVehiclesState"]["tSeats"][n]
+        return s and s["peer"]
+    rider = w.peers[1]
+    rider.g["__PZ2CoopVehiclesState"]["nLocalSeat"] = 2
+    rider.g.Bridge.SendPacket(0x12, None, py_to_lua(rider.rt, {"k": "vehicle", "op": "seat", "seat": 2}))
+    w.step(1)
+    assert seat(0, 2) == 1, "the rider is not seated on the host"
+    w.connect(2)
+    w.step(9)
+    assert seat(2, 2) == 1, "the later guest does not see the rider in its seat"
+    assert seat(0, 2) == 1, "the join took the rider's seat on the host"
+    w.host.g.Bridge.RequestResync("1001")
+    w.step(9)
+    w.assert_no_errors()
+    assert seat(0, 2) is None and seat(2, 2) is None, "the rider's old seat stays taken after its zoo was reloaded"
+
+
 # ---- the flaws (docs/FOUR_PLAYER_PLAN.md) ------------------------------------------------------------------------------
 def flaw_a2():
     """Two guests redraw the same path at the same time."""
@@ -1119,7 +1141,7 @@ def flaw_a9():
 
 CASES = [case_relay, case_hub_rules, case_orders, case_controls, case_b4, case_version_mismatch, case_b6, case_b1, case_b3, case_b2,
          case_b2_during_save, case_b5, case_resync_both_sides, case_resync_one, case_edit_before_load, case_two_joins_at_once, case_failed_save, case_join_time_limit,
-         case_lost_save]
+         case_lost_save, case_b7]
 KNOWN_FAILURES = [flaw_a2, flaw_a3, flaw_a4, flaw_a5_editor_busy, flaw_a5_refused, flaw_a5_undo_retries, flaw_a8, flaw_a9]
 
 

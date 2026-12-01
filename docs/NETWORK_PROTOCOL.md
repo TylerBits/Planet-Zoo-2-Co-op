@@ -103,7 +103,8 @@ sanitized `tAvatar` (`version`, `group`, `actor`, `voice`, `variant`, `skin`, `p
 validates every field as a trust boundary (no paths or dots, bounded sizes, JSON `"1".."4"` colour keys normalized
 to integer keys) and renders the friend with the vehicle-driver recipe (`StartScreenAvatar:Create(..., "friend", "Static")`)
 while walking. Also multiplexes reliable player activity events (`k = "action"`) and 4-seat Research Vehicle state
-events (`k = "vehicle"`, `op = "seat" | "lights" | "recall" | "respawn"`), plus session control (`k = "session"`,
+events (`k = "vehicle"`, `op = "seat" | "seats" | "lights" | "recall" | "respawn"`; `seats` is sent by a guest whose park just started: it sits
+nowhere, and every rider answers with its own seat), plus session control (`k = "session"`,
 handled by `managers.pz2coopmanager.lua` / `pz2coop.bridge.lua`):
 - `op = "speed"`, `speed` 0..3 (guest -> host): the guest paused / changed speed itself; the host applies it through
   `MainHUD:ChangeSimulationSpeedSettings` and its next `0x11` ledger carries it to both.
