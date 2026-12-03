@@ -1227,9 +1227,9 @@ end
 
 local c_tHostTypes = {[c_nSaveChunkData] = true, [c_nSaveLoadCommit] = true, [c_nPlayerList] = true, [c_nSaveBegin] = true,
   [c_nLedgerSync] = true, [0x31] = true}
-local c_tHostKinds = {roster = true, crowd = true, mobs = true, ground = true, digest = true}
+local c_tHostKinds = {roster = true, crowd = true, mobs = true, ground = true, digest = true, phys_roster = true}
 local c_tHostSessionOps = {rep = true, host_left_world = true, host_missing = true, base = true, relocate = true}
-local c_tViewerKinds = {action = true, vehicle = true, avatar_req = true}
+local c_tViewerKinds = {action = true, vehicle = true, avatar_req = true, phys_claim = true, phys_pose = true}
 
 -- True when connected as a client whose assigned room role is "viewer" (Guest).
 -- Strict Guests stay in Explore mode, cannot build or free-cam, and can ride vehicles only as passengers.

@@ -405,3 +405,16 @@ code → **inspect at runtime**). Sync-relevant types:
   `PlumbingAddPipe(a, b)`, `PlumbingRemovePipe(a, b)`, `ArePlumbingNodesNeighbours(a, b)`, `PlumbingGetPipeFromSpatial(e)` -> `a, b`.
   Nodes are found with `spatial:SphereQuery(..., spatial.Flag_Plumbing, ...)`. Live: all used by `pz2coop.watersync.lua`.
 - `GetPartResourceName` returns the engine's spelling, often lower case (`so_bench_01`); `CreateNewPart` accepts it.
+
+## 14. Dynamic physics enrichment objects (live probe, 2026-12-03)
+- `tWorldAPIs.spatial.Flag_Enrichment = 274877906944` (`1 << 38`, 64-bit flag — 32-bit `0xFFFFFFFF` masks miss it).
+- `spatial:CylinderQuery(vBottom, vTop, radius, sp.Flag_Enrichment, 0, maxCount)` returns both static enrichment
+  placements (`scenery_puppets:EntityIDToPlacementID(e) ~= nil`, e.g. `en_melon`, `en_mud_bath`) and dynamically
+  spawned physics objects (`EntityIDToPlacementID(e) == nil`, e.g. `_Prefab en_large_ball_Game 49186`,
+  `_Prefab en_small_ball_Game 49190`, `_Prefab en_bamboo_feeder_Game 49189`), spawned by `*_Spawner` parts
+  listed in `Animals / GetEnrichmentItemNameData`.
+- **Case B (Havok overwrites root transform):** `transform:SetTransform(nEnt, TransformQ.FromOrPos(q, vPos))`
+  succeeds immediately (`CalculateWorldTransform` reflects the new pose), and the physics solver restores the
+  rigidbody pose on the next simulation tick. Sync therefore follows the `MobSync` pattern: read simulated pose
+  before writing, stream quantized 3D poses at 10 Hz (`0x31` field `p`), and apply smooth per-frame interpolated
+  `SetTransform` overlays on non-owners.

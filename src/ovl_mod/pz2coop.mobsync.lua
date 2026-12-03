@@ -35,6 +35,10 @@ local BuildSync = require("PZ2Coop.BuildSync")
 local StaffSync = require("PZ2Coop.StaffSync")
 local AnimalSync = require("PZ2Coop.AnimalSync")
 local VisitorSync = require("PZ2Coop.VisitorSync")
+local bHasPhysicsSync, PhysicsSync = pcall(require, "PZ2Coop.PhysicsSync")
+if not bHasPhysicsSync then
+  PhysicsSync = nil
+end
 local bHasPresence, Presence = pcall(require, "PZ2Coop.Presence")
 if not bHasPresence then
   Presence = nil
@@ -449,8 +453,9 @@ local HostUpdate = function(_nDt)
       end
     end
     local v = VisitorSync.TakeRows()
-    if #a > 0 or v ~= nil then
-      Bridge.SendPacket(c_nPosePacket, nil, {k = "mobs", a = a, v = v})
+    local p = PhysicsSync ~= nil and PhysicsSync.TakeRows() or nil
+    if #a > 0 or v ~= nil or p ~= nil then
+      Bridge.SendPacket(c_nPosePacket, nil, {k = "mobs", a = a, v = v, p = p})
     end
   end
   s.nRosterTimer = s.nRosterTimer + _nDt
@@ -1066,6 +1071,9 @@ MobSync.OnPacket = function(_tMsg)
       OnPoses(d)
     end
     VisitorSync.OnRows(d.v)
+    if PhysicsSync ~= nil and d.p ~= nil then
+      PhysicsSync.OnRows(d.p)
+    end
     return true
   end
   return false

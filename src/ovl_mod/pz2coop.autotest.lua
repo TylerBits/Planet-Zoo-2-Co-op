@@ -34,6 +34,7 @@ local c_tPlans = {
   vehicle_bounds  = { mod = "PZ2Coop.AT_Vehicle_Bounds",  entry = "vb_setup",           needsMenu = false, needsHost = false, loopback = false },
   vehicle_coop    = { mod = "PZ2Coop.AT_Vehicle_Coop",    entry = "vc_setup",           needsMenu = false, needsHost = true,  loopback = true  },
   avatar_ui       = { mod = "PZ2Coop.AT_Avatar_UI",       entry = "au_walk",            needsMenu = false, needsHost = true,  loopback = true  },
+  seats           = { mod = "PZ2Coop.AT_Seats",           entry = "st_place",           needsMenu = false, needsHost = false, loopback = true  },
   players         = { mod = "PZ2Coop.AT_Players",         entry = "pl_start",           needsMenu = false, needsHost = true,  loopback = true  },
   coop_ui         = { mod = "PZ2Coop.AT_Coop_UI",         entry = "cu_start",           needsMenu = false, needsHost = true,  loopback = false },
   session_ledger  = { mod = "PZ2Coop.AT_Session_Ledger",  entry = "sl_speed",           needsMenu = false, needsHost = true,  loopback = true  },
@@ -42,6 +43,7 @@ local c_tPlans = {
   animal_aquarium_career = { mod = "PZ2Coop.AT_Animal_Staff", entry = "ac_add",       needsMenu = false, needsHost = true,  loopback = true,  career = "CAREER_0_Career_Zoo_02_02", aquarium = true },
   mob_sync        = { mod = "PZ2Coop.AT_Mob_Sync",        entry = "ms_setup",           needsMenu = false, needsHost = true,  loopback = false },
   visitor_sync    = { mod = "PZ2Coop.AT_Visitor_Sync",    entry = "vs_setup",           needsMenu = false, needsHost = true,  loopback = false },
+  physics_sync    = { mod = "PZ2Coop.AT_Physics_Sync",    entry = "ps_spawn",           needsMenu = false, needsHost = true,  loopback = false },
   build_water     = { mod = "PZ2Coop.AT_Build_Water",     entry = "bw_case",            needsMenu = false, needsHost = true,  loopback = true  },
   build_water_career = { mod = "PZ2Coop.AT_Build_Water", entry = "bw_case",           needsMenu = false, needsHost = true,  loopback = true,  career = "CAREER_0_Career_Zoo_01_01" },
   build_queue     = { mod = "PZ2Coop.AT_Build_Queue",     entry = "bq_order",           needsMenu = false, needsHost = true,  loopback = false },
@@ -306,7 +308,7 @@ Autotest.Start = function(_sPlan)
   s.bStaffHireSent = false
   s.bStaffFireSent = false
   s.nStaffCountBefore = 0
-  s.fw, s.sc, s.gp, s.ep, s.mp, s.hs, s.vb, s.vc = nil, nil, nil, nil, nil, nil, nil, nil
+  s.fw, s.sc, s.gp, s.ep, s.mp, s.hs, s.vb, s.vc, s.st = nil, nil, nil, nil, nil, nil, nil, nil, nil
   s.sEvalHex = Bridge.TakeAutotestEvalHex and Bridge.TakeAutotestEvalHex() or nil
   s.nTimeStart = Now()
   s.nTimeLoadReq = nil

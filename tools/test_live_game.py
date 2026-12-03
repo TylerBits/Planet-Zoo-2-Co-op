@@ -43,7 +43,7 @@ SIGNATURE_RE = re.compile(r"(error|fail|warn|crash|exception|timed out|dropped|r
 FAST_BOOT_ARGS = ["-nointro", "-skipScenarioIntro", "-disablehelppopup", "-skipComms"]
 CASE_PLANS = ("mirror_place", "build_water", "build_water_career", "avatar_ui")  # plans whose module honours ,case.<name>
 # Plans that load the game's flat Sandbox zoo, not PZ2Coop_Baseline.bin (the user's own, changing zoo).
-FLAT_PLANS = ("mirror_place", "build_water", "players", "coop_ui")
+FLAT_PLANS = ("mirror_place", "build_water", "players", "coop_ui", "seats", "physics_sync")
 QUIT_PLANS = ("session_ledger", "quit_probe")  # plans that end with api.game.Quit: the exit itself is checked
 HOT_LOGIC_MAX = 14 * 1024  # leaves room for the wrapper inside the 16 KB eval bridge
 HOT_LOGIC_FORBIDDEN = (r"\bapi\s*\.", r"RegisterReceiver", r"\brequire\b", r"\bundo\b", r"\bcoroutine\b")
