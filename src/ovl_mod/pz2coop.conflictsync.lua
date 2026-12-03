@@ -167,6 +167,12 @@ ConflictSync.OnEdit = function(_nSlot, _nType, _d)
   if tNew == nil then
     return
   end
+  -- G1: the host's own repair (rp = 1) is its final state of an area, not a player's edit. Logged, every guest
+  -- stroke made in that area before the repair reached it counted as a new conflict and sent the next repair: one
+  -- repair per stroke (path flicker on everyone at 350+ ms).
+  if _nSlot == 0 and _d.rp == 1 then
+    return
+  end
   tNew.nSlot, tNew.sId, tNew.q = _nSlot, PlayerId(_nSlot), _d.q
   local tHit = nil -- the area of a repair: both edits
   local AddHit = function(_tOld)

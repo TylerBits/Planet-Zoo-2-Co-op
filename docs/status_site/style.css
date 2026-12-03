@@ -1,0 +1,65 @@
+/* Discord design system (Discord Server/PZ2 Bot/assets): flat olive, cream text, flat pills with dot.
+   No gradients, grain, shadows, pink accents or leaves. */
+:root{--olive:#6F7848;--olive-dark:#5C643A;--cream:#FFF2DA;--works:#4F6C34;--beta:#F09000;--soon:#546A8C;--off:#4E5149}
+.k-d{--c:var(--olive-dark)}.top{display:flex;justify-content:space-between;align-items:center;gap:24px;}.top .pill{font-size:20px;padding:8px 22px 8px 16px}.stat .pill{font-size:12px;letter-spacing:1px;padding:4px 12px 4px 10px}.stat .label{font:700 16px "Noto Sans Display","Noto Sans",sans-serif;letter-spacing:1.5px;text-transform:uppercase}
+*{box-sizing:border-box}
+body{margin:0;background:var(--olive);color:var(--cream);font:16px/1.5 "Noto Sans","Segoe UI",sans-serif}
+h1,h2,h3,.eyebrow,.pill,.chip,.btn{font-family:"Noto Sans Display","Noto Sans","Segoe UI",sans-serif;text-transform:uppercase}
+h1,h2,h3,p{margin:0}
+.wrap{max-width:1440px;margin:0 auto;padding:0 32px}
+.hero{padding:72px 0 48px;}
+.eyebrow{font-weight:700;letter-spacing:4.5px;font-size:20px}
+h1{white-space:nowrap;font-size:96px;font-weight:900;letter-spacing:2px;line-height:1.05}
+.lead{font-size:20px;margin:8px 0 32px}
+.stats{display:grid;grid-template-columns:repeat(6,1fr);gap:20px}
+.stat{min-width:0;background:var(--olive-dark);border-radius:24px;padding:20px 18px;display:grid;gap:10px;justify-items:start}
+.stat b{white-space:nowrap;font:900 40px/1 "Noto Sans Display","Noto Sans",sans-serif}
+.bars{margin-top:32px;display:grid;gap:14px;max-width:760px}
+.bar{display:grid;grid-template-columns:220px 1fr 90px;gap:16px;align-items:center;font-weight:700}
+.track{height:14px;border-radius:7px;background:var(--olive-dark);position:relative;overflow:hidden}
+.track i{position:absolute;inset:0 auto 0 0;background:var(--cream);border-radius:7px}
+.track i+i{background:var(--beta)}
+.pill{display:inline-flex;align-items:center;gap:8px;border-radius:999px;padding:4px 16px 4px 12px;font-weight:700;font-size:14px;letter-spacing:1.5px;background:var(--c);color:var(--cream);white-space:nowrap}
+.pill::before{content:"";width:9px;height:9px;border-radius:50%;background:var(--cream)}
+.k-w{--c:var(--works)}.k-b{--c:var(--beta)}.k-s{--c:var(--soon)}.k-o{--c:var(--off)}
+.toolbar{display:flex;flex-wrap:wrap;gap:16px;align-items:center;margin:40px 0 8px}
+#q{flex:1;min-width:220px;padding:12px 18px;border-radius:999px;border:0;background:var(--olive-dark);color:var(--cream);font:inherit}
+#q::placeholder{color:var(--cream);opacity:.7}
+.chips{display:flex;gap:10px;flex-wrap:wrap}
+.chip,.btn{cursor:pointer;border:2px solid var(--c,var(--cream));background:transparent;color:var(--cream);border-radius:999px;padding:6px 16px;font-weight:700;font-size:14px;letter-spacing:1.5px}
+.chip[aria-pressed=true]{background:var(--c)}
+.btn:hover,.chip:hover{background:var(--olive-dark)}.chip[aria-pressed=true]:hover{background:var(--c)}
+section.sec{margin-top:48px}
+.sec h2{font-size:30px;font-weight:800;letter-spacing:.9px;display:flex;gap:20px;align-items:baseline;margin-bottom:16px}
+.sec h2 span{font-weight:900;font-size:48px}
+.panel{background:var(--olive-dark);border-radius:24px;padding:8px 24px}
+.item{border-bottom:1px solid var(--olive)}.item:last-child{border:0}
+.item>button{all:unset;box-sizing:border-box;width:100%;display:grid;grid-template-columns:1.5fr 210px 190px 1.3fr 24px;gap:20px;align-items:center;padding:14px 0;cursor:pointer;font-size:17px}
+.item>button:focus-visible{outline:3px solid var(--cream);border-radius:8px}
+.pct{display:flex;gap:10px;align-items:center;font-weight:700}
+.pct .track{flex:1;background:var(--olive)}.pct .track i{background:var(--c)}
+.note{font-size:15px}.chev{transition:transform .2s;font-size:24px}.item.open .note{font-size:15px}.chev{transform:rotate(90deg)}
+.body{display:none;padding:4px 0 18px;grid-template-columns:1fr 1fr;gap:24px}
+.item.open .body{display:grid}
+.body h3{font-size:16px;font-weight:800;letter-spacing:.9px;margin-bottom:8px}
+.body ul{margin:0;padding-left:20px}.body li{margin:4px 0}
+.road{margin:64px 0}.road h2{font-size:30px;font-weight:800;letter-spacing:.9px;margin-bottom:16px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:24px}
+.card{background:var(--olive-dark);border-radius:24px;padding:28px;display:grid;gap:10px}
+.card .eyebrow{font-size:16px}
+.bottom{margin-top:24px;font-size:18px}
+.hidden{display:none!important}
+@media(max-width:1000px){.stats{grid-template-columns:repeat(3,1fr)}}
+@media(max-width:800px){.item>button{grid-template-columns:1fr 24px}.note{display:none}.item>button .pill,.item>button .pct{grid-column:1}.body{grid-template-columns:1fr}h1{font-size:56px}.bar{grid-template-columns:1fr}}
+.globe{width:200px;height:auto}.top{justify-content:flex-start;gap:48px;margin-bottom:40px}.top .ttl{flex:1}.top .pill{margin-left:auto}
+.globe{width:170px;margin-left:-20px}.top{gap:28px}.top .pill{flex-shrink:0;font-size:18px}
+.item>button .pill{justify-self:start}.chev{align-self:center;justify-self:center}.empty{margin:48px 0;font:800 24px "Noto Sans Display","Noto Sans",sans-serif;text-transform:uppercase}
+.stats>*{min-width:0}body{overflow-x:hidden}
+@media(max-width:700px){.wrap{padding:0 16px}h1{white-space:normal;font-size:44px}.top{flex-wrap:wrap;gap:16px}.globe{width:110px;margin-left:0}.top .pill{margin-left:0}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.stat b{font-size:32px}.hero{padding:40px 0 32px}.item>button{grid-template-columns:1fr 24px;gap:10px}.item>button .chev{grid-row:1;grid-column:2}.panel{padding:8px 16px}.sec h2{font-size:22px}.sec h2 span{font-size:36px}}
+html{scroll-behavior:smooth;scroll-padding-top:72px}
+.nav{position:sticky;top:0;z-index:5;background:var(--olive);display:flex;gap:10px;overflow-x:auto;padding:12px max(32px,calc((100% - 1376px)/2));border-bottom:2px solid var(--olive-dark)}
+.nav a{flex:none;color:var(--cream);text-decoration:none;font:700 13px "Noto Sans Display","Noto Sans",sans-serif;letter-spacing:1.5px;text-transform:uppercase;border:2px solid var(--cream);border-radius:999px;padding:5px 14px}
+.nav a:hover,.nav a:focus-visible{background:var(--olive-dark);outline:0}
+.sec h2 em{font-style:normal}.sec h2 .sum{margin-left:auto;font:700 14px "Noto Sans",sans-serif;letter-spacing:1.5px;opacity:.85}
+.item:target{background:#ffffff10}
+@media(max-width:700px){.stat .pill{font-size:10px;letter-spacing:.5px;padding:3px 10px 3px 8px;white-space:normal}.stat b{font-size:28px}.sec h2{flex-wrap:wrap}.sec h2 .sum{margin-left:0;flex-basis:100%}}

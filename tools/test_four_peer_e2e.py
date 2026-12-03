@@ -1520,6 +1520,52 @@ def case_no_false_repairs():
     assert repairs_sent(w) == 0, f"{repairs_sent(w)} repairs without a conflict"
 
 
+def case_g1_lag_paths():
+    """G1 (0.5.1 playtest, 350+ ms): the host and a guest draw paths side by side at once and the guest keeps drawing;
+    every stroke of both must end on every zoo (none vanishes), and the repairs stop."""
+    for d in (0.35, 0.7):
+        w = session(delays=(d, d, d))
+        w.host.g.drawPath(0, 4, 0, 2, "H")
+        w.step(0.1)
+        for k in range(5):
+            w.peers[1].g.drawPath(6 + 6 * k, 10 + 6 * k, 0, 2, f"A{k}")
+            w.step(1.0)
+        w.step(20)
+        w.assert_no_errors()
+        want = ["A0", "A1", "A2", "A3", "A4", "H"]
+        tags = {NAMES[p.slot]: p.path_tags() for p in w.online()}
+        assert all(t == want for t in tags.values()), f"delay {d}: strokes lost: {tags}"
+        w.assert_same(f"delay {d}")
+        n = repairs_sent(w)
+        w.step(20)
+        assert repairs_sent(w) == n, f"delay {d}: repairs do not stop"
+
+
+def case_g1_repair_storm():
+    """G1: the host and a guest draw one spot at once (one conflict, one repair), then the guest keeps drawing beside it
+    every 1.6 s. Before the fix every later stroke "had not seen" the host's repair and sent the next repair: 11 area
+    re-places on every zoo for 10 strokes. Now: one repair, no own stroke ever lost on the guest, all zoos the same."""
+    for d in (0.35, 0.7):
+        w = session(delays=(d, d, d))
+        w.host.g.drawPath(0, 4, 0, 2, "H")
+        w.step(0.1)
+        w.peers[1].g.drawPath(0, 4, 0, 2, "A")
+        drawn, lost = set(), set()
+        for k in range(1, 11):
+            for _ in range(16):
+                w.step(TICK)
+                lost |= drawn - set(w.peers[1].path_tags())
+            w.peers[1].g.drawPath(0, 4, 3 * k, 3 * k + 2, f"A{k}")
+            drawn.add(f"A{k}")
+        for _ in range(250):
+            w.step(TICK)
+            lost |= drawn - set(w.peers[1].path_tags())
+        w.assert_no_errors()
+        assert not lost, f"delay {d}: the guest's own strokes vanished for a while: {sorted(lost)}"
+        w.assert_same(f"delay {d}")
+        assert repairs_sent(w) <= 2, f"delay {d}: {repairs_sent(w)} repairs for one conflict (repair storm)"
+
+
 def case_conflict_after_join():
     """A guest that joined late, or was resynced, has seen what its save holds: its edits are no conflict."""
     w = session(slots=(1, 2))
@@ -1714,7 +1760,7 @@ def case_a7_viewer():
     assert all(p.part_spots("rock") for p in w.peers), "a demotion lost an edit already sent"
 
 
-CASES = [case_a6_no_alarm, case_a6_found, case_a6_path, case_a6_pending, case_a7_viewer, case_a2, case_a2_host, case_a3, case_a4, case_a4_groups, case_no_false_repairs, case_conflict_after_join, case_slot_reused,
+CASES = [case_g1_lag_paths, case_g1_repair_storm, case_a6_no_alarm, case_a6_found, case_a6_path, case_a6_pending, case_a7_viewer, case_a2, case_a2_host, case_a3, case_a4, case_a4_groups, case_no_false_repairs, case_conflict_after_join, case_slot_reused,
          case_conflict_pairs, case_repair_forged, case_r5_margin, case_r10_footprint, case_relay, case_hub_rules, case_orders, case_controls, case_b4, case_version_mismatch, case_b6, case_b1, case_b3, case_b2,
          case_b2_during_save, case_b5, case_resync_both_sides, case_resync_one, case_edit_before_load, case_two_joins_at_once, case_failed_save, case_join_time_limit,
          case_lost_save, case_b7, case_a8, case_a8_footprint, case_a8_delete, case_a9, case_a9_commit,

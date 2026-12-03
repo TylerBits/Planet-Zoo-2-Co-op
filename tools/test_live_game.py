@@ -313,7 +313,7 @@ def save_path_fixture(coop_dir: pathlib.Path, backup_dir: pathlib.Path | None = 
 
 
 def build_trigger(plan: str, run_id: str, coop_dir: pathlib.Path, stop_on_fail: bool,
-                  case: str | None = None, hot: bool = False) -> str:
+                  case: str | None = None, hot: bool = False, lag_ms: int = 0) -> str:
     trigger = f"{plan},run.{run_id}"
     if plan == "mirror_place":
         ensure_fixtures(plan, coop_dir)
@@ -330,6 +330,8 @@ def build_trigger(plan: str, run_id: str, coop_dir: pathlib.Path, stop_on_fail: 
         trigger += ",hot"
     if stop_on_fail:
         trigger += ",stopfail"
+    if lag_ms > 0:
+        trigger += f",lag.{lag_ms}"
     return trigger
 
 
@@ -345,6 +347,7 @@ def run_single_plan(
     eval_code: str | None = None,
     case: str | None = None,
     hot: bool = False,
+    lag_ms: int = 0,
 ) -> tuple[bool, bool]:
     """Runs one plan (with auto-retry on transient Steam early-exit). Returns (all_ok, game_left_open)."""
     exe = game / "PlanetZoo2.exe"
@@ -367,7 +370,7 @@ def run_single_plan(
         run_id = uuid.uuid4().hex
         # A reused game (warm) is hot too: earlier runs' state is still in it.
         run_hot = hot or use_warm
-        trigger = build_trigger(plan, run_id, coop_dir, stop_on_fail, case, run_hot)
+        trigger = build_trigger(plan, run_id, coop_dir, stop_on_fail, case, run_hot, lag_ms)
 
         start_pos = 0
         if use_warm:
@@ -627,6 +630,8 @@ def main() -> int:
     parser.add_argument("--with-intro", action="store_true", help="Do not pass -nointro fast-boot flags")
     parser.add_argument("--eval", dest="eval_code", default=None, help="Run an inline Lua probe inside the loaded park")
     parser.add_argument("--eval-file", default=None, help="Run a Lua probe file (<=16 KB) inside the loaded park")
+    parser.add_argument("--lag-ms", type=int, default=0,
+                        help="Delay every loopback packet by this many ms (e.g. 350; hot run: never stamped)")
     parser.add_argument("--case", default=None, help="Run only this case of the plan (hot run: never stamped)")
     parser.add_argument("--hot-logic", default=None,
                         help="Swap a pure src/ovl_mod/pz2coop.*_logic.lua into the running game, then run --plan")
@@ -665,7 +670,10 @@ def main() -> int:
             sys.exit("case name: letters, digits and _ only")
         if any(p not in CASE_PLANS and p != "eval" for p in plans):
             sys.exit(f"--case is supported by: {', '.join(CASE_PLANS)}")
-    hot = bool(args.warm or args.case or args.hot_logic)
+    if not 0 <= args.lag_ms <= 5000:
+        sys.exit("--lag-ms: 0..5000")
+    # A whole plan under simulated latency is a diagnosis run, never stamp proof.
+    hot = bool(args.warm or args.case or args.hot_logic or args.lag_ms)
 
     game = find_game_dir()
     if game is None:
@@ -680,7 +688,8 @@ def main() -> int:
     try:
         for idx, plan in enumerate(plans):
             is_last = idx == len(plans) - 1
-            plan_timeout = args.timeout or (420 if plan == "mirror_place" else 180)
+            # build_water: + ~70 s of G1 persistence cases (350 ms lag, 10 s hold each).
+            plan_timeout = args.timeout or {"mirror_place": 420, "build_water": 360}.get(plan, 180)
             ok, left_open = run_single_plan(
                 game=game,
                 plan=plan,
@@ -693,6 +702,7 @@ def main() -> int:
                 eval_code=eval_code if plan == "eval" else None,
                 case=args.case if plan != "eval" else None,
                 hot=hot,
+                lag_ms=args.lag_ms,
             )
             if not ok:
                 all_plans_ok = False

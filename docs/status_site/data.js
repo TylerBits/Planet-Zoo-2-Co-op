@@ -1,0 +1,925 @@
+window.STATUS={
+ "date": "2026-12-04",
+ "code": "90–95",
+ "ver": "70–75",
+ "milestones": [
+  "Finish Beta 0.5 live solo verification (beta_0.5_plan/README.md): All 6 steps (BUG-01..BUG-06, IMP-01..IMP-06) are now coded — BUG-02 (staff hire), BUG-05 (mirrored-NPC seating occupancy), BUG-06 (name-tag flicker + avatar_ui hover-exit & props-disabled check), and IMP-04 (unlimited outposts, multi-vehicle sync, guest-gate bounds & 2x speed multiplier) have passed live solo. Remaining: finish seats pose checks, commit Steps 01–02, and run live solo plans for physics_sync, players (IMP-02/IMP-03), and join_hold (BUG-01/BUG-04/IMP-05).",
+  "Solo live verification batch (~1 session): Run remaining live autotest plans (mob_sync, visitor_sync, build_queue, mirror_place, build_water, fences_water, session_ledger). Fix any Cobra engine quirks exposed in the offline-only building upgrades (k=\"pb\" batching, k=\"gmove\", loose-part SetColour, water/fence/terrain undo).",
+  "Real 2-PC playtest & bug-fix pass (~1–2 playtest sessions + fixes): Complete the remaining boxes in RELEASE_CHECKLIST.md: Confirm all BUG-01..BUG-06 and IMP-01..IMP-06 changes between two real Steam PCs, and resolve/mitigate VEH-01 (Critical) and PHY-01 (High) using dual diag.logs. Verify fences, water/terrain/path delete & undo/redo, Steam invites, Ban/Unban, and economy/speed/reputation between two real PCs. Update docs/HANDOFF.md & docs/nexus/description.bbcode (WORKS/BETA/SOON) to match the v1.0.0 feature set (held props are already disabled in the build).",
+  "Cold release build & Nexus pre-publish review (~1–3 days wall-clock): Pass python tools/run_all_tests.py + every required live plan cold, commit cleanly, build dist/PZ2Coop.zip, run VirusTotal scan, open public GitHub repo, upload hidden Nexus page, and email support@nexusmods.com for proxy-DLL approval."
+ ],
+ "bottom": "With all 6 Beta 0.5 feature & bug-fix steps now coded and key fixes already passing live solo, v1.0.0 (2-player) is roughly 1–3 focused evenings of live verification and 2-PC bug-fixing plus 1–3 days for Nexus support review away from public release.",
+ "sections": [
+  {
+   "num": "01",
+   "title": "Core Networking, Bridge & Safety",
+   "rows": [
+    {
+     "feature": "Shared-memory Lua / version.dll bridge",
+     "state": "Live 2-PC",
+     "kind": "w",
+     "pct": 100,
+     "note": "Lock-free SPSC queues, clean detach on quit",
+     "done": [
+      "Verified between two real Steam PCs.",
+      "Lock-free SPSC queues, clean detach on quit."
+     ],
+     "left": [],
+     "full": "Shared-memory Lua ⇄ version.dll bridge (mem_bridge.*)",
+     "fullstate": "Live 2-PC"
+    },
+    {
+     "feature": "Main-menu Join Friends & zero-Frontier UI patcher",
+     "state": "Live 2-PC",
+     "kind": "w",
+     "pct": 100,
+     "note": "Built on player PC from template + anchor patches",
+     "done": [
+      "Verified between two real Steam PCs.",
+      "Built on player's PC from PZ2CoopUI.template + anchor patches."
+     ],
+     "left": [],
+     "full": "Main-menu Join Friends & zero-Frontier UI patcher",
+     "fullstate": "Live 2-PC"
+    },
+    {
+     "feature": "Franchise lockout, Guest SaveGuard, join/leave toasts",
+     "state": "Live 2-PC",
+     "kind": "w",
+     "pct": 100,
+     "note": "Verified in 2-PC",
+     "done": [
+      "Verified between two real Steam PCs."
+     ],
+     "left": [],
+     "full": "Franchise lockout, Guest SaveGuard & Join/Leave HUD toasts",
+     "fullstate": "Live 2-PC"
+    },
+    {
+     "feature": "Release hardening (AppID 3219030, rx_* paths)",
+     "state": "Verified",
+     "kind": "w",
+     "pct": 100,
+     "note": "All 9 security boxes checked",
+     "done": [
+      "Verified against the release checklist.",
+      "All 9 security/code boxes checked in RELEASE_CHECKLIST.md."
+     ],
+     "left": [],
+     "full": "Release hardening (strip dev IPC/WS/hooks, fixed rx_* paths, AppID 3219030)",
+     "fullstate": "Verified"
+    },
+    {
+     "feature": "Steam P2P (SDR) & LZ4 compression",
+     "state": "Live 2-PC",
+     "kind": "w",
+     "pct": 95,
+     "note": "Monitor rare steamclient64.dll AV in 2-PC",
+     "done": [
+      "Verified between two real Steam PCs.",
+      "g_steamMutex wraps SteamAPI_RunCallbacks."
+     ],
+     "left": [
+      "Monitor rare Steam client crash (steamclient64.dll AV) during 2-PC sessions."
+     ],
+     "full": "Steam P2P (ISteamNetworkingSockets / SDR) & LZ4 compression",
+     "fullstate": "Live 2-PC"
+    },
+    {
+     "feature": "Clean quit without crash reporter",
+     "state": "Live Solo",
+     "kind": "b",
+     "pct": 95,
+     "note": "Unloads UI overlay, detaches bridge",
+     "done": [
+      "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
+      "Unloads UI overlay & detaches bridge (session_ledger verified)."
+     ],
+     "left": [
+      "Confirm between two real Steam PCs."
+     ],
+     "full": "Clean quit without crash reporter",
+     "fullstate": "Live Solo"
+    },
+    {
+     "feature": "Lobby hosting, room codes, UI join",
+     "state": "Live 2-PC",
+     "kind": "w",
+     "pct": 95,
+     "note": "Room-code & UI join work; BUG-03 Steam Invite fix coded (needs 2-PC)",
+     "done": [
+      "Verified between two real Steam PCs.",
+      "Room-code & Join Friends work in Beta 0.5 2-PC."
+     ],
+     "left": [
+      "BUG-03 fix coded (Steam Rich Presence \"connect\" + join callbacks, offline only — needs 2-PC Steam invite check)."
+     ],
+     "full": "Lobby hosting, room codes (PZ-xxxxxx), UI join",
+     "fullstate": "Live 2-PC"
+    },
+    {
+     "feature": "Host returns to main menu (NET-01)",
+     "state": "Live 2-PC",
+     "kind": "w",
+     "pct": 95,
+     "note": "Verified in Beta 0.5 2-PC; IMP-05 disconnect banner coded (offline)",
+     "done": [
+      "Verified between two real Steam PCs.",
+      "Verified in Beta 0.5 2-PC."
+     ],
+     "left": [
+      "IMP-05 Start Screen disconnect reason banner & distinct close reasons coded (offline only — needs live & 2-PC check)."
+     ],
+     "full": "Host returns to main menu / host quits cleanly (NET-01)",
+     "fullstate": "Live 2-PC"
+    },
+    {
+     "feature": "Baseline save transfer & load on join",
+     "state": "Live 2-PC / Offline",
+     "kind": "b",
+     "pct": 85,
+     "note": "BUG-01 hardening & save fence coded (offline); needs 2-PC Sandbox check",
+     "done": [
+      "Verified between two real Steam PCs.",
+      "Passes offline unit / E2E tests.",
+      "Career/save transfers (1.9–8.5 MB) worked previously."
+     ],
+     "left": [
+      "BUG-01 hardening coded (save_fail, clean abort on reliable send failure, missing-save error recovery) & multi-joiner save fence (B1–B3) are offline-only — needs live & 2-PC Sandbox join check."
+     ],
+     "full": "Baseline save transfer & load on join (0x02)",
+     "fullstate": "Live 2-PC / Offline"
+    },
+    {
+     "feature": "Join progress, mismatch warning, Resync Zoo",
+     "state": "Live Solo / Offline",
+     "kind": "b",
+     "pct": 85,
+     "note": "BUG-04 Host join progress & IMP-05 timeout/cancel coded (offline)",
+     "done": [
+      "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
+      "Passes offline unit / E2E tests."
+     ],
+     "left": [
+      "Confirm between two real Steam PCs.",
+      "BUG-04 Host join progress (send_progress, guest_loading) & IMP-05 join timeout / Cancel / disconnect feedback coded (offline only).",
+      "Mismatch & Resync need 2-PC check."
+     ],
+     "full": "Join step progress, 0x01 mode/version mismatch & Host Resync Zoo",
+     "fullstate": "Live Solo / Offline"
+    }
+   ]
+  },
+  {
+   "num": "02",
+   "title": "Menus, Permissions & UI",
+   "rows": [
+    {
+     "feature": "Jump to Friend / Walk Beside camera",
+     "state": "Live 2-PC",
+     "kind": "w",
+     "pct": 100,
+     "note": "Verified in Beta 0.5 2-PC (incl. Teleport)",
+     "done": [
+      "Verified between two real Steam PCs.",
+      "Verified in Beta 0.5 2-PC (Jump to Friend, Walk-Beside & Teleport work)."
+     ],
+     "left": [],
+     "full": "Overhead camera Jump to Friend / Walk Beside",
+     "fullstate": "Live 2-PC"
+    },
+    {
+     "feature": "Esc Co-op menu & Join HUD",
+     "state": "Live 2-PC",
+     "kind": "w",
+     "pct": 95,
+     "note": "IMP-06 UI polish coded (tabs, InnerPanel, version, role badges)",
+     "done": [
+      "Verified between two real Steam PCs.",
+      "In Beta 0.5 2-PC."
+     ],
+     "left": [
+      "IMP-06 polish coded (tabbed header, native InnerPanel settings, mod version in subheader, trimmed copy & role badges.",
+      "Headless JS tested, needs in-game layout check)."
+     ],
+     "full": "Esc Co-op menu & Join HUD (src/ovl_ui/CoopMenu.js)",
+     "fullstate": "Live 2-PC"
+    },
+    {
+     "feature": "Streamer mode & persistent coop_prefs.txt",
+     "state": "Live Solo",
+     "kind": "b",
+     "pct": 90,
+     "note": "Needs 2-PC check",
+     "done": [
+      "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
+      "Passed solo (coop_ui)."
+     ],
+     "left": [
+      "Confirm between two real Steam PCs.",
+      "Needs 2-PC check."
+     ],
+     "full": "Streamer mode (hide/show room code) & persistent coop_prefs.txt",
+     "fullstate": "Live Solo"
+    },
+    {
+     "feature": "Roles, Steam-friend auto-Builder, Kick / Ban / Unban",
+     "state": "Live 2-PC + Offline",
+     "kind": "w",
+     "pct": 90,
+     "note": "Beta 0.5 2-PC: roles, auto-Builder & Kick; IMP-02 strict Guest coded (offline)",
+     "done": [
+      "Verified between two real Steam PCs.",
+      "Passes offline unit / E2E tests.",
+      "Beta 0.5 2-PC verified roles, auto-Builder, Guest→Builder switch & Kick."
+     ],
+     "left": [
+      "IMP-02 strict Guest locks (entrance spawn, Return to Entrance, no free-cam/build) & single-click maxBuilders handoff coded (offline only, NOT verified in game).",
+      "Ban/Unban needs 2-PC check."
+     ],
+     "full": "Roles (Builder / Guest), Steam-friend auto-Builder, Kick / Ban / Unban",
+     "fullstate": "Live 2-PC + Offline"
+    },
+    {
+     "feature": "Controller / Steam Deck menu focus",
+     "state": "Offline Only",
+     "kind": "s",
+     "pct": 70,
+     "note": "Physical gamepad untested",
+     "done": [
+      "Passes offline unit / E2E tests.",
+      "Headless JS tested."
+     ],
+     "left": [
+      "Confirm between two real Steam PCs.",
+      "Verify in the live game (not verified in game yet).",
+      "Physical gamepad untested."
+     ],
+     "full": "Controller / Steam Deck menu focus support",
+     "fullstate": "Offline Only"
+    }
+   ]
+  },
+  {
+   "num": "03",
+   "title": "Building, World Editing & Undo/Redo",
+   "rows": [
+    {
+     "feature": "Cursor-jump guard during remote apply",
+     "state": "Live 2-PC",
+     "kind": "w",
+     "pct": 100,
+     "note": "Verified in 2-PC",
+     "done": [
+      "Verified between two real Steam PCs."
+     ],
+     "left": [],
+     "full": "Cursor-jump guard during remote apply (SetCursorPos hook)",
+     "fullstate": "Live 2-PC"
+    },
+    {
+     "feature": "Terrain brush strokes",
+     "state": "Live 2-PC",
+     "kind": "w",
+     "pct": 100,
+     "note": "Verified in 2-PC",
+     "done": [
+      "Verified between two real Steam PCs."
+     ],
+     "left": [],
+     "full": "Terrain brush strokes (0x23)",
+     "fullstate": "Live 2-PC"
+    },
+    {
+     "feature": "Paths: draw / extend / demolish + ground height",
+     "state": "Live 2-PC",
+     "kind": "w",
+     "pct": 95,
+     "note": "Verified in Beta 0.5 2-PC; G1 builds hold at 350 ms lag (solo); ground/undo need 2-PC",
+     "done": [
+      "Verified between two real Steam PCs.",
+      "Verified in Beta 0.5 2-PC (paths sync accurately).",
+      "G1 (0.5.1): path, scenery, shop, aquarium group, terrain pit, lake and closed habitat all still stand 10 s later at 350 ms simulated lag, path re-places 0.07/s (mirror_place / build_water cold, solo)."
+     ],
+     "left": [
+      "Ground-height match (tg/ta) & demolish/undo edge cases need 2-PC confirmation."
+     ],
+     "full": "Paths: draw / extend / demolish + ground height/action (tg/ta)",
+     "fullstate": "Live 2-PC"
+    },
+    {
+     "feature": "Groups, floors, walls & blueprints",
+     "state": "Live 2-PC",
+     "kind": "w",
+     "pct": 90,
+     "note": "Delete/move edge cases and BLD-05 need re-check",
+     "done": [
+      "Verified between two real Steam PCs.",
+      "Core works in 2-PC."
+     ],
+     "left": [
+      "Delete/move edge cases & BLD-05 need 2-PC re-check."
+     ],
+     "full": "Building groups, floors, walls & blueprints (place / move / delete, 0 cm drift)",
+     "fullstate": "Live 2-PC"
+    },
+    {
+     "feature": "Single scenery pieces (place / delete / rotate)",
+     "state": "Live 2-PC / Solo",
+     "kind": "w",
+     "pct": 90,
+     "note": "Walking replay and BLD-05 passed solo; need 2-PC",
+     "done": [
+      "Verified between two real Steam PCs.",
+      "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
+      "Works in 2-PC."
+     ],
+     "left": [
+      "Walking replay & BLD-05 (holding a part while friend builds) passed solo, need 2-PC confirmation."
+     ],
+     "full": "Single scenery pieces (place / delete / rotation, incl. while walking)",
+     "fullstate": "Live 2-PC / Solo"
+    },
+    {
+     "feature": "Water lakes: creation",
+     "state": "Live 2-PC",
+     "kind": "w",
+     "pct": 90,
+     "note": "Removal edge cases need 2-PC",
+     "done": [
+      "Verified between two real Steam PCs.",
+      "Creation verified 2-PC."
+     ],
+     "left": [
+      "Removal edge cases need 2-PC."
+     ],
+     "full": "Water lakes: creation (0x22)",
+     "fullstate": "Live 2-PC"
+    },
+    {
+     "feature": "Part scale, screens, sign text, shops, water filters",
+     "state": "Live Solo",
+     "kind": "b",
+     "pct": 85,
+     "note": "Passed build_water solo",
+     "done": [
+      "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
+      "Passed build_water solo."
+     ],
+     "left": [
+      "Confirm between two real Steam PCs.",
+      "Needs 2-PC check."
+     ],
+     "full": "Part scale, custom screens, sign text, decorations, shops, water filters",
+     "fullstate": "Live Solo"
+    },
+    {
+     "feature": "Water treatment plumbing",
+     "state": "Live Solo",
+     "kind": "b",
+     "pct": 85,
+     "note": "Needs 2-PC",
+     "done": [
+      "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
+      "Passed build_water solo."
+     ],
+     "left": [
+      "Confirm between two real Steam PCs.",
+      "Needs 2-PC."
+     ],
+     "full": "Water treatment plumbing (junctions, pipes, deletes)",
+     "fullstate": "Live Solo"
+    },
+    {
+     "feature": "Fences & habitat walls",
+     "state": "Live Solo",
+     "kind": "b",
+     "pct": 75,
+     "note": "Open bug PHY-01; 2-PC pending",
+     "done": [
+      "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
+      "Passes fences_water solo."
+     ],
+     "left": [
+      "Confirm between two real Steam PCs.",
+      "Open bug PHY-01 & 2-PC confirmation pending."
+     ],
+     "full": "Fences & habitat walls (0x22 k=\"fence\", open walls + session habitats)",
+     "fullstate": "Live Solo"
+    },
+    {
+     "feature": "Premade game-DB blueprints sent whole",
+     "state": "Offline Only",
+     "kind": "s",
+     "pct": 70,
+     "note": "Fixes aviary duplication; NOT verified in game",
+     "done": [
+      "Passes offline unit / E2E tests.",
+      "Fixes aviary duplication/net bugs."
+     ],
+     "left": [
+      "Confirm between two real Steam PCs.",
+      "Verify in the live game (not verified in game yet).",
+      "NOT verified in game."
+     ],
+     "full": "Premade game-DB blueprints sent whole (0x20 k=\"bp\")",
+     "fullstate": "Offline Only"
+    },
+    {
+     "feature": "Building speed & fidelity upgrades (pb, gmove, fc)",
+     "state": "Offline Only",
+     "kind": "s",
+     "pct": 65,
+     "note": "Needs retail Cobra checks on undo, gmove, SetColour",
+     "done": [
+      "Passes offline unit / E2E tests.",
+      "Passing unit + 4-peer E2E offline."
+     ],
+     "left": [
+      "Confirm between two real Steam PCs.",
+      "Verify in the live game (not verified in game yet).",
+      "NOT verified in game (needs retail Cobra checks on multi-part RequestUndoOperation, gmove, SetColour)."
+     ],
+     "full": "Recent building speed & fidelity upgrades (k=\"pb\" batching, k=\"gmove\" transform move, loose-part flexicolours fc, pre-commit OBB shift, lazy group snapshots, gated breadcrumb stalls, tLive fast scan)",
+     "fullstate": "Offline Only"
+    },
+    {
+     "feature": "Per-player Undo / Redo",
+     "state": "Live Solo + Offline",
+     "kind": "b",
+     "pct": 65,
+     "note": "Redo, water/fence/terrain undo, conflict blocking offline-only",
+     "done": [
+      "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
+      "Passes offline unit / E2E tests.",
+      "Core & paths passed solo."
+     ],
+     "left": [
+      "Confirm between two real Steam PCs.",
+      "Redo (Ctrl+Y), water/fence/terrain undo, slot pinning & partner conflict blocking are offline only, NOT verified in game."
+     ],
+     "full": "Per-player Undo / Redo (Ctrl+Z/Ctrl+Y) — groups, loose parts, paths, water, fences, terrain, slot pinning & partner-edit conflict blocking",
+     "fullstate": "Mixed (Live Solo + Offline)"
+    },
+    {
+     "feature": "Partner build-intent ghost ring & tool label",
+     "state": "Offline Only",
+     "kind": "s",
+     "pct": 65,
+     "note": "NOT verified in game / 2-PC",
+     "done": [
+      "Passes offline unit / E2E tests.",
+      "Coded & unit-tested."
+     ],
+     "left": [
+      "Confirm between two real Steam PCs.",
+      "Verify in the live game (not verified in game yet).",
+      "NOT verified in game / 2-PC."
+     ],
+     "full": "Live partner build-intent ghost ring & [Tool] label (0x13 k=\"bintent\")",
+     "fullstate": "Offline Only"
+    },
+    {
+     "feature": "Dynamic physics / enrichment object sync (IMP-01)",
+     "state": "Offline Only",
+     "kind": "s",
+     "pct": 70,
+     "note": "Coded & E2E tested (pz2coop.physicssync.lua); NOT verified in game",
+     "done": [
+      "Passes offline unit / E2E tests.",
+      "Coded & committed (pz2coop.physicssync.lua): smoothed host-authoritative physics sync, unit + 2-peer/4-peer E2E tested."
+     ],
+     "left": [
+      "Confirm between two real Steam PCs.",
+      "Verify in the live game (not verified in game yet).",
+      "NOT verified in game yet (physics_sync live run pending)."
+     ],
+     "full": "Dynamic physics / enrichment object sync (IMP-01)",
+     "fullstate": "Offline Only"
+    }
+   ]
+  },
+  {
+   "num": "04",
+   "title": "Economy, Simulation, Research & Career",
+   "rows": [
+    {
+     "feature": "Host cash ledger overwrite",
+     "state": "Live Solo",
+     "kind": "b",
+     "pct": 95,
+     "note": "Needs 2-PC check on purchases",
+     "done": [
+      "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
+      "Verified live ($8 float32 steps at $100M)."
+     ],
+     "left": [
+      "Confirm between two real Steam PCs.",
+      "Needs 2-PC check on purchases."
+     ],
+     "full": "Host cash ledger overwrite (0x11)",
+     "fullstate": "Live Solo"
+    },
+    {
+     "feature": "Career objective & cutscene sync",
+     "state": "Live 2-PC (prior)",
+     "kind": "w",
+     "pct": 85,
+     "note": "Regression check needed (ANI-05)",
+     "done": [
+      "Worked in an earlier 2-PC build (v0.4).",
+      "Worked in v0.4 2-PC."
+     ],
+     "left": [
+      "Confirm between two real Steam PCs.",
+      "Regression check needed (ANI-05 Career shelters)."
+     ],
+     "full": "Career mode objective & cutscene sync (pz2coop.careersync.lua)",
+     "fullstate": "Live 2-PC (prior)"
+    },
+    {
+     "feature": "Pause & game speed sync (SIM-02)",
+     "state": "Live Solo / Offline",
+     "kind": "b",
+     "pct": 80,
+     "note": "Guest side offline-only",
+     "done": [
+      "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
+      "Passes offline unit / E2E tests.",
+      "Host side live."
+     ],
+     "left": [
+      "Confirm between two real Steam PCs.",
+      "Guest side offline-only, needs 2-PC."
+     ],
+     "full": "Pause & game speed sync (both directions, host authoritative) (SIM-02)",
+     "fullstate": "Live Solo / Offline"
+    },
+    {
+     "feature": "Park Reputation overlay (SIM-03)",
+     "state": "Live Solo / Offline",
+     "kind": "b",
+     "pct": 80,
+     "note": "Guest side offline-only",
+     "done": [
+      "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
+      "Passes offline unit / E2E tests.",
+      "Host overlay live."
+     ],
+     "left": [
+      "Confirm between two real Steam PCs.",
+      "Guest side offline-only, needs 2-PC."
+     ],
+     "full": "Park Reputation overlay (SIM-03)",
+     "fullstate": "Live Solo / Offline"
+    },
+    {
+     "feature": "Time-of-Day lighting sync (SIM-01)",
+     "state": "Live Solo",
+     "kind": "b",
+     "pct": 75,
+     "note": "No sim-clock setter; guest HUD clock can differ",
+     "done": [
+      "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
+      "Lighting synced live."
+     ],
+     "left": [
+      "Confirm between two real Steam PCs.",
+      "No sim-clock setter, so guest HUD clock can still differ."
+     ],
+     "full": "Apparent Time-of-Day lighting sync (SIM-01)",
+     "fullstate": "Live Solo"
+    },
+    {
+     "feature": "Research tier unlocks",
+     "state": "Offline Only",
+     "kind": "s",
+     "pct": 70,
+     "note": "Needs live & 2-PC verification",
+     "done": [
+      "Passes offline unit / E2E tests."
+     ],
+     "left": [
+      "Confirm between two real Steam PCs.",
+      "Verify in the live game (not verified in game yet).",
+      "Needs live & 2-PC verification."
+     ],
+     "full": "Research tier unlocks (0x30, pz2coop.researchsync.lua)",
+     "fullstate": "Offline Only"
+    },
+    {
+     "feature": "Conservation Credits overwrite",
+     "state": "Blocked / Planned",
+     "kind": "o",
+     "pct": 0,
+     "note": "No engine setter exists",
+     "done": [],
+     "left": [
+      "Confirm between two real Steam PCs.",
+      "Not shipping in v1.0 as-is: blocked, planned or cut.",
+      "No engine setter exists (tWorldAPIs.money only has ModifyCash)."
+     ],
+     "full": "Conservation Credits overwrite",
+     "fullstate": "Blocked / Planned"
+    }
+   ]
+  },
+  {
+   "num": "05",
+   "title": "Animals, Staff & Visitors",
+   "rows": [
+    {
+     "feature": "Staff & animal movement mirror",
+     "state": "Live 2-PC + Offline",
+     "kind": "w",
+     "pct": 85,
+     "note": "Beta 0.5 2-PC verified; recent 0x31 upgrades offline-only",
+     "done": [
+      "Verified between two real Steam PCs.",
+      "Passes offline unit / E2E tests.",
+      "Beta 0.5 2-PC verified: all NPCs & animal positions sync accurately."
+     ],
+     "left": [
+      "Recent distance-tiered 0x31, compact staff rows & wake-cap upgrades are offline only."
+     ],
+     "full": "Staff & habitat animal live movement mirror (0x30/0x31, pz2coop.mobsync.lua)",
+     "fullstate": "Live 2-PC + Offline upgrades"
+    },
+    {
+     "feature": "Park visitor crowd mirror",
+     "state": "Live 2-PC + Offline",
+     "kind": "w",
+     "pct": 85,
+     "note": "Beta 0.5 2-PC verified; recent scan upgrades offline-only",
+     "done": [
+      "Verified between two real Steam PCs.",
+      "Passes offline unit / E2E tests.",
+      "Beta 0.5 2-PC verified: NPCs sync accurately."
+     ],
+     "left": [
+      "Recent time-sliced scans, close-range priority & shop-entry hot-swap upgrades are offline only."
+     ],
+     "full": "Park visitor crowd mirror (0x30/0x31, pz2coop.visitorsync.lua, 120 m / 200 peeps)",
+     "fullstate": "Live 2-PC + Offline upgrades"
+    },
+    {
+     "feature": "Animal add / remove / contraceptives",
+     "state": "Live Solo / Offline",
+     "kind": "b",
+     "pct": 75,
+     "note": "Crate-loop fix (ANI-02) offline-only",
+     "done": [
+      "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
+      "Passes offline unit / E2E tests.",
+      "Career habitat/aquarium add live solo."
+     ],
+     "left": [
+      "Confirm between two real Steam PCs.",
+      "Crate-loop fix (ANI-02) offline-only.",
+      "Needs 2-PC."
+     ],
+     "full": "Exhibit & habitat animal add / remove / contraceptives (ANI-01/ANI-02)",
+     "fullstate": "Live Solo / Offline"
+    },
+    {
+     "feature": "Staff hire / fire sync (NPC-01)",
+     "state": "Live Solo",
+     "kind": "b",
+     "pct": 85,
+     "note": "BUG-02 hardened & verified live solo (animal_staff PASS); needs 2-PC",
+     "done": [
+      "Verified in retail PlanetZoo2.exe via tools/test_live_game.py."
+     ],
+     "left": [
+      "Confirm between two real Steam PCs.",
+      "BUG-02 hardened & verified live solo (animal_staff PASS: as_staff_hire_hardening, hire & fire).",
+      "Needs 2-PC confirmation.",
+      "Relocating staff & patrol zones not synced."
+     ],
+     "full": "Staff hire / fire sync (NPC-01, pz2coop.staffsync.lua)",
+     "fullstate": "Live Solo"
+    }
+   ]
+  },
+  {
+   "num": "06",
+   "title": "Social, Avatars, Interactions & Vehicles",
+   "rows": [
+    {
+     "feature": "Radial Emote Wheel",
+     "state": "Live 2-PC",
+     "kind": "w",
+     "pct": 100,
+     "note": "Verified on both screens (Social & Reactions; Props hidden)",
+     "done": [
+      "Verified between two real Steam PCs.",
+      "Verified on both screens (Social & Reactions pages active.",
+      "Props page hidden while held props are disabled)."
+     ],
+     "left": [],
+     "full": "Radial Emote Wheel (B / 0x12 k=\"action\")",
+     "fullstate": "Live 2-PC"
+    },
+    {
+     "feature": "Third-person avatars & name tags (AVA-03)",
+     "state": "Live 2-PC / Solo",
+     "kind": "w",
+     "pct": 94,
+     "note": "BUG-06 flicker & hover-exit passed live solo (avatar_ui PASS); 2-PC pending",
+     "done": [
+      "Verified between two real Steam PCs.",
+      "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
+      "Explore/Guest mode & avatars work 2-PC."
+     ],
+     "left": [
+      "BUG-06 name-tag flicker & hover-exit tooltip cleanup verified live solo (avatar_ui PASS).",
+      "AVA-03 name re-request & 2-PC check pending."
+     ],
+     "full": "Third-person explore on foot, animated avatars & overhead name tags (AVA-03)",
+     "fullstate": "Live 2-PC / Solo"
+    },
+    {
+     "feature": "World interactions (photo boards, doors)",
+     "state": "Live Solo / Offline",
+     "kind": "b",
+     "pct": 75,
+     "note": "Doors, facility doors & vines passed solo (prop pickups disabled); needs 2-PC",
+     "done": [
+      "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
+      "Passes offline unit / E2E tests.",
+      "Doors, facility doors & vines passed avatar_ui solo (shop/vending/bin prop pickups disabled with held props)."
+     ],
+     "left": [
+      "Confirm between two real Steam PCs.",
+      "Needs 2-PC verification."
+     ],
+     "full": "World interactions (photo boards, doors/gates)",
+     "fullstate": "Live Solo / Offline"
+    },
+    {
+     "feature": "4-seat Research Vehicles",
+     "state": "Live Solo / 2-PC",
+     "kind": "b",
+     "pct": 88,
+     "note": "IMP-04 multi-outpost, gate bounds & 2x speed live solo; 2-PC checks open",
+     "done": [
+      "Verified between two real Steam PCs.",
+      "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
+      "Guest-gate auto-open, wall bounds & native CarPhysics 2x speed multiplier verified live solo (vehicle_bounds PASS).",
+      "Open 2-PC checks: VEH-01, VEH-03, VEH-04."
+     ],
+     "left": [
+      "IMP-04 unlimited outposts & multi-vehicle sync verified live solo (vehicle_coop PASS: veh_unlimited_outposts, veh_multi_no_crosstalk, veh_passenger_exit_tracks)."
+     ],
+     "full": "4-seat Research Vehicles (0x12/0x13, pz2coop.vehicles.lua)",
+     "fullstate": "Live Solo / 2-PC"
+    },
+    {
+     "feature": "World seating (benches, tables, bleachers)",
+     "state": "Live Solo (partial)",
+     "kind": "b",
+     "pct": 75,
+     "note": "BUG-05 mirrored-NPC occupancy passed live solo; pose checks & 2-PC pending",
+     "done": [
+      "Verified in retail PlanetZoo2.exe via tools/test_live_game.py."
+     ],
+     "left": [
+      "Confirm between two real Steam PCs.",
+      "Not shipping in v1.0 as-is: blocked, planned or cut.",
+      "BUG-05 mirrored-NPC occupancy fix verified live solo (seat_occ_player_blocks, seat_occ_npc_blocks, seat_occ_mirrored_visuals PASS).",
+      "Remaining seats plan pose/stage checks & 2-PC confirmation pending."
+     ],
+     "full": "World seating (benches, picnic/restaurant tables, animal talk bleachers, chairs + NPC/player occupancy — pz2coop.seats.lua)",
+     "fullstate": "Live Solo (partial)"
+    },
+    {
+     "feature": "Held props, pickups & trash tossing",
+     "state": "Deferred / Disabled",
+     "kind": "o",
+     "pct": 40,
+     "note": "Disabled in build (c_bPropsEnabled=false, verified live); code kept for later",
+     "done": [
+      "Disabled in active build (c_bPropsEnabled = false, PROPS_ENABLED = false.",
+      "Verified live solo via avatar_ui prop_disabled_clean).",
+      "Hold/grab/toss code & umbrella-tree matcher fix kept in repo to revisit post-1.0."
+     ],
+     "left": [
+      "Confirm between two real Steam PCs.",
+      "Not shipping in v1.0 as-is: blocked, planned or cut."
+     ],
+     "full": "Held props, shop/vending pickups & trash-bin tossing",
+     "fullstate": "Deferred / Disabled"
+    },
+    {
+     "feature": "Host dragging walking Guests (IMP-03)",
+     "state": "Offline Only",
+     "kind": "s",
+     "pct": 70,
+     "note": "Coded & committed (drag + ground snap); NOT verified in game",
+     "done": [
+      "Passes offline unit / E2E tests.",
+      "Coded & committed (bbc1245): Host drag-to-relocate with Explore placement ring & walkable ground snap."
+     ],
+     "left": [
+      "Confirm between two real Steam PCs.",
+      "Verify in the live game (not verified in game yet).",
+      "NOT verified in game yet (needs live players plan & 2-PC check)."
+     ],
+     "full": "Host dragging walking Guests (IMP-03)",
+     "fullstate": "Offline Only"
+    },
+    {
+     "feature": "Native CPU IKHeadLook / IKFootPlant",
+     "state": "Planned",
+     "kind": "o",
+     "pct": 0,
+     "note": "Post-1.0 stretch goal",
+     "done": [],
+     "left": [
+      "Confirm between two real Steam PCs.",
+      "Not shipping in v1.0 as-is: blocked, planned or cut.",
+      "Post-1.0 stretch goal."
+     ],
+     "full": "Native CPU IKHeadLook / IKFootPlant",
+     "fullstate": "Planned"
+    }
+   ]
+  },
+  {
+   "num": "07",
+   "title": "Multi-Player (3–4 Players) & Anti-Drift",
+   "rows": [
+    {
+     "feature": "Multi-slot player table",
+     "state": "Live Solo",
+     "kind": "b",
+     "pct": 80,
+     "note": "Release cap stays 2 players for v1.0",
+     "done": [
+      "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
+      "Tested with synthetic players solo.",
+      "Release cap intentionally stays 2 players for v1.0."
+     ],
+     "left": [
+      "Confirm between two real Steam PCs."
+     ],
+     "full": "Multi-slot player table (pz2coop.presence.lua / pz2coop.vehicles.lua)",
+     "fullstate": "Live Solo"
+    },
+    {
+     "feature": "Conflict detection & host repair",
+     "state": "Offline Only",
+     "kind": "s",
+     "pct": 72,
+     "note": "G1 repair-storm fix (offline); needs 2-PC proof",
+     "done": [
+      "Passes offline unit / E2E tests.",
+      "Steps 1–3 done offline + water/gmove extensions.",
+      "G1 fix: host repairs (rp = 1) no longer count as edits, so a guest drawing on at 350+ ms causes 1 repair instead of 1 per stroke (four-peer sim)."
+     ],
+     "left": [
+      "Confirm between two real Steam PCs.",
+      "Verify in the live game (not verified in game yet).",
+      "Needs 2-PC proof."
+     ],
+     "full": "Conflict detection & host repair (pz2coop.conflictsync.lua)",
+     "fullstate": "Offline Only"
+    },
+    {
+     "feature": "Periodic zoo drift checker",
+     "state": "Live Solo / Offline",
+     "kind": "b",
+     "pct": 70,
+     "note": "Needs 2-PC + 30-min false-alarm check",
+     "done": [
+      "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
+      "Passes offline unit / E2E tests."
+     ],
+     "left": [
+      "Confirm between two real Steam PCs.",
+      "Needs 2-PC + 30-min false-alarm check."
+     ],
+     "full": "Periodic zoo drift checker (pz2coop.driftsync.lua)",
+     "fullstate": "Live Solo (cost) / Offline"
+    },
+    {
+     "feature": "Lobby cap to 3-4 players",
+     "state": "Deferred / Post-1.0",
+     "kind": "o",
+     "pct": 45,
+     "note": "make_installer.py locks v1.0 to 2 players",
+     "done": [
+      "Build flag exists (--players 4).",
+      "make_installer.py locks v1.0 release to 2 players."
+     ],
+     "left": [
+      "Confirm between two real Steam PCs.",
+      "Not shipping in v1.0 as-is: blocked, planned or cut."
+     ],
+     "full": "Raising lobby cap to 3–4 players (Steps 5–6 of FOUR_PLAYER_PLAN.md)",
+     "fullstate": "Deferred / Post-1.0"
+    }
+   ]
+  }
+ ]
+};
