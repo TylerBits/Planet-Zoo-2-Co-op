@@ -35,6 +35,10 @@ local BuildSync = require("PZ2Coop.BuildSync")
 local StaffSync = require("PZ2Coop.StaffSync")
 local AnimalSync = require("PZ2Coop.AnimalSync")
 local VisitorSync = require("PZ2Coop.VisitorSync")
+local bHasPresence, Presence = pcall(require, "PZ2Coop.Presence")
+if not bHasPresence then
+  Presence = nil
+end
 
 local MobSync = module(...)
 
@@ -43,6 +47,11 @@ local c_nAnimal, c_nStaff = 1, 2
 local c_nPoseInterval = 0.1
 local c_nRowsPerPacket = 24
 local c_nIdleResend = 2.0
+local c_nCacheInterval = 1.0
+local c_nTierNearM, c_nTierMidM = 40.0, 100.0
+local c_tTierInterval = {0.0, 0.3, 0.8}
+local c_tTierBudget = {18, 4, 2}
+local c_nWakeDur = 0.2
 local c_nRosterInterval = 5.0
 local c_nRosterPartInterval = 0.2
 local c_nRosterRowsPerPart = 60
@@ -77,12 +86,14 @@ local s = {
   nClock = 0,
   nLogs = 0,
   nPoseTimer = 0,
+  nCacheTimer = c_nCacheInterval,
   nRosterTimer = c_nRosterInterval,
   nPartTimer = 0,
   nSerial = 0,
-  nCursor = 0,
+  tTiers = {{}, {}, {}}, -- host: cached {nKind, nEnt} per distance tier
+  tCursors = {0, 0, 0}, -- host: round-robin cursor per tier
   tParts = {}, -- host: roster packets waiting to go out
-  tSent = {}, -- host: handle -> {x, y, z, nTime} last streamed
+  tSent = {}, -- host: handle -> {x, y, z, ..., nTime} last streamed
   tRx = nil, -- guest: {n, c, nGot, tSeen = {}, tRows}
   tMobs = {}, -- guest: handle -> mob
   tBound = {}, -- guest: entity -> handle
@@ -237,65 +248,204 @@ MobSync.PackRoster = function(_tRows)
   return tOut
 end
 
-MobSync.BuildRows = function()
-  local tWorld = World()
-  local tRows = {}
-  local Add = function(_nKind, _nEnt)
-    local nBody = BodyOf(tWorld, _nKind, _nEnt)
-    if nBody == nil then
-      return
+local BuildRow = function(_tWorld, _nKind, _nEnt)
+  if _nKind == c_nStaff then
+    local bOkFired, bFired = pcall(_tWorld.staff.WasStaffMemberFired, _tWorld.staff, _nEnt)
+    if bOkFired and bFired == true then
+      return nil
     end
-    local bOk, tRow = pcall(function()
-      local tr = tWorld.transform:CalculateWorldTransform(nBody)
-      local x, y, z = VecXYZ(tr:GetPos())
-      if x == 0 and y == 0 and z == 0 then
-        return nil -- no body in the world (fish shoals)
-      end
-      local fx, fy, fz = VecXYZ(tr:GetF())
-      local ux, uy, uz = VecXYZ(tr:GetU())
-      local nIn = _nKind == c_nStaff and tWorld.staff:IsAtStaffBuilding(_nEnt) == true and 1 or 0
+  end
+  local nBody = BodyOf(_tWorld, _nKind, _nEnt)
+  if nBody == nil then
+    return nil
+  end
+  local bOk, tRow = pcall(function()
+    local tr = _tWorld.transform:CalculateWorldTransform(nBody)
+    local x, y, z = VecXYZ(tr:GetPos())
+    if x == 0 and y == 0 and z == 0 then
+      return nil -- no body in the world (fish shoals)
+    end
+    local fx, fy, fz = VecXYZ(tr:GetF())
+    if _nKind == c_nStaff then
+      -- Staff walk upright on paths: yaw alone is enough (6 numbers instead of 11).
+      local nYaw = Round(math.atan(fx, fz) * 1000)
+      local nIn = _tWorld.staff:IsAtStaffBuilding(_nEnt) == true and 1 or 0
       local t = Array()
-      for i, v in ipairs({_nEnt, Round(x * 100), Round(y * 100), Round(z * 100), Round(fx * 1000), Round(fy * 1000),
-        Round(fz * 1000), Round(ux * 1000), Round(uy * 1000), Round(uz * 1000), nIn}) do
+      for i, v in ipairs({_nEnt, Round(x * 100), Round(y * 100), Round(z * 100), nYaw, nIn}) do
         t[i] = v
       end
       return t
-    end)
-    if bOk and tRow ~= nil then
-      table.insert(tRows, tRow)
+    end
+    local ux, uy, uz = VecXYZ(tr:GetU())
+    local t = Array()
+    for i, v in ipairs({_nEnt, Round(x * 100), Round(y * 100), Round(z * 100), Round(fx * 1000), Round(fy * 1000),
+      Round(fz * 1000), Round(ux * 1000), Round(uy * 1000), Round(uz * 1000), 0}) do
+      t[i] = v
+    end
+    return t
+  end)
+  return bOk and tRow or nil
+end
+
+MobSync.BuildRows = function()
+  local tWorld = World()
+  local tRows = {}
+  for _, nEnt in ipairs(ListAnimals(tWorld)) do
+    local r = BuildRow(tWorld, c_nAnimal, nEnt)
+    if r ~= nil then
+      table.insert(tRows, r)
     end
   end
-  for _, nEnt in ipairs(ListAnimals(tWorld)) do
-    Add(c_nAnimal, nEnt)
-  end
   for _, nEnt in ipairs(ListStaff(tWorld)) do
-    Add(c_nStaff, nEnt)
+    local r = BuildRow(tWorld, c_nStaff, nEnt)
+    if r ~= nil then
+      table.insert(tRows, r)
+    end
   end
   return tRows
 end
 
+local PresencePoints = function()
+  if Presence == nil or Presence.GetFriendPose == nil then
+    return {}
+  end
+  local tPoints = {}
+  for nSlot in pairs(Bridge.GetPlayers and Bridge.GetPlayers() or {}) do
+    local t = nSlot > 0 and Presence.GetFriendPose(nSlot) or nil
+    if t ~= nil and (t.x or t.px) ~= nil then
+      table.insert(tPoints, {x = t.x or t.px, z = t.z or t.pz})
+    end
+  end
+  if #tPoints == 0 then
+    local t = Presence.GetFriendPose()
+    if t ~= nil and (t.x or t.px) ~= nil then
+      tPoints[1] = {x = t.x or t.px, z = t.z or t.pz}
+    end
+  end
+  return tPoints
+end
+
+-- Cache entity lists and distance tiers once a second so 0.1 s pose ticks only transform rows they actually send.
+local RefreshHostCache = function(_tWorld)
+  local tPoints = PresencePoints()
+  local bHasPoints = #tPoints > 0
+  local nNear2, nMid2 = c_nTierNearM ^ 2, c_nTierMidM ^ 2
+  local tTiers, tAlive = {{}, {}, {}}, {}
+  local Add = function(_nKind, _nEnt)
+    local nTier = 1
+    if bHasPoints then
+      local nBody = BodyOf(_tWorld, _nKind, _nEnt)
+      if nBody == nil then
+        return
+      end
+      local x, _, z = PosOf(_tWorld, nBody)
+      if x == nil then
+        return
+      end
+      local nBest
+      for _, c in ipairs(tPoints) do
+        local d2 = (x - c.x) ^ 2 + (z - c.z) ^ 2
+        if nBest == nil or d2 < nBest then
+          nBest = d2
+        end
+      end
+      if nBest > nMid2 then
+        nTier = 3
+      elseif nBest > nNear2 then
+        nTier = 2
+      end
+    end
+    tAlive[_nEnt] = true
+    table.insert(tTiers[nTier], {nKind = _nKind, nEnt = _nEnt})
+  end
+  for _, nEnt in ipairs(ListAnimals(_tWorld)) do
+    Add(c_nAnimal, nEnt)
+  end
+  for _, nEnt in ipairs(ListStaff(_tWorld)) do
+    Add(c_nStaff, nEnt)
+  end
+  s.tTiers = tTiers
+  for h in pairs(s.tSent) do
+    if not tAlive[h] then
+      s.tSent[h] = nil
+    end
+  end
+end
+
+local RowChanged = function(_tLast, _r)
+  if _tLast == nil then
+    return true
+  end
+  if math.abs(_tLast.x - _r[2]) + math.abs(_tLast.y - _r[3]) + math.abs(_tLast.z - _r[4]) > 3 then
+    return true
+  end
+  if #_r == 6 then
+    local nTurn = (_r[5] - (_tLast.yaw or 0) + 3142) % 6283 - 3142
+    return _tLast.nIn ~= _r[6] or math.abs(nTurn) > 60
+  end
+  return _tLast.nIn ~= _r[11] or math.abs((_tLast.fx or 0) - _r[5]) + math.abs((_tLast.fz or 0) - _r[7]) > 60
+end
+
+local RememberRow = function(_r)
+  if #_r == 6 then
+    s.tSent[_r[1]] = {x = _r[2], y = _r[3], z = _r[4], yaw = _r[5], nIn = _r[6], nTime = s.nClock}
+  else
+    s.tSent[_r[1]] = {x = _r[2], y = _r[3], z = _r[4], fx = _r[5], fz = _r[7], nIn = _r[11], nTime = s.nClock}
+  end
+end
+
+local FillTier = function(_tWorld, _nTier, _a, _nLimit, _tPicked)
+  local tList = s.tTiers[_nTier]
+  local nTotal = #tList
+  if nTotal == 0 or #_a >= _nLimit then
+    return
+  end
+  local nInterval = c_tTierInterval[_nTier]
+  local nCursor = s.tCursors[_nTier] or 0
+  for i = 1, nTotal do
+    if #_a >= _nLimit then
+      break
+    end
+    local nAt = (nCursor + i - 1) % nTotal + 1
+    local e = tList[nAt]
+    if not _tPicked[e.nEnt] then
+      local tLast = s.tSent[e.nEnt]
+      local bDue = tLast == nil or s.nClock - tLast.nTime + 0.005 >= nInterval
+      if bDue then
+        local r = BuildRow(_tWorld, e.nKind, e.nEnt)
+        if r ~= nil and (RowChanged(tLast, r) or s.nClock - tLast.nTime >= c_nIdleResend) then
+          RememberRow(r)
+          _tPicked[e.nEnt] = true
+          table.insert(_a, r)
+          if #_a >= _nLimit then
+            s.tCursors[_nTier] = nAt
+            break
+          end
+        end
+      end
+    end
+  end
+end
+
 local HostUpdate = function(_nDt)
+  s.nCacheTimer = s.nCacheTimer + _nDt
   s.nPoseTimer = s.nPoseTimer + _nDt
   if s.nPoseTimer >= c_nPoseInterval then
     s.nPoseTimer = 0
-    local tAll = MobSync.BuildRows()
-    local a, nTotal = Array(), #tAll
-    for i = 1, nTotal do
-      if #a >= c_nRowsPerPacket then
-        break
-      end
-      -- Round robin, so a crowded zoo still updates everybody in turn.
-      local nAt = (s.nCursor + i - 1) % nTotal + 1
-      local r = tAll[nAt]
-      local tLast = s.tSent[r[1]]
-      local bChanged = tLast == nil or tLast.nIn ~= r[11] or math.abs(tLast.x - r[2]) + math.abs(tLast.y - r[3]) +
-        math.abs(tLast.z - r[4]) > 3 or math.abs(tLast.fx - r[5]) + math.abs(tLast.fz - r[7]) > 60
-      if bChanged or s.nClock - tLast.nTime >= c_nIdleResend then
-        s.tSent[r[1]] = {x = r[2], y = r[3], z = r[4], fx = r[5], fz = r[7], nIn = r[11], nTime = s.nClock}
-        table.insert(a, r)
-        if #a >= c_nRowsPerPacket then
-          s.nCursor = nAt
-        end
+    local tWorld = World()
+    if s.nCacheTimer + 0.005 >= c_nCacheInterval then
+      s.nCacheTimer = 0
+      RefreshHostCache(tWorld)
+    end
+    local a, tPicked = Array(), {}
+    -- Pass 1: soft budget per tier (18 near, 4 mid, 2 far) so far mobs never starve.
+    for nTier = 1, 3 do
+      FillTier(tWorld, nTier, a, math.min(c_nRowsPerPacket, #a + c_tTierBudget[nTier]), tPicked)
+    end
+    -- Pass 2: use any leftover slots in priority order (near -> mid -> far).
+    if #a < c_nRowsPerPacket then
+      for nTier = 1, 3 do
+        FillTier(tWorld, nTier, a, c_nRowsPerPacket, tPicked)
       end
     end
     local v = VisitorSync.TakeRows()
@@ -637,23 +787,45 @@ local OnPoses = function(_d)
   for i = 1, math.min(#_d.a, c_nRowsPerPacket * 4) do
     local r = _d.a[i]
     local m = type(r) == "table" and IsHandle(r[1]) and s.tMobs[r[1]] or nil
-    local bOk = m ~= nil
-    for j = 2, 11 do
-      bOk = bOk and IsFinite(r[j])
+    local nLen = m ~= nil and #r or 0
+    local tTo, bInside
+    if nLen == 6 then
+      local bOk = IsFinite(r[2]) and IsFinite(r[3]) and IsFinite(r[4]) and IsFinite(r[5]) and IsFinite(r[6]) and
+        math.abs(r[5]) <= 1e4
+      if bOk then
+        local nYaw = r[5] / 1000
+        tTo = {r[2] / 100, r[3] / 100, r[4] / 100, math.sin(nYaw), 0, math.cos(nYaw), 0, 1, 0}
+        bInside = r[6] == 1
+      end
+    elseif nLen == 11 then
+      local bOk = true
+      for j = 2, 11 do
+        bOk = bOk and IsFinite(r[j])
+      end
+      if bOk then
+        tTo = {r[2] / 100, r[3] / 100, r[4] / 100, r[5] / 1000, r[6] / 1000, r[7] / 1000, r[8] / 1000, r[9] / 1000,
+          r[10] / 1000}
+        bInside = r[11] == 1
+      end
     end
-    if bOk then
-      local tTo = {r[2] / 100, r[3] / 100, r[4] / 100, r[5] / 1000, r[6] / 1000, r[7] / 1000, r[8] / 1000, r[9] / 1000,
-        r[10] / 1000}
+    if tTo ~= nil then
       local tFrom = m.tCur or tTo
       local d = math.sqrt((tTo[1] - tFrom[1]) ^ 2 + (tTo[2] - tFrom[2]) ^ 2 + (tTo[3] - tFrom[3]) ^ 2)
       if d > c_nSnapM then
         tFrom = tTo
       end
+      local nDt = m.nAt ~= nil and (s.nClock - m.nAt) or c_nWakeDur
+      local bWasMoving = m.bMoving == true and nDt < (m.nDur or c_nWakeDur) + 0.6
       m.tFrom, m.tTo = tFrom, tTo
-      m.nDur = math.max(0.1, math.min(1.0, s.nClock - (m.nAt or 0)))
+      -- Waking after being idle: do not stretch the first step over a full 1.0 s idle gap.
+      if not bWasMoving and nDt > c_nWakeDur then
+        m.nDur = c_nWakeDur
+      else
+        m.nDur = math.max(0.1, math.min(1.0, nDt))
+      end
       m.nAt = s.nClock
       m.nSpeed = d > c_nSnapM and 0 or d / m.nDur
-      m.bInside = r[11] == 1
+      m.bInside = bInside
     end
   end
 end
@@ -826,6 +998,8 @@ MobSync.Install = function()
   -- A staff member stands elsewhere in each player's own simulation, so fires are addressed by the host's handle.
   StaffSync.SetHandles(MobSync.GetEntity, MobSync.GetHandle)
   s.nRosterTimer = c_nRosterInterval
+  s.nCacheTimer = c_nCacheInterval
+  s.tTiers, s.tCursors = {{}, {}, {}}, {0, 0, 0}
   s.tParts, s.tSent = {}, {}
 end
 
@@ -838,7 +1012,17 @@ end
 MobSync.ResetSnapshot = function()
   Stop(true)
   s.nRosterTimer = c_nRosterInterval
+  s.nCacheTimer = c_nCacheInterval
+  s.tTiers, s.tCursors = {{}, {}, {}}, {0, 0, 0}
   s.tParts, s.tSent = {}, {}
+end
+
+local IsMobSyncEnabled = function()
+  if s.bTestGuest then
+    return true
+  end
+  local tPrefs = Bridge.GetPrefs and Bridge.GetPrefs()
+  return tPrefs == nil or tPrefs.mob_sync ~= false
 end
 
 MobSync.Update = function(_nDt)
@@ -847,6 +1031,12 @@ MobSync.Update = function(_nDt)
   end
   s.nClock = s.nClock + _nDt
   if IsGuest() then
+    if not IsMobSyncEnabled() then
+      if s.bMirror or s.bQuiet then
+        Stop(false)
+      end
+      return
+    end
     if s.bMirror then
       GuestUpdate(_nDt)
     end
@@ -866,13 +1056,13 @@ MobSync.OnPacket = function(_tMsg)
     return false
   end
   if _tMsg.nType == c_nEventPacket and d.k == "roster" then
-    if IsGuest() then
+    if IsGuest() and IsMobSyncEnabled() then
       OnRoster(d)
     end
     return true
   end
   if _tMsg.nType == c_nPosePacket and d.k == "mobs" then
-    if IsGuest() and s.bMirror then
+    if IsGuest() and s.bMirror and IsMobSyncEnabled() then
       OnPoses(d)
     end
     VisitorSync.OnRows(d.v)
@@ -910,6 +1100,21 @@ end
 -- Host handle of a local staff member / animal (nil when not matched).
 MobSync.GetHandle = function(_nEnt)
   return s.tBound[_nEnt]
+end
+
+MobSync.IsActive = function()
+  return s.bMirror == true
+end
+
+-- Returns mirrored world (x, y, z, yaw) for a bound local staff entity, or nil if unbound/non-staff.
+MobSync.GetMirroredStaffPose = function(_nEnt)
+  local h = s.tBound[_nEnt]
+  local m = h ~= nil and s.tMobs[h] or nil
+  if m == nil or m.nKind ~= c_nStaff or m.tCur == nil then
+    return nil
+  end
+  local t = m.tCur
+  return t[1], t[2] - (m.bInside and c_nHideDepthM or 0), t[3], t[4]
 end
 
 MobSync.GetSim = function(_h)

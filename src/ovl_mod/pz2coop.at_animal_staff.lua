@@ -28,7 +28,7 @@ local c_nTimeout = 12.0
 
 Plan.Register = function(ctx)
   local s, Log, Record, SetStage = ctx.s, ctx.Log, ctx.Record, ctx.SetStage
-  s.as, s.ac, s.ae, s.aw = nil, nil, nil, nil -- per-run state (Register runs once per Autotest.Start)
+  s.as, s.ah, s.ac, s.ae, s.aw = nil, nil, nil, nil, nil -- per-run state (Register runs once per Autotest.Start)
 
   local AllStaff = function()
     local bOk, t = pcall(function() return api.world.GetWorldAPIs().staff:GetAllStaffEntities() end)
@@ -57,10 +57,10 @@ Plan.Register = function(ctx)
     return false
   end
 
-  -- Living staff other than _nSkip within c_nNearM (xz) of the point.
-  local StaffNear = function(_x, _z, _nSkip)
+  -- Living staff other than _nSkip (and not in _tSkipSet) within c_nNearM (xz) of the point.
+  local StaffNear = function(_x, _z, _nSkip, _tSkipSet)
     for _, n in ipairs(AllStaff()) do
-      if n ~= _nSkip and IsAlive(n) then
+      if n ~= _nSkip and (_tSkipSet == nil or not _tSkipSet[n]) and IsAlive(n) then
         local x, _, z = Pos(n)
         if x ~= nil and (x - _x) ^ 2 + (z - _z) ^ 2 <= c_nNearM * c_nNearM then
           return n
@@ -83,13 +83,32 @@ Plan.Register = function(ctx)
         return
       end
       local vCam = tWorld.CameraModeManager:GetPosYPRZoom()
-      local x, z = vCam:GetX() - 60, vCam:GetZ() + 20
-      as = {x = x, z = z, y = H.RaycastGroundY(x, z, 0), sPhase = "spawn", nAt = s.nStageTime, nStaff0 = #AllStaff()}
+      local Vector3, TransformQ = require("Vector3"), require("TransformQ")
+      -- Pick a local spawn spot whose +50 m loopback mirror lands on a valid path (Job_ApplyHire requires IsPointOnPath).
+      local x, y, z = nil, nil, nil
+      for _, nId in ipairs(AllStaff()) do
+        local sx, sy, sz = Pos(nId)
+        if sx ~= nil then
+          local bOnOk, bOn = pcall(api.crowdsimulation.IsPointOnPath, Vector3:new(sx, sy, sz))
+          if bOnOk and bOn == true then
+            x, y, z = sx - c_nMirrorDxM, sy, sz
+            break
+          end
+        end
+      end
+      if x == nil then
+        x, z = vCam:GetX() - 60, vCam:GetZ() + 20
+        y = H.RaycastGroundY(x, z, 0)
+      end
+      local tPreStaff = {}
+      local tAll0 = AllStaff()
+      for _, nId in ipairs(tAll0) do
+        tPreStaff[nId] = true
+      end
+      as = {x = x, z = z, y = y, sPhase = "spawn", nAt = s.nStageTime, nStaff0 = #tAll0, tPreStaff = tPreStaff}
       s.as = as
       -- StaffPlacementMode.TransitionIn (editors.staff.staffplacementmode.lua:72), outside any remote apply. Born at
-      -- the spot: outside the placement tool StaffSync sends a ghost still at 0,0,0 after 2 s, and the prefab can
-      -- take longer than that to complete (live run 3).
-      local Vector3, TransformQ = require("Vector3"), require("TransformQ")
+      -- the spot so StaffSync immediately sees a valid non-origin position once unsuspended.
       as.token = api.entity.CreateRequestCompletionToken()
       as.nEnt = api.entity.InstantiatePrefab("Keeper", nil, as.token, TransformQ.Identity:WithPos(Vector3:new(x, as.y, z)),
         nil, nil, {CompletionToken = as.token, IsPreview = true, Suspended = true})
@@ -110,14 +129,14 @@ Plan.Register = function(ctx)
         SetStage("as_habitat")
       end
     elseif as.sPhase == "hired" then
-      as.nMirror = as.nMirror or StaffNear(as.x + c_nMirrorDxM, as.z, as.nEnt)
+      as.nMirror = as.nMirror or StaffNear(as.x + c_nMirrorDxM, as.z, as.nEnt, as.tPreStaff)
       if as.nMirror ~= nil or nT >= c_nTimeout then
         local nStaff = #AllStaff()
         Record("as_staff_hire_send", as.nMirror ~= nil and IsAlive(as.nEnt) and nStaff == as.nStaff0 + 2,
           string.format("staff=%d->%d mirror=%s original=%s t=%.1fs", as.nStaff0, nStaff, tostring(as.nMirror),
             tostring(IsAlive(as.nEnt)), nT))
         if as.nMirror == nil then
-          SetStage("as_habitat")
+          SetStage("as_staff_harden")
           return
         end
         -- A player firing their own keeper (staffutils.lua FireStaffMember), outside any remote apply.
@@ -130,8 +149,104 @@ Plan.Register = function(ctx)
         Record("as_staff_fire_send", bMirrorGone and not IsAlive(as.nEnt),
           string.format("mirror=%s mirrorAlive=%s originalAlive=%s t=%.1fs", tostring(as.nMirror),
             tostring(not bMirrorGone), tostring(IsAlive(as.nEnt)), nT))
-        SetStage("as_habitat")
+        SetStage("as_staff_harden")
       end
+    end
+  end
+
+  -- BUG-02 reproduce-first: remote staff hire hardening (valid on-path rapid hires vs off-path & origin rejection).
+  local StepStaffHarden = function()
+    local tWorld = api.world.GetWorldAPIs()
+    local StaffSync = require("PZ2Coop.StaffSync")
+    local Vector3 = require("Vector3")
+    local ah = s.ah
+    if ah == nil then
+      local IsOnPath = function(_x, _y, _z)
+        local bOk, bOn = pcall(api.crowdsimulation.IsPointOnPath, Vector3:new(_x, _y, _z))
+        return bOk and bOn == true
+      end
+      -- Find a valid on-path position (prefer an existing staff member's spot, else scan around camera).
+      local px, py, pz = nil, nil, nil
+      for _, nId in ipairs(AllStaff()) do
+        local sx, sy, sz = Pos(nId)
+        if sx ~= nil and IsOnPath(sx, sy, sz) then
+          px, py, pz = sx, sy, sz
+          break
+        end
+      end
+      if px == nil then
+        local vCam = tWorld.CameraModeManager:GetPosYPRZoom()
+        local cx, cz = vCam:GetX(), vCam:GetZ()
+        for r = 0, 80, 4 do
+          for a = 0, 7 do
+            local ang = a * (math.pi / 4)
+            local tx, tz = cx + math.cos(ang) * r, cz + math.sin(ang) * r
+            local ty = H.RaycastGroundY(tx, tz, 0)
+            if IsOnPath(tx, ty, tz) then
+              px, py, pz = tx, ty, tz
+              break
+            end
+          end
+          if px ~= nil then break end
+        end
+      end
+      -- Find a guaranteed off-path position (no path within 6 m radius either).
+      local ox, oy, oz = 450, 0, 450
+      if IsOnPath(ox, oy, oz) then
+        ox, oy, oz = -450, 0, -450
+      end
+      ah = {
+        px = px, py = py, pz = pz,
+        ox = ox, oy = oy, oz = oz,
+        nStaff0 = #AllStaff(),
+        nAt = s.nStageTime,
+        bOriginOnPath = IsOnPath(0, 0, 0),
+      }
+      s.ah = ah
+      if px == nil then
+        Record("as_staff_hire_hardening", false, "could not find any valid path position in park")
+        SetStage("as_habitat")
+        return
+      end
+      -- 1) Origin (0,0,0) - must be rejected if off-path
+      StaffSync.OnPacket({nType = 0x30, tData = {
+        k = "staff", op = "hire", t = "Keeper", id = "AT_Harden_Zero",
+        x = 0, y = 0, z = 0,
+      }})
+      -- 2) Off-path position - must be rejected cleanly without spawning or crashing
+      StaffSync.OnPacket({nType = 0x30, tData = {
+        k = "staff", op = "hire", t = "Keeper", id = "AT_Harden_OffPath",
+        x = math.floor(ox * 100 + 0.5), y = math.floor(oy * 100 + 0.5), z = math.floor(oz * 100 + 0.5),
+      }})
+      -- 3 & 4) Two rapid consecutive valid hires on the path
+      local cmx, cmy, cmz = math.floor(px * 100 + 0.5), math.floor(py * 100 + 0.5), math.floor(pz * 100 + 0.5)
+      StaffSync.OnPacket({nType = 0x30, tData = {
+        k = "staff", op = "hire", t = "Keeper", id = "AT_Harden_K1",
+        x = cmx, y = cmy, z = cmz,
+      }})
+      StaffSync.OnPacket({nType = 0x30, tData = {
+        k = "staff", op = "hire", t = "Mechanic", id = "AT_Harden_M1",
+        x = cmx, y = cmy, z = cmz,
+      }})
+      Log(string.format("as_harden: injected 4 hires (path=%.1f,%.1f,%.1f off=%.1f,%.1f,%.1f)", px, py, pz, ox, oy, oz))
+      return
+    end
+    local nT = s.nStageTime - ah.nAt
+    local bK1 = StaffSync.HasSyncId("AT_Harden_K1")
+    local bM1 = StaffSync.HasSyncId("AT_Harden_M1")
+    local bZero = StaffSync.HasSyncId("AT_Harden_Zero")
+    local bOff = StaffSync.HasSyncId("AT_Harden_OffPath")
+    local BuildSync = require("PZ2Coop.BuildSync")
+    if (bK1 and bM1 and BuildSync.IsIdle() and nT >= 1.5) or nT >= c_nTimeout then
+      local nStaff = #AllStaff()
+      local bZeroOk = ah.bOriginOnPath or not bZero
+      local bOffOk = not bOff
+      local bCountOk = (nStaff == ah.nStaff0 + 2) or (ah.bOriginOnPath and nStaff == ah.nStaff0 + 3)
+      Record("as_staff_hire_hardening", bK1 and bM1 and bZeroOk and bOffOk and bCountOk,
+        string.format("k1=%s m1=%s zero=%s(onPath=%s) offPath=%s staff=%d->%d t=%.1fs",
+          tostring(bK1), tostring(bM1), tostring(bZero), tostring(ah.bOriginOnPath),
+          tostring(bOff), ah.nStaff0, nStaff, nT))
+      SetStage("as_habitat")
     end
   end
 
@@ -398,6 +513,7 @@ Plan.Register = function(ctx)
 
   return {
     as_staff = StepStaff,
+    as_staff_harden = StepStaffHarden,
     as_habitat = StepHabitat,
     ac_add = StepAnimalAdd,
     ac_enrich = StepEnrich,
