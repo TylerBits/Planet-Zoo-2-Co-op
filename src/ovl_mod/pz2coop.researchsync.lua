@@ -65,12 +65,16 @@ local DiscoverTopics = function(_tWorld)
   end)
   pcall(function()
     if _tWorld.staff ~= nil and _tWorld.staff.GetAllStaffEntities ~= nil and research.GetResearchTopicForStaff ~= nil then
+      local bStaffOk, StaffSync = pcall(require, "PZ2Coop.StaffSync")
+      local fnIsSpawning = bStaffOk and type(StaffSync) == "table" and StaffSync.IsSpawning or nil
       local tStaff = _tWorld.staff:GetAllStaffEntities()
       if type(tStaff) == "table" then
         for _, nStaffID in ipairs(tStaff) do
-          local sTopic = research:GetResearchTopicForStaff(nStaffID)
-          if IsSafeTopic(sTopic) then
-            s.tTrackedTopics[sTopic] = true
+          if fnIsSpawning == nil or not fnIsSpawning(nStaffID) then
+            local sTopic = research:GetResearchTopicForStaff(nStaffID)
+            if IsSafeTopic(sTopic) then
+              s.tTrackedTopics[sTopic] = true
+            end
           end
         end
       end

@@ -23,6 +23,7 @@ local rawset = global.rawset
 local coroutine = global.coroutine
 local require = global.require
 local Vector3 = require("Vector3")
+local TransformQ = require("TransformQ")
 local Bridge = require("PZ2Coop.Bridge")
 local BuildSync = require("PZ2Coop.BuildSync")
 
@@ -31,6 +32,11 @@ local StaffSync = module(...)
 local c_nAnimalEventPacket = 0x30
 local c_nStartupIgnore = 5.0
 local c_nSpawnTimeout = 10.0
+local c_nDestroyWaitTimeout = 5.0
+local c_nPathWaitTimeout = 1.5
+local c_nPendingStaleTimeout = 8.0
+local c_nCoordLimitM = 1000.0
+local c_tSnapRadii = {0.5, 1.0, 2.0, 3.0, 4.0}
 local c_nEchoWindow = 10.0
 local c_nEchoRadiusCm = 250 -- 2.5 m
 local c_nLogLimit = 300
@@ -60,6 +66,7 @@ local s = {
   tBySyncId = {}, -- sSyncId -> entityID
   tPending = {}, -- entityID -> {nSince = clock, bCommitted = bool} (waiting for preview placement to finish)
   tRemoteSpawns = {}, -- entityID -> true (entities currently being spawned by us)
+  tSpawning = {}, -- entityID -> true (mid-load/suspended remote staff hidden from ResearchSync & Seats)
   tRecentRemote = {}, -- {sType, x, y, z, nTime}
 }
 
@@ -76,6 +83,53 @@ end
 
 local IsFinite = function(_n)
   return type(_n) == "number" and _n == _n and _n > -1e7 and _n < 1e7
+end
+
+local ClampCoord = function(_n)
+  if _n < -c_nCoordLimitM then
+    return -c_nCoordLimitM
+  elseif _n > c_nCoordLimitM then
+    return c_nCoordLimitM
+  end
+  return _n
+end
+
+local IsPointOnPathSafe = function(_vPos)
+  if api.crowdsimulation == nil or api.crowdsimulation.IsPointOnPath == nil then
+    return true
+  end
+  local bOk, bOn = pcall(api.crowdsimulation.IsPointOnPath, _vPos)
+  return bOk and bOn == true
+end
+
+-- Returns (vValidPathPos, bSnapped) or (nil, false) if no valid path exists within 4 m.
+local SnapToPath = function(_x, _y, _z)
+  local vExact = Vector3:new(_x, _y, _z)
+  if IsPointOnPathSafe(vExact) then
+    return vExact, false
+  end
+  for _, nR in ipairs(c_tSnapRadii) do
+    for i = 0, 7 do
+      local nAng = i * (math.pi / 4)
+      local vCand = Vector3:new(_x + math.cos(nAng) * nR, _y, _z + math.sin(nAng) * nR)
+      if IsPointOnPathSafe(vCand) then
+        return vCand, true
+      end
+    end
+  end
+  return nil, false
+end
+
+local EntityHasTransform = function(_tWorld, _nEntityID)
+  if _tWorld == nil or _tWorld.transform == nil or _nEntityID == nil then
+    return false
+  end
+  if _tWorld.transform.HasTransform ~= nil then
+    local bOk, bHas = pcall(_tWorld.transform.HasTransform, _tWorld.transform, _nEntityID)
+    return bOk and bHas == true
+  end
+  local bOk, tr = pcall(_tWorld.transform.CalculateWorldTransform, _tWorld.transform, _nEntityID)
+  return bOk and tr ~= nil
 end
 
 local IsSafeSyncId = function(_v)
@@ -206,9 +260,17 @@ end
 
 -- ---- outgoing --------------------------------------------------------------------------------------------
 local EmitHire = function(_nEntityID)
+  if Bridge.IsApplying() then
+    return
+  end
   local sType = StaffTypeOf(_nEntityID)
   local x, y, z = StaffPosCm(_nEntityID)
   if sType == nil or x == nil then
+    return
+  end
+  if (x == 0 and y == 0 and z == 0) or math.abs(x) > c_nCoordLimitM * 100 or math.abs(y) > c_nCoordLimitM * 100 or
+    math.abs(z) > c_nCoordLimitM * 100 then
+    Log(string.format("dropped local staff hire %s with invalid pos (%d,%d,%d)", sType, x, y, z))
     return
   end
   if TakeRemoteEcho(sType, x, y, z) then
@@ -302,20 +364,50 @@ local Job_ApplyHire = function(_tData)
     return
   end
   local x, y, z = _tData.x, _tData.y, _tData.z
+  if not (IsFinite(x) and IsFinite(y) and IsFinite(z)) then
+    Log("dropped staff hire with non-finite coordinates")
+    return
+  end
   local sSyncId = IsSafeSyncId(_tData.id) and _tData.id or nil
   if BuildSync.IsRetry() and sSyncId ~= nil and s.tBySyncId[sSyncId] ~= nil then
     BuildSync.Count("already there")
     return
   end
-  local vPos = Vector3:new(x / 100, y / 100, z / 100)
+  local xm, ym, zm = ClampCoord(x / 100), ClampCoord(y / 100), ClampCoord(z / 100)
+  local vPos, bSnapped = SnapToPath(xm, ym, zm)
+  if vPos == nil and api.crowdsimulation ~= nil and api.crowdsimulation.ArePathSectionsPending ~= nil then
+    local nWaitStart = s.nClock
+    while s.nClock - nWaitStart < c_nPathWaitTimeout do
+      local bPendingOk, bPending = pcall(api.crowdsimulation.ArePathSectionsPending)
+      if not (bPendingOk and bPending == true) then
+        break
+      end
+      coroutine.yield()
+    end
+    vPos, bSnapped = SnapToPath(xm, ym, zm)
+  end
+  if vPos == nil then
+    BuildSync.Count("staff hire off-path")
+    Log(string.format("dropped remote staff hire %s (id %s): off-path at (%.1f,%.1f,%.1f)",
+      sType, tostring(sSyncId), xm, ym, zm))
+    return
+  end
+  if bSnapped then
+    x, y, z = Cm(vPos:GetX()), Cm(vPos:GetY()), Cm(vPos:GetZ())
+    Log(string.format("snapped remote staff hire %s to path (%.1f,%.1f,%.1f)", sType, vPos:GetX(), vPos:GetY(), vPos:GetZ()))
+  else
+    x, y, z = Cm(xm), Cm(ym), Cm(zm)
+  end
   NoteRemote(sType, x, y, z)
-  BuildSync.Breadcrumb(string.format("apply staff hire %s at %.1f,%.1f,%.1f", sType, x / 100, y / 100, z / 100))
+  BuildSync.Breadcrumb(string.format("apply staff instantiate %s at %.1f,%.1f,%.1f", sType, vPos:GetX(), vPos:GetY(), vPos:GetZ()))
 
   Bridge.BeginApply()
   local nEntityID = nil
+  local token = nil
   local bOk, sError = pcall(function()
-    local token = api.entity.CreateRequestCompletionToken()
-    nEntityID = api.entity.InstantiatePrefab(sType, nil, token, nil, nil, nil, {
+    token = api.entity.CreateRequestCompletionToken()
+    local trSpawn = (TransformQ ~= nil and TransformQ.Identity ~= nil) and TransformQ.Identity:WithPos(vPos) or nil
+    nEntityID = api.entity.InstantiatePrefab(sType, nil, token, trSpawn, nil, nil, {
       CompletionToken = token,
       IsPreview = true,
       Suspended = true,
@@ -324,34 +416,74 @@ local Job_ApplyHire = function(_tData)
       error("InstantiatePrefab returned nil")
     end
     s.tRemoteSpawns[nEntityID] = true
+    s.tSpawning[nEntityID] = true
     local nStart = s.nClock
     while not api.entity.HaveRequestsCompleted(token) do
       if s.nClock - nStart > c_nSpawnTimeout then
         error("staff spawn timed out")
       end
-      Bridge.EndApply() -- nothing changes while the engine loads it; tRemoteSpawns marks it
+      Bridge.EndApply() -- nothing changes while the engine loads it; tRemoteSpawns + tSpawning mark it
       coroutine.yield()
       Bridge.BeginApply()
     end
     local tWorld = api.world.GetWorldAPIs()
+    if not EntityHasTransform(tWorld, nEntityID) or not IsStaffAlive(nEntityID) then
+      error("staff entity missing after instantiate")
+    end
+    BuildSync.Breadcrumb(string.format("apply staff setpos %s ent=%s", sType, tostring(nEntityID)))
     tWorld.transform:SetPosition(nEntityID, vPos)
+    -- Yield 1 frame so transform and crowd registration settle before unsuspending.
+    Bridge.EndApply()
+    coroutine.yield()
+    Bridge.BeginApply()
+    tWorld = api.world.GetWorldAPIs()
+    if not EntityHasTransform(tWorld, nEntityID) or not IsStaffAlive(nEntityID) then
+      error("staff entity vanished before unsuspend")
+    end
+    BuildSync.Breadcrumb(string.format("apply staff unsuspend %s ent=%s", sType, tostring(nEntityID)))
     tWorld.staff:SetStaffMemberSuspended(nEntityID, false)
-    pcall(function()
-      tWorld.staff:IncreasePriorityOfNearestApplicableJobInRange(nEntityID)
-    end)
+    -- Yield 1 frame before job priority boost so crowd nav registration finishes cleanly.
+    Bridge.EndApply()
+    coroutine.yield()
+    Bridge.BeginApply()
+    tWorld = api.world.GetWorldAPIs()
+    if EntityHasTransform(tWorld, nEntityID) and IsStaffAlive(nEntityID) and IsPointOnPathSafe(vPos) then
+      BuildSync.Breadcrumb(string.format("apply staff priority %s ent=%s", sType, tostring(nEntityID)))
+      pcall(function()
+        tWorld.staff:IncreasePriorityOfNearestApplicableJobInRange(nEntityID)
+      end)
+    end
   end)
   Bridge.EndApply()
-  if nEntityID ~= nil then
-    s.tRemoteSpawns[nEntityID] = nil
-  end
   if not bOk then
     if nEntityID ~= nil then
+      -- Match vanilla StaffPlacementMode.TransitionOut: wait for InstantiatePrefab token before DestroyEntity.
+      if token ~= nil then
+        local nDestroyStart = s.nClock
+        while s.nClock - nDestroyStart < c_nDestroyWaitTimeout do
+          local bDoneOk, bDone = pcall(api.entity.HaveRequestsCompleted, token)
+          if not bDoneOk or bDone == true then
+            break
+          end
+          coroutine.yield()
+        end
+      end
+      Bridge.BeginApply()
       pcall(api.entity.DestroyEntity, nEntityID)
+      Bridge.EndApply()
+    end
+    if nEntityID ~= nil then
+      s.tSpawning[nEntityID] = nil
+      s.tRemoteSpawns[nEntityID] = nil
     end
     BuildSync.Count("staff hire failed")
     BuildSync.Fail("staff")
     Log("remote staff hire failed: " .. tostring(sError))
     return
+  end
+  if nEntityID ~= nil then
+    s.tSpawning[nEntityID] = nil
+    s.tRemoteSpawns[nEntityID] = nil
   end
   RegisterKnown(nEntityID, sType, x, y, z, sSyncId, true)
   TakeRemoteEcho(sType, x, y, z) -- known now: an own hire beside it is sent
@@ -463,6 +595,7 @@ StaffSync.Install = function()
   s.tBySyncId = {}
   s.tPending = {}
   s.tRemoteSpawns = {}
+  s.tSpawning = {}
   s.tRecentRemote = {}
   InstallPlacementWrap()
   local nMsg = api.messaging.MsgType_StaffCreatedOrDestroyedMessage
@@ -489,6 +622,8 @@ StaffSync.Uninstall = function()
   s.tKnown = {}
   s.tBySyncId = {}
   s.tPending = {}
+  s.tRemoteSpawns = {}
+  s.tSpawning = {}
 end
 
 StaffSync.ResetSnapshot = function()
@@ -497,6 +632,7 @@ StaffSync.ResetSnapshot = function()
   s.tBySyncId = {}
   s.tPending = {}
   s.tRemoteSpawns = {}
+  s.tSpawning = {}
   s.tRecentRemote = {}
   s.nStartedAt = s.nClock
 end
@@ -539,15 +675,25 @@ StaffSync.Update = function(_nDt, _bSending)
   end
   local bInPlaceTool = BuildSync.GetTool() == "StaffMovement"
   local tReady = {}
+  local tStale = {}
   for nEntityID, tPend in pairs(s.tPending) do
-    local bTimeOk = tPend.bCommitted or (not bInPlaceTool and s.nClock - tPend.nSince >= 0.25)
+    local nAge = s.nClock - tPend.nSince
+    local bTimeOk = tPend.bCommitted or (not bInPlaceTool and nAge >= 0.25)
     if bTimeOk then
       local sx, sy, sz = StaffPosCm(nEntityID)
-      -- Wait for a real world position (avoid sending unplaced 0,0,0 ghosts); after 2 s emit anyway.
-      if (sx ~= nil and (sx ~= 0 or sy ~= 0 or sz ~= 0)) or (s.nClock - tPend.nSince >= 2.0) then
+      -- Require a real non-origin world position; never emit uncommitted (0,0,0) preview ghosts.
+      if sx ~= nil and (sx ~= 0 or sy ~= 0 or sz ~= 0) then
         table.insert(tReady, nEntityID)
+      elseif nAge >= c_nPendingStaleTimeout then
+        table.insert(tStale, nEntityID)
       end
+    elseif not tPend.bCommitted and nAge >= c_nPendingStaleTimeout and not bInPlaceTool then
+      table.insert(tStale, nEntityID)
     end
+  end
+  for _, nEntityID in ipairs(tStale) do
+    s.tPending[nEntityID] = nil
+    Log("dropped stale pending staff hire " .. tostring(nEntityID))
   end
   for _, nEntityID in ipairs(tReady) do
     s.tPending[nEntityID] = nil
@@ -558,6 +704,10 @@ StaffSync.Update = function(_nDt, _bSending)
       end
     end
   end
+end
+
+StaffSync.IsSpawning = function(_nEntityID)
+  return s.tSpawning[_nEntityID] == true
 end
 
 -- A staff member still carried in the placement tool is not hired yet.

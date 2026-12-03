@@ -2,7 +2,7 @@
 --   Pillar A: 3-page x 8-wedge Radial Emote Wheel (Social, Reactions, Props) triggered on foot via B / L3.
 --   Pillar B: Proximity world interactions (Benches w/ 2 co-op seats, Picnic/Restaurant tables, Photo Boards,
 --             Education Stations, Shops/Kiosks, Vending Machines, ATMs, Trash Bins, Restrooms, Donation Boxes,
---             Exhibit/Aquarium/Aviary reactions, Viewing Domes, Transport Rides) with native floating tooltip.
+--             Exhibit/Aquarium/Aviary reactions, Viewing Domes) with native floating tooltip.
 --   Pillar C: Hand-bone prop attachment (Main_SmallResources.ovl), balloon pop gag, and playful PickedUp
 --             Go-to-Friend arrival.
 --   Sync:     Reliable JSON packet 0x12 with k = "action". Strict local whitelists — peer packets NEVER pass
@@ -28,21 +28,18 @@ local Quaternion = require("Quaternion")
 local Bridge = require("PZ2Coop.Bridge")
 local Avatar = require("PZ2Coop.Avatar")
 local Presence = require("PZ2Coop.Presence")
+local Seats = require("PZ2Coop.Seats")
 
 local Actions = module(...)
 
 local c_nActionPacket = 0x12
 local c_nScanInterval = 0.15 -- proximity scanner
-local c_nScanRadiusM = 3.4 -- spatial query radius covering standard props + wide transport/ride gates
+local c_nScanRadiusM = 3.4 -- spatial query radius covering standard props + wide gates
 local c_nDoorAnimDur = 0.40 -- seconds to smoothly swing/slide modular scenery doors open or closed
 local c_nExhibitScanRadiusM = 3.2 -- idle exhibit viewing radius (never shows a hover popup)
 local c_nExhibitIdleDelay = 30.0 -- seconds standing completely idle near an exhibit before smoothly watching it
 local c_nExhibitBlendIn = 0.45 -- smooth crossfade into exhibit watching idle
 local c_nExhibitBlendOut = 0.16 -- snappy crossfade out when moving away
-local c_nBenchSeatOffsetM = 0.45
-local c_nPicnicBenchDepthM = 0.72
-local c_nSeatEntryOffsetM = 0.44
-local c_nPicnicEntryOffsetM = 0.50
 local c_nStandEyeHeight = 1.55
 local c_nApproachWalkSpeed = 1.75 -- m/s natural NPC walk-up pace to chairs/benches
 local c_nApproachTurnRate = 10.0 -- rad/s facing walk direction while approaching
@@ -52,10 +49,11 @@ local c_nTeenSitIdleSwap = 8.5 -- cycle SitBenchIdle01 <-> SitBenchIdle02 on tee
 
 -- Per-kind close proximity thresholds (horizontal metres from avatar feet to nearest interaction/seat point).
 local c_tInteractionRange = {
-  chair      = 1.55,
-  bench      = 1.65,
-  picnic     = 1.55,
-  restaurant = 1.65,
+  chair       = 1.55,
+  bench       = 1.65,
+  talkseating = 1.85,
+  picnic      = 1.65,
+  restaurant  = 1.65,
   bin        = 1.50,
   atm        = 1.60,
   vending    = 1.60,
@@ -65,7 +63,6 @@ local c_tInteractionRange = {
   restroom   = 1.60,
   shop       = 1.95,
   dome       = 1.95,
-  ride       = 2.00,
   door       = 2.05,
   gate       = 2.45,
   wide_gate  = 3.40,
@@ -77,13 +74,13 @@ local c_tClipDuration = {
   ["$SitBenchOut"]       = {AF = 1.53, AM = 1.53, TF = 1.37, TM = 1.27},
   ["$PicnicSitInNoFood"] = {AF = 2.53, AM = 2.07, TF = 2.10, TM = 2.97},
   ["$PicnicSitOut"]      = {AF = 3.40, AM = 3.43, TF = 2.77, TM = 2.43},
-  ["$OnRideSitDown"]     = {AF = 1.97, AM = 1.47, TF = 1.03, TM = 2.10},
 }
 
--- Non-seat scenery tokens that must never trigger Sit/Ride prompts (e.g. EA_PicnicCanopy, Feeder_AquaticStation).
+-- Non-seat scenery tokens that must never trigger Sit prompts (e.g. EA_PicnicCanopy, AnimalTalkSeatingRailing, Feeder_AquaticStation).
 local c_tNonSeatTokens = {
   "canopy", "roof", "sign", "lamp", "light", "pillar", "column", "wall",
   "fence", "arch", "banner", "statue", "feeder", "filter", "heater", "cooler", "speaker",
+  "railing", "stair",
 }
 
 -- Strict local whitelist: Emotes (Pages 1 & 2) — every clip verified in Guests.ovl across AF/AM/TF/TM.
@@ -121,10 +118,11 @@ local c_tProps = {
 
 -- Strict local whitelist: World Interactions (Pillar B & C).
 local c_tInteractions = {
-  bench      = {label = "Sit",           enter = "$SitBenchIn",          idle = "$SitBenchIdle",     teenIdle = "$SitBenchIdle01", teenIdle2 = "$SitBenchIdle02", exit = "$SitBenchOut",   seat = true,  eyeHeight = 1.15},
-  chair      = {label = "Sit",           enter = "$SitBenchIn",          idle = "$SitBenchIdle",     teenIdle = "$SitBenchIdle01", teenIdle2 = "$SitBenchIdle02", exit = "$SitBenchOut",   seat = true,  eyeHeight = 1.15, singleSeat = true},
-  picnic     = {label = "Sit at Table",  enter = "$PicnicSitInNoFood",   idle = "$PicnicSitNoFood",  exit = "$PicnicSitOut",       seat = true,  eyeHeight = 1.15},
-  restaurant = {label = "Dine",          enter = "$PicnicSitInNoFood",   idle = "$SitRestaurantEat", exit = "$PicnicSitOut",       seat = true,  eyeHeight = 1.15},
+  bench       = {label = "Sit",           enter = "$SitBenchIn",          idle = "$SitBenchIdle",     teenIdle = "$SitBenchIdle01", teenIdle2 = "$SitBenchIdle02", exit = "$SitBenchOut",   seat = true,  eyeHeight = 1.15},
+  talkseating = {label = "Sit",           enter = "$SitBenchIn",          idle = "$SitBenchIdle",     teenIdle = "$SitBenchIdle01", teenIdle2 = "$SitBenchIdle02", exit = "$SitBenchOut",   seat = true,  eyeHeight = 1.15},
+  chair       = {label = "Sit",           enter = "$SitBenchIn",          idle = "$SitBenchIdle",     teenIdle = "$SitBenchIdle01", teenIdle2 = "$SitBenchIdle02", exit = "$SitBenchOut",   seat = true,  eyeHeight = 1.15, singleSeat = true},
+  picnic      = {label = "Sit at Table",  enter = "$PicnicSitInNoFood",   idle = "$PicnicSitNoFood",  exit = "$PicnicSitOut",       seat = true,  eyeHeight = 1.15},
+  restaurant  = {label = "Dine",          enter = "$PicnicSitInNoFood",   idle = "$PicnicSitNoFood",  exit = "$PicnicSitOut",       seat = true,  eyeHeight = 1.15},
   photoboard = {label = "Pose at Board", enter = "$StandInteractEducationStationPhotoBoard_Shark01", loop = false},
   education  = {label = "Read Info",     enter = "$StandLearn",          loop = false},
   shop       = {label = "Buy Item",      enter = "$StandInteractKioskNormalIn", loop = false, grantProp = "prop_coffee"},
@@ -137,7 +135,6 @@ local c_tInteractions = {
   aviary     = {label = "Watch Aviary",  enter = "$StandReactAviary01",         idleWatch = true},
   exhibit    = {label = "Watch Exhibit", enter = "$StandWatchExhibit",          idleWatch = true},
   dome       = {label = "Enter Dome",    enter = "$StandWatchExhibit",          loop = false, teleport = true},
-  ride       = {label = "Board Ride",    enter = "$OnRideSitDown",       idle = "$OnRideSitIdle",    exit = "$SitBenchOut",        seat = true,  eyeHeight = 1.20},
   pickedup   = {label = "Drop In",       enter = "$PickedUp_In",         loop = false},
   door       = {label = "Open Door",     enter = "$StandInteractKioskNormalIn", loop = false, door = true},
   gate       = {label = "Open Gate",     enter = "$StandInteractKioskNormalIn", loop = false, door = true},
@@ -180,7 +177,6 @@ local c_tObjectMatchers = {
   {pat = "balloon",      kind = "shop", grantProp = "prop_balloon"},
   {pat = "umbrella",     kind = "shop", grantProp = "prop_umbrella"},
   {pat = "gift",         kind = "shop", grantProp = "prop_bag"},
-  {pat = "station",      kind = "ride"},
 }
 
 -- Viewing-zone matchers: only trigger smoothly after the player stands idle beside an exhibit/aquarium/aviary.
@@ -310,6 +306,11 @@ local PicnicClipForProp = function(_sPropId)
   return "$PicnicSitNoFood"
 end
 
+local OwnAvatarGroup = function()
+  local tBody = Presence.GetOwnBody()
+  return tBody ~= nil and tBody.tAnim ~= nil and tBody.tAnim.sGroup or nil
+end
+
 local SeatIdleClip = function(_sKind, _sGroup, _sPropId, _nVariantIdx)
   local tInt = c_tInteractions[_sKind]
   if tInt == nil then
@@ -318,7 +319,14 @@ local SeatIdleClip = function(_sKind, _sGroup, _sPropId, _nVariantIdx)
   if _sKind == "picnic" then
     return PicnicClipForProp(_sPropId)
   end
-  if (_sKind == "bench" or _sKind == "chair") and (_sGroup == "TF" or _sGroup == "TM") and tInt.teenIdle ~= nil then
+  if _sKind == "restaurant" then
+    local tP = _sPropId and c_tProps[_sPropId]
+    if tP ~= nil and tP.kind == "food" then
+      return "$SitRestaurantEat"
+    end
+    return PicnicClipForProp(_sPropId)
+  end
+  if (_sKind == "bench" or _sKind == "chair" or _sKind == "talkseating") and (_sGroup == "TF" or _sGroup == "TM") and tInt.teenIdle ~= nil then
     if _nVariantIdx == 2 and tInt.teenIdle2 ~= nil then
       return tInt.teenIdle2
     end
@@ -327,7 +335,6 @@ local SeatIdleClip = function(_sKind, _sGroup, _sPropId, _nVariantIdx)
   return tInt.idle or "$SitBenchIdle"
 end
 
--- Computes exact (seatX, seatY, seatZ, seatYaw, entryX, entryY, entryZ, slot) for benches, chairs, and picnic tables.
 local GetFriend = function(_nSlot)
   local t = s.tFriends[_nSlot]
   if t == nil then
@@ -335,69 +342,6 @@ local GetFriend = function(_nSlot)
     s.tFriends[_nSlot] = t
   end
   return t
-end
-
--- Is any other player sitting at this bench seat?
-local IsFriendSeatedAt = function(_x, _z)
-  for _, t in pairs(s.tFriends) do
-    local tSeat = t.tSeat
-    if tSeat ~= nil and ((tSeat.seatX or tSeat.x) - _x) ^ 2 + ((tSeat.seatZ or tSeat.z) - _z) ^ 2 < 0.36 then
-      return true
-    end
-  end
-  return false
-end
-
-local ComputeSeatGeometry = function(_sKind, _nX, _nY, _nZ, _nYaw, _nPlayerX, _nPlayerZ)
-  local nYaw = _nYaw or 0
-  local fx, fz = math.sin(nYaw), math.cos(nYaw)
-  local rx, rz = math.cos(nYaw), -math.sin(nYaw)
-  local nSeatX, nSeatY, nSeatZ = _nX, _nY, _nZ
-  local nSeatYaw = nYaw
-  local nEntryX, nEntryZ = _nX + fx * c_nSeatEntryOffsetM, _nZ + fz * c_nSeatEntryOffsetM
-  local nSlot = 0
-
-  if _sKind == "bench" then
-    local x0, z0 = _nX - rx * c_nBenchSeatOffsetM, _nZ - rz * c_nBenchSeatOffsetM
-    local x1, z1 = _nX + rx * c_nBenchSeatOffsetM, _nZ + rz * c_nBenchSeatOffsetM
-    local bFriend0, bFriend1 = IsFriendSeatedAt(x0, z0), IsFriendSeatedAt(x1, z1)
-    if bFriend0 and not bFriend1 then
-      nSlot = 1
-    elseif bFriend1 and not bFriend0 then
-      nSlot = 0
-    elseif _nPlayerX ~= nil and _nPlayerZ ~= nil then
-      local p0 = (_nPlayerX - x0) ^ 2 + (_nPlayerZ - z0) ^ 2
-      local p1 = (_nPlayerX - x1) ^ 2 + (_nPlayerZ - z1) ^ 2
-      nSlot = (p1 < p0) and 1 or 0
-    end
-    nSeatX, nSeatZ = (nSlot == 1) and x1 or x0, (nSlot == 1) and z1 or z0
-    nEntryX, nEntryZ = nSeatX + fx * c_nSeatEntryOffsetM, nSeatZ + fz * c_nSeatEntryOffsetM
-  elseif _sKind == "picnic" then
-    -- Picnic tables have benches on both +Z and -Z sides facing inward toward the tabletop.
-    local nSide = 1
-    if _nPlayerX ~= nil and _nPlayerZ ~= nil then
-      local nDot = (_nPlayerX - _nX) * fx + (_nPlayerZ - _nZ) * fz
-      nSide = nDot >= 0 and 1 or -1
-    end
-    local cx, cz = _nX + nSide * fx * c_nPicnicBenchDepthM, _nZ + nSide * fz * c_nPicnicBenchDepthM
-    local x0, z0 = cx - rx * c_nBenchSeatOffsetM, cz - rz * c_nBenchSeatOffsetM
-    local x1, z1 = cx + rx * c_nBenchSeatOffsetM, cz + rz * c_nBenchSeatOffsetM
-    local bFriend0, bFriend1 = IsFriendSeatedAt(x0, z0), IsFriendSeatedAt(x1, z1)
-    if bFriend0 ~= bFriend1 then
-      nSlot = bFriend0 and 1 or 0
-    elseif _nPlayerX ~= nil and _nPlayerZ ~= nil then
-      local p0 = (_nPlayerX - x0) ^ 2 + (_nPlayerZ - z0) ^ 2
-      local p1 = (_nPlayerX - x1) ^ 2 + (_nPlayerZ - z1) ^ 2
-      nSlot = (p1 < p0) and 1 or 0
-    end
-    nSeatX, nSeatZ = (nSlot == 1) and x1 or x0, (nSlot == 1) and z1 or z0
-    nSeatYaw = (nSide > 0) and WrapAngle(nYaw + math.pi) or nYaw
-    -- Step in/out from the OUTSIDE of the picnic bench (away from the tabletop).
-    nEntryX = nSeatX + nSide * fx * c_nPicnicEntryOffsetM
-    nEntryZ = nSeatZ + nSide * fz * c_nPicnicEntryOffsetM
-  end
-
-  return nSeatX, nSeatY, nSeatZ, nSeatYaw, nEntryX, _nY, nEntryZ, nSlot
 end
 
 -- ---- own avatar actions --------------------------------------------------------------------------
@@ -580,6 +524,30 @@ local StepOwnSeat = function(_nDt, _bMovePressed, _bActionPressed)
     end
     tSeat.yaw = tSeat.seatYaw
     tSeat.nYawRate = 0
+    -- Re-verify right before sitting down that neither a remote peer nor an NPC took this exact seat while we walked up.
+    local tWorld = WorldAPIs()
+    local tFreshNpcs = Seats.CollectNearbyNpcs(tWorld, tSeat.seatX, tSeat.seatY, tSeat.seatZ, 6.0, true)
+    local bOcc, sReason = Seats.IsSlotOccupied(tSeat, s.tFriends, tFreshNpcs)
+    if bOcc then
+      local tAlt = Seats.PickBestFreeSeat(tWorld, tSeat.nRootEnt, tSeat.kind, tSeat.sResName, tSeat.nPartID,
+        tSeat.rootX, tSeat.rootY, tSeat.rootZ, tSeat.rootYaw, tSeat.x, tSeat.y, tSeat.z,
+        OwnAvatarGroup(), s.tFriends, tFreshNpcs)
+      if tAlt ~= nil then
+        tSeat.anchorX, tSeat.anchorY, tSeat.anchorZ = tAlt.anchorX, tAlt.anchorY, tAlt.anchorZ
+        tSeat.seatX, tSeat.seatY, tSeat.seatZ, tSeat.seatYaw = tAlt.seatX, tAlt.seatY, tAlt.seatZ, tAlt.seatYaw
+        tSeat.entryX, tSeat.entryY, tSeat.entryZ = tAlt.entryX, tAlt.entryY, tAlt.entryZ
+        tSeat.slot = tAlt.slot
+        tSeat.nSeatEnt = tAlt.nSeatEnt
+        tSeat.startY = tSeat.y
+        tSeat.nInitialDist = math.sqrt((tAlt.entryX - tSeat.x) ^ 2 + (tAlt.entryZ - tSeat.z) ^ 2)
+        tSeat.nPhaseTime = 0
+        Log("seat taken by " .. tostring(sReason) .. " during walk-up; redirecting to slot " .. tostring(tAlt.slot))
+        return
+      end
+      Log("seat taken by " .. tostring(sReason) .. " during walk-up and no free seats left; cancelling sit")
+      CancelSeatImmediate(true)
+      return
+    end
     BeginSeatEnter(tSeat)
     return
   end
@@ -608,9 +576,32 @@ local StepOwnSeat = function(_nDt, _bMovePressed, _bActionPressed)
         BeginSeatExit(tSeat, false)
         return
       end
+      -- Re-check occupancy right before committing to "seated" in case an NPC took this slot mid-sit-down.
+      local tWorld = WorldAPIs()
+      local tFreshNpcs = Seats.CollectNearbyNpcs(tWorld, tSeat.seatX, tSeat.seatY, tSeat.seatZ, 6.0, true)
+      local bOcc, sReason = Seats.IsSlotOccupied(tSeat, s.tFriends, tFreshNpcs)
+      if bOcc then
+        local tAlt = Seats.PickBestFreeSeat(tWorld, tSeat.nRootEnt, tSeat.kind, tSeat.sResName, tSeat.nPartID,
+          tSeat.rootX, tSeat.rootY, tSeat.rootZ, tSeat.rootYaw, tSeat.seatX, tSeat.seatY, tSeat.seatZ,
+          OwnAvatarGroup(), s.tFriends, tFreshNpcs)
+        if tAlt ~= nil then
+          tSeat.anchorX, tSeat.anchorY, tSeat.anchorZ = tAlt.anchorX, tAlt.anchorY, tAlt.anchorZ
+          tSeat.seatX, tSeat.seatY, tSeat.seatZ, tSeat.seatYaw = tAlt.seatX, tAlt.seatY, tAlt.seatZ, tAlt.seatYaw
+          tSeat.entryX, tSeat.entryY, tSeat.entryZ = tAlt.entryX, tAlt.entryY, tAlt.entryZ
+          tSeat.slot = tAlt.slot
+          tSeat.nSeatEnt = tAlt.nSeatEnt
+          tSeat.x, tSeat.y, tSeat.z, tSeat.yaw = tAlt.seatX, tAlt.seatY, tAlt.seatZ, tAlt.seatYaw
+          Log("seat taken by " .. tostring(sReason) .. " during enter; shifted to slot " .. tostring(tAlt.slot))
+        else
+          Log("seat taken by " .. tostring(sReason) .. " during enter and no free seats left; standing up")
+          BeginSeatExit(tSeat, false)
+          return
+        end
+      end
       tSeat.phase = "seated"
       tSeat.nPhaseTime = 0
       tSeat.nIdleTimer = 0
+      tSeat.nOccCheckTimer = 0
       tSeat.nIdleVariantIdx = 1
       if tBody ~= nil and tBody.tAnim ~= nil and tBody.nAvatar ~= nil then
         local sIdle = SeatIdleClip(tSeat.kind, sGroup, s.sActiveProp, tSeat.nIdleVariantIdx)
@@ -626,8 +617,46 @@ local StepOwnSeat = function(_nDt, _bMovePressed, _bActionPressed)
     tSeat.eyeHeight = tSeat.sitEyeHeight
     tSeat.nWalkSpeed = 0
     tSeat.nYawRate = 0
-    -- Subtle seated idle variety for teens (SitBenchIdle01 <-> SitBenchIdle02) & live prop updates at picnic tables.
-    if (tSeat.kind == "bench" or tSeat.kind == "chair") and (sGroup == "TF" or sGroup == "TM") then
+    -- While seated, periodically check if an NPC sat directly in our exact slot (0.35 m tight radius).
+    -- If so, shift to an adjacent free slot on the same bench/table or stand up cleanly to avoid clipping.
+    tSeat.nOccCheckTimer = (tSeat.nOccCheckTimer or 0) + nDt
+    if tSeat.nOccCheckTimer >= 0.5 then
+      tSeat.nOccCheckTimer = 0
+      local tWorld = WorldAPIs()
+      local tNearNpcs = Seats.CollectNearbyNpcs(tWorld, tSeat.seatX, tSeat.seatY, tSeat.seatZ, 4.0, false)
+      local bOverlap = false
+      local nTightR2 = 0.35 * 0.35
+      for _, tNpc in ipairs(tNearNpcs) do
+        if tNpc.x ~= nil and tNpc.z ~= nil and (tNpc.y == nil or math.abs(tNpc.y - tSeat.seatY) <= 0.65) then
+          local dx, dz = tNpc.x - tSeat.seatX, tNpc.z - tSeat.seatZ
+          if dx * dx + dz * dz < nTightR2 then
+            bOverlap = true
+            break
+          end
+        end
+      end
+      if bOverlap then
+        local tFreshNpcs = Seats.CollectNearbyNpcs(tWorld, tSeat.seatX, tSeat.seatY, tSeat.seatZ, 6.0, true)
+        local tAlt = Seats.PickBestFreeSeat(tWorld, tSeat.nRootEnt, tSeat.kind, tSeat.sResName, tSeat.nPartID,
+          tSeat.rootX, tSeat.rootY, tSeat.rootZ, tSeat.rootYaw, tSeat.seatX, tSeat.seatY, tSeat.seatZ,
+          OwnAvatarGroup(), s.tFriends, tFreshNpcs)
+        if tAlt ~= nil then
+          tSeat.anchorX, tSeat.anchorY, tSeat.anchorZ = tAlt.anchorX, tAlt.anchorY, tAlt.anchorZ
+          tSeat.seatX, tSeat.seatY, tSeat.seatZ, tSeat.seatYaw = tAlt.seatX, tAlt.seatY, tAlt.seatZ, tAlt.seatYaw
+          tSeat.entryX, tSeat.entryY, tSeat.entryZ = tAlt.entryX, tAlt.entryY, tAlt.entryZ
+          tSeat.slot = tAlt.slot
+          tSeat.nSeatEnt = tAlt.nSeatEnt
+          tSeat.x, tSeat.y, tSeat.z, tSeat.yaw = tAlt.seatX, tAlt.seatY, tAlt.seatZ, tAlt.seatYaw
+          Log("NPC overlapped seated slot; shifted to adjacent slot " .. tostring(tAlt.slot))
+        else
+          Log("NPC overlapped seated slot and bench full; standing up")
+          BeginSeatExit(tSeat, false)
+          return
+        end
+      end
+    end
+    -- Subtle seated idle variety for teens (SitBenchIdle01 <-> SitBenchIdle02) & live prop updates at picnic/restaurant tables.
+    if (tSeat.kind == "bench" or tSeat.kind == "chair" or tSeat.kind == "talkseating") and (sGroup == "TF" or sGroup == "TM") then
       tSeat.nIdleTimer = (tSeat.nIdleTimer or 0) + nDt
       if tSeat.nIdleTimer >= c_nTeenSitIdleSwap then
         tSeat.nIdleTimer = 0
@@ -773,24 +802,64 @@ Actions.PlayEmote = function(_sId)
 end
 
 local ClearHoverVisuals
+local ClassifyResourceName
 
-Actions.StartSeat = function(_sKind, _nX, _nY, _nZ, _nYaw)
-  local tInt = c_tInteractions[_sKind]
+Actions.DiscoverSeatsForEntity = function(_tWorld, _nRootEnt, _sResName, _nPartID, _ex, _ey, _ez, _nYaw, _sKindOverride)
+  local sKind = _sKindOverride
+  if sKind == nil and type(_sResName) == "string" then
+    sKind = ClassifyResourceName(_sResName)
+  end
+  return Seats.DiscoverSeats(_tWorld or WorldAPIs(), _nRootEnt, sKind or "bench", _sResName, _nPartID,
+    _ex, _ey, _ez, _nYaw, OwnAvatarGroup())
+end
+
+Actions.GetActiveSeat = function()
+  return s.tActiveSeat
+end
+
+Actions.StandUp = function(_bImmediate)
+  return StandUp(false, _bImmediate == true)
+end
+
+Actions.StartSeat = function(_sKind, _nX, _nY, _nZ, _nYaw, _nRootEnt, _sResName, _nPartID, _tPrecomputedSlot)
+  local tWorld = WorldAPIs()
+  local sKind = Seats.ResolveSeatKind(tWorld, _sKind, _sResName, _nPartID)
+  local tInt = c_tInteractions[sKind]
   if tInt == nil or not tInt.seat then
     return false
   end
   if s.tActiveSeat ~= nil then
     return false
   end
+
+  local px, py, pz, _, nBodyYaw = CurrentPlayerPose()
+  local sGroup = OwnAvatarGroup()
+  local tNpcs = Seats.CollectNearbyNpcs(tWorld, px or _nX, py or _nY, pz or _nZ, 14.0, true)
+  local tSlot = nil
+  if type(_tPrecomputedSlot) == "table" and not Seats.IsSlotOccupied(_tPrecomputedSlot, s.tFriends, tNpcs) then
+    tSlot = _tPrecomputedSlot
+  else
+    local tPicked, sResolvedKind = Seats.PickBestFreeSeat(tWorld, _nRootEnt, sKind, _sResName, _nPartID,
+      _nX, _nY, _nZ, _nYaw or 0, px, py, pz, sGroup, s.tFriends, tNpcs, _nRootEnt ~= nil and py == nil)
+    tSlot = tPicked
+    if sResolvedKind ~= nil and c_tInteractions[sResolvedKind] ~= nil and c_tInteractions[sResolvedKind].seat then
+      sKind = sResolvedKind
+      tInt = c_tInteractions[sKind]
+    end
+  end
+  if tSlot == nil then
+    Log("refused sit at " .. tostring(sKind) .. ": all seats occupied")
+    return false
+  end
+
   s.sActiveLoopEmote = nil
   s.sExhibitIdleKind = nil
   s.nExhibitIdleTimer = 0
   ClearHoverVisuals()
   s.tHovered = nil
 
-  local px, py, pz, _, nBodyYaw = CurrentPlayerPose()
-  local nSeatX, nSeatY, nSeatZ, nSeatYaw, nEntryX, nEntryY, nEntryZ, nSlot =
-    ComputeSeatGeometry(_sKind, _nX, _nY, _nZ, _nYaw, px, pz)
+  local nSeatX, nSeatY, nSeatZ, nSeatYaw = tSlot.seatX, tSlot.seatY, tSlot.seatZ, tSlot.seatYaw
+  local nEntryX, nEntryY, nEntryZ, nSlot = tSlot.entryX, tSlot.entryY, tSlot.entryZ, tSlot.slot
   local nStartX = px ~= nil and px or nEntryX
   local nStartY = py ~= nil and py or nEntryY
   local nStartZ = pz ~= nil and pz or nEntryZ
@@ -804,7 +873,7 @@ Actions.StartSeat = function(_sKind, _nX, _nY, _nZ, _nYaw)
   end
 
   s.tActiveSeat = {
-    kind = _sKind,
+    kind = sKind,
     phase = "approaching",
     nPhaseTime = 0,
     x = nStartX, y = nStartY, z = nStartZ,
@@ -815,10 +884,17 @@ Actions.StartSeat = function(_sKind, _nX, _nY, _nZ, _nYaw)
     startY = nStartY,
     nInitialDist = nInitDist,
     entryX = nEntryX, entryY = nEntryY, entryZ = nEntryZ,
+    anchorX = tSlot.anchorX, anchorY = tSlot.anchorY, anchorZ = tSlot.anchorZ,
     seatX = nSeatX, seatY = nSeatY, seatZ = nSeatZ,
     seatYaw = nSeatYaw,
     sitEyeHeight = tInt.eyeHeight or 1.15,
     slot = nSlot,
+    nSeatEnt = tSlot.nSeatEnt,
+    nRootEnt = _nRootEnt,
+    sResName = _sResName,
+    nPartID = _nPartID,
+    rootX = _nX, rootY = _nY, rootZ = _nZ, rootYaw = _nYaw or 0,
+    bInward = tSlot.bInward == true,
     bPendingExit = false,
   }
   Presence.SetSeatOverride(s.tActiveSeat)
@@ -828,7 +904,7 @@ Actions.StartSeat = function(_sKind, _nX, _nY, _nZ, _nYaw)
   if nInitDist <= 0.08 and math.abs(WrapAngle(nSeatYaw - nStartYaw)) <= 0.14 then
     BeginSeatEnter(s.tActiveSeat)
   else
-    Log("walking up to " .. _sKind .. " (slot " .. nSlot .. ", dist " .. string.format("%.2f m", nInitDist) .. ")")
+    Log("walking up to " .. sKind .. " (slot " .. tostring(nSlot) .. ", dist " .. string.format("%.2f m", nInitDist) .. ")")
   end
   return true
 end
@@ -847,7 +923,8 @@ Actions.TriggerInteraction = function(_tTarget)
     return ToggleDoor(_tTarget, false)
   end
   if tInt.seat then
-    return Actions.StartSeat(_tTarget.kind, _tTarget.x, _tTarget.y, _tTarget.z, _tTarget.yaw or 0)
+    return Actions.StartSeat(_tTarget.kind, _tTarget.x, _tTarget.y, _tTarget.z, _tTarget.yaw or 0,
+      _tTarget.nEntityID, _tTarget.sResName, _tTarget.nPartID, _tTarget.tSeat)
   end
   if tInt.teleport then
     -- Viewing dome: step smoothly inside the dome center.
@@ -894,7 +971,7 @@ ClearHoverVisuals = function()
   end
 end
 
-local ClassifyResourceName = function(_sResName)
+ClassifyResourceName = function(_sResName)
   if type(_sResName) ~= "string" or _sResName == "" then
     return nil, nil
   end
@@ -916,16 +993,17 @@ local ClassifyResourceName = function(_sResName)
 end
 
 -- Resolves a spatial hit EntityID to its placement resource name (converting EntityID -> PlacementPartID via
--- scenery_puppets:EntityIDToPlacementID as retail PZ2 requires, walking parents up to 3 hops, with fallbacks).
+-- scenery_puppets:EntityIDToPlacementID as retail PZ2 requires, walking parents up to 4 hops, with fallbacks).
+-- Returns (sResourceName, nRootEntityID, nPlacementPartID).
 local ResolveEntityResourceName = function(_tWorld, _nEnt)
   if _tWorld == nil or _nEnt == nil then
-    return nil
+    return nil, _nEnt, nil
   end
   local puppets = _tWorld.scenery_puppets
   local placement = _tWorld.placement
   local trApi = _tWorld.transform
   local nCur = _nEnt
-  for _ = 1, 4 do
+  for _ = 1, 5 do
     if nCur == nil then
       break
     end
@@ -934,7 +1012,7 @@ local ResolveEntityResourceName = function(_tWorld, _nEnt)
       if bPOk and nPartID ~= nil then
         local bROk, sRes = pcall(placement.GetPartResourceName, placement, nPartID)
         if bROk and type(sRes) == "string" and sRes ~= "" then
-          return sRes
+          return sRes, nCur, nPartID
         end
       end
     end
@@ -951,16 +1029,16 @@ local ResolveEntityResourceName = function(_tWorld, _nEnt)
   if placement ~= nil and placement.GetPartResourceName ~= nil then
     local bROk, sRes = pcall(placement.GetPartResourceName, placement, _nEnt)
     if bROk and type(sRes) == "string" and sRes ~= "" then
-      return sRes
+      return sRes, _nEnt, _nEnt
     end
   end
   if api.entity ~= nil and api.entity.GetName ~= nil then
     local bNOk, sEntName = pcall(api.entity.GetName, _nEnt)
     if bNOk and type(sEntName) == "string" and sEntName ~= "" then
-      return sEntName
+      return sEntName, _nEnt, nil
     end
   end
-  return nil
+  return nil, _nEnt, nil
 end
 
 -- ---- universal doors & wide gates (scenery doors, paired double doors, shutters, guest/transport/glass-tunnel gates) --
@@ -1707,30 +1785,10 @@ local HasClosedDoorAt = function(_x, _y, _z)
   return bOk and bClosed == true
 end
 
--- Returns horizontal squared distance from player feet (px, pz) to the closest seat/interaction point on an object.
-local NearestInteractionDistSq = function(_sKind, _ex, _ez, _nYaw, _px, _pz)
+-- Returns horizontal squared distance from player feet (px, pz) to an object center (non-seat interactions).
+local NearestInteractionDistSq = function(_ex, _ez, _px, _pz)
   local dx0, dz0 = _ex - _px, _ez - _pz
-  local nBest = dx0 * dx0 + dz0 * dz0
-  if _sKind == "bench" then
-    local rx, rz = math.cos(_nYaw), -math.sin(_nYaw)
-    for _, nSign in ipairs({-1, 1}) do
-      local sx, sz = _ex + nSign * rx * c_nBenchSeatOffsetM, _ez + nSign * rz * c_nBenchSeatOffsetM
-      local d2 = (sx - _px) ^ 2 + (sz - _pz) ^ 2
-      if d2 < nBest then nBest = d2 end
-    end
-  elseif _sKind == "picnic" then
-    local fx, fz = math.sin(_nYaw), math.cos(_nYaw)
-    local rx, rz = math.cos(_nYaw), -math.sin(_nYaw)
-    for _, nSide in ipairs({-1, 1}) do
-      local cx, cz = _ex + nSide * fx * c_nPicnicBenchDepthM, _ez + nSide * fz * c_nPicnicBenchDepthM
-      for _, nSign in ipairs({-1, 1}) do
-        local sx, sz = cx + nSign * rx * c_nBenchSeatOffsetM, cz + nSign * rz * c_nBenchSeatOffsetM
-        local d2 = (sx - _px) ^ 2 + (sz - _pz) ^ 2
-        if d2 < nBest then nBest = d2 end
-      end
-    end
-  end
-  return nBest
+  return dx0 * dx0 + dz0 * dz0
 end
 
 local ScanNearbyInteraction = function()
@@ -1761,14 +1819,17 @@ local ScanNearbyInteraction = function()
   local nBestD2 = math.huge
   local tBest = nil
   local tSeenEnt = {}
+  local tNpcs = nil
+  local sAvatarGroup = OwnAvatarGroup()
   for _, nEnt in ipairs(tHits) do
-    local sName = ResolveEntityResourceName(tWorld, nEnt)
+    local sName, nRootEnt, nPartID = ResolveEntityResourceName(tWorld, nEnt)
     local tDoorInfo = ClassifySceneryDoor(sName)
     local tGateInfo = tDoorInfo == nil and ClassifyHabitatBoundaryGate(tWorld, nEnt) or nil
     local sKind, sGrant = nil, nil
-    local nTargetId = nEnt
+    local nTargetId = nRootEnt or nEnt
     if tDoorInfo ~= nil then
       sKind = tDoorInfo.sKind
+      nTargetId = nEnt
     elseif tGateInfo ~= nil then
       sKind = tGateInfo.sKind
       nTargetId = tGateInfo.nEntityID or nEnt
@@ -1784,18 +1845,37 @@ local ScanNearbyInteraction = function()
       if bTr and tr ~= nil then
         local vPos = tr.GetPos and tr:GetPos() or tr:Pos()
         local ex, ey, ez = vPos:GetX(), vPos:GetY(), vPos:GetZ()
-        local nMaxDY = (sKind == "wide_gate") and 2.4 or 1.4
+        local tInt0 = c_tInteractions[sKind]
+        local bIsSeat = tInt0 ~= nil and tInt0.seat == true
+        local nMaxDY = (sKind == "wide_gate" or bIsSeat) and 2.6 or 1.4
         if math.abs(ey - py) <= nMaxDY then
           local nYaw = 0
           pcall(function()
             local vYpr = tr:GetOr():ToYawPitchRoll()
             nYaw = vYpr:GetX()
           end)
+          local d2, fxTarget, fzTarget, tFreeSlot = nil, ex, ez, nil
+          if bIsSeat then
+            if tNpcs == nil then
+              tNpcs = Seats.CollectNearbyNpcs(tWorld, px, py, pz, 14.0, false)
+            end
+            local sResolvedKind = nil
+            tFreeSlot, sResolvedKind = Seats.PickBestFreeSeat(tWorld, nTargetId, sKind, sName, nPartID,
+              ex, ey, ez, nYaw, px, py, pz, sAvatarGroup, s.tFriends, tNpcs)
+            if tFreeSlot ~= nil then
+              if sResolvedKind ~= nil and c_tInteractions[sResolvedKind] ~= nil and c_tInteractions[sResolvedKind].seat then
+                sKind = sResolvedKind
+              end
+              d2 = tFreeSlot.d2
+              fxTarget, fzTarget = tFreeSlot.seatX, tFreeSlot.seatZ
+            end
+          else
+            d2 = NearestInteractionDistSq(ex, ez, px, pz)
+          end
           local nMaxR = c_tInteractionRange[sKind] or 1.65
-          local d2 = NearestInteractionDistSq(sKind, ex, ez, nYaw, px, pz)
-          if d2 <= nMaxR * nMaxR then
-            -- Only show popup when close right beside the object (<= 0.95 m) or roughly in front of the camera.
-            local cdx, cdz = ex - px, ez - pz
+          if d2 ~= nil and d2 <= nMaxR * nMaxR then
+            -- Only show popup when close right beside the object/seat (<= 0.95 m) or roughly in front of the camera.
+            local cdx, cdz = fxTarget - px, fzTarget - pz
             local nCenterDist = math.sqrt(cdx * cdx + cdz * cdz)
             local nCloseR = (sKind == "wide_gate") and 1.8 or 0.95
             local bFacing = nCenterDist <= nCloseR or ((cdx * camFx + cdz * camFz) / nCenterDist) >= -0.05
@@ -1816,6 +1896,9 @@ local ScanNearbyInteraction = function()
                 kind = sKind,
                 label = sLabel,
                 nEntityID = nTargetId,
+                sResName = sName,
+                nPartID = nPartID,
+                tSeat = tFreeSlot,
                 x = ex, y = ey, z = ez, yaw = nYaw,
                 grantProp = sGrant,
                 sStyle = tMeta and tMeta.sStyle or nil,
@@ -2366,12 +2449,15 @@ Actions.Uninstall = function()
   if Presence.SetClosedDoorSlabs ~= nil then
     Presence.SetClosedDoorSlabs(nil)
   end
+  Seats.ClearCache()
   s.bInstalled = false
 end
 
 Actions.Reset = function()
   RestoreAllDoors()
   ClearHoverVisuals()
+  Presence.SetSeatOverride(nil)
+  Seats.ClearCache()
   s.bWheelOpen = false
   s.bWheelDirty = true
   s.nWheelBlockUntil = 0

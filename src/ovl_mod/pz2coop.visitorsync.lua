@@ -18,6 +18,7 @@ local pairs = global.pairs
 local ipairs = global.ipairs
 local pcall = global.pcall
 local tostring = global.tostring
+local tonumber = global.tonumber
 local type = global.type
 local setmetatable = global.setmetatable
 local require = global.require
@@ -38,6 +39,10 @@ local c_nMaxVisitors = 200
 local c_nRowsPerTick = 40
 local c_nIdleResend = 2.0
 local c_nAreaM, c_nKeepM = 120.0, 150.0
+local c_nNearM = 25.0
+local c_nScanPerFrame = 300
+local c_nWakeDur = 0.2
+local c_nSwapCooldown = 0.5
 local c_nSnapM = 8.0
 local c_nAnimInterval = 0.5
 local c_nMaxCrowd = 100000
@@ -54,15 +59,21 @@ local s = {
   nRosterTimer = c_nRosterInterval,
   nPartTimer = 0,
   nSerial = 0,
-  nCursor = 0,
+  nCursorClose = 0,
+  nCursorFar = 0,
+  tScan = nil, -- host: time-sliced crowd scan state
   tParts = {}, -- host: roster packets waiting to go out
   tNear = {}, -- host: visitors in the current roster, and as a set
+  tNearClose = {}, -- host: visitors within c_nNearM (boosted update rate)
+  tNearFar = {}, -- host: remaining synced visitors
   tNearSet = {},
   tSent = {}, -- host: handle -> {x, y, z, yaw, nTime} last streamed
   tRx = nil, -- guest: roster being received
   tSeen = {}, -- guest: handle -> visitor
   tBound = {}, -- guest: entity -> handle
   tHidden = {}, -- guest: entity -> true
+  tSwapPool = nil, -- guest: cached unbound local visitors for shop-entry hot-swap
+  nSwapPoolAt = -1,
   tCap = nil, -- guest: own {nCap, bUse} while the host's number applies
 }
 
@@ -79,6 +90,15 @@ end
 
 local IsNumber = function(_n, _nMin, _nMax)
   return type(_n) == "number" and _n == _n and _n >= _nMin and _n <= _nMax
+end
+
+local MaxVisitors = function()
+  local tPrefs = Bridge.GetPrefs and Bridge.GetPrefs()
+  local n = tPrefs and tonumber(tPrefs.visitor_cap)
+  if n == nil then
+    return c_nMaxVisitors
+  end
+  return math.max(0, math.min(c_nMaxVisitors, math.floor(n)))
 end
 
 local IsInt = function(_n, _nMin, _nMax)
@@ -184,15 +204,21 @@ end
 -- The visitors around the given points {x, z}: nearest first, those already streamed kept a little longer so nobody
 -- flickers at the edge. One cap for all points, a fair share each; a visitor near two points counts once. Returns them
 -- and sets nRadius of each point: inside it the list is complete.
-local BuildNear = function(_tPoints)
-  local tWorld = World()
+local BeginScan = function(_tWorld, _tPoints)
   local tLists = {}
   for i, c in ipairs(_tPoints) do
     tLists[i], c.nRadius = {}, c_nAreaM
   end
-  for _, nEnt in ipairs(ListVisitors(tWorld)) do
-    local bOk, x, _, z = pcall(PoseOf, tWorld, nEnt)
-    for i, c in ipairs(bOk and _tPoints or {}) do
+  return {tPoints = _tPoints, tLists = tLists, tIds = ListVisitors(_tWorld), nIdx = 1}
+end
+
+local ScanRange = function(_tWorld, _tScan, _nLimit)
+  local tIds, tPoints, tLists = _tScan.tIds, _tScan.tPoints, _tScan.tLists
+  local nEnd = math.min(#tIds, _tScan.nIdx + _nLimit - 1)
+  for k = _tScan.nIdx, nEnd do
+    local nEnt = tIds[k]
+    local bOk, x, _, z = pcall(PoseOf, _tWorld, nEnt)
+    for i, c in ipairs(bOk and tPoints or {}) do
       local d = math.sqrt((x - c.x) ^ 2 + (z - c.z) ^ 2)
       local nBonus = s.tNearSet[nEnt] and c_nKeepM - c_nAreaM or 0
       if d - nBonus <= c_nAreaM then
@@ -200,7 +226,12 @@ local BuildNear = function(_tPoints)
       end
     end
   end
-  for _, tList in ipairs(tLists) do
+  _tScan.nIdx = nEnd + 1
+  return _tScan.nIdx > #tIds
+end
+
+local FinishNear = function(_tWorld, _tPoints, _tLists)
+  for _, tList in ipairs(_tLists) do
     table.sort(tList, function(p, q)
       if p.nRank ~= q.nRank then
         return p.nRank < q.nRank
@@ -213,15 +244,17 @@ local BuildNear = function(_tPoints)
   while bMore do
     bMore = false
     nAt = nAt + 1
-    for i, tList in ipairs(tLists) do
+    for i, tList in ipairs(_tLists) do
       local t = tList[nAt]
       if t ~= nil then
         bMore = true
         if tTaken[t.nEnt] == nil then
-          if #tOut < c_nMaxVisitors then
-            local tVisitor = Describe(tWorld, t.nEnt)
+          local nCap = MaxVisitors()
+          if #tOut < nCap then
+            local tVisitor = Describe(_tWorld, t.nEnt)
             tTaken[t.nEnt] = tVisitor ~= nil
             if tVisitor ~= nil then
+              tVisitor.bClose = t.d <= c_nNearM
               table.insert(tOut, tVisitor)
             end
           else
@@ -234,25 +267,17 @@ local BuildNear = function(_tPoints)
   return tOut
 end
 
--- Roster packets for the visitors around a point (nil: only the number of visitors) and the further points {x, z}.
-VisitorSync.BuildRoster = function(_x, _z, _tMore)
-  local tPoints = {}
-  if _x ~= nil then
-    tPoints[1] = {x = _x, z = _z}
-    for _, c in ipairs(_tMore or {}) do
-      table.insert(tPoints, {x = c.x, z = c.z})
-    end
-  end
-  local tNear = BuildNear(tPoints)
+local PackRoster = function(_tWorld, _tNear, _tPoints)
   local tAreas = nil
-  for i = 2, #tPoints do
+  for i = 2, #_tPoints do
     tAreas = tAreas or Array()
-    table.insert(tAreas, Array({Round(tPoints[i].x), Round(tPoints[i].z), math.floor(tPoints[i].nRadius)}))
+    table.insert(tAreas, Array({Round(_tPoints[i].x), Round(_tPoints[i].z), math.floor(_tPoints[i].nRadius)}))
   end
-  local nRadius = tPoints[1] and tPoints[1].nRadius or 0
-  s.tNear, s.tNearSet = {}, {}
-  for _, t in ipairs(tNear) do
+  local nRadius = _tPoints[1] and _tPoints[1].nRadius or 0
+  s.tNear, s.tNearClose, s.tNearFar, s.tNearSet = {}, {}, {}, {}
+  for _, t in ipairs(_tNear) do
     table.insert(s.tNear, t.nEnt)
+    table.insert(t.bClose and s.tNearClose or s.tNearFar, t.nEnt)
     s.tNearSet[t.nEnt] = true
   end
   for h in pairs(s.tSent) do
@@ -261,46 +286,88 @@ VisitorSync.BuildRoster = function(_x, _z, _tMore)
     end
   end
   s.nSerial = s.nSerial + 1
-  local nParts = math.max(1, math.ceil(#tNear / c_nRowsPerPart))
-  local nTotal = World().guests:GetNumGuests()
+  local nParts = math.max(1, math.ceil(#_tNear / c_nRowsPerPart))
+  local nTotal = _tWorld.guests:GetNumGuests()
+  local x0, z0 = _tPoints[1] and _tPoints[1].x or 0, _tPoints[1] and _tPoints[1].z or 0
   local tOut = {}
   for p = 1, nParts do
     local a = Array()
-    for i = (p - 1) * c_nRowsPerPart + 1, math.min(#tNear, p * c_nRowsPerPart) do
-      local t = tNear[i]
+    for i = (p - 1) * c_nRowsPerPart + 1, math.min(#_tNear, p * c_nRowsPerPart) do
+      local t = _tNear[i]
       table.insert(a, Array({t.nEnt, t.nAge, t.nGender, t.sKey, Round(t.x * 100), Round(t.y * 100), Round(t.z * 100),
         Round(t.yaw * 1000)}))
     end
-    table.insert(tOut, {k = "crowd", n = s.nSerial, p = p, c = nParts, t = nTotal, x = Round(_x or 0), z = Round(_z or 0),
+    table.insert(tOut, {k = "crowd", n = s.nSerial, p = p, c = nParts, t = nTotal, x = Round(x0), z = Round(z0),
       r = math.floor(nRadius), m = tAreas, a = a})
   end
   return tOut
 end
 
+-- Roster packets for the visitors around a point (nil: only the number of visitors) and the further points {x, z}.
+VisitorSync.BuildRoster = function(_x, _z, _tMore)
+  local tWorld = World()
+  local tPoints = {}
+  if _x ~= nil then
+    tPoints[1] = {x = _x, z = _z}
+    for _, c in ipairs(_tMore or {}) do
+      table.insert(tPoints, {x = c.x, z = c.z})
+    end
+  end
+  local tScan = BeginScan(tWorld, tPoints)
+  ScanRange(tWorld, tScan, math.max(1, #tScan.tIds))
+  return PackRoster(tWorld, FinishNear(tWorld, tPoints, tScan.tLists), tPoints)
+end
+
+local FillRows = function(_tWorld, _tList, _sCursorKey, _a, _nLimit, _tPicked)
+  local nTotal = #_tList
+  if nTotal == 0 or #_a >= _nLimit then
+    return
+  end
+  local nFrom = s[_sCursorKey] or 0
+  for i = 1, nTotal do
+    local nAt = (nFrom + i - 1) % nTotal + 1
+    local h = _tList[nAt]
+    if not _tPicked[h] then
+      local bOk, x, y, z, yaw = pcall(PoseOf, _tWorld, h)
+      if bOk then
+        local tLast = s.tSent[h]
+        local bTurned = tLast ~= nil and math.abs((tLast.yaw - yaw + math.pi) % (2 * math.pi) - math.pi) > 0.1
+        if tLast == nil or math.abs(tLast.x - x) + math.abs(tLast.y - y) + math.abs(tLast.z - z) > 0.05 or bTurned or
+          s.nClock - tLast.nTime >= c_nIdleResend then
+          s.tSent[h] = {x = x, y = y, z = z, yaw = yaw, nTime = s.nClock}
+          _tPicked[h] = true
+          table.insert(_a, Array({h, Round(x * 100), Round(y * 100), Round(z * 100), Round(yaw * 1000)}))
+          if #_a >= _nLimit then
+            s[_sCursorKey] = nAt -- round robin, so a crowded place still updates everybody in turn
+            break
+          end
+        end
+      end
+    end
+  end
+end
+
 -- MobSync puts these into its pose packet (nil: nothing to send).
 VisitorSync.TakeRows = function()
-  local nTotal = #s.tNear
-  if nTotal == 0 then
+  if #s.tNear == 0 then
     return nil
   end
   local tWorld = World()
-  local a = Array()
-  local nFrom = s.nCursor
-  for i = 1, nTotal do
-    local nAt = (nFrom + i - 1) % nTotal + 1
-    local h = s.tNear[nAt]
-    local bOk, x, y, z, yaw = pcall(PoseOf, tWorld, h)
-    if bOk then
-      local tLast = s.tSent[h]
-      if tLast == nil or math.abs(tLast.x - x) + math.abs(tLast.y - y) + math.abs(tLast.z - z) > 0.05 or
-        math.abs(tLast.yaw - yaw) > 0.1 or s.nClock - tLast.nTime >= c_nIdleResend then
-        s.tSent[h] = {x = x, y = y, z = z, yaw = yaw, nTime = s.nClock}
-        table.insert(a, Array({h, Round(x * 100), Round(y * 100), Round(z * 100), Round(yaw * 1000)}))
-        if #a >= c_nRowsPerTick then
-          s.nCursor = nAt -- round robin, so a crowded place still updates everybody in turn
-          break
-        end
-      end
+  local a, tPicked = Array(), {}
+  local nClose, nFar = #s.tNearClose, #s.tNearFar
+  if nClose == 0 then
+    FillRows(tWorld, s.tNearFar, "nCursorFar", a, c_nRowsPerTick, tPicked)
+  elseif nFar == 0 then
+    FillRows(tWorld, s.tNearClose, "nCursorClose", a, c_nRowsPerTick, tPicked)
+  else
+    -- 1.5x priority weight for visitors within c_nNearM while guaranteeing outer visitors never starve.
+    local nCloseBudget = math.min(nClose, math.max(10, math.min(28,
+      math.ceil(c_nRowsPerTick * (nClose * 1.5) / (nClose * 1.5 + nFar)))))
+    FillRows(tWorld, s.tNearClose, "nCursorClose", a, nCloseBudget, tPicked)
+    FillRows(tWorld, s.tNearFar, "nCursorFar", a, c_nRowsPerTick, tPicked)
+    if #a < c_nRowsPerTick then
+      FillRows(tWorld, s.tNearClose, "nCursorClose", a, c_nRowsPerTick, tPicked)
+      FillRows(tWorld, s.tNearFar, "nCursorFar", a, c_nRowsPerTick, tPicked)
     end
   end
   return #a > 0 and a or nil
@@ -313,6 +380,12 @@ local HostUpdate = function(_nDt)
     if s.nPartTimer >= c_nPartInterval and not Bridge.IsApplying() then
       s.nPartTimer = 0
       Bridge.SendPacket(c_nEventPacket, nil, table.remove(s.tParts, 1))
+    end
+  elseif s.tScan ~= nil then
+    local tWorld = World()
+    if ScanRange(tWorld, s.tScan, c_nScanPerFrame) then
+      s.tParts = PackRoster(tWorld, FinishNear(tWorld, s.tScan.tPoints, s.tScan.tLists), s.tScan.tPoints)
+      s.tScan = nil
     end
   elseif s.nRosterTimer >= c_nRosterInterval then
     s.nRosterTimer = 0
@@ -328,8 +401,13 @@ local HostUpdate = function(_nDt)
       tPoints[1] = t and {nSlot = 0, x = t.x or t.px, z = t.z or t.pz} or nil
     end
     table.sort(tPoints, function(p, q) return p.nSlot < q.nSlot end)
-    local tFirst = table.remove(tPoints, 1)
-    s.tParts = VisitorSync.BuildRoster(tFirst and tFirst.x, tFirst and tFirst.z, tPoints)
+    local tWorld = World()
+    local tScan = BeginScan(tWorld, tPoints)
+    if ScanRange(tWorld, tScan, c_nScanPerFrame) then
+      s.tParts = PackRoster(tWorld, FinishNear(tWorld, tPoints, tScan.tLists), tPoints)
+    else
+      s.tScan = tScan
+    end
   end
 end
 
@@ -393,6 +471,7 @@ local Stop = function(_bEntitiesGone)
     Log("mirror off")
   end
   s.tSeen, s.tBound, s.tHidden, s.tRx, s.tCap, s.bMirror = {}, {}, {}, nil, nil, false
+  s.tSwapPool, s.nSwapPoolAt = nil, -1
 end
 
 local IsGuest = function()
@@ -424,8 +503,15 @@ local SetTarget = function(_m, _x, _y, _z, _nYaw)
     x0, y0, z0, yaw0, d = _x, _y, _z, _nYaw, 0
   end
   local nTurn = (_nYaw - yaw0 + math.pi) % (2 * math.pi) - math.pi
+  local nDt = _m.nAt ~= nil and (s.nClock - _m.nAt) or c_nWakeDur
+  local bWasMoving = _m.nSpeed ~= nil and _m.nSpeed > 0.15 and nDt < (_m.nDur or c_nWakeDur) + 0.6
   _m.tFrom, _m.tTo = {x0, y0, z0, yaw0}, {_x, _y, _z, yaw0 + nTurn}
-  _m.nDur = math.max(0.1, math.min(1.0, s.nClock - (_m.nAt or s.nClock)))
+  -- Waking after being idle: do not stretch the first step over a full 1.0 s idle gap.
+  if not bWasMoving and nDt > c_nWakeDur then
+    _m.nDur = c_nWakeDur
+  else
+    _m.nDur = math.max(0.1, math.min(1.0, nDt))
+  end
   _m.nAt = s.nClock
   _m.nSpeed = d / _m.nDur
   _m.trShow = nil
@@ -566,16 +652,53 @@ end
 
 -- Field v of a pose packet (called by MobSync).
 VisitorSync.OnRows = function(_a)
-  if not s.bMirror or not IsGuest() or type(_a) ~= "table" then
+  local nCap = MaxVisitors()
+  if nCap <= 0 or not s.bMirror or not IsGuest() or type(_a) ~= "table" then
     return
   end
-  for i = 1, math.min(#_a, c_nMaxVisitors) do
+  for i = 1, math.min(#_a, nCap) do
     local r = _a[i]
     local m = type(r) == "table" and IsInt(r[1], 1, 1e15) and s.tSeen[r[1]] or nil
     if m ~= nil and IsCm(r[2]) and IsCm(r[3]) and IsCm(r[4]) and IsNumber(r[5], -1e4, 1e4) then
       SetTarget(m, r[2] / 100, r[3] / 100, r[4] / 100, r[5] / 1000)
     end
   end
+end
+
+-- When a bound local visitor enters a shop/toilet (visual disappears), swap to another free local of the same age/gender.
+local TryHotSwap = function(_tWorld, _m)
+  if s.nClock < (_m.nSwapAt or 0) then
+    return nil
+  end
+  _m.nSwapAt = s.nClock + c_nSwapCooldown
+  if s.tSwapPool == nil or s.nClock - s.nSwapPoolAt >= c_nSwapCooldown then
+    local tPool = {}
+    for _, nEnt in ipairs(ListVisitors(_tWorld)) do
+      if s.tBound[nEnt] == nil then
+        local t = Describe(_tWorld, nEnt)
+        if t ~= nil then
+          table.insert(tPool, t)
+        end
+      end
+    end
+    s.tSwapPool, s.nSwapPoolAt = tPool, s.nClock
+  end
+  local tBest, nBest
+  for _, t in ipairs(s.tSwapPool) do
+    if s.tBound[t.nEnt] == nil and t.nAge == _m.nAge and t.nGender == _m.nGender and BodyOf(_tWorld, t.nEnt) ~= nil then
+      local d = (t.x - _m.tTo[1]) ^ 2 + (t.z - _m.tTo[3]) ^ 2
+      if nBest == nil or d < nBest then
+        tBest, nBest = t, d
+      end
+    end
+  end
+  if tBest == nil then
+    return nil
+  end
+  Release(_m, true)
+  SetHidden(tBest.nEnt, false)
+  Bind(_m, tBest)
+  return BodyOf(_tWorld, _m.nEnt)
 end
 
 -- ---- guest: per frame ------------------------------------------------------------------------------------
@@ -596,7 +719,12 @@ local Step = function(_tWorld, _m)
   local nVis = _m.nEnt ~= nil and BodyOf(_tWorld, _m.nEnt) or nil
   if nVis == nil then
     _m.nVis = nil
-    return
+    if _m.nEnt ~= nil then
+      nVis = TryHotSwap(_tWorld, _m)
+    end
+    if nVis == nil then
+      return
+    end
   end
   local transform = _tWorld.transform
   if _m.nVis ~= nVis then
@@ -618,7 +746,8 @@ end
 VisitorSync.Install = function()
   s.bInstalled = true
   s.nRosterTimer = c_nRosterInterval
-  s.tParts, s.tNear, s.tNearSet, s.tSent = {}, {}, {}, {}
+  s.tScan, s.tSwapPool, s.nSwapPoolAt = nil, nil, -1
+  s.tParts, s.tNear, s.tNearClose, s.tNearFar, s.tNearSet, s.tSent = {}, {}, {}, {}, {}, {}
 end
 
 VisitorSync.Uninstall = function()
@@ -630,7 +759,8 @@ end
 VisitorSync.ResetSnapshot = function()
   Stop(true)
   s.nRosterTimer = c_nRosterInterval
-  s.tParts, s.tNear, s.tNearSet, s.tSent = {}, {}, {}, {}
+  s.tScan, s.tSwapPool, s.nSwapPoolAt = nil, nil, -1
+  s.tParts, s.tNear, s.tNearClose, s.tNearFar, s.tNearSet, s.tSent = {}, {}, {}, {}, {}, {}
 end
 
 VisitorSync.Update = function(_nDt)
@@ -639,6 +769,12 @@ VisitorSync.Update = function(_nDt)
   end
   s.nClock = s.nClock + _nDt
   if IsGuest() then
+    if MaxVisitors() <= 0 then
+      if s.bMirror then
+        Stop(false)
+      end
+      return
+    end
     if s.bMirror then
       local tWorld = World()
       for h, m in pairs(s.tSeen) do
@@ -657,7 +793,8 @@ VisitorSync.Update = function(_nDt)
   if Bridge.GetRole() == "host" and Bridge.IsPeerConnected() and not Bridge.IsLoopback() then
     HostUpdate(_nDt)
   else
-    s.tParts, s.tNear, s.tNearSet = {}, {}, {}
+    s.tScan = nil
+    s.tParts, s.tNear, s.tNearClose, s.tNearFar, s.tNearSet = {}, {}, {}, {}, {}
   end
 end
 
@@ -666,7 +803,7 @@ VisitorSync.OnPacket = function(_tMsg)
   if _tMsg.nType ~= c_nEventPacket or type(d) ~= "table" or d.k ~= "crowd" then
     return false
   end
-  if s.bInstalled and IsGuest() then
+  if s.bInstalled and IsGuest() and MaxVisitors() > 0 then
     OnRoster(d)
   end
   return true
@@ -694,8 +831,22 @@ VisitorSync.GetShown = function(_h)
   return s.tSeen[_h] and s.tSeen[_h].nVis or nil
 end
 
+VisitorSync.IsActive = function()
+  return s.bMirror == true
+end
+
 VisitorSync.IsHidden = function(_nEnt)
   return s.tHidden[_nEnt] == true
+end
+
+-- Returns mirrored world (x, y, z, yaw) for a bound local guest entity, or nil if unbound/unmirrored.
+VisitorSync.GetMirroredPose = function(_nEnt)
+  local h = s.tBound[_nEnt]
+  local m = h ~= nil and s.tSeen[h] or nil
+  if m == nil or m.x == nil then
+    return nil
+  end
+  return m.x, m.y, m.z, m.yaw
 end
 
 VisitorSync.GetStats = function()
