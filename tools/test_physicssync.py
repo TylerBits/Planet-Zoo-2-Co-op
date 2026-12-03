@@ -1,0 +1,325 @@
+"""Offline test for src/ovl_mod/pz2coop.physicssync.lua (run: python tools/test_physicssync.py).
+
+Tests:
+  1) Pure helpers: NormalizePrefabKey, QuantizePose/DequantizePose, InterpolatePose (antipodal + snap),
+     WithinDeadband, and deterministic concurrent ArbitrateLease (anti-oscillation + expiry).
+  2) Two independent Lua VMs (Host + Guest with disjoint entity IDs) joined by JSON packets:
+     - Dynamic discovery (Flag_Enrichment with pid==nil; static pid~=nil ignored)
+     - Zero-ID spatial roster binding and pruning on entity deletion
+     - Quantized 10 Hz pose streaming via TakeRows / OnRows + 16-row per-tick cap
+     - Smooth per-frame client interpolation inside Bridge.BeginApply() / EndApply()
+     - Concurrent client lease claim (0x12 phys_claim) and pose relay (0x12 phys_pose)
+"""
+import json
+import pathlib
+import sys
+
+import lupa
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+SOURCE = (ROOT / "src" / "ovl_mod" / "pz2coop.physicssync.lua").read_text(encoding="utf-8")
+
+HARNESS = r"""
+log, packets, shownAt = {}, {}, {}
+role, connected, selfSlot = "host", true, 0
+applying, applyCount = false, 0
+entities = {} -- id -> {name, pid, x, y, z, fx, fy, fz, ux, uy, uz, alive}
+camPos = {0, 10, 0}
+
+local function vec(x, y, z)
+  return {GetX = function() return x end, GetY = function() return y end, GetZ = function() return z end}
+end
+
+local w = {
+  spatial = {
+    Flag_Enrichment = 274877906944,
+    CylinderQuery = function(_, _b, _t, _r, _f, _o, _m)
+      local out = {}
+      for id, e in pairs(entities) do
+        if e.alive ~= false then out[#out + 1] = id end
+      end
+      table.sort(out)
+      return out
+    end,
+  },
+  scenery_puppets = {
+    EntityIDToPlacementID = function(_, id)
+      local e = entities[id]
+      return e and e.pid or nil
+    end,
+  },
+  transform = {
+    HasTransform = function(_, id)
+      local e = entities[id]
+      return e ~= nil and e.alive ~= false
+    end,
+    CalculateWorldTransform = function(_, id)
+      local e = entities[id]
+      assert(e ~= nil and e.alive ~= false, "dead entity " .. tostring(id))
+      return {
+        GetPos = function() return vec(e.x, e.y, e.z) end,
+        GetF = function() return vec(e.fx, e.fy, e.fz) end,
+        GetU = function() return vec(e.ux, e.uy, e.uz) end,
+      }
+    end,
+    SetTransform = function(_, id, tr)
+      assert(applying == true, "SetTransform called outside Bridge.BeginApply!")
+      shownAt[id] = tr
+    end,
+  },
+  CameraModeManager = {
+    GetPosYPRZoom = function() return vec(camPos[1], camPos[2], camPos[3]) end,
+  },
+}
+
+api = {
+  world = { GetWorldAPIs = function() return w end },
+  entity = {
+    GetEntityName = function(id)
+      local e = entities[id]
+      return e and e.name or nil
+    end,
+  },
+  json = { GetArrayMetatable = function() return {} end },
+}
+
+local mods = {
+  Vector3 = { new = function(_, x, y, z) return vec(x, y, z) end },
+  Quaternion = {
+    FromFU = function(f, u)
+      return {fx = f:GetX(), fy = f:GetY(), fz = f:GetZ(), ux = u:GetX(), uy = u:GetY(), uz = u:GetZ()}
+    end,
+  },
+  TransformQ = {
+    FromOrPos = function(q, v)
+      return {q = q, x = v:GetX(), y = v:GetY(), z = v:GetZ()}
+    end,
+  },
+  ["PZ2Coop.Bridge"] = {
+    Diag = function(s) log[#log + 1] = s end,
+    GetRole = function() return role end,
+    IsPeerConnected = function() return connected end,
+    GetSession = function() return {nSelfSlot = selfSlot} end,
+    BeginApply = function() applying = true; applyCount = applyCount + 1 end,
+    EndApply = function() applying = false end,
+    IsApplying = function() return applying end,
+    SendPacket = function(nType, sFile, tData)
+      packets[#packets + 1] = {nType = nType, tData = tData}
+    end,
+  },
+  ["PZ2Coop.Presence"] = {
+    GetPeerPositions = function() return {} end,
+  },
+}
+
+function require(name)
+  if mods[name] then return mods[name] end
+  error("unexpected require: " .. tostring(name))
+end
+
+function module(...)
+  local m = {}
+  return m
+end
+"""
+
+
+def make_vm(role: str, self_slot: int):
+    lua = lupa.LuaRuntime(unpack_returned_tuples=True)
+    lua.execute(HARNESS)
+    lua.globals().role = role
+    lua.globals().selfSlot = self_slot
+    mod = lua.execute(SOURCE)
+    lua.globals().PhysicsSync = mod
+    mod.Install()
+    return lua, mod
+
+
+def to_py(val):
+    if lupa.lua_type(val) != "table":
+        return val
+    keys = list(val.keys())
+    if keys and all(isinstance(k, int) for k in keys) and sorted(keys) == list(range(1, len(keys) + 1)):
+        return [to_py(val[i]) for i in range(1, len(keys) + 1)]
+    return {k: to_py(val[k]) for k in keys}
+
+
+def to_lua(lua, val):
+    if isinstance(val, list):
+        t = lua.table()
+        for i, v in enumerate(val, 1):
+            t[i] = to_lua(lua, v)
+        return t
+    if isinstance(val, dict):
+        t = lua.table()
+        for k, v in val.items():
+            t[k] = to_lua(lua, v)
+        return t
+    return val
+
+
+def wire_roundtrip(lua_dst, obj):
+    raw = json.dumps(to_py(obj))
+    return to_lua(lua_dst, json.loads(raw))
+
+
+def test_pure_helpers():
+    lua, M = make_vm("host", 0)
+
+    # 1. NormalizePrefabKey
+    assert M.NormalizePrefabKey("_Prefab en_large_ball_Game 49186") == "en_large_ball_game"
+    assert M.NormalizePrefabKey("EN_Small_Ball 12") == "en_small_ball"
+    assert M.NormalizePrefabKey("") is None
+
+    # 2. QuantizePose & DequantizePose
+    q = M.QuantizePose(12.346, -0.504, 99.999, 0.7071, 0.0, 0.7071, 0.0, 1.0, 0.0)
+    q_py = to_py(q)
+    assert q_py == [1235, -50, 10000, 707, 0, 707, 0, 1000, 0], f"bad quant: {q_py}"
+    assert M.QuantizePose(float("nan"), 0, 0, 0, 0, 1, 0, 1, 0) is None
+
+    row = to_lua(lua, [7, *q_py, 2, 15])
+    pose, owner, seq = M.DequantizePose(row)
+    p_py = to_py(pose)
+    assert abs(p_py[0] - 12.35) < 1e-6 and abs(p_py[3] - 0.707) < 1e-6
+    assert owner == 2 and seq == 15
+
+    # 3. InterpolatePose: normal blend, antipodal guard, snap threshold
+    p_from = to_lua(lua, [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0])
+    p_to = to_lua(lua, [2.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0])
+    mid, snapped = M.InterpolatePose(p_from, p_to, 0.5)
+    m_py = to_py(mid)
+    assert not snapped and abs(m_py[0] - 1.0) < 1e-6 and abs(m_py[1] - 0.5) < 1e-6
+
+    # Antipodal 180-deg flip (forward (0,0,1) -> (0,0,-1)): at alpha=0.5 blended length is 0 -> must snap basis
+    p_flip = to_lua(lua, [1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0])
+    mid_flip, snapped_flip = M.InterpolatePose(p_from, p_flip, 0.5)
+    mf_py = to_py(mid_flip)
+    assert not snapped_flip
+    assert abs(mf_py[0] - 0.5) < 1e-6
+    assert abs(mf_py[5] - (-1.0)) < 1e-6, f"antipodal guard failed: {mf_py}"
+
+    # Snap threshold (> 6.0 m)
+    p_far = to_lua(lua, [10.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0])
+    far_res, snapped_far = M.InterpolatePose(p_from, p_far, 0.1)
+    assert snapped_far and abs(to_py(far_res)[0] - 10.0) < 1e-6
+
+    # 4. Deadband
+    p_micro = to_lua(lua, [0.002, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0])
+    p_move = to_lua(lua, [0.02, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0])
+    assert M.WithinDeadband(p_from, p_micro) is True
+    assert M.WithinDeadband(p_from, p_move) is False
+
+    # 5. Deterministic concurrent ArbitrateLease
+    ok, lease = M.ArbitrateLease(None, 1, 1, 10.0)
+    assert ok and lease.nOwner == 1 and lease.nLeaseSeq == 1
+
+    # Peer 2 claims 0.10 s later (inside 0.25 s min hold) -> rejected, no ping-pong!
+    ok2, lease2 = M.ArbitrateLease(lease, 2, 5, 10.10)
+    assert (not ok2) and lease2.nOwner == 1 and lease2.nLeaseSeq == 1
+
+    # Peer 2 claims 0.30 s later (past min hold, higher seq) -> granted deterministically
+    ok3, lease3 = M.ArbitrateLease(lease2, 2, 5, 10.30)
+    assert ok3 and lease3.nOwner == 2 and lease3.nLeaseSeq == 5
+
+    # Lease expires after 0.5 s (at 10.85) -> Peer 3 can claim cleanly
+    ok4, lease4 = M.ArbitrateLease(lease3, 3, 1, 10.85)
+    assert ok4 and lease4.nOwner == 3 and lease4.nLeaseSeq == 6
+
+    print("[test_physicssync] pure helpers PASS")
+
+
+def test_two_vm_sync():
+    h_lua, H = make_vm("host", 0)
+    g_lua, G = make_vm("client", 1)
+
+    # Host has 1 dynamic ball (id=1001, pid=nil) + 1 static melon (id=1002, pid=89)
+    h_lua.execute("""
+      entities[1001] = {name="_Prefab en_large_ball_Game 49186", pid=nil, x=10.0, y=0.5, z=20.0, fx=0, fy=0, fz=1, ux=0, uy=1, uz=0}
+      entities[1002] = {name="_Prefab EN_Melon_Game 46390", pid=89, x=12.0, y=0.0, z=20.0, fx=0, fy=0, fz=1, ux=0, uy=1, uz=0}
+    """)
+    # Guest has completely different entity ID (id=9001) slightly offset (0.3 m)
+    g_lua.execute("""
+      entities[9001] = {name="_Prefab en_large_ball_Game 77777", pid=nil, x=10.3, y=0.5, z=20.0, fx=0, fy=0, fz=1, ux=0, uy=1, uz=0}
+      entities[9002] = {name="_Prefab EN_Melon_Game 88888", pid=12, x=12.0, y=0.0, z=20.0, fx=0, fy=0, fz=1, ux=0, uy=1, uz=0}
+    """)
+
+    # Roster sync over JSON wire
+    roster_parts = H.BuildRoster()
+    assert len(roster_parts) == 1
+    assert len(roster_parts[1].a) == 1, "static melon with pid!=nil must not be in physics roster"
+    handle = roster_parts[1].a[1][1]
+
+    msg = g_lua.table(nType=0x30, tData=wire_roundtrip(g_lua, roster_parts[1]))
+    assert G.OnPacket(msg) is True
+    g_state = G.GetStateForTest()
+    assert g_state.tClientObjs[handle] is not None
+    assert g_state.tClientObjs[handle].nEnt == 9001
+
+    # Host moves ball to x=11.0 and rotates 90 deg -> TakeRows -> OnRows -> smooth interpolation
+    h_lua.execute("entities[1001].x = 11.0; entities[1001].fx = 1; entities[1001].fz = 0")
+    rows = H.TakeRows()
+    assert rows is not None and len(rows) == 1
+    G.OnRows(wire_roundtrip(g_lua, rows))
+    G.Update(0.05)
+    assert g_lua.globals().applyCount >= 1
+    tr_first = g_lua.globals().shownAt[9001]
+    assert tr_first is not None and abs(tr_first.x - 11.0) < 0.02
+
+    # Second move to x=12.0: verify intermediate interpolation (not instant teleport)
+    h_lua.execute("entities[1001].x = 12.0")
+    rows2 = H.TakeRows()
+    G.OnRows(wire_roundtrip(g_lua, rows2))
+    G.Update(0.05)  # half of 0.1s..0.2s window -> should be between 11.0 and 12.0
+    tr_mid = g_lua.globals().shownAt[9001]
+    assert 11.05 < tr_mid.x < 11.95, f"expected smooth mid pose, got x={tr_mid.x}"
+    G.Update(0.25)  # finish interpolation
+    tr_end = g_lua.globals().shownAt[9001]
+    assert abs(tr_end.x - 12.0) < 0.02
+
+    # Concurrent interaction: Guest (slot 1) claims lease & sends pose -> Host accepts and relays
+    claim_msg = h_lua.table(nType=0x12, nSender=1, tData=to_lua(h_lua, {"k": "phys_claim", "h": handle, "seq": 1}))
+    assert H.OnPacket(claim_msg) is True
+    # Non-owner (slot 2) pose is dropped; owner (slot 1) pose is accepted
+    bad_pose = h_lua.table(nType=0x12, nSender=2, tData=to_lua(h_lua, {
+        "k": "phys_pose", "h": handle, "r": [handle, 9900, 50, 2000, 0, 0, 1000, 0, 1000, 0]
+    }))
+    H.OnPacket(bad_pose)
+    good_pose = h_lua.table(nType=0x12, nSender=1, tData=to_lua(h_lua, {
+        "k": "phys_pose", "h": handle, "r": [handle, 1350, 50, 2000, 0, 0, 1000, 0, 1000, 0]
+    }))
+    H.OnPacket(good_pose)
+    H.Update(0.016)
+    tr_host = h_lua.globals().shownAt[1001]
+    assert tr_host is not None and abs(tr_host.x - 13.50) < 0.02, f"Host should apply owner pose, got {tr_host}"
+    relayed = H.TakeRows()
+    assert relayed is not None and relayed[1][2] == 1350 and relayed[1][11] == 1
+
+    # Deletion pruning: destroy ball on Host -> next roster removes it on Guest
+    h_lua.execute("entities[1001].alive = false")
+    roster2 = H.BuildRoster()
+    assert len(roster2[1].a) == 0
+    G.OnPacket(g_lua.table(nType=0x30, tData=wire_roundtrip(g_lua, roster2[1])))
+    assert G.GetStateForTest().tClientObjs[handle] is None
+
+    print("[test_physicssync] two-VM sync PASS")
+
+
+def test_row_cap():
+    h_lua, H = make_vm("host", 0)
+    # Spawn 30 dynamic balls -> TakeRows must cap at 16 per tick
+    h_lua.execute("""
+      for i = 1, 30 do
+        entities[2000 + i] = {name="_Prefab en_small_ball_Game " .. i, pid=nil, x=i, y=0.5, z=0, fx=0, fy=0, fz=1, ux=0, uy=1, uz=0}
+      end
+    """)
+    H.BuildRoster()
+    rows = H.TakeRows()
+    assert rows is not None and len(rows) == 16, f"expected cap 16, got {len(rows) if rows else 0}"
+    print("[test_physicssync] 16-row cap PASS")
+
+
+if __name__ == "__main__":
+    test_pure_helpers()
+    test_two_vm_sync()
+    test_row_cap()
+    print("ALL PHYSICSSYNC OFFLINE TESTS PASSED")

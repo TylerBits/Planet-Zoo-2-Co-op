@@ -1,0 +1,1038 @@
+-- Dynamic physics object sync (IMP-01): smooth 3D pose streaming & concurrent interaction leases.
+-- Phase 0 live probe confirmed Case B: Havok overwrites root transforms each physics tick on dynamic
+-- enrichment toys (Flag_Enrichment entities with EntityIDToPlacementID == nil, e.g. en_large_ball_Game).
+-- Architecture mirrors MobSync / VisitorSync:
+--   roster  host -> guest, reliable 0x30 {k="phys_roster", n=serial, p=part, c=parts, a=rows};
+--           row = {handle, prefabKey, x_cm, y_cm, z_cm, ownerSlot, leaseSeq}.
+--           Zero-ID spatial addressing: guests bind handles to nearest unmatched local entity of prefabKey.
+--   poses   host -> guest, unreliable 0x31 piggybacked on MobSync's packet as field `p` (so version.dll's
+--           50 ms 0x31 coalescer never drops MobSync/VisitorSync/PhysicsSync);
+--           row = {handle, x_cm, y_cm, z_cm, fx, fy, fz, ux, uy, uz (x1000), ownerSlot, leaseSeq}.
+--   leases  client -> host, reliable 0x12 {k="phys_claim", h=handle, seq=nSeq} & {k="phys_pose", h=handle, r=row};
+--           Host arbitrates deterministically (monotonic leaseSeq, minimum hold anti-oscillation, 0.5 s rolling
+--           lease reverting to Host slot 0 when settled). Non-owners interpolate smoothly every frame inside
+--           Bridge.BeginApply() / EndApply().
+local global = _G
+local api = global.api
+local string = global.string
+local table = global.table
+local math = global.math
+local pairs = global.pairs
+local ipairs = global.ipairs
+local pcall = global.pcall
+local tostring = global.tostring
+local tonumber = global.tonumber
+local type = global.type
+local setmetatable = global.setmetatable
+local require = global.require
+
+local bHasVec, Vector3 = pcall(require, "Vector3")
+if not bHasVec then Vector3 = nil end
+local bHasQuat, Quaternion = pcall(require, "Quaternion")
+if not bHasQuat then Quaternion = nil end
+local bHasTr, TransformQ = pcall(require, "TransformQ")
+if not bHasTr then TransformQ = nil end
+local bHasBridge, Bridge = pcall(require, "PZ2Coop.Bridge")
+if not bHasBridge then Bridge = nil end
+local bHasPresence, Presence = pcall(require, "PZ2Coop.Presence")
+if not bHasPresence then Presence = nil end
+
+local PhysicsSync = module(...)
+
+local c_nEventPacket = 0x30
+local c_nPresencePacket = 0x12
+
+local c_nScanInterval = 5.0
+local c_nRosterInterval = 5.0
+local c_nRosterPartInterval = 0.2
+local c_nRosterRowsPerPart = 40
+local c_nMaxParts = 32
+local c_nMaxRowsPerTick = 16
+local c_nIdleResend = 2.0
+local c_nTierNearM = 40.0
+local c_nTierNearSq = c_nTierNearM * c_nTierNearM
+
+local c_nWakeDur = 0.2
+local c_nMinInterpDur = 0.05
+local c_nMaxInterpDur = 0.25
+local c_nDeadbandM = 0.005     -- 0.5 cm micro-jitter deadband
+local c_nDeadbandDot = 0.9998  -- ~1.1 deg orientation deadband
+local c_nSnapM = 6.0
+local c_nAntipodalSq = 0.05
+
+local c_nBindRadiusM = 25.0
+local c_nBindFallbackM = 100.0
+
+local c_nLeaseDur = 0.5        -- rolling lease duration while active
+local c_nMinLeaseHold = 0.25   -- anti-oscillation minimum hold before transfer
+local c_nClaimMoveM = 0.04     -- 4 cm local Havok displacement triggers interaction claim
+local c_nClaimRangeM = 3.5     -- local avatar/camera proximity required to claim
+local c_nClientPoseInterval = 0.1
+local c_nLogLimit = 120
+
+local s = {
+  bInstalled = false,
+  bTestGuest = false,
+  nClock = 0,
+  nLogs = 0,
+  nScanTimer = 0,
+  nRosterTimer = 0,
+  nPartTimer = 0,
+  nClientPoseTimer = 0,
+  nSerial = 0,
+  nNextHandle = 0,
+  nLocalClaimSeq = 0,
+  nCursor = 0,
+  -- Host state:
+  tEntToHandle = {}, -- local entity ID -> handle
+  tHostObjs = {},    -- handle -> {nEnt, sPrefab, nOwner, nLeaseSeq, nExpiresAt, nGrantedAt, tRemoteRow, nRemoteAt}
+  tSent = {},        -- handle -> {x, y, z, fx, fy, fz, ux, uy, uz, owner, seq, nTime}
+  tParts = {},       -- queued roster chunks
+  -- Client state:
+  tRx = nil,         -- {n, c, nGot, tSeen, tRows}
+  tClientObjs = {},  -- handle -> {nHandle, sPrefab, nEnt, tFrom, tTo, tCur, nAt, nDur, nLastRx, nOwner, nLeaseSeq, tPrevSim, nLastClaimAt}
+  tBound = {},       -- local entity ID -> handle
+  tLocalPool = {},   -- cached {nEnt, sPrefab, x, y, z}
+}
+
+-- ---- pure helpers (exported for offline unit tests) -------------------------------------------------------
+
+local Round = function(_n)
+  return math.floor(_n + 0.5)
+end
+
+local IsFinite = function(_n)
+  return type(_n) == "number" and _n == _n and _n ~= math.huge and _n ~= -math.huge
+end
+
+local Clamp = function(_n, _lo, _hi)
+  if _n < _lo then return _lo end
+  if _n > _hi then return _hi end
+  return _n
+end
+
+local Array = function()
+  if api ~= nil and api.json ~= nil and api.json.GetArrayMetatable ~= nil then
+    return setmetatable({}, api.json.GetArrayMetatable())
+  end
+  return {}
+end
+
+local Log = function(_s)
+  if s.nLogs >= c_nLogLimit then
+    return
+  end
+  s.nLogs = s.nLogs + 1
+  if Bridge ~= nil and Bridge.Diag ~= nil then
+    Bridge.Diag("[PhysicsSync] " .. tostring(_s))
+  end
+end
+
+-- Normalize engine entity name "_Prefab en_large_ball_Game 49186" -> "en_large_ball_game".
+PhysicsSync.NormalizePrefabKey = function(_sName)
+  if type(_sName) ~= "string" or _sName == "" then
+    return nil
+  end
+  local sKey = string.gsub(_sName, "^_Prefab%s+", "")
+  sKey = string.gsub(sKey, "%s+%d+$", "")
+  sKey = string.lower(sKey)
+  if sKey == "" then
+    return nil
+  end
+  return sKey
+end
+
+-- Quantize world pose (m + unit forward/up) into 9 integers: {x_cm, y_cm, z_cm, fx, fy, fz, ux, uy, uz}.
+PhysicsSync.QuantizePose = function(_x, _y, _z, _fx, _fy, _fz, _ux, _uy, _uz)
+  if not (IsFinite(_x) and IsFinite(_y) and IsFinite(_z) and IsFinite(_fx) and IsFinite(_fy) and IsFinite(_fz) and
+      IsFinite(_ux) and IsFinite(_uy) and IsFinite(_uz)) then
+    return nil
+  end
+  return {
+    Round(_x * 100), Round(_y * 100), Round(_z * 100),
+    Round(_fx * 1000), Round(_fy * 1000), Round(_fz * 1000),
+    Round(_ux * 1000), Round(_uy * 1000), Round(_uz * 1000),
+  }
+end
+
+-- Dequantize a 12-element wire row {handle, x_cm..uz_1000, ownerSlot, leaseSeq} -> pose table {9 floats}, owner, seq.
+PhysicsSync.DequantizePose = function(_tRow)
+  if type(_tRow) ~= "table" or #_tRow < 10 then
+    return nil
+  end
+  for i = 2, 10 do
+    if not IsFinite(_tRow[i]) then
+      return nil
+    end
+  end
+  local tPose = {
+    _tRow[2] * 0.01, _tRow[3] * 0.01, _tRow[4] * 0.01,
+    _tRow[5] * 0.001, _tRow[6] * 0.001, _tRow[7] * 0.001,
+    _tRow[8] * 0.001, _tRow[9] * 0.001, _tRow[10] * 0.001,
+  }
+  local nOwner = IsFinite(_tRow[11]) and math.floor(_tRow[11]) or 0
+  local nSeq = IsFinite(_tRow[12]) and math.floor(_tRow[12]) or 0
+  return tPose, nOwner, nSeq
+end
+
+-- Smooth pose interpolation with antipodal basis guard (prevents 180-deg flip degeneracy) and snap threshold.
+PhysicsSync.InterpolatePose = function(_tFrom, _tTo, _nAlpha)
+  local k = Clamp(IsFinite(_nAlpha) and _nAlpha or 1, 0, 1)
+  local dx = _tTo[1] - _tFrom[1]
+  local dy = _tTo[2] - _tFrom[2]
+  local dz = _tTo[3] - _tFrom[3]
+  if dx * dx + dy * dy + dz * dz > c_nSnapM * c_nSnapM then
+    local tSnap = {}
+    for i = 1, 9 do tSnap[i] = _tTo[i] end
+    return tSnap, true
+  end
+  local t = {}
+  for i = 1, 9 do
+    t[i] = _tFrom[i] + (_tTo[i] - _tFrom[i]) * k
+  end
+  -- Antipodal vector guard: if blended forward or up collapses near zero length, snap basis to target.
+  local fSq = t[4] * t[4] + t[5] * t[5] + t[6] * t[6]
+  local uSq = t[7] * t[7] + t[8] * t[8] + t[9] * t[9]
+  if fSq < c_nAntipodalSq or uSq < c_nAntipodalSq then
+    for i = 4, 9 do
+      t[i] = _tTo[i]
+    end
+  end
+  return t, false
+end
+
+-- Micro-jitter deadband check between two float poses.
+PhysicsSync.WithinDeadband = function(_tA, _tB)
+  if _tA == nil or _tB == nil then
+    return false
+  end
+  local dx, dy, dz = _tA[1] - _tB[1], _tA[2] - _tB[2], _tA[3] - _tB[3]
+  if dx * dx + dy * dy + dz * dz > c_nDeadbandM * c_nDeadbandM then
+    return false
+  end
+  local dotF = _tA[4] * _tB[4] + _tA[5] * _tB[5] + _tA[6] * _tB[6]
+  local dotU = _tA[7] * _tB[7] + _tA[8] * _tB[8] + _tA[9] * _tB[9]
+  return dotF >= c_nDeadbandDot and dotU >= c_nDeadbandDot
+end
+
+-- Deterministic lease arbitration (pure function for unit & live tests).
+-- tCur: {nOwner, nLeaseSeq, nExpiresAt, nGrantedAt} (may be nil)
+-- Returns: bGranted, tNextLease
+PhysicsSync.ArbitrateLease = function(_tCur, _nClaimant, _nClaimSeq, _nNow)
+  local nNow = IsFinite(_nNow) and _nNow or 0
+  local nSlot = IsFinite(_nClaimant) and math.floor(_nClaimant) or 0
+  local nSeqIn = IsFinite(_nClaimSeq) and math.floor(_nClaimSeq) or 0
+  local tCur = _tCur or {nOwner = 0, nLeaseSeq = 0, nExpiresAt = 0, nGrantedAt = 0}
+
+  local nCurOwner = tCur.nOwner or 0
+  local nCurSeq = tCur.nLeaseSeq or 0
+  local nExpires = tCur.nExpiresAt or 0
+  local nGranted = tCur.nGrantedAt or 0
+
+  -- Expired lease reverts to Host (0) before arbitration.
+  if nCurOwner ~= 0 and nNow >= nExpires then
+    nCurOwner = 0
+  end
+
+  -- Host reclaim or same owner renewal or unowned object: grant immediately.
+  if nCurOwner == 0 or nCurOwner == nSlot then
+    local nNextSeq = math.max(nCurSeq + 1, nSeqIn)
+    return true, {
+      nOwner = nSlot,
+      nLeaseSeq = nNextSeq,
+      nExpiresAt = nSlot == 0 and 0 or (nNow + c_nLeaseDur),
+      nGrantedAt = nCurOwner == nSlot and nGranted or nNow,
+    }
+  end
+
+  -- Another non-host peer holds an active unexpired lease:
+  -- Enforce minimum hold window (c_nMinLeaseHold) to prevent ping-pong oscillation.
+  if nNow - nGranted < c_nMinLeaseHold then
+    return false, {
+      nOwner = nCurOwner,
+      nLeaseSeq = nCurSeq,
+      nExpiresAt = nExpires,
+      nGrantedAt = nGranted,
+    }
+  end
+
+  -- Past minimum hold: deterministic tie-break (strictly newer sequence, or lower slot on equal sequence).
+  if nSeqIn > nCurSeq or (nSeqIn == nCurSeq and nSlot < nCurOwner) then
+    local nNextSeq = math.max(nCurSeq + 1, nSeqIn)
+    return true, {
+      nOwner = nSlot,
+      nLeaseSeq = nNextSeq,
+      nExpiresAt = nSlot == 0 and 0 or (nNow + c_nLeaseDur),
+      nGrantedAt = nNow,
+    }
+  end
+
+  return false, {
+    nOwner = nCurOwner,
+    nLeaseSeq = nCurSeq,
+    nExpiresAt = nExpires,
+    nGrantedAt = nGranted,
+  }
+end
+
+-- ---- world helpers ----------------------------------------------------------------------------------------
+
+local World = function()
+  if api == nil or api.world == nil then
+    return nil
+  end
+  local bOk, tW = pcall(api.world.GetWorldAPIs)
+  return bOk and tW or nil
+end
+
+local VecXYZ = function(_v)
+  return _v:GetX(), _v:GetY(), _v:GetZ()
+end
+
+local IsHost = function()
+  if s.bTestGuest then
+    return false
+  end
+  return Bridge ~= nil and Bridge.GetRole() == "host"
+end
+
+local IsGuest = function()
+  if s.bTestGuest then
+    return true
+  end
+  return Bridge ~= nil and Bridge.GetRole() == "client"
+end
+
+local SelfSlot = function()
+  if Bridge ~= nil and Bridge.GetSession ~= nil then
+    local tSess = Bridge.GetSession()
+    if type(tSess) == "table" and IsFinite(tSess.nSelfSlot) then
+      return math.floor(tSess.nSelfSlot)
+    end
+  end
+  return IsHost() and 0 or 1
+end
+
+-- Discover all dynamic physics-simulated enrichment entities in the world.
+-- Phase 0 verified: Flag_Enrichment + EntityIDToPlacementID(e) == nil + HasTransform(e).
+local ScanDynamicEntities = function(_tWorld)
+  local tOut = {}
+  if _tWorld == nil or _tWorld.spatial == nil or _tWorld.transform == nil or Vector3 == nil then
+    return tOut
+  end
+  local sp, trApi, puppets = _tWorld.spatial, _tWorld.transform, _tWorld.scenery_puppets
+  local nFlag = sp.Flag_Enrichment
+  if type(nFlag) ~= "number" or nFlag == 0 then
+    return tOut
+  end
+  local bOk, tHits = pcall(sp.CylinderQuery, sp, Vector3:new(0, -100, 0), Vector3:new(0, 500, 0), 2000, nFlag, 0, 512)
+  if not bOk or type(tHits) ~= "table" then
+    return tOut
+  end
+  local tSeen = {}
+  for _, nEnt in ipairs(tHits) do
+    if nEnt ~= nil and not tSeen[nEnt] then
+      tSeen[nEnt] = true
+      local bHasTr, bTr = pcall(trApi.HasTransform, trApi, nEnt)
+      if bHasTr and bTr == true then
+        local bPid, nPid = false, nil
+        if puppets ~= nil and puppets.EntityIDToPlacementID ~= nil then
+          bPid, nPid = pcall(puppets.EntityIDToPlacementID, puppets, nEnt)
+        end
+        -- Dynamic physics objects spawned by *_Spawner have no static placement ID.
+        if not bPid or nPid == nil then
+          local bName, sRaw = pcall(api.entity.GetEntityName, nEnt)
+          local sKey = bName and PhysicsSync.NormalizePrefabKey(sRaw) or nil
+          if sKey ~= nil then
+            local bW, trW = pcall(trApi.CalculateWorldTransform, trApi, nEnt)
+            if bW and trW ~= nil then
+              local x, y, z = VecXYZ(trW:GetPos())
+              if IsFinite(x) and IsFinite(y) and IsFinite(z) and not (x == 0 and y == 0 and z == 0) then
+                tOut[#tOut + 1] = {nEnt = nEnt, sPrefab = sKey, x = x, y = y, z = z}
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  return tOut
+end
+
+local PresencePoints = function(_tWorld)
+  local tPts = {}
+  if Presence ~= nil and Presence.GetPeerPositions ~= nil then
+    local bOk, tPeers = pcall(Presence.GetPeerPositions)
+    if bOk and type(tPeers) == "table" then
+      for _, p in pairs(tPeers) do
+        if type(p) == "table" and IsFinite(p.x) and IsFinite(p.z) then
+          tPts[#tPts + 1] = {p.x, p.z}
+        end
+      end
+    end
+  end
+  if _tWorld ~= nil and _tWorld.CameraModeManager ~= nil then
+    local bOk, vCam = pcall(_tWorld.CameraModeManager.GetPosYPRZoom, _tWorld.CameraModeManager)
+    if bOk and vCam ~= nil then
+      tPts[#tPts + 1] = {vCam:GetX(), vCam:GetZ()}
+    end
+  end
+  return tPts
+end
+
+local ReadEntityRow = function(_tWorld, _nHandle, _nEnt, _nOwner, _nSeq)
+  local bOk, tRow = pcall(function()
+    local tr = _tWorld.transform:CalculateWorldTransform(_nEnt)
+    local x, y, z = VecXYZ(tr:GetPos())
+    local fx, fy, fz = VecXYZ(tr:GetF())
+    local ux, uy, uz = VecXYZ(tr:GetU())
+    local tQ = PhysicsSync.QuantizePose(x, y, z, fx, fy, fz, ux, uy, uz)
+    if tQ == nil then
+      return nil
+    end
+    local a = Array()
+    a[1] = _nHandle
+    for i = 1, 9 do a[i + 1] = tQ[i] end
+    a[11] = _nOwner or 0
+    a[12] = _nSeq or 0
+    return a
+  end)
+  return bOk and tRow or nil
+end
+
+local RowMoved = function(_tLast, _r)
+  if _tLast == nil then
+    return true
+  end
+  if _tLast[11] ~= _r[11] or _tLast[12] ~= _r[12] then
+    return true
+  end
+  -- Position delta >= 1 cm (quantized integer cm)
+  if math.abs(_tLast[2] - _r[2]) >= 1 or math.abs(_tLast[3] - _r[3]) >= 1 or math.abs(_tLast[4] - _r[4]) >= 1 then
+    return true
+  end
+  -- Orientation delta >= 18 milliscale (~1 degree)
+  for i = 5, 10 do
+    if math.abs(_tLast[i] - _r[i]) >= 18 then
+      return true
+    end
+  end
+  return false
+end
+
+local PoseQ = function(_t)
+  if Vector3 == nil or Quaternion == nil then
+    return nil
+  end
+  local fSq = _t[4] * _t[4] + _t[5] * _t[5] + _t[6] * _t[6]
+  local uSq = _t[7] * _t[7] + _t[8] * _t[8] + _t[9] * _t[9]
+  if fSq < 0.01 or uSq < 0.01 then
+    return nil
+  end
+  return Quaternion.FromFU(Vector3:new(_t[4], _t[5], _t[6]), Vector3:new(_t[7], _t[8], _t[9]))
+end
+
+-- ---- host: discovery, roster & pose streaming -------------------------------------------------------------
+
+local RefreshHostObjects = function(_tWorld)
+  local tScanned = ScanDynamicEntities(_tWorld)
+  local tAliveEnt = {}
+  local bChanged = false
+
+  for _, item in ipairs(tScanned) do
+    tAliveEnt[item.nEnt] = true
+    local nHandle = s.tEntToHandle[item.nEnt]
+    if nHandle == nil then
+      s.nNextHandle = s.nNextHandle + 1
+      nHandle = s.nNextHandle
+      s.tEntToHandle[item.nEnt] = nHandle
+      s.tHostObjs[nHandle] = {
+        nHandle = nHandle,
+        nEnt = item.nEnt,
+        sPrefab = item.sPrefab,
+        nOwner = 0,
+        nLeaseSeq = 0,
+        nExpiresAt = 0,
+        nGrantedAt = 0,
+        tRemoteRow = nil,
+        nRemoteAt = 0,
+      }
+      bChanged = true
+    end
+  end
+
+  -- Prune deleted/destroyed physics entities immediately.
+  for nEnt, nHandle in pairs(s.tEntToHandle) do
+    if not tAliveEnt[nEnt] then
+      s.tEntToHandle[nEnt] = nil
+      s.tHostObjs[nHandle] = nil
+      s.tSent[nHandle] = nil
+      bChanged = true
+    end
+  end
+
+  return bChanged
+end
+
+PhysicsSync.BuildRoster = function()
+  local tWorld = World()
+  if tWorld == nil then
+    return {}
+  end
+  RefreshHostObjects(tWorld)
+  local tRows = {}
+  for nHandle, o in pairs(s.tHostObjs) do
+    local bOk, tr = pcall(tWorld.transform.CalculateWorldTransform, tWorld.transform, o.nEnt)
+    if bOk and tr ~= nil then
+      local x, y, z = VecXYZ(tr:GetPos())
+      if IsFinite(x) and IsFinite(y) and IsFinite(z) then
+        local a = Array()
+        a[1] = nHandle
+        a[2] = o.sPrefab
+        a[3] = Round(x * 100)
+        a[4] = Round(y * 100)
+        a[5] = Round(z * 100)
+        a[6] = o.nOwner or 0
+        a[7] = o.nLeaseSeq or 0
+        tRows[#tRows + 1] = a
+      end
+    end
+  end
+  table.sort(tRows, function(a, b) return a[1] < b[1] end)
+
+  s.nSerial = s.nSerial + 1
+  local nParts = math.max(1, math.ceil(#tRows / c_nRosterRowsPerPart))
+  local tOut = {}
+  for p = 1, nParts do
+    local a = Array()
+    local nStart = (p - 1) * c_nRosterRowsPerPart + 1
+    local nEnd = math.min(#tRows, p * c_nRosterRowsPerPart)
+    for i = nStart, nEnd do
+      a[#a + 1] = tRows[i]
+    end
+    tOut[#tOut + 1] = {k = "phys_roster", n = s.nSerial, p = p, c = nParts, a = a}
+  end
+  return tOut
+end
+
+-- Called by MobSync at 10 Hz when building the unreliable 0x31 packet (field `p`).
+-- Returns an array of up to c_nMaxRowsPerTick quantized rows, or nil if none need sending.
+PhysicsSync.TakeRows = function()
+  if not IsHost() then
+    return nil
+  end
+  local tWorld = World()
+  if tWorld == nil then
+    return nil
+  end
+
+  -- Collect handles sorted by proximity (objects within 40 m of any player first).
+  local tPts = PresencePoints(tWorld)
+  local tNear, tFar = {}, {}
+  for nHandle, o in pairs(s.tHostObjs) do
+    -- Expire stale non-host leases automatically.
+    if o.nOwner ~= 0 and s.nClock >= o.nExpiresAt then
+      o.nOwner = 0
+      o.tRemoteRow = nil
+    end
+    local bHasTr, bTr = pcall(tWorld.transform.HasTransform, tWorld.transform, o.nEnt)
+    if not (bHasTr and bTr == true) then
+      s.tEntToHandle[o.nEnt] = nil
+      s.tHostObjs[nHandle] = nil
+      s.tSent[nHandle] = nil
+    else
+      local bNear = #tPts == 0
+      if not bNear then
+        local bW, tr = pcall(tWorld.transform.CalculateWorldTransform, tWorld.transform, o.nEnt)
+        if bW and tr ~= nil then
+          local x, _, z = VecXYZ(tr:GetPos())
+          for _, pt in ipairs(tPts) do
+            local dx, dz = x - pt[1], z - pt[2]
+            if dx * dx + dz * dz <= c_nTierNearSq then
+              bNear = true
+              break
+            end
+          end
+        end
+      end
+      if bNear then
+        tNear[#tNear + 1] = o
+      else
+        tFar[#tFar + 1] = o
+      end
+    end
+  end
+
+  local tOrdered = {}
+  for _, o in ipairs(tNear) do tOrdered[#tOrdered + 1] = o end
+  for _, o in ipairs(tFar) do tOrdered[#tOrdered + 1] = o end
+  if #tOrdered == 0 then
+    return nil
+  end
+
+  local tRows = Array()
+  local nCount = #tOrdered
+  for step = 1, nCount do
+    if #tRows >= c_nMaxRowsPerTick then
+      break
+    end
+    local idx = ((s.nCursor + step - 1) % nCount) + 1
+    local o = tOrdered[idx]
+    local tRow = nil
+    if o.nOwner ~= 0 and o.tRemoteRow ~= nil and (s.nClock - o.nRemoteAt) < c_nLeaseDur then
+      tRow = o.tRemoteRow
+    else
+      tRow = ReadEntityRow(tWorld, o.nHandle, o.nEnt, o.nOwner, o.nLeaseSeq)
+    end
+    if tRow ~= nil then
+      local tLast = s.tSent[o.nHandle]
+      local bMoved = RowMoved(tLast, tRow)
+      local bHeartbeat = tLast == nil or (s.nClock - (tLast.nTime or 0)) >= c_nIdleResend
+      if bMoved or bHeartbeat then
+        tRows[#tRows + 1] = tRow
+        local tSnap = {nTime = s.nClock}
+        for i = 1, 12 do tSnap[i] = tRow[i] end
+        s.tSent[o.nHandle] = tSnap
+      end
+    end
+  end
+  s.nCursor = (s.nCursor + math.min(nCount, c_nMaxRowsPerTick)) % nCount
+  return #tRows > 0 and tRows or nil
+end
+
+local HostUpdate = function(_nDt, _tWorld)
+  s.nScanTimer = s.nScanTimer - _nDt
+  if s.nScanTimer <= 0 then
+    s.nScanTimer = c_nScanInterval
+    if RefreshHostObjects(_tWorld) then
+      s.nRosterTimer = 0
+    end
+  end
+
+  -- Apply active client-owned poses on Host so Host renders the client's push smoothly too.
+  if Bridge ~= nil then
+    Bridge.BeginApply()
+  end
+  for _, o in pairs(s.tHostObjs) do
+    if o.nOwner ~= 0 and o.tRemoteRow ~= nil and s.nClock < o.nExpiresAt then
+      local tPose = PhysicsSync.DequantizePose(o.tRemoteRow)
+      local q = tPose and PoseQ(tPose) or nil
+      if q ~= nil and TransformQ ~= nil and Vector3 ~= nil then
+        pcall(_tWorld.transform.SetTransform, _tWorld.transform, o.nEnt,
+          TransformQ.FromOrPos(q, Vector3:new(tPose[1], tPose[2], tPose[3])))
+      end
+    end
+  end
+  if Bridge ~= nil then
+    Bridge.EndApply()
+  end
+
+  if #s.tParts > 0 then
+    s.nPartTimer = s.nPartTimer - _nDt
+    if s.nPartTimer <= 0 then
+      s.nPartTimer = c_nRosterPartInterval
+      local tPart = table.remove(s.tParts, 1)
+      if tPart ~= nil and Bridge ~= nil and Bridge.IsPeerConnected() then
+        Bridge.SendPacket(c_nEventPacket, nil, tPart)
+      end
+    end
+    return
+  end
+
+  s.nRosterTimer = s.nRosterTimer - _nDt
+  if s.nRosterTimer <= 0 then
+    s.nRosterTimer = c_nRosterInterval
+    if Bridge ~= nil and Bridge.IsPeerConnected() then
+      s.tParts = PhysicsSync.BuildRoster()
+      s.nPartTimer = 0
+    end
+  end
+end
+
+-- ---- guest: roster binding, smooth interpolation & local interaction claim --------------------------------
+
+local BindRosterRow = function(_tRow, _tLocal)
+  local nHandle = _tRow[1]
+  local sPrefab = _tRow[2]
+  local rx, ry, rz = _tRow[3] * 0.01, _tRow[4] * 0.01, _tRow[5] * 0.01
+  local nOwner = IsFinite(_tRow[6]) and math.floor(_tRow[6]) or 0
+  local nSeq = IsFinite(_tRow[7]) and math.floor(_tRow[7]) or 0
+
+  local m = s.tClientObjs[nHandle]
+  if m ~= nil and m.nEnt ~= nil then
+    -- Keep existing valid binding if entity still exists.
+    local tWorld = World()
+    local bOk, bHas = tWorld ~= nil and pcall(tWorld.transform.HasTransform, tWorld.transform, m.nEnt) or false
+    if bOk and bHas == true then
+      m.nOwner = nOwner
+      m.nLeaseSeq = nSeq
+      return m
+    end
+    s.tBound[m.nEnt] = nil
+    m.nEnt = nil
+  end
+
+  -- Zero-ID spatial matching: nearest unmatched local entity of same sPrefab.
+  local nBestIdx, nBestDistSq = nil, c_nBindFallbackM * c_nBindFallbackM
+  for idx, item in ipairs(_tLocal) do
+    if item.sPrefab == sPrefab and s.tBound[item.nEnt] == nil then
+      local dx, dy, dz = item.x - rx, item.y - ry, item.z - rz
+      local dSq = dx * dx + dy * dy + dz * dz
+      if dSq < nBestDistSq then
+        nBestDistSq = dSq
+        nBestIdx = idx
+      end
+    end
+  end
+
+  if nBestIdx == nil then
+    return nil
+  end
+  local item = _tLocal[nBestIdx]
+  s.tBound[item.nEnt] = nHandle
+  m = m or {
+    nHandle = nHandle,
+    sPrefab = sPrefab,
+    nEnt = item.nEnt,
+    nOwner = nOwner,
+    nLeaseSeq = nSeq,
+    nAt = s.nClock,
+    nDur = c_nWakeDur,
+    nLastRx = 0,
+    tFrom = nil,
+    tTo = nil,
+    tCur = nil,
+    tPrevSim = nil,
+    nLastClaimAt = -10,
+  }
+  m.nEnt = item.nEnt
+  m.nOwner = nOwner
+  m.nLeaseSeq = nSeq
+  s.tClientObjs[nHandle] = m
+  return m
+end
+
+local ApplyRoster = function(_tRows)
+  local tWorld = World()
+  if tWorld == nil then
+    return
+  end
+  local tLocal = ScanDynamicEntities(tWorld)
+  s.tLocalPool = tLocal
+
+  local tSeenHandles = {}
+  for _, r in ipairs(_tRows) do
+    if type(r) == "table" and IsFinite(r[1]) and type(r[2]) == "string" and IsFinite(r[3]) and IsFinite(r[4]) and IsFinite(r[5]) then
+      tSeenHandles[r[1]] = true
+      BindRosterRow(r, tLocal)
+    end
+  end
+
+  -- Prune deleted objects no longer in Host's roster.
+  for nHandle, m in pairs(s.tClientObjs) do
+    if not tSeenHandles[nHandle] then
+      if m.nEnt ~= nil then
+        s.tBound[m.nEnt] = nil
+      end
+      s.tClientObjs[nHandle] = nil
+    end
+  end
+end
+
+local OnRoster = function(_d)
+  if not IsGuest() then
+    return
+  end
+  if not (IsFinite(_d.n) and IsFinite(_d.p) and IsFinite(_d.c) and type(_d.a) == "table") then
+    return
+  end
+  if _d.c < 1 or _d.c > c_nMaxParts or _d.p < 1 or _d.p > _d.c then
+    return
+  end
+  if s.tRx == nil or s.tRx.n ~= _d.n then
+    s.tRx = {n = _d.n, c = _d.c, nGot = 0, tSeen = {}, tRows = {}}
+  end
+  if not s.tRx.tSeen[_d.p] then
+    s.tRx.tSeen[_d.p] = true
+    s.tRx.nGot = s.tRx.nGot + 1
+    for _, r in ipairs(_d.a) do
+      s.tRx.tRows[#s.tRx.tRows + 1] = r
+    end
+  end
+  if s.tRx.nGot >= s.tRx.c then
+    local tRows = s.tRx.tRows
+    s.tRx = nil
+    ApplyRoster(tRows)
+  end
+end
+
+-- Called by MobSync when 0x31 arrives with field `p`.
+PhysicsSync.OnRows = function(_tRows)
+  if not IsGuest() or type(_tRows) ~= "table" then
+    return
+  end
+  local nSelf = SelfSlot()
+  for _, r in ipairs(_tRows) do
+    if type(r) == "table" and IsFinite(r[1]) then
+      local m = s.tClientObjs[r[1]]
+      if m ~= nil then
+        local tPose, nOwner, nSeq = PhysicsSync.DequantizePose(r)
+        if tPose ~= nil then
+          m.nOwner = nOwner
+          if nSeq >= (m.nLeaseSeq or 0) then
+            m.nLeaseSeq = nSeq
+          end
+          -- Do not overwrite our own pose while we hold the active lease.
+          if m.nOwner ~= nSelf then
+            if m.tCur == nil then
+              m.tFrom = tPose
+              m.tTo = tPose
+              m.tCur = tPose
+              m.nAt = s.nClock
+              m.nDur = c_nWakeDur
+            elseif not PhysicsSync.WithinDeadband(m.tTo, tPose) then
+              local nDt = s.nClock - (m.nLastRx or 0)
+              m.tFrom = m.tCur
+              m.tTo = tPose
+              m.nAt = s.nClock
+              m.nDur = (m.nLastRx == 0 or nDt > 0.5) and c_nWakeDur or Clamp(nDt, c_nMinInterpDur, c_nMaxInterpDur)
+            end
+            m.nLastRx = s.nClock
+          end
+        end
+      end
+    end
+  end
+end
+
+local GuestUpdate = function(_nDt, _tWorld)
+  local nSelf = SelfSlot()
+  local vCam = nil
+  if _tWorld.CameraModeManager ~= nil then
+    local bOk, v = pcall(_tWorld.CameraModeManager.GetPosYPRZoom, _tWorld.CameraModeManager)
+    if bOk then vCam = v end
+  end
+
+  s.nClientPoseTimer = s.nClientPoseTimer - _nDt
+  local bSendPoseTick = s.nClientPoseTimer <= 0
+  if bSendPoseTick then
+    s.nClientPoseTimer = c_nClientPoseInterval
+  end
+
+  if Bridge ~= nil then
+    Bridge.BeginApply()
+  end
+
+  for nHandle, m in pairs(s.tClientObjs) do
+    if m.nEnt ~= nil then
+      local bHas, bTr = pcall(_tWorld.transform.HasTransform, _tWorld.transform, m.nEnt)
+      if not (bHas and bTr == true) then
+        s.tBound[m.nEnt] = nil
+        m.nEnt = nil
+      else
+        -- Read Havok's local simulated position BEFORE applying our overlay (Case B).
+        local bW, trSim = pcall(_tWorld.transform.CalculateWorldTransform, _tWorld.transform, m.nEnt)
+        if bW and trSim ~= nil then
+          local sx, sy, sz = VecXYZ(trSim:GetPos())
+          if m.tPrevSim ~= nil and vCam ~= nil and m.nOwner ~= nSelf and (s.nClock - m.nLastClaimAt) >= 0.25 then
+            local dSimSq = (sx - m.tPrevSim[1]) ^ 2 + (sy - m.tPrevSim[2]) ^ 2 + (sz - m.tPrevSim[3]) ^ 2
+            local dCamSq = (sx - vCam:GetX()) ^ 2 + (sz - vCam:GetZ()) ^ 2
+            if dSimSq >= c_nClaimMoveM * c_nClaimMoveM and dCamSq <= c_nClaimRangeM * c_nClaimRangeM then
+              m.nLastClaimAt = s.nClock
+              PhysicsSync.RequestLease(nHandle, nSelf)
+            end
+          end
+          m.tPrevSim = {sx, sy, sz}
+        end
+
+        if m.nOwner == nSelf then
+          -- We hold the active lease: stream our local Havok pose to Host at 10 Hz.
+          if bSendPoseTick and Bridge ~= nil and not s.bTestGuest then
+            local tRow = ReadEntityRow(_tWorld, nHandle, m.nEnt, nSelf, m.nLeaseSeq)
+            if tRow ~= nil then
+              Bridge.SendPacket(c_nPresencePacket, nil, {k = "phys_pose", h = nHandle, r = tRow})
+            end
+          end
+        elseif m.tFrom ~= nil and m.tTo ~= nil then
+          -- Smoothly interpolate and overlay authoritative pose.
+          local nAlpha = m.nDur > 0 and ((s.nClock - m.nAt) / m.nDur) or 1
+          local tCur = PhysicsSync.InterpolatePose(m.tFrom, m.tTo, nAlpha)
+          m.tCur = tCur
+          local q = PoseQ(tCur)
+          if q ~= nil and TransformQ ~= nil and Vector3 ~= nil then
+            pcall(_tWorld.transform.SetTransform, _tWorld.transform, m.nEnt,
+              TransformQ.FromOrPos(q, Vector3:new(tCur[1], tCur[2], tCur[3])))
+          end
+        end
+      end
+    end
+  end
+
+  if Bridge ~= nil then
+    Bridge.EndApply()
+  end
+end
+
+-- ---- lease & packet dispatch ------------------------------------------------------------------------------
+
+PhysicsSync.RequestLease = function(_nHandle, _nSlot)
+  if not IsFinite(_nHandle) then
+    return false
+  end
+  s.nLocalClaimSeq = s.nLocalClaimSeq + 1
+  local nSlot = IsFinite(_nSlot) and math.floor(_nSlot) or SelfSlot()
+  if IsHost() then
+    local o = s.tHostObjs[_nHandle]
+    if o == nil then return false end
+    local bGranted, tNext = PhysicsSync.ArbitrateLease(o, nSlot, s.nLocalClaimSeq, s.nClock)
+    o.nOwner = tNext.nOwner
+    o.nLeaseSeq = tNext.nLeaseSeq
+    o.nExpiresAt = tNext.nExpiresAt
+    o.nGrantedAt = tNext.nGrantedAt
+    return bGranted, o.nOwner, o.nLeaseSeq
+  end
+  if Bridge ~= nil and not s.bTestGuest then
+    Bridge.SendPacket(c_nPresencePacket, nil, {k = "phys_claim", h = _nHandle, seq = s.nLocalClaimSeq})
+  end
+  return true, nSlot, s.nLocalClaimSeq
+end
+
+local OnLeaseClaim = function(_tMsg)
+  if not IsHost() then
+    return
+  end
+  local d = _tMsg.tData
+  if not IsFinite(d.h) then
+    return
+  end
+  local o = s.tHostObjs[d.h]
+  if o == nil then
+    return
+  end
+  local nClaimant = IsFinite(_tMsg.nSender) and math.floor(_tMsg.nSender) or 0
+  local nSeq = IsFinite(d.seq) and math.floor(d.seq) or 0
+  local bGranted, tNext = PhysicsSync.ArbitrateLease(o, nClaimant, nSeq, s.nClock)
+  o.nOwner = tNext.nOwner
+  o.nLeaseSeq = tNext.nLeaseSeq
+  o.nExpiresAt = tNext.nExpiresAt
+  o.nGrantedAt = tNext.nGrantedAt
+  if bGranted then
+    -- Force next 0x31 tick to broadcast the new ownerSlot/leaseSeq.
+    s.tSent[d.h] = nil
+  end
+end
+
+local OnClientPose = function(_tMsg)
+  if not IsHost() then
+    return
+  end
+  local d = _tMsg.tData
+  if not (IsFinite(d.h) and type(d.r) == "table" and #d.r >= 10) then
+    return
+  end
+  local o = s.tHostObjs[d.h]
+  if o == nil then
+    return
+  end
+  local nSender = IsFinite(_tMsg.nSender) and math.floor(_tMsg.nSender) or 0
+  if o.nOwner ~= nSender or s.nClock >= o.nExpiresAt then
+    return -- drop poses from non-owners or expired leases
+  end
+  local tPose = PhysicsSync.DequantizePose(d.r)
+  if tPose == nil then
+    return
+  end
+  local a = Array()
+  a[1] = d.h
+  for i = 2, 10 do a[i] = d.r[i] end
+  a[11] = o.nOwner
+  a[12] = o.nLeaseSeq
+  o.tRemoteRow = a
+  o.nRemoteAt = s.nClock
+  -- Renew rolling lease while active owner streams poses.
+  o.nExpiresAt = s.nClock + c_nLeaseDur
+end
+
+-- ---- lifecycle --------------------------------------------------------------------------------------------
+
+PhysicsSync.ResetSnapshot = function()
+  s.nClock = 0
+  s.nScanTimer = 0
+  s.nRosterTimer = 0
+  s.nPartTimer = 0
+  s.nClientPoseTimer = 0
+  s.nCursor = 0
+  s.tEntToHandle = {}
+  s.tHostObjs = {}
+  s.tSent = {}
+  s.tParts = {}
+  s.tRx = nil
+  s.tClientObjs = {}
+  s.tBound = {}
+  s.tLocalPool = {}
+end
+
+PhysicsSync.Install = function()
+  if s.bInstalled then
+    return
+  end
+  s.bInstalled = true
+  PhysicsSync.ResetSnapshot()
+  Log("installed")
+end
+
+PhysicsSync.Uninstall = function()
+  s.bInstalled = false
+  s.bTestGuest = false
+  PhysicsSync.ResetSnapshot()
+end
+
+PhysicsSync.SetTestGuest = function(_bOn)
+  s.bTestGuest = _bOn == true
+  if not s.bTestGuest then
+    PhysicsSync.ResetSnapshot()
+  end
+end
+
+PhysicsSync.Update = function(_nDt)
+  if not s.bInstalled then
+    return
+  end
+  local nDt = (IsFinite(_nDt) and _nDt > 0 and _nDt < 1.0) and _nDt or 0.016
+  s.nClock = s.nClock + nDt
+  local tWorld = World()
+  if tWorld == nil then
+    return
+  end
+  if IsHost() then
+    HostUpdate(nDt, tWorld)
+  elseif IsGuest() then
+    GuestUpdate(nDt, tWorld)
+  end
+end
+
+PhysicsSync.OnPacket = function(_tMsg)
+  if not s.bInstalled or type(_tMsg) ~= "table" or type(_tMsg.tData) ~= "table" then
+    return false
+  end
+  local d = _tMsg.tData
+  if _tMsg.nType == c_nEventPacket and d.k == "phys_roster" then
+    OnRoster(d)
+    return true
+  end
+  if _tMsg.nType == c_nPresencePacket and d.k == "phys_claim" then
+    OnLeaseClaim(_tMsg)
+    return true
+  end
+  if _tMsg.nType == c_nPresencePacket and d.k == "phys_pose" then
+    OnClientPose(_tMsg)
+    return true
+  end
+  return false
+end
+
+PhysicsSync.GetStateForTest = function()
+  return s
+end
+
+return PhysicsSync

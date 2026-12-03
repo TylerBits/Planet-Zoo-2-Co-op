@@ -413,7 +413,7 @@ class Peer:
         self.logs = []
         self.g.Bridge.Update = self.rt.eval("function() local t = inbox inbox = {} return t end")
         # Animals, staff and visitors have their own tests and no world here.
-        self.rt.execute('for _, m in ipairs({"MobSync", "VisitorSync"}) do require("PZ2Coop." .. m).Update = function() end end')
+        self.rt.execute('for _, m in ipairs({"MobSync", "VisitorSync", "PhysicsSync"}) do require("PZ2Coop." .. m).Update = function() end end')
 
     def event(self, /, **data):
         self.g.inboxAdd("event", None, None, None, json.dumps(data))
