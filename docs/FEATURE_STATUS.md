@@ -1,0 +1,123 @@
+# PZ2-Coop — Feature Status & v1.0 Release Estimate (2026-12-04)
+
+Snapshot of every feature's verification state and estimated completion percentage, synthesized from [HANDOFF.md](HANDOFF.md), [ARCHITECTURE.md](ARCHITECTURE.md), [BUGS.md](BUGS.md), [FOUR_PLAYER_PLAN.md](FOUR_PLAYER_PLAN.md), [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md), [Beta 0.5 Playtest Plan](beta_0.5_plan/README.md), and current uncommitted offline-only work.
+
+> **Note:** Public feature claims on Nexus/Discord must still follow [HANDOFF.md](HANDOFF.md) ("Current state"). Items marked **Offline Only** have passed offline unit/E2E tests only and are **NOT verified in game** yet.
+
+## Legend
+- **Live 2-PC** — verified between two real Steam PCs
+- **Live Solo** — verified in retail `PlanetZoo2.exe` via `tools/test_live_game.py`; needs 2-PC confirmation
+- **Offline Only** — coded and passing offline unit/E2E tests, **NOT verified in game** yet
+- **Partial / Blocked** — engine limitation or open bug
+
+---
+
+## 1. Core Networking, Bridge & Safety
+| Feature | State | % | Notes / Gaps |
+|---|---|---|---|
+| Shared-memory Lua ⇄ `version.dll` bridge (`mem_bridge.*`) | Live 2-PC | **100%** | Stable, lock-free SPSC queues, clean detach on quit |
+| Main-menu **Join Friends** & zero-Frontier UI patcher | Live 2-PC | **100%** | Built on player's PC from `PZ2CoopUI.template` + anchor patches |
+| Franchise lockout, Guest SaveGuard & Join/Leave HUD toasts | Live 2-PC | **100%** | Verified in 2-PC |
+| Release hardening (strip dev IPC/WS/hooks, fixed `rx_*` paths, AppID `3219030`) | Verified | **100%** | All 9 security/code boxes checked in [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) |
+| Steam P2P (`ISteamNetworkingSockets` / SDR) & LZ4 compression | Live 2-PC | **95%** | `g_steamMutex` wraps `SteamAPI_RunCallbacks`; monitor rare Steam client crash (`steamclient64.dll` AV) during 2-PC sessions |
+| Clean quit without crash reporter | Live Solo | **95%** | Unloads UI overlay & detaches bridge (`session_ledger` verified) |
+| Lobby hosting, room codes (`PZ-xxxxxx`), UI join | Live 2-PC | **95%** | Room-code & Join Friends work in Beta 0.5 2-PC; **`BUG-03`** fix coded (Steam Rich Presence `"connect"` + join callbacks, offline only — needs 2-PC Steam invite check) |
+| Host returns to main menu / host quits cleanly (`NET-01`) | Live 2-PC | **95%** | Verified in Beta 0.5 2-PC; **`IMP-05`** Start Screen disconnect reason banner & distinct close reasons coded (offline only — needs live & 2-PC check) |
+| Baseline save transfer & load on join (`0x02`) | Live 2-PC / Offline | **85%** | Career/save transfers (1.9–8.5 MB) worked previously; **`BUG-01`** hardening coded (`save_fail`, clean abort on reliable send failure, missing-save error recovery) & multi-joiner save fence (`B1`–`B3`) are offline-only — needs live & 2-PC Sandbox join check |
+| Join step progress, `0x01` mode/version mismatch & Host **Resync Zoo** | Live Solo / Offline | **85%** | **`BUG-04`** Host join progress (`send_progress`, `guest_loading`) & **`IMP-05`** join timeout / Cancel / disconnect feedback coded (offline only); mismatch & Resync need 2-PC check |
+
+---
+
+## 2. Menus, Permissions & UI
+| Feature | State | % | Notes / Gaps |
+|---|---|---|---|
+| Overhead camera **Jump to Friend** / **Walk Beside** | Live 2-PC | **100%** | Verified in Beta 0.5 2-PC (Jump to Friend, Walk-Beside & Teleport work) |
+| Esc Co-op menu & Join HUD (`src/ovl_ui/CoopMenu.js`) | Live 2-PC | **95%** | Working in Beta 0.5 2-PC; **`IMP-06`** polish coded (tabbed header, native `InnerPanel` settings, mod version in subheader, trimmed copy & role badges; headless JS tested, needs in-game layout check) |
+| Streamer mode (hide/show room code) & persistent `coop_prefs.txt` | Live Solo | **90%** | Passed solo (`coop_ui`); needs 2-PC check |
+| Roles (Builder / Guest), Steam-friend auto-Builder, Kick / Ban / Unban | Live 2-PC + Offline | **90%** | Beta 0.5 2-PC verified roles, auto-Builder, Guest→Builder switch & Kick; **`IMP-02`** strict Guest locks (entrance spawn, Return to Entrance, no free-cam/build) & single-click `maxBuilders` handoff coded (offline only, NOT verified in game); Ban/Unban needs 2-PC check |
+| Controller / Steam Deck menu focus support | Offline Only | **70%** | Headless JS tested; physical gamepad untested |
+
+---
+
+## 3. Building, World Editing & Undo/Redo
+| Feature | State | % | Notes / Gaps |
+|---|---|---|---|
+| Cursor-jump guard during remote apply (`SetCursorPos` hook) | Live 2-PC | **100%** | Verified in 2-PC |
+| Terrain brush strokes (`0x23`) | Live 2-PC | **100%** | Verified in 2-PC |
+| Paths: draw / extend / demolish + ground height/action (`tg`/`ta`) | Live 2-PC | **95%** | Verified in Beta 0.5 2-PC (paths sync accurately); G1 (0.5.1): path, scenery, shop, aquarium group, terrain pit, lake and closed habitat all still stand 10 s later at 350 ms simulated lag, path re-places 0.07/s (`mirror_place` / `build_water` cold, solo); ground-height match (`tg`/`ta`) & demolish/undo edge cases need 2-PC confirmation |
+| Building groups, floors, walls & blueprints (place / move / delete, 0 cm drift) | Live 2-PC | **90%** | Core works in 2-PC; delete/move edge cases & `BLD-05` need 2-PC re-check |
+| Single scenery pieces (place / delete / rotation, incl. while walking) | Live 2-PC / Solo | **90%** | Works in 2-PC; walking replay & `BLD-05` (holding a part while friend builds) passed solo, need 2-PC confirmation |
+| Water lakes: creation (`0x22`) | Live 2-PC | **90%** | Creation verified 2-PC; removal edge cases need 2-PC |
+| Part scale, custom screens, sign text, decorations, shops, water filters | Live Solo | **85%** | Passed `build_water` solo; needs 2-PC check |
+| Water treatment plumbing (junctions, pipes, deletes) | Live Solo | **85%** | Passed `build_water` solo; needs 2-PC |
+| Fences & habitat walls (`0x22 k="fence"`, open walls + session habitats) | Live Solo | **75%** | Passes `fences_water` solo; open bug `PHY-01` & 2-PC confirmation pending |
+| Premade game-DB blueprints sent whole (`0x20 k="bp"`) | Offline Only | **70%** | Fixes aviary duplication/net bugs; **NOT verified in game** |
+| Recent building speed & fidelity upgrades (`k="pb"` batching, `k="gmove"` transform move, loose-part flexicolours `fc`, pre-commit OBB shift, lazy group snapshots, gated breadcrumb stalls, `tLive` fast scan) | Offline Only | **65%** | Passing unit + 4-peer E2E offline; **NOT verified in game** (needs retail Cobra checks on multi-part `RequestUndoOperation`, `gmove`, `SetColour`) |
+| Per-player Undo / Redo (`Ctrl+Z`/`Ctrl+Y`) — groups, loose parts, paths, water, fences, terrain, slot pinning & partner-edit conflict blocking | Mixed (Live Solo + Offline) | **65%** | Core & paths passed solo; redo (`Ctrl+Y`), water/fence/terrain undo, slot pinning & partner conflict blocking are **offline only, NOT verified in game** |
+| Live partner build-intent ghost ring & `[Tool]` label (`0x13 k="bintent"`) | Offline Only | **65%** | Coded & unit-tested; **NOT verified in game / 2-PC** |
+| Dynamic physics / enrichment object sync (`IMP-01`) | Offline Only | **70%** | Coded & committed (`pz2coop.physicssync.lua`): smoothed host-authoritative physics sync, unit + 2-peer/4-peer E2E tested; **NOT verified in game** yet (`physics_sync` live run pending) |
+
+---
+
+## 4. Economy, Simulation, Research & Career
+| Feature | State | % | Notes / Gaps |
+|---|---|---|---|
+| Host cash ledger overwrite (`0x11`) | Live Solo | **95%** | Verified live (`$8` float32 steps at `$100M`); needs 2-PC check on purchases |
+| Career mode objective & cutscene sync (`pz2coop.careersync.lua`) | Live 2-PC (prior) | **85%** | Worked in v0.4 2-PC; regression check needed (`ANI-05` Career shelters) |
+| Pause & game speed sync (both directions, host authoritative) (`SIM-02`) | Live Solo / Offline | **80%** | Host side live; guest side offline-only, needs 2-PC |
+| Park Reputation overlay (`SIM-03`) | Live Solo / Offline | **80%** | Host overlay live; guest side offline-only, needs 2-PC |
+| Apparent Time-of-Day lighting sync (`SIM-01`) | Live Solo | **75%** | Lighting synced live; **no sim-clock setter**, so guest HUD clock can still differ |
+| Research tier unlocks (`0x30`, `pz2coop.researchsync.lua`) | Offline Only | **70%** | Needs live & 2-PC verification |
+| Conservation Credits overwrite | Blocked / Planned | **0%** | No engine setter exists (`tWorldAPIs.money` only has `ModifyCash`) |
+
+---
+
+## 5. Animals, Staff & Visitors
+| Feature | State | % | Notes / Gaps |
+|---|---|---|---|
+| Staff & habitat animal live movement mirror (`0x30`/`0x31`, `pz2coop.mobsync.lua`) | Live 2-PC + Offline upgrades | **85%** | Beta 0.5 2-PC verified: all NPCs & animal positions sync accurately; recent distance-tiered `0x31`, compact staff rows & wake-cap upgrades are **offline only** |
+| Park visitor crowd mirror (`0x30`/`0x31`, `pz2coop.visitorsync.lua`, 120 m / 200 peeps) | Live 2-PC + Offline upgrades | **85%** | Beta 0.5 2-PC verified: NPCs sync accurately; recent time-sliced scans, close-range priority & shop-entry hot-swap upgrades are **offline only** |
+| Exhibit & habitat animal add / remove / contraceptives (`ANI-01`/`ANI-02`) | Live Solo / Offline | **75%** | Career habitat/aquarium add live solo; crate-loop fix (`ANI-02`) offline-only; needs 2-PC |
+| Staff hire / fire sync (`NPC-01`, `pz2coop.staffsync.lua`) | Live Solo | **85%** | **`BUG-02`** hardened & verified live solo (`animal_staff` PASS: `as_staff_hire_hardening`, hire & fire); needs 2-PC confirmation; relocating staff & patrol zones not synced |
+
+---
+
+## 6. Social, Avatars, Interactions & Vehicles
+| Feature | State | % | Notes / Gaps |
+|---|---|---|---|
+| Radial Emote Wheel (`B` / `0x12 k="action"`) | Live 2-PC | **100%** | Verified on both screens (Social & Reactions pages active; Props page hidden while held props are disabled) |
+| Third-person explore on foot, animated avatars & overhead name tags (`AVA-03`) | Live 2-PC / Solo | **94%** | Explore/Guest mode & avatars work 2-PC; **`BUG-06`** name-tag flicker & hover-exit tooltip cleanup verified live solo (`avatar_ui` PASS); `AVA-03` name re-request & 2-PC check pending |
+| World interactions (photo boards, doors/gates) | Live Solo / Offline | **75%** | Doors, facility doors & vines passed `avatar_ui` solo (shop/vending/bin prop pickups disabled with held props); needs 2-PC verification |
+| 4-seat Research Vehicles (`0x12`/`0x13`, `pz2coop.vehicles.lua`) | Live Solo / 2-PC | **88%** | **`IMP-04`** unlimited outposts & multi-vehicle sync verified live solo (`vehicle_coop` PASS: `veh_unlimited_outposts`, `veh_multi_no_crosstalk`, `veh_passenger_exit_tracks`); guest-gate auto-open, wall bounds & native `CarPhysics` 2x speed multiplier verified live solo (`vehicle_bounds` PASS); open 2-PC checks: `VEH-01`, `VEH-03`, `VEH-04` |
+| World seating (benches, picnic/restaurant tables, animal talk bleachers, chairs + NPC/player occupancy — `pz2coop.seats.lua`) | Live Solo (partial) | **75%** | **`BUG-05`** mirrored-NPC occupancy fix verified live solo (`seat_occ_player_blocks`, `seat_occ_npc_blocks`, `seat_occ_mirrored_visuals` PASS); remaining `seats` plan pose/stage checks & 2-PC confirmation pending |
+| Held props, shop/vending pickups & trash-bin tossing | Deferred / Disabled | **40%** | Disabled in active build (`c_bPropsEnabled = false`, `PROPS_ENABLED = false`; verified live solo via `avatar_ui` `prop_disabled_clean`); hold/grab/toss code & umbrella-tree matcher fix kept in repo to revisit post-1.0 |
+| Host dragging walking Guests (`IMP-03`) | Offline Only | **70%** | Coded & committed (`bbc1245`): Host drag-to-relocate with Explore placement ring & walkable ground snap; **NOT verified in game** yet (needs live `players` plan & 2-PC check) |
+| Native CPU `IKHeadLook` / `IKFootPlant` | Planned | **0%** | Post-1.0 stretch goal |
+
+---
+
+## 7. Multi-Player (3–4 Players) & Anti-Drift
+| Feature | State | % | Notes / Gaps |
+|---|---|---|---|
+| Multi-slot player table (`pz2coop.presence.lua` / `pz2coop.vehicles.lua`) | Live Solo | **80%** | Tested with synthetic players solo; release cap intentionally stays **2 players** for v1.0 |
+| Conflict detection & host repair (`pz2coop.conflictsync.lua`) | Offline Only | **72%** | Steps 1–3 done offline + water/`gmove` extensions; G1 fix: host repairs (`rp = 1`) no longer count as edits, so a guest drawing on at 350+ ms causes 1 repair instead of 1 per stroke (four-peer sim); needs 2-PC proof |
+| Periodic zoo drift checker (`pz2coop.driftsync.lua`) | Live Solo (cost) / Offline | **70%** | Needs 2-PC + 30-min false-alarm check |
+| Raising lobby cap to 3–4 players (Steps 5–6 of [FOUR_PLAYER_PLAN.md](FOUR_PLAYER_PLAN.md)) | Deferred / Post-1.0 | **45%** | Build flag exists (`--players 4`); `make_installer.py` locks v1.0 release to 2 players |
+
+---
+
+## Estimate Until Public Release (v1.0.0, 2-Player)
+
+- **Code completeness (v1.0 scope):** ~90–95%
+- **Release verification completeness:** ~70–75%
+
+### Remaining Milestones
+1. **Finish Beta 0.5 live solo verification ([`beta_0.5_plan/README.md`](beta_0.5_plan/README.md)):** All 6 steps (`BUG-01`..`BUG-06`, `IMP-01`..`IMP-06`) are now coded — `BUG-02` (staff hire), `BUG-05` (mirrored-NPC seating occupancy), `BUG-06` (name-tag flicker + `avatar_ui` hover-exit & props-disabled check), and `IMP-04` (unlimited outposts, multi-vehicle sync, guest-gate bounds & 2x speed multiplier) have passed live solo. Remaining: finish `seats` pose checks, commit Steps 01–02, and run live solo plans for `physics_sync`, `players` (`IMP-02`/`IMP-03`), and `join_hold` (`BUG-01`/`BUG-04`/`IMP-05`).
+2. **Solo live verification batch (~1 session):** Run remaining live autotest plans (`mob_sync`, `visitor_sync`, `build_queue`, `mirror_place`, `build_water`, `fences_water`, `session_ledger`). Fix any Cobra engine quirks exposed in the offline-only building upgrades (`k="pb"` batching, `k="gmove"`, loose-part `SetColour`, water/fence/terrain undo).
+3. **Real 2-PC playtest & bug-fix pass (~1–2 playtest sessions + fixes):** Complete the remaining boxes in [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md):
+   - Confirm all `BUG-01`..`BUG-06` and `IMP-01`..`IMP-06` changes between two real Steam PCs, and resolve/mitigate `VEH-01` (Critical) and `PHY-01` (High) using dual `diag.log`s.
+   - Verify fences, water/terrain/path delete & undo/redo, Steam invites, Ban/Unban, and economy/speed/reputation between two real PCs.
+   - Update `docs/HANDOFF.md` & `docs/nexus/description.bbcode` (`WORKS`/`BETA`/`SOON`) to match the v1.0.0 feature set (held props are already disabled in the build).
+4. **Cold release build & Nexus pre-publish review (~1–3 days wall-clock):** Pass `python tools/run_all_tests.py` + every required live plan cold, commit cleanly, build `dist/PZ2Coop.zip`, run VirusTotal scan, open public GitHub repo, upload hidden Nexus page, and email `support@nexusmods.com` for proxy-DLL approval.
+
+**Bottom line:** With all 6 Beta 0.5 feature & bug-fix steps now coded and key fixes already passing live solo, v1.0.0 (2-player) is roughly **1–3 focused evenings of live verification and 2-PC bug-fixing** plus **1–3 days for Nexus support review** away from public release.

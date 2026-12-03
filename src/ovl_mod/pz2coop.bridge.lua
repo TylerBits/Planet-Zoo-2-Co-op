@@ -469,6 +469,16 @@ Bridge.IsLoopback = function()
   return s.bLoopback == true
 end
 
+-- Autotest: delay loopback delivery by _nMs (0 = off), as a friend's round trip would. Survives SetLoopback.
+Bridge.SetLoopLagMs = function(_nMs)
+  s.nLoopLagMs = (type(_nMs) == "number" and _nMs > 0) and math.min(_nMs, 5000) or 0
+  Bridge.Log("loopback lag " .. s.nLoopLagMs .. " ms")
+end
+
+Bridge.GetLoopLagMs = function()
+  return s.nLoopLagMs or 0
+end
+
 -- Co-op menu "Test join" (loopback only); the park manager takes the request on its next Advance.
 Bridge.RequestTestJoin = function()
   s.bTestJoin = s.bLoopback == true
@@ -1332,11 +1342,21 @@ end
 -- Called every frame by the background task spawned in database.pz2coopluadatabase.lua.
 Bridge.Pump = function(_nDeltaTime)
   local tMessages = Bridge.Update(_nDeltaTime)
+  s.nLoopClock = (s.nLoopClock or 0) + (_nDeltaTime or 0)
   if s.tLoopIn ~= nil and #s.tLoopIn > 0 then
+    -- Simulated one-way latency (Bridge.SetLoopLagMs, autotest only): each message waits nLoopLagMs after the
+    -- first pump that saw it; order is kept, so a later message never overtakes an earlier one.
+    local nLag = (s.nLoopLagMs or 0) / 1000
+    local tKeep = {}
     for _, tMsg in ipairs(s.tLoopIn) do
-      table.insert(tMessages, tMsg)
+      tMsg.nLoopDue = tMsg.nLoopDue or (s.nLoopClock + nLag)
+      if #tKeep == 0 and tMsg.nLoopDue <= s.nLoopClock then
+        table.insert(tMessages, tMsg)
+      else
+        table.insert(tKeep, tMsg)
+      end
     end
-    s.tLoopIn = {}
+    s.tLoopIn = tKeep
   end
   if not s.bAnnounced and Bridge.IsConnected() then
     s.bAnnounced = true

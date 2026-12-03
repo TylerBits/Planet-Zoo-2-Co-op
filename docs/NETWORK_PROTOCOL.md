@@ -195,6 +195,9 @@ limit (`k_EResultLimitExceeded`) wait in an ordered backlog instead of being dro
 - `q`: the sender's n-th edit of the session. `b`: array, index = slot + 1, the newest `q` of each player that the sender's zoo held when
   the edit was made. Both are integers; anything else is ignored. A count starts again when a slot gets a new owner.
 - `mv` on a `0x21` and a `0x20`: the two halves of one move. `0x22 k="ground"` (host only): `x0..z1` and `tg`, heights of open ground.
+- `rp = 1` on a `0x22 k="path"` / `k="fence"` (host only): a conflict repair (the host's state of an area), not a player's edit;
+  the host's conflict check does not log it, so guest edits made before it arrived are no new conflict (G1 repair storm).
+  Receivers apply it like any area replace.
 - `0x30 k="digest"` (host only): `x`, `z`, `y`, `b`, `o` = {name, x, y, z, ...}, `f` = fence posts {x, y, z, ...}, `p` = 256 path samples.
 - `0x30 k="crowd"` field `m`: further areas {x, z, r} when several players are in the zoo.
 

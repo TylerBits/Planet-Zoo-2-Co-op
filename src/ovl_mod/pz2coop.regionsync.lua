@@ -1083,13 +1083,14 @@ local IsOwnTool = function(_sKind)
 end
 
 -- _bReplay: an own undo/redo being sent; not journaled again.
-Job_SendPath = function(_r, _bReplay, _nTry, _b)
+-- _bRepair: the host's state of an area for everyone (ConflictSync), marked rp = 1 on the wire.
+Job_SendPath = function(_r, _bReplay, _nTry, _b, _bRepair)
   BuildSync.Breadcrumb("path region " .. RegionText(_r) .. ": query")
   local sFile, tData, bOk = Yielding_CaptureRegion(_r)
   if not bOk then
     BuildSync.Count("path send failed")
     Log("path not sent (save failed or chunks have no box)")
-    BuildSync.RetrySend("path", _nTry, function(_nNext) Job_SendPath(_r, _bReplay, _nNext, _b) end)
+    BuildSync.RetrySend("path", _nTry, function(_nNext) Job_SendPath(_r, _bReplay, _nNext, _b, _bRepair) end)
     return
   end
   local bPathTool = IsOwnTool("path")
@@ -1117,6 +1118,7 @@ Job_SendPath = function(_r, _bReplay, _nTry, _b)
     (sFile and (", blueprint " .. sFile) or ", area now empty") .. (_bReplay and " (own undo/redo)" or "") ..
     " [tool " .. BuildSync.GetTool() .. "]")
   tData.b = _b
+  tData.rp = _bRepair and 1 or nil
   Bridge.SendPacket(c_nRegionPacket, sFile, tData)
 end
 
@@ -1247,6 +1249,7 @@ SendFencePieces = function(_r, _tPosts, _tPanels, _tGates, _b, _bRepair)
     BuildSync.JournalRegion("fence")
   end
   tData.b = _b
+  tData.rp = _bRepair and 1 or nil
   Log("local open fence change " .. RegionText(r) .. ": " .. #tData.posts .. " posts, " .. #tData.panels ..
     " panels, " .. (_tGates and #_tGates or 0) .. " gates (no habitat record) [tool " .. BuildSync.GetTool() .. "]")
   Bridge.SendPacket(c_nRegionPacket, nil, tData)
@@ -1354,6 +1357,7 @@ Job_SendFence = function(_r, _nTry, _b, _bRepair)
     BuildSync.JournalRegion("fence")
   end
   tData.b = _b
+  tData.rp = _bRepair and 1 or nil
   Log("local fence change " .. RegionText(r) .. ": " .. nPieces .. " pieces, " .. #tHabitatEntities ..
     " habitats (" .. nHits .. " hits)" .. (sFile and (", blueprint " .. sFile) or ", area now empty") ..
     " [tool " .. BuildSync.GetTool() .. "]")
@@ -2026,7 +2030,7 @@ RegionSync.SendRepair = function(_r, _bPath, _bFence, _fnReport)
   BuildSync.Count("sent repair")
   local r = Expand(_r, c_nMarginM)
   if _bPath then
-    BuildSync.QueueJob(function() Job_SendPath(r, true) end)
+    BuildSync.QueueJob(function() Job_SendPath(r, true, nil, nil, true) end)
   end
   if _bFence then
     BuildSync.QueueJob(function()

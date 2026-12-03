@@ -105,6 +105,7 @@ end
 
 local Finish = function()
   Bridge.SetLoopback(false)
+  Bridge.SetLoopLagMs(0)
   if Bridge.GetRole() ~= "none" then
     Bridge.SendCommand("leave")
   end
@@ -273,7 +274,7 @@ Autotest.Start = function(_sPlan)
     return
   end
   s.bActive = true
-  -- Trigger "<plan>,run.<run_id>[,expref.<n>][,case.<name>][,hot][,flat][,stopfail]" (tools/test_live_game.py).
+  -- Trigger "<plan>,run.<run_id>[,expref.<n>][,case.<name>][,hot][,flat][,stopfail][,lag.<ms>]" (tools/test_live_game.py).
   local sTrigger = tostring(_sPlan or "full")
   s.sPlan = string.match(sTrigger, "^([^,]+)") or "full"
   s.sRunId = string.match(sTrigger, ",run%.([%w_-]+)") or "none"
@@ -281,6 +282,9 @@ Autotest.Start = function(_sPlan)
   s.sCase = string.match(sTrigger, ",case%.([%w_]+)")
   s.bFlat = string.find(sTrigger, ",flat", 1, true) ~= nil -- load the flat zoo, not the user's test zoo
   s.bStopOnFail = string.find(sTrigger, ",stopfail", 1, true) ~= nil
+  -- ,lag.<ms> (--lag-ms): every loopback packet arrives that much later; plans' own lag cases restore this value.
+  s.nLagMs = tonumber(string.match(sTrigger, ",lag%.(%d+)") or "") or 0
+  Bridge.SetLoopLagMs(s.nLagMs)
   -- Hot = reused game state (--warm), a single case or hot-swapped logic: never proof for the verify stamp.
   s.bHot = s.sCase ~= nil or string.find(sTrigger, ",hot", 1, true) ~= nil
   local bMeta, BuildMeta = pcall(require, "PZ2Coop.Build_Meta")

@@ -46,7 +46,12 @@ local c_tMPCases = {
   {sName = "mp_aquarium_editor", sKind = "aq", bEditor = true},
   {sName = "mp_path_undo", sKind = "path", bUndo = true},
   {sName = "mp_path_undo_editor", sKind = "path", bUndo = true, bEditor = true},
+  -- G1 persistence at 350 ms one-way lag: the mirrored copy must still stand c_nPersistS after it landed, and the
+  -- receiver must not keep re-placing it (< 1 apply per object per second). nSpot: own spots south of the base.
+  {sName = "mp_path_persist", sKind = "path", nLagMs = 350, bPersist = true, nSpot = -1},
+  {sName = "mp_aquarium_persist", sKind = "aq", nLagMs = 350, bPersist = true, nSpot = -2},
 }
+local c_nPersistS = 10.0
 
 local GroundGrid = function(_x, _z)
   local t = {}
@@ -209,9 +214,32 @@ local RequestUndoRedo = function(_bUndo)
   return pcall(MainHUD.RequestUndoRedo, {ModeHelperComponentAPI = api.world.GetWorldAPIs().ModeHelperComponent}, _bUndo)
 end
 
-local AppliedGroups = function()
+local Stat = function(_sPattern)
   local BuildSync = require("PZ2Coop.BuildSync")
-  return tonumber(string.match(BuildSync.Summary(), "applied group=(%d+)") or "0") or 0
+  return tonumber(string.match(BuildSync.Summary(), _sPattern) or "0") or 0
+end
+
+local AppliedGroups = function()
+  return Stat("applied group=(%d+)")
+end
+
+-- Remote applies that (re)place a mirrored object, and queued retries of any remote job.
+local PersistCounters = function()
+  return {nPath = Stat("applied path region=(%d+)"), nGroup = Stat("applied group=(%d+)"),
+    nRetry = Stat("apply retry=(%d+)")}
+end
+
+-- Scenery hits of the mirrored aquarium group (test_aquarium.bin: ~465 coral / rock / pipe parts, no habitat or
+-- barrier; eval probe 2026-12-04), and a key (count:sum of entity IDs) that changes when any part is re-created.
+local AquariumAt = function(_x, _y, _z)
+  local Vector3 = require("Vector3")
+  local sp = api.world.GetWorldAPIs().spatial
+  local nFlags = (sp.Flag_Scenery or 0) | (sp.Flag_NonStaticScenery or 0)
+  local n, nSum = 0, 0
+  for _, e in ipairs(sp:SphereQuery(Vector3:new(_x, _y + 5, _z), 20, nFlags, 0, 4000) or {}) do
+    n, nSum = n + 1, nSum + (tonumber(e) or 0)
+  end
+  return n, n .. ":" .. nSum
 end
 
 local OpenPathTool = function()
@@ -257,6 +285,7 @@ local FinishMPCase = function(_bPass, _sDetail, _sMeasure)
   rawset(global, "PZ2COOP_FORCE_EDITOR", nil)
   rawset(global, "PZ2COOP_TEST_KEEP_UNDO", nil)
   Bridge.SetLoopback(false)
+  Bridge.SetLoopLagMs(s.nLagMs or 0)
   CloseTool()
   Bridge.Log("MEASURE " .. mp.case.sName .. " " .. (_sMeasure or _sDetail))
   Record(mp.case.sName, _bPass, _sDetail)
@@ -361,6 +390,60 @@ local FinishPathCase = function(_c, _tRe)
   FinishMPCase(bPass, sDetail, sMeasure)
 end
 
+-- G1 persistence window: samples the mirrored copy every c_nStablePoll for c_nPersistS after it settled.
+local StartPersist = function(_c, _fnSample)
+  _c.fnSample = _fnSample
+  _c.tP0 = _fnSample()
+  _c.tPMin = {}
+  for k, v in pairs(_c.tP0) do
+    _c.tPMin[k] = v
+  end
+  _c.bKeyChanged = false
+  _c.nPersistAt, _c.nNextPoll = _c.nT, _c.nT + c_nStablePoll
+  _c.tCntP = PersistCounters()
+  _c.sPhase = "persist"
+end
+
+local StepPersist = function(_c)
+  if _c.nT < _c.nNextPoll then
+    return
+  end
+  _c.nNextPoll = _c.nT + c_nStablePoll
+  local t = _c.fnSample()
+  for k, v in pairs(t) do
+    if type(v) == "number" then
+      _c.tPMin[k] = math.min(_c.tPMin[k] or v, v)
+    end
+  end
+  _c.bKeyChanged = _c.bKeyChanged or (t.sKey ~= nil and t.sKey ~= _c.tP0.sKey)
+  if _c.nT - _c.nPersistAt < c_nPersistS then
+    return
+  end
+  local bPath = _c.tCase.sKind == "path"
+  local tCnt = PersistCounters()
+  local sKey = bPath and "nPath" or "nGroup"
+  -- Re-placements of the one mirrored object: since the send (whole case) and inside the settled window.
+  local nApplies, nWindow = tCnt[sKey] - _c.tCnt0[sKey], tCnt[sKey] - _c.tCntP[sKey]
+  local nRate, nWindowRate = nApplies / math.max(_c.nT, 1), nWindow / c_nPersistS
+  local bRate = nApplies >= 1 and nRate < 1 and nWindowRate < 1
+  local sRate = string.format("applies=%d rate=%.2f/s windowApplies=%d retries=%d lagMs=%d persist=%.0fs t=%.1fs",
+    nApplies, nRate, nWindow, tCnt.nRetry - _c.tCnt0.nRetry, Bridge.GetLoopLagMs(), c_nPersistS, _c.nT)
+  if bPath then
+    local f, tEnd, nRef = _c.tFirst, MeasureMirror(_c), _c.nRefChunks
+    local bPass = s.nExpRef ~= nil and nRef == s.nExpRef and f.nChunks == nRef and f.nDiff == 0 and f.nStray == 0 and
+      tEnd.nChunks == nRef and tEnd.nDiff == 0 and tEnd.nStray == 0 and _c.tPMin.nChunks == nRef and bRate
+    FinishMPCase(bPass, string.format("expRef=%s ref=%s first=%s minChunks=%s end=%s endDiff=%d endStray=%d %s",
+      tostring(s.nExpRef), tostring(nRef), tostring(f.nChunks), tostring(_c.tPMin.nChunks), tostring(tEnd.nChunks),
+      tEnd.nDiff, tEnd.nStray, sRate))
+    return
+  end
+  local p0, pMin = _c.tP0, _c.tPMin
+  local bPass = _c.nLanded ~= nil and _c.nLanded <= c_nPathTolCm and p0.nParts > 0 and pMin.nParts == p0.nParts and
+    t.nParts == p0.nParts and not _c.bKeyChanged and bRate
+  FinishMPCase(bPass, string.format("landed=%s parts=%d->min%d->%d recreated=%s %s", tostring(_c.nLanded), p0.nParts,
+    pMin.nParts, t.nParts, tostring(_c.bKeyChanged), sRate))
+end
+
 local StepMPCase = function()
   local mp = s.mp
   local RegionSync = require("PZ2Coop.RegionSync")
@@ -384,8 +467,9 @@ local StepMPCase = function()
       return
     end
     -- One clean spot per case, 55 m apart along z, so cases (and their probes + rings) never touch each other.
-    local x, z = mp.cx, mp.cz + 55 * mp.i
+    local x, z = mp.cx, mp.cz + 55 * (tCase.nSpot or mp.i)
     mp.case = {sName = tCase.sName, tCase = tCase, x = x, z = z, y = RaycastGroundY(x, z, 0), sPhase = "open", nT = 0, nT0 = s.nStageTime}
+    Bridge.SetLoopLagMs(tCase.nLagMs or s.nLagMs or 0)
     if tCase.bEditor then
       OpenPathTool()
     end
@@ -431,9 +515,15 @@ local StepMPCase = function()
     else
       SetRouteFlags()
       c.nGroups0 = AppliedGroups()
+      c.tCnt0 = PersistCounters()
       -- The fixture's group centre sat 6.9 m above its ground on the sender.
-      BuildSync.OnPacket({nType = 0x20, sFile = Bridge.GetPrefix() .. "test_aquarium.bin",
-        tData = {x = nX, y = nY + (mp.nAqHalfCm or 690), z = nZ}})
+      local tMsg = {sKind = "packet", nType = 0x20, sFile = Bridge.GetPrefix() .. "test_aquarium.bin",
+        tData = {x = nX, y = nY + (mp.nAqHalfCm or 690), z = nZ}}
+      if tCase.bPersist then
+        Bridge.InjectMsgForTest(tMsg) -- the friend's packet through the receive pump, so the loopback lag applies
+      else
+        BuildSync.OnPacket(tMsg)
+      end
       BuildSync.TakeLastGroupBox()
     end
     c.sPhase = "wait"
@@ -459,6 +549,7 @@ local StepMPCase = function()
       c.tMirGround0 = GroundGrid(c.x + c_nMirrorDxM, c.z)
       -- Real send: the local-edit route saves the area, loopback mirrors it 50 m east through the route under test.
       c.nEdits0, c.nVox0 = mp.nTerrainEdits, mp.nVoxelChanges
+      c.tCnt0 = PersistCounters()
       Bridge.SetLoopback(true)
       c.fnSetRouteFlags()
       RegionSync.TestSendPath(c.rRef)
@@ -473,6 +564,10 @@ local StepMPCase = function()
     StepPathUndoRedo(c)
     return
   end
+  if c.sPhase == "persist" then
+    StepPersist(c)
+    return
+  end
   -- wait phase
   if tCase.sKind == "path" then
     local nDyNow = RegionSync.TakeLastPathDy()
@@ -484,6 +579,12 @@ local StepMPCase = function()
     if (c.nLastDyAt ~= nil and c.nT - c.nLastDyAt >= nSettle) or c.nT >= 20.0 then
       if c.tFirst == nil then
         c.tFirst = MeasureMirror(c)
+        if tCase.bPersist then
+          StartPersist(c, function()
+            return {nChunks = RegionSync.TestPathChunks(c.rMirror)}
+          end)
+          return
+        end
         if tCase.bUndo then
           c.sPhase = "undo"
           StartUndoRedo(c, true)
@@ -512,6 +613,13 @@ local StepMPCase = function()
       local nGround = GridMaxDelta(c.tGrid, GroundGrid(c.x, c.z))
       local nGroundCm = math.floor(c.y * 100 + 0.5)
       local sBottom = c.tBox and tostring(math.floor(c.tBox.y0 - nGroundCm + 0.5)) or "nil"
+      if tCase.bPersist then
+        StartPersist(c, function()
+          local nParts, sKey = AquariumAt(c.x, c.y, c.z)
+          return {nParts = nParts, sKey = sKey}
+        end)
+        return
+      end
       if tCase.bProbe then
         if c.tBox ~= nil then
           mp.nAqHalfCm = math.floor((c.tBox.y1 - c.tBox.y0) / 2 + 0.5)

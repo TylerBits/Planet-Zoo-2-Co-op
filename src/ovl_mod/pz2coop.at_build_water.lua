@@ -16,6 +16,12 @@
 --                            deleting one junction must delete the friend's (BLD-04, water treatment network)
 --   bw_no_echo               nothing the friend's copies caused was sent back (rule 2): no packet of the plan
 --                            addresses the mirror side
+--   bw_bench_lag / bw_shop_lag (+ _persist)  G1: placed at 350 ms one-way lag, the friend's copy must still be the
+--                            same single object c_nPersistS later (guest builds flickered, then vanished)
+--   bw_terrain / bw_water (+ _persist)  G1: a dug pit, then a lake filled into it, at 350 ms lag; both must still
+--                            stand on the friend's side c_nPersistS later and the lake must not be re-created
+--   bw_habitat (+ _persist)  G1: a closed 4-wall barrier loop (fence pieces packet) at 350 ms lag must stand on the
+--                            friend's side as a habitat, with the same pieces c_nPersistS later
 local global = _G
 local api = global.api
 local string = global.string
@@ -25,6 +31,7 @@ local pairs = global.pairs
 local next = global.next
 local pcall = global.pcall
 local tostring = global.tostring
+local tonumber = global.tonumber
 local type = global.type
 local require = global.require
 local select = global.select
@@ -55,7 +62,14 @@ local c_tCases = {
   {sName = "bw_screen", sPart = "FAC_Guest_CustomScreen_Panel_2m", sEdit = "texture", sEditName = "bw_screen_texture"},
   {sName = "bw_sign", sPart = "LEG_AO_TextEdit_Sign_01", sEdit = "text", sEditName = "bw_sign_text"},
   {sName = "bw_pipe", bPipe = true},
+  -- G1 persistence at 350 ms one-way lag: the friend's copy must still be the same object c_nPersistS later.
+  {sName = "bw_bench_lag", sPart = "SO_Bench_01", nLagMs = 350, sPersistName = "bw_bench_lag_persist"},
+  {sName = "bw_shop_lag", sPart = "FAC_Guest_BerniesBakes", nLagMs = 350, sPersistName = "bw_shop_lag_persist"},
+  {sName = "bw_terrain_water", bTerrainWater = true, nLagMs = 350},
+  {sName = "bw_habitat_lag", bHabitat = true, nLagMs = 350},
 }
+local c_nPersistS = 10.0
+local c_nPitM = 3 -- depth of the dug pit below the ground
 
 Plan.Register = function(ctx)
   local s, Log, Record, SetStage = ctx.s, ctx.Log, ctx.Record, ctx.SetStage
@@ -336,6 +350,234 @@ Plan.Register = function(ctx)
     end
   end
 
+  -- Sum of a BuildSync counter family ("applied part <name>=n", ...) from its summary line.
+  local StatSum = function(_sPattern)
+    local n = 0
+    for sN in string.gmatch(require("PZ2Coop.BuildSync").Summary(), _sPattern) do
+      n = n + (tonumber(sN) or 0)
+    end
+    return n
+  end
+
+  -- Lakes around the friend's pit, and a key that changes when a lake is re-created.
+  local MirrorLakes = function(c)
+    local Vector3 = require("Vector3")
+    local gt = api.world.GetWorldAPIs().gameterrain
+    local bOk, tLakes = pcall(gt.FindLakesWithSphereCheck, gt, Vector3:new(c.x + c_nMirrorDxM, c.y - c_nPitM / 2, c.z), 6)
+    local t = {}
+    for _, n in ipairs(bOk and type(tLakes) == "table" and tLakes or {}) do
+      table.insert(t, tostring(n))
+    end
+    table.sort(t)
+    return #t, table.concat(t, ",")
+  end
+
+  -- How far (cm) the friend's ground at the pit centre sits below where it started.
+  local MirrorDepth = function(c)
+    return Cm(c.nGround0 - H.RaycastGroundY(c.x + c_nMirrorDxM, c.z, c.nGround0))
+  end
+
+  -- G1 terrain + water: a pit dug with the lower-to-plane brush, then a lake filled into it, both sent the way
+  -- TerrainSync / WaterSync send them (loopback mirrors both 50 m east, 350 ms late), then held c_nPersistS.
+  local StepTerrainWater = function(c, nT)
+    local nWantCm = c_nPitM * 100 / 2
+    if c.sPhase == "place" then
+      c.nGround0 = H.RaycastGroundY(c.x + c_nMirrorDxM, c.z, c.y)
+      c.nWater0 = StatSum("applied water add=(%d+)")
+      local nBottom = Cm(c.y - c_nPitM)
+      local tDabs = {}
+      for _ = 1, 4 do
+        table.insert(tDabs, {op = "chisel", x = Cm(c.x), y = nBottom, z = Cm(c.z), sz = 500, int = 1000, dx = 0,
+          dy = 1000, dz = 0, ox0 = Cm(c.x), oy0 = nBottom, oz0 = Cm(c.z)})
+      end
+      if api.json ~= nil and api.json.GetArrayMetatable ~= nil then
+        global.setmetatable(tDabs, api.json.GetArrayMetatable())
+      end
+      Bridge.SendPacket(0x23, nil, {k = "terrain", dabs = tDabs})
+      c.sPhase, c.nAt = "dig", s.nStageTime
+      return
+    end
+    if c.sPhase == "dig" then
+      local nDepth = MirrorDepth(c)
+      if nDepth >= nWantCm or nT >= c_nWait then
+        c.nDug = nDepth >= nWantCm and nDepth or nil
+        Record("bw_terrain", c.nDug ~= nil, string.format("mirrorDepth=%dcm want>=%dcm t=%.1fs", nDepth, nWantCm, nT))
+        Bridge.SendPacket(0x22, nil, {k = "water", op = "add", x = Cm(c.x), y = Cm(c.y - c_nPitM + 0.5), z = Cm(c.z)})
+        c.sPhase, c.nAt = "water", s.nStageTime
+      end
+      return
+    end
+    if c.sPhase == "water" then
+      local nLakes, sKey = MirrorLakes(c)
+      if nLakes >= 1 or nT >= c_nWait then
+        Record("bw_water", nLakes == 1, string.format("mirrorLakes=%d t=%.1fs", nLakes, nT))
+        c.sLake0, c.nMinLakes, c.nMinDepth, c.bRecreated = nLakes == 1 and sKey or nil, nLakes, MirrorDepth(c), false
+        c.sPhase, c.nAt, c.nNextPoll = "persist", s.nStageTime, 0
+      end
+      return
+    end
+    if c.sPhase == "persist" then
+      if nT < c.nNextPoll then
+        return
+      end
+      c.nNextPoll = nT + 0.5
+      local nLakes, sKey = MirrorLakes(c)
+      local nDepth = MirrorDepth(c)
+      c.nMinLakes, c.nMinDepth = math.min(c.nMinLakes, nLakes), math.min(c.nMinDepth, nDepth)
+      c.bRecreated = c.bRecreated or (nLakes >= 1 and sKey ~= c.sLake0)
+      if nT < c_nPersistS then
+        return
+      end
+      Record("bw_terrain_persist", c.nDug ~= nil and c.nMinDepth >= nWantCm and nDepth >= nWantCm,
+        string.format("dug=%s minDepth=%dcm endDepth=%dcm want>=%dcm lagMs=%d persist=%.0fs", tostring(c.nDug),
+          c.nMinDepth, nDepth, nWantCm, Bridge.GetLoopLagMs(), c_nPersistS))
+      local nAdds = StatSum("applied water add=(%d+)") - c.nWater0
+      Record("bw_water_persist", c.sLake0 ~= nil and c.nMinLakes == 1 and nLakes == 1 and not c.bRecreated and nAdds == 1,
+        string.format("lake0=%s minLakes=%d endLakes=%d recreated=%s waterAdds=%d lagMs=%d persist=%.0fs",
+          tostring(c.sLake0), c.nMinLakes, nLakes, tostring(c.bRecreated), nAdds, Bridge.GetLoopLagMs(), c_nPersistS))
+      -- Empty the friend's lake through the remote route (sent nowhere); the pit stays (the flat zoo is reloaded).
+      Bridge.SetLoopback(false)
+      require("PZ2Coop.WaterSync").OnPacket({nType = 0x22, tData = {k = "water", op = "remove",
+        x = Cm(c.x + c_nMirrorDxM), y = Cm(c.y - c_nPitM + 0.5), z = Cm(c.z)}})
+      c.sPhase, c.nAt = "settle", s.nStageTime
+    end
+  end
+
+  -- Barrier pieces and habitats inside the friend's 8 m loop, and a key that changes when a piece is re-created.
+  local MirrorLoop = function(c)
+    local nPosts, nPanels, nHabs, tPosts, tPanels = H.CountFenceInBox(c.x + c_nMirrorDxM + 4, c.y, c.z + 4, 8)
+    local tKeys = {}
+    for k in pairs(tPosts or {}) do
+      table.insert(tKeys, k)
+    end
+    for k in pairs(tPanels or {}) do
+      table.insert(tKeys, k)
+    end
+    table.sort(tKeys)
+    return {nPosts = nPosts, nPanels = nPanels, nHabs = nHabs, sKey = table.concat(tKeys, ",")}
+  end
+
+  -- The player's habitat gate on the loop's south wall: vanilla PlaceAttachableProp in an own change list (the
+  -- fw_habitat_gate_blueprint recipe, pz2coop.at_fences_water.lua). Closing the loop with it forms the habitat,
+  -- which RegionSync detects and sends as a habitat blueprint (the real sender route).
+  local QueueHabitatGate = function(c)
+    require("PZ2Coop.BuildSync").QueueJob(function()
+      local Vector3 = require("Vector3")
+      local tWorld = api.world.GetWorldAPIs()
+      local h = tWorld.editors:CreateUndoOperationsHierarchy()
+      pcall(function() h:SetBoundaryEditPreviewModeModifyVolumes(true) end)
+      h:SetPerformTerrainModificationsModifyVolumes(false)
+      local op = h:GetTerrainEditOperation()
+      tWorld.gameterrain:SetTerrainEditOpCollisionFlags(op, true, false, false, true, true,
+        tWorld.gameterrain.CheckLakesMode_WhenTerrainCollisionEnabled, false)
+      tWorld.gameterrain:SetTerrainEditOpGridRenderingEnabled(op, false)
+      local cl = h:GetHabitatBoundaryChangeList()
+      h:BeginVolumeModificationsBlock()
+      local vGate = Vector3:new(c.x + 4, H.RaycastGroundY(c.x + 4, c.z, c.y), c.z)
+      local bOk, sRes = pcall(function()
+        return tWorld.habitatboundary:PlaceAttachableProp("habitatgate", {oHabitatBoundaryChangeList = cl,
+          vPlacePoint = vGate, vFacingDirection = Vector3:new(0, 0, -1), vRayStart = Vector3:new(c.x + 4, c.y + 20, c.z),
+          vRayDir = Vector3:new(0, -1, 0), nSmoothness = 0, nPanelMode = 0, nHeightAngleStart = 0, nHeightAngleEnd = 0,
+          nWindowCutDistFromBase = 0, nWindowCutDistFromTop = 0, nBoundaryExtraFlags = 0, nTopRelativeHeight = 2.5,
+          nTopWorldHeight = vGate:GetY() + 2.5, bTopHeightWorldRelative = false, bBottomHeightWorldRelative = false,
+          bUseHeightDeadZones = false, nDeadZoneRange = 0.25, bAlignMultiSelectHeights = false,
+          sBoundaryType = "Brick_Red", sHabitatType = "Standard"})
+      end)
+      cl:RefreshAdjacentPosts()
+      h:EndVolumeModificationsBlock()
+      tWorld.habitatboundary:AddCashDeltaOperation(cl, false)
+      local undo = api.undo
+      local busyToken, previewToken = undo.PreviewChangeList(h:GetFullUndoChangeList())
+      while not undo.IsOperationComplete(busyToken) do coroutine.yield() end
+      h:BeginVolumeModificationsBlock()
+      h:SetPerformTerrainModificationsModifyVolumes(true)
+      h:EndVolumeModificationsBlock()
+      local bCan = undo.CanCommitPreview(previewToken)
+      while bCan == nil do
+        coroutine.yield()
+        bCan = undo.CanCommitPreview(previewToken)
+      end
+      local wt = bCan and undo.CommitPreview(previewToken) or undo.CancelPreview(previewToken)
+      while not undo.IsOperationComplete(wt) do coroutine.yield() end
+      undo.Checkpoint({sMode = "PZ2CoopTest"})
+      Log("bw: habitat gate placed=" .. tostring(bOk) .. " res=" .. tostring(sRes) .. " commit=" .. tostring(bCan))
+    end)
+  end
+
+  -- G1 barrier + habitat: a closed loop of 4 posts and 4 walls built here (through the remote route, so it is not
+  -- sent), then the player's gate closes it into a habitat that travels to the friend 350 ms late.
+  local StepHabitat = function(c, nT)
+    if c.sPhase == "place" then
+      Bridge.SetLoopback(false)
+      local tY = {}
+      for i, t in ipairs({{0, 0}, {8, 0}, {8, 8}, {0, 8}}) do
+        tY[i] = H.RaycastGroundY(c.x + t[1], c.z + t[2], c.y)
+      end
+      local p1 = H.MakePost(c.x, tY[1], c.z, 1, 0, "Brick_Red", 2.5)
+      local p2 = H.MakePost(c.x + 8, tY[2], c.z, 0, 1, "Brick_Red", 2.5)
+      local p3 = H.MakePost(c.x + 8, tY[3], c.z + 8, -1, 0, "Brick_Red", 2.5)
+      local p4 = H.MakePost(c.x, tY[4], c.z + 8, 0, -1, "Brick_Red", 2.5)
+      require("PZ2Coop.RegionSync").OnPacket({nType = 0x22, tData = {k = "fence", mode = "pieces", n = 8,
+        x0 = Cm(c.x - 3), y0 = Cm(tY[1] - 5), z0 = Cm(c.z - 3), x1 = Cm(c.x + 11), y1 = Cm(tY[1] + 8), z1 = Cm(c.z + 11),
+        posts = H.Arr(p1, p2, p3, p4), panels = H.Arr(H.MakePanel(1, 2, p1, p2, "Brick_Red"),
+          H.MakePanel(2, 3, p2, p3, "Brick_Red"), H.MakePanel(3, 4, p3, p4, "Brick_Red"), H.MakePanel(4, 1, p4, p1, "Brick_Red"))}})
+      c.sPhase, c.nAt = "loop", s.nStageTime
+      return
+    end
+    local nLP, nLPa, nLH = H.CountFenceInBox(c.x + 4, c.y, c.z + 4, 8)
+    if c.sPhase == "loop" then
+      if c.nLoopAt == nil and nLP >= 4 and nLPa >= 4 then
+        c.nLoopAt = nT
+      end
+      -- 4 s: RegionSync's post-apply ignore window around the loop is over, so the gate is the player's own edit.
+      if c.nLoopAt ~= nil and nT - c.nLoopAt >= 4.0 then
+        Bridge.SetLoopback(true)
+        QueueHabitatGate(c)
+        c.sPhase, c.nAt = "wait", s.nStageTime
+      elseif nT >= c_nWait then
+        Record("bw_habitat", false, string.format("own loop not built: posts=%d panels=%d", nLP, nLPa))
+        Record("bw_habitat_persist", false, "no habitat to hold")
+        c.sPhase, c.nAt = "settle", s.nStageTime
+      end
+      return
+    end
+    local t = MirrorLoop(c)
+    if c.sPhase == "wait" then
+      -- The friend's copy is the whole habitat: the same posts and walls as the original.
+      local bUp = nLH >= 1 and t.nHabs >= 1 and t.nPosts == nLP and t.nPanels == nLPa and t.nPosts >= 4
+      if c.nReachedAt == nil and bUp then
+        c.nReachedAt = nT
+      end
+      if (c.nReachedAt ~= nil and nT - c.nReachedAt >= 3.0) or nT >= c_nWait then
+        Record("bw_habitat", bUp, string.format("own(posts=%d panels=%d habitats=%d) mirror(posts=%d panels=%d habitats=%d) reachedAt=%s t=%.1fs",
+          nLP, nLPa, nLH, t.nPosts, t.nPanels, t.nHabs, tostring(c.nReachedAt), nT))
+        Bridge.SetLoopback(false)
+        c.t0, c.tMin, c.bRecreated = t, {nPosts = t.nPosts, nPanels = t.nPanels, nHabs = t.nHabs, nOwnHabs = nLH}, false
+        c.sPhase, c.nAt, c.nNextPoll = "persist", s.nStageTime, 0
+      end
+      return
+    end
+    if nT < c.nNextPoll then
+      return
+    end
+    c.nNextPoll = nT + 0.5
+    for k, v in pairs(c.tMin) do
+      c.tMin[k] = math.min(v, k == "nOwnHabs" and nLH or t[k])
+    end
+    c.bRecreated = c.bRecreated or t.sKey ~= c.t0.sKey
+    if nT < c_nPersistS then
+      return
+    end
+    Record("bw_habitat_persist", c.t0.nPosts >= 4 and c.t0.nPanels >= 4 and c.t0.nHabs >= 1 and
+      c.tMin.nPosts == c.t0.nPosts and c.tMin.nPanels == c.t0.nPanels and c.tMin.nHabs == c.t0.nHabs and
+      t.nPosts == c.t0.nPosts and t.nPanels == c.t0.nPanels and t.nHabs == c.t0.nHabs and not c.bRecreated and
+      c.tMin.nOwnHabs >= 1,
+      string.format("posts=%d->min%d->%d panels=%d->min%d->%d habitats=%d->min%d->%d recreated=%s ownHabitatsMin=%d lagMs=%d persist=%.0fs",
+        c.t0.nPosts, c.tMin.nPosts, t.nPosts, c.t0.nPanels, c.tMin.nPanels, t.nPanels, c.t0.nHabs, c.tMin.nHabs, t.nHabs,
+        tostring(c.bRecreated), c.tMin.nOwnHabs, Bridge.GetLoopLagMs(), c_nPersistS))
+    c.sPhase, c.nAt = "settle", s.nStageTime
+  end
+
   local StepCase = function()
     local bw = s.bw
     if bw == nil then
@@ -372,8 +614,9 @@ Plan.Register = function(ctx)
       c = {tCase = tCase, x = x, z = z, y = H.RaycastGroundY(x, z, 0), sPhase = "place", nAt = s.nStageTime}
       bw.c = c
       Bridge.SetLoopback(not tCase.bReplay)
+      Bridge.SetLoopLagMs(tCase.nLagMs or s.nLagMs or 0)
       bw.tLastPart = nil
-      if tCase.bPipe then
+      if tCase.bPipe or tCase.bTerrainWater or tCase.bHabitat then
         return
       end
       if tCase.bWalk then
@@ -388,6 +631,14 @@ Plan.Register = function(ctx)
     local nT = s.nStageTime - c.nAt
     if tCase.bPipe and c.sPhase ~= "settle" then
       StepPipe(c, nT)
+      return
+    end
+    if tCase.bTerrainWater and c.sPhase ~= "settle" then
+      StepTerrainWater(c, nT)
+      return
+    end
+    if tCase.bHabitat and c.sPhase ~= "settle" then
+      StepHabitat(c, nT)
       return
     end
     if c.sPhase == "walk" then
@@ -464,6 +715,13 @@ Plan.Register = function(ctx)
         if tCase.bWalk then
           require("Editors.Shared.BaseUIMode").SetNewMode("Select")
         end
+        if tCase.sPersistName ~= nil then
+          c.nMirrorPid0, c.nLocalPid0 = nMirror == 1 and next(tMirror) or nil, nLocal == 1 and next(tLocal) or nil
+          c.nMinM, c.nMaxM, c.nMinL, c.nMaxL, c.bRecreated = nMirror, nMirror, nLocal, nLocal, false
+          c.nParts0 = StatSum("applied part[^=]*=(%d+)")
+          c.sPhase, c.nAt, c.nNextPoll = "persist", s.nStageTime, 0
+          return
+        end
         local tEdit = c_tEdits[tCase.sEdit or ""]
         if tEdit == nil or nLocal ~= 1 then
           c.sPhase = "clear"
@@ -505,6 +763,31 @@ Plan.Register = function(ctx)
             tostring(c.nReachedAt), nT, tEdit.fnDetail and tEdit.fnDetail(c, nLocalPid, nMirrorPid) or ""))
         c.sPhase = "clear"
       end
+      return
+    end
+    if c.sPhase == "persist" then
+      if nT < c.nNextPoll then
+        return
+      end
+      c.nNextPoll = nT + 0.5
+      local nMirror, tMirror = PartsNear(tCase.sPart, c.x + c_nMirrorDxM, c.y, c.z)
+      local nLocal, tLocal = PartsNear(tCase.sPart, c.x, c.y, c.z)
+      nMirror, nLocal = nMirror - c.nM0, nLocal - c.n0
+      c.nMinM, c.nMaxM = math.min(c.nMinM, nMirror), math.max(c.nMaxM, nMirror)
+      c.nMinL, c.nMaxL = math.min(c.nMinL, nLocal), math.max(c.nMaxL, nLocal)
+      -- A different placement ID at the spot: the copy was removed and placed again (the flicker).
+      c.bRecreated = c.bRecreated or (nMirror >= 1 and tMirror[c.nMirrorPid0] == nil) or
+        (nLocal >= 1 and tLocal[c.nLocalPid0] == nil)
+      if nT < c_nPersistS then
+        return
+      end
+      local nApplies = StatSum("applied part[^=]*=(%d+)") - c.nParts0
+      Record(tCase.sPersistName, c.nMirrorPid0 ~= nil and c.nLocalPid0 ~= nil and c.nMinM == 1 and c.nMaxM == 1 and
+        c.nMinL == 1 and c.nMaxL == 1 and not c.bRecreated and nApplies / c_nPersistS < 1,
+        string.format("part=%s mirror=%d..%d local=%d..%d recreated=%s windowApplies=%d lagMs=%d persist=%.0fs",
+          tCase.sPart, c.nMinM, c.nMaxM, c.nMinL, c.nMaxL, tostring(c.bRecreated), nApplies, Bridge.GetLoopLagMs(),
+          c_nPersistS))
+      c.sPhase = "clear"
       return
     end
     if c.sPhase == "clear" then
