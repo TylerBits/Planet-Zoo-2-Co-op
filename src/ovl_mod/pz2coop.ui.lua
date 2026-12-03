@@ -166,6 +166,73 @@ local SendForPlayer = function(_sCmd, _sId)
   end
 end
 
+-- Validated QOL settings (persisted by the DLL in coop_prefs.txt).
+local c_tEnumOptions = {
+  cam_view = {last = true, first = true, third = true},
+  cam_shoulder = {right = true, center = true, left = true},
+  name_tags = {always = true, onfoot = true, off = true},
+  hud_ping = {off = true, warn = true, always = true},
+  notifications = {all = true, important = true, off = true},
+  default_privacy = {friends = true, public = true},
+  default_role = {friends_builder = true, all_builder = true, all_viewer = true},
+  speed_control = {everyone = true, builders = true, host = true},
+}
+local c_tBoolOptions = {
+  veh_free_roam = true,
+  veh_auto_gates = true,
+  sprint_fov = true,
+  mob_sync = true,
+}
+local c_tVisitorCaps = {[0] = true, [50] = true, [100] = true, [200] = true}
+
+local ApplySetting = function(_sArg)
+  local sKey, sVal = string.match(_sArg or "", "^([%w_]+)=([%w_]+)$")
+  if sKey == nil or sVal == nil then
+    return
+  end
+  local tPrefs = Bridge.GetPrefs and Bridge.GetPrefs()
+  if tPrefs == nil then
+    return
+  end
+  local sWire = nil
+  if c_tBoolOptions[sKey] then
+    if sVal == "on" or sVal == "1" or sVal == "true" then
+      tPrefs[sKey] = true
+      sWire = "1"
+    elseif sVal == "off" or sVal == "0" or sVal == "false" then
+      tPrefs[sKey] = false
+      sWire = "0"
+    end
+  elseif c_tEnumOptions[sKey] ~= nil then
+    if c_tEnumOptions[sKey][sVal] then
+      tPrefs[sKey] = sVal
+      sWire = sVal
+    end
+  elseif sKey == "veh_speed" or sKey == "walk_speed" then
+    local n = tonumber(sVal)
+    if n ~= nil then
+      n = math.max(50, math.min(250, math.floor(n / 5 + 0.5) * 5))
+      tPrefs[sKey] = n
+      sWire = tostring(n)
+    end
+  elseif sKey == "visitor_cap" then
+    local n = tonumber(sVal)
+    if n ~= nil and c_tVisitorCaps[n] then
+      tPrefs[sKey] = n
+      sWire = tostring(n)
+    end
+  end
+  if sWire ~= nil then
+    Bridge.SendCommand("prefs", {[sKey] = sWire})
+    if sKey == "veh_free_roam" then
+      local Vehicles = GetVehicles()
+      if Vehicles ~= nil and Vehicles.SyncFreeRoamSetting ~= nil then
+        Vehicles.SyncFreeRoamSetting()
+      end
+    end
+  end
+end
+
 -- Kept by the DLL across game starts; also set here at once so the room code never shows for another moment.
 local SetPref = function(_sKey, _sField, _sArg)
   if _sArg == "on" or _sArg == "off" then
@@ -232,8 +299,12 @@ local c_tCommands = {
       Bridge.SendCommand("privacy", {type = _sArg})
     end
   end,
-  -- Solo test mode, offered only while hosting with nobody connected.
+  -- Solo test mode, offered only in dev builds while hosting with nobody connected.
   loopback = function(_sArg)
+    local bMetaOk, tMeta = pcall(require, "PZ2Coop.Build_Meta")
+    if bMetaOk and type(tMeta) == "table" and tMeta.IS_DEV == false then
+      return
+    end
     if _sArg == "on" and Bridge.GetRole() == "host" and not Bridge.IsPeerConnected() then
       Bridge.SetLoopback(true)
     elseif _sArg == "off" then
@@ -241,6 +312,10 @@ local c_tCommands = {
     end
   end,
   testjoin = function()
+    local bMetaOk, tMeta = pcall(require, "PZ2Coop.Build_Meta")
+    if bMetaOk and type(tMeta) == "table" and tMeta.IS_DEV == false then
+      return
+    end
     if Bridge.IsLoopback() then
       Bridge.RequestTestJoin()
     end
@@ -256,6 +331,18 @@ local c_tCommands = {
     local Presence = GetPresence()
     if Presence ~= nil and Presence.RequestViewFriend ~= nil then
       Presence.RequestViewFriend(tonumber(_sArg))
+    end
+  end,
+  returnentrance = function()
+    local Presence = GetPresence()
+    if Presence ~= nil and Presence.TeleportToEntrance ~= nil then
+      Presence.TeleportToEntrance()
+    end
+  end,
+  movefriend = function(_sArg)
+    local Presence = GetPresence()
+    if Presence ~= nil and Presence.StartDragGuest ~= nil then
+      Presence.StartDragGuest(tonumber(_sArg))
     end
   end,
   -- A Steam ID, or nothing for every guest.
@@ -286,10 +373,28 @@ local c_tCommands = {
   hudcode = function(_sArg)
     SetPref("hud_code", "bHudCode", _sArg)
   end,
+  setting = function(_sArg)
+    ApplySetting(_sArg)
+  end,
+  resetprefs = function()
+    if Bridge.ResetPrefsLocal ~= nil then
+      Bridge.ResetPrefsLocal()
+    end
+    Bridge.SendCommand("prefs", {reset = "1"})
+    local Vehicles = GetVehicles()
+    if Vehicles ~= nil and Vehicles.SyncFreeRoamSetting ~= nil then
+      Vehicles.SyncFreeRoamSetting()
+    end
+  end,
   copy = function()
     local sCode = Bridge.GetSession().sCode
     if sCode ~= nil then
       Bridge.SendCommand("clipboard", {text = sCode})
+    end
+  end,
+  dismiss_disconnect = function()
+    if Bridge.ClearDisconnectReason ~= nil then
+      Bridge.ClearDisconnectReason()
     end
   end,
   -- Radial Emote & Prop Wheel (pz2coop.actions.lua).
@@ -398,8 +503,10 @@ end
 local LoadFromMenu = function(_sFile)
   local tEnvironment = Bridge.GetStartScreenEnvironment()
   if tEnvironment == nil then
-    Bridge.Log("menu join: host zoo arrived but the start screen is gone, not loading " .. tostring(_sFile))
-    return
+    Bridge.Log("menu join: host zoo arrived but the start screen is gone, aborting load of " .. tostring(_sFile))
+    Bridge.GetSession().sError = "zoo_transfer_failed"
+    Bridge.SendCommand("leave")
+    return false
   end
   local sMode = Bridge.GetHostGameMode and Bridge.GetHostGameMode() or "Sandbox"
   local sScenario = Bridge.GetHostScenarioCode and Bridge.GetHostScenarioCode() or nil
@@ -413,24 +520,33 @@ local LoadFromMenu = function(_sFile)
     SaveGuard.Install()
     SaveGuard.SyncAutosaveState()
   end
+  local tGameEnv = (api.game ~= nil and api.game.GetEnvironment ~= nil and api.game.GetEnvironment()) or tEnvironment
   local bOk, bLoaded, sError = pcall(function()
-    local nextWorld = tEnvironment:RequireInterface("Interfaces.INextWorldDataManager")
+    local nextWorld = tGameEnv:RequireInterface("Interfaces.INextWorldDataManager")
     nextWorld:SetIsWildArea(bWild)
     nextWorld:SetGameMode(sMode)
-    if sScenario ~= nil and nextWorld.SetScenarioCode ~= nil then
-      nextWorld:SetScenarioCode(sScenario)
+    if nextWorld.SetScenarioCode ~= nil then
+      nextWorld:SetScenarioCode(sScenario) -- explicitly clears stale scenario code (nil) for Sandbox
+    end
+    if sScenario == nil and nextWorld.SetIsCareerExport ~= nil then
+      nextWorld:SetIsCareerExport(false)
     end
     if sDiff ~= nil and nextWorld.SetGameDifficulty ~= nil then
       nextWorld:SetGameDifficulty(sDiff)
     end
-    return tEnvironment:RequireInterface("Interfaces.IParkLoadSaveManager"):RequestLoadParkFromFile(_sFile)
+    return tGameEnv:RequireInterface("Interfaces.IParkLoadSaveManager"):RequestLoadParkFromFile(_sFile)
   end)
   Bridge.Log("menu join: loading host zoo (" .. sMode ..
-    (sScenario and (" scenario=" .. sScenario) or "") .. ") " .. tostring(_sFile) .. ": " .. tostring(bOk) .. " " ..
-    tostring(bLoaded) .. " " .. tostring(sError))
+    (sScenario and (" scenario=" .. sScenario) or "") ..
+    (sDiff and (" diff=" .. sDiff) or "") ..
+    " wild=" .. tostring(bWild) .. ") " .. tostring(_sFile) .. ": ok=" .. tostring(bOk) .. " loaded=" ..
+    tostring(bLoaded) .. " err=" .. tostring(sError))
   if not bOk or bLoaded == false then
     Bridge.GetSession().sError = "zoo_transfer_failed"
+    Bridge.SendCommand("leave")
+    return false
   end
+  return true
 end
 
 -- ---- state for the JS side -----------------------------------------------------------------------
@@ -459,9 +575,14 @@ local BuildPlayers = function(_Presence)
   for nSlot = 0, 31 do
     local t = tPlayers[nSlot]
     if t ~= nil then
+      local tJoin = nSelf == 0 and Bridge.GetHostJoinStage ~= nil and Bridge.GetHostJoinStage(nSlot) or nil
       table.insert(tOut, {slot = nSlot, id = t.sId, name = t.sName, role = t.sRole, me = nSlot == nSelf,
         repair = nSelf == 0 and Bridge.NeedsRepair ~= nil and Bridge.NeedsRepair(nSlot) or nil,
-        pose = nSlot ~= nSelf and _Presence ~= nil and _Presence.HasFriend(nSlot) or nil})
+        pose = nSlot ~= nSelf and _Presence ~= nil and _Presence.HasFriend(nSlot) or nil,
+        walking = nSlot ~= nSelf and _Presence ~= nil and _Presence.IsFriendWalking ~= nil and _Presence.IsFriendWalking(nSlot) or nil,
+        joinStage = tJoin and tJoin.sStage or nil,
+        joinPct = tJoin and tJoin.nPct or nil,
+        joinSecs = tJoin and math.floor(tJoin.nAge or 0) or nil})
     end
   end
   return tOut
@@ -524,9 +645,12 @@ local BuildState = function()
     players = BuildPlayers(Presence),
     maxPlayers = tSession.nMaxPlayers,
     hostMissing = sRole == "host" and Bridge.GetHostMissing ~= nil and HostMissingText() or nil,
+    hostJoin = sRole == "host" and Bridge.GetActiveHostJoin ~= nil and Bridge.GetActiveHostJoin() or nil,
+    disconnectReason = tSession.sDisconnectReason,
     bans = s.bScreenOpen and BuildBans(tSession) or nil,
     streamer = bStreamer,
     hudCode = tSession.bHudCode == true,
+    prefs = Bridge.GetPrefs and Bridge.GetPrefs() or nil,
     hasCode = tSession.sCode ~= nil,
     friendPose = Presence ~= nil and Presence.HasFriend() or nil,
     hasVehicle = Vehicles ~= nil and Vehicles.HasVehicle ~= nil and Vehicles.HasVehicle() or nil,
@@ -554,7 +678,17 @@ local BuildState = function()
     versionMismatch = Bridge.GetVersionMismatch and Bridge.GetVersionMismatch() or nil,
     friendsAvailable = tSession.bFriendsAvailable,
     friends = tFriends,
-    loopback = Bridge.IsLoopback(),
+    dev = (function()
+      local bMetaOk, tMeta = pcall(require, "PZ2Coop.Build_Meta")
+      return not (bMetaOk and type(tMeta) == "table" and tMeta.IS_DEV == false)
+    end)(),
+    loopback = (function()
+      local bMetaOk, tMeta = pcall(require, "PZ2Coop.Build_Meta")
+      if bMetaOk and type(tMeta) == "table" and tMeta.IS_DEV == false then
+        return false
+      end
+      return Bridge.IsLoopback()
+    end)(),
   }
 end
 
@@ -610,6 +744,9 @@ UI.IsScreenOpen = function()
   return s.bScreenOpen
 end
 
+UI.LoadFromMenu = LoadFromMenu
+UI.BuildState = BuildState
+
 -- Called every frame from the GameScript.OnAdvance wrap (menu and parks).
 UI.Update = function(_nDeltaTime)
   s.nClock = s.nClock + _nDeltaTime
@@ -624,6 +761,19 @@ UI.Update = function(_nDeltaTime)
   local sMenuLoad = Bridge.TakeMenuLoad()
   if sMenuLoad ~= nil then
     LoadFromMenu(sMenuLoad)
+  end
+  if Bridge.TakePendingInviteLobby ~= nil and Bridge.IsStartScreenActive() and Bridge.GetRole() == "none" and CanJoin() then
+    local sInviteLobby = Bridge.TakePendingInviteLobby()
+    if sInviteLobby ~= nil then
+      Bridge.Log("steam invite: auto-joining lobby " .. sInviteLobby .. " from start screen")
+      if Bridge.ClearDisconnectReason ~= nil then
+        Bridge.ClearDisconnectReason()
+      end
+      Bridge.GetSession().sError = nil
+      s.bBusy = true
+      s.nBusySince = s.nClock
+      Bridge.SendCommand("join", {lobby = sInviteLobby})
+    end
   end
   local sAutotest = Bridge.TakeAutotestPlan and Bridge.TakeAutotestPlan() or nil
   if sAutotest ~= nil then

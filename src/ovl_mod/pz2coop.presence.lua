@@ -486,29 +486,206 @@ local Place = function(_tRec, _nX, _nY, _nZ, _nYaw, _nPitch, _nRoll)
 end
 
 -- ---- name label (shared WidgetType_WidgetLabel, as editors.volume.volumeedithelper.lua:599-608) ------
+-- Multiplexes WidgetType_WidgetLabel on UIBillboardWidgetsManager so vanilla build tools (paths,
+-- barriers, camera routes) own slots 1..V and co-op name tags append at V+1..V+C without ever
+-- clearing or overwriting vanilla labels (BUG-06).
 local LabelManager = function()
   local worldScript = api.world.GetScript(api.world.GetActive())
   return worldScript.tEnvironment:RequireInterface("Interfaces.IUIBillboardWidgetsManager"),
     WorldAPIs().billboardwidgets.WidgetType_WidgetLabel
 end
 
-local PushLabels = function()
-  local manager, nType = LabelManager()
-  local tLabels = {}
-  for _, p in pairs(s.tPlayers) do
-    if p.tLabelPos ~= nil then
+local Pref = function(_sKey, _vDefault)
+  local tPrefs = Bridge.GetPrefs and Bridge.GetPrefs()
+  if tPrefs ~= nil and tPrefs[_sKey] ~= nil then
+    return tPrefs[_sKey]
+  end
+  return _vDefault
+end
+
+local PushLabels
+do
+  local c_nLabelAtlasMax = 64 -- BillboardedWidgetLabels 4x16 UI2 texture atlas
+
+  local FlushLabelMux = function(_manager, _mux, _bVanillaChanged, _bRecreateContext)
+    local nV = #_mux.tVanillaData
+    local nCMax = math.max(0, c_nLabelAtlasMax - nV)
+    local nC = math.min(#_mux.tCoopData, nCMax)
+    if nV == 0 and nC == 0 then
+      if _mux.bActive or _bVanillaChanged then
+        _mux.bActive = false
+        _mux.nLastV, _mux.nLastC, _mux.nMaxInfo = 0, 0, 0
+        _mux.fnOrigClear(_manager, _mux.nType, _bRecreateContext)
+      end
+      return
+    end
+    local tMerged = {}
+    for i = 1, nV do
+      tMerged[i] = _mux.tVanillaData[i]
+      if i > _mux.nMaxInfo then
+        _mux.fnOrigSetInfo(_manager, _mux.nType, i, _mux.tVanillaInfo[i] or _mux.tVanillaData[i] or {sLabel = ""})
+        _mux.nMaxInfo = i
+      elseif _mux.tVanillaInfo[i] ~= nil and (not _bVanillaChanged or _mux.nLastV ~= nV) then
+        _mux.fnOrigSetInfo(_manager, _mux.nType, i, _mux.tVanillaInfo[i])
+      end
+    end
+    for j = 1, nC do
+      local nIdx = nV + j
+      tMerged[nIdx] = _mux.tCoopData[j]
+      _mux.fnOrigSetInfo(_manager, _mux.nType, nIdx, _mux.tCoopInfo[j])
+      if nIdx > _mux.nMaxInfo then
+        _mux.nMaxInfo = nIdx
+      end
+    end
+    _mux.fnOrigSetData(_manager, _mux.nType, tMerged)
+    _mux.bActive = true
+    _mux.nLastV, _mux.nLastC = nV, nC
+  end
+
+  local EnsureLabelMux = function(_manager, _nType)
+    if _manager == nil or _nType == nil then
+      return nil
+    end
+    local mux = _manager.__pz2CoopLabelMux
+    if mux ~= nil and mux.nType == _nType then
+      return mux
+    end
+    mux = {
+      nType = _nType,
+      tVanillaData = {},
+      tVanillaInfo = {},
+      tCoopData = {},
+      tCoopInfo = {},
+      nLastV = 0,
+      nLastC = 0,
+      nMaxInfo = 0,
+      bActive = false,
+      fnOrigSetData = _manager.SetBillboardWidgetData,
+      fnOrigSetInfo = _manager.SetBillboardWidgetUIInfo,
+      fnOrigClear = _manager.ClearBillboardWidgetData,
+    }
+    _manager.__pz2CoopLabelMux = mux
+    _manager.SetBillboardWidgetUIInfo = function(self, _nWidgetType, _nIndex, _tInfo)
+      if _nWidgetType ~= mux.nType then
+        return mux.fnOrigSetInfo(self, _nWidgetType, _nIndex, _tInfo)
+      end
+      mux.tVanillaInfo[_nIndex] = _tInfo
+      if _nIndex > mux.nMaxInfo then
+        for k = mux.nMaxInfo + 1, _nIndex - 1 do
+          mux.fnOrigSetInfo(self, _nWidgetType, k, mux.tVanillaInfo[k] or {sLabel = ""})
+        end
+        mux.nMaxInfo = _nIndex
+      end
+      return mux.fnOrigSetInfo(self, _nWidgetType, _nIndex, _tInfo)
+    end
+    _manager.SetBillboardWidgetData = function(self, _nWidgetType, _tData)
+      if _nWidgetType ~= mux.nType then
+        return mux.fnOrigSetData(self, _nWidgetType, _tData)
+      end
+      local tCopy = {}
+      if type(_tData) == "table" then
+        for i = 1, #_tData do
+          tCopy[i] = _tData[i]
+        end
+      end
+      mux.tVanillaData = tCopy
+      if #tCopy == 0 then
+        mux.tVanillaInfo = {}
+      end
+      FlushLabelMux(self, mux, true, true)
+    end
+    _manager.ClearBillboardWidgetData = function(self, _nWidgetType, _bRecreateContext)
+      if _nWidgetType ~= mux.nType then
+        return mux.fnOrigClear(self, _nWidgetType, _bRecreateContext)
+      end
+      mux.tVanillaData = {}
+      mux.tVanillaInfo = {}
+      FlushLabelMux(self, mux, true, _bRecreateContext)
+    end
+    return mux
+  end
+
+  local CoopLabelsEqual = function(_tOld, _tNew)
+    if #_tOld ~= #_tNew then
+      return false
+    end
+    for i = 1, #_tNew do
+      local a, b = _tOld[i], _tNew[i]
+      if a.sLabel ~= b.sLabel or a.nOpacity ~= b.nOpacity then
+        return false
+      end
+      local va, vb = a.vPos, b.vPos
+      if math.abs(va:GetX() - vb:GetX()) > 0.005 or math.abs(va:GetY() - vb:GetY()) > 0.005 or
+        math.abs(va:GetZ() - vb:GetZ()) > 0.005 then
+        return false
+      end
+    end
+    return true
+  end
+
+  local ClearCoopLabels = function()
+    if not s.bLabelsPushed then
+      return
+    end
+    s.bLabelsPushed = false
+    local bOk, manager, nType = pcall(LabelManager)
+    if not bOk or manager == nil or nType == nil then
+      return
+    end
+    local mux = EnsureLabelMux(manager, nType)
+    if mux == nil then
+      return
+    end
+    mux.tCoopData = {}
+    mux.tCoopInfo = {}
+    FlushLabelMux(manager, mux, false, true)
+  end
+  s.fnClearCoopLabels = ClearCoopLabels
+
+  PushLabels = function()
+    local manager, nType = LabelManager()
+    local mux = EnsureLabelMux(manager, nType)
+    if mux == nil then
+      return
+    end
+    local sMode = Pref("name_tags", "always")
+    if sMode == "off" then
+      ClearCoopLabels()
+      return
+    end
+    if sMode == "onfoot" then
+      local sUi = CurrentUIMode()
+      if sUi ~= "WalkingCamera" and sUi ~= "DriveVehicle" then
+        ClearCoopLabels()
+        return
+      end
+    end
+    local tOrder = {}
+    for _, p in pairs(s.tPlayers) do
+      if p.tLabelPos ~= nil then
+        tOrder[#tOrder + 1] = p
+      end
+    end
+    if #tOrder == 0 then
+      ClearCoopLabels()
+      return
+    end
+    table.sort(tOrder, function(a, b)
+      return (a.nSlot or 0) < (b.nSlot or 0)
+    end)
+    local tLabels = {}
+    for _, p in ipairs(tOrder) do
       tLabels[#tLabels + 1] = {sLabel = p.sLabel, vPos = Vector3:new(p.tLabelPos.x, p.tLabelPos.y, p.tLabelPos.z),
         nOpacity = 0.5}
     end
+    if s.bLabelsPushed and CoopLabelsEqual(mux.tCoopData, tLabels) then
+      return
+    end
+    mux.tCoopData = tLabels
+    mux.tCoopInfo = tLabels
+    s.bLabelsPushed = true
+    FlushLabelMux(manager, mux, false, true)
   end
-  if #tLabels == 0 then
-    manager:ClearBillboardWidgetData(nType)
-    return
-  end
-  for n, tLabel in ipairs(tLabels) do
-    manager:SetBillboardWidgetUIInfo(nType, n, tLabel)
-  end
-  manager:SetBillboardWidgetData(nType, tLabels)
 end
 
 -- Sets the player's label; PushLabels draws them all.
@@ -527,6 +704,10 @@ local ShowLabel = function(_p, _nX, _nY, _nZ)
   if sSafe == "" then
     sSafe = "Friend"
   end
+  local tIntent = _p.tBuildIntent
+  if tIntent ~= nil and tIntent.sLabel ~= nil and s.nClock - (tIntent.nRxAt or 0) <= 2.5 then
+    sSafe = sSafe .. " [" .. tIntent.sLabel .. "]"
+  end
   _p.sLabel = "[STRING_LITERAL:Value=|" .. sSafe .. "|]"
   _p.tLabelPos = {x = _nX, y = _nY, z = _nZ}
 end
@@ -539,6 +720,15 @@ local HideLabel = function(_p)
 end
 
 -- ---- own pose -> packet -------------------------------------------------------------------------
+s.tBuildIntentLabels = {
+  build = "Building",
+  bp = "Blueprint",
+  path = "Path",
+  fence = "Fence",
+  terrain = "Terrain",
+  demolish = "Demolish",
+}
+
 local WalkingHeight = function()
   local bOk, WalkingCamera = pcall(require, "Components.Cameras.WalkingCamera")
   return bOk and WalkingCamera.GetDefaultWalkingHeight() or 1.55
@@ -551,6 +741,7 @@ local SendPose = function()
     return
   end
   local tPacket = {cx = vPos:GetX(), cy = vPos:GetY(), cz = vPos:GetZ(), yaw = vYPR:GetX(), pitch = vYPR:GetY()}
+  local sIntentTag, bx, by, bz = nil, nil, nil, nil
   if cameraModeManager:GetCurrentModeName() == "Walking" then
     tPacket.m = s.bThirdPerson and 2 or 1
     if s.tSeatOverride ~= nil then
@@ -570,8 +761,66 @@ local SendPose = function()
     local tFinal = cameraModeManager:GetCameraDataFinal()
     local vCentre = tFinal and tFinal.vCentrePos or vPos
     tPacket.px, tPacket.py, tPacket.pz = vCentre:GetX(), vCentre:GetY(), vCentre:GetZ()
+    -- Capture live build-intent tag + optional ghost position (sent on unreliable JSON 0x13 k = "bintent").
+    local bOkBs, BuildSync = pcall(require, "PZ2Coop.BuildSync")
+    local sTool = bOkBs and type(BuildSync) == "table" and type(BuildSync.GetTool) == "function" and BuildSync.GetTool() or nil
+    if type(sTool) == "string" and sTool ~= "" and sTool ~= "none" then
+      local sLow = string.lower(sTool)
+      if string.find(sLow, "demolish", 1, true) or string.find(sLow, "delete", 1, true) then
+        sIntentTag = "demolish"
+      elseif string.find(sLow, "blueprint", 1, true) then
+        sIntentTag = "bp"
+      elseif string.find(sLow, "terrain", 1, true) or string.find(sLow, "water", 1, true) then
+        sIntentTag = "terrain"
+      elseif string.find(sLow, "path", 1, true) or string.find(sLow, "volume", 1, true) then
+        sIntentTag = "path"
+      elseif string.find(sLow, "boundary", 1, true) or string.find(sLow, "barrier", 1, true) or
+          string.find(sLow, "fence", 1, true) or string.find(sLow, "habitat", 1, true) then
+        sIntentTag = "fence"
+      elseif string.find(sLow, "placement", 1, true) or string.find(sLow, "brush", 1, true) or
+          string.find(sLow, "scenery", 1, true) then
+        sIntentTag = "build"
+      end
+    end
+    local bPreview = false
+    pcall(function()
+      bPreview = api.undo ~= nil and api.undo.IsPreviewingChangeList ~= nil and api.undo.IsPreviewingChangeList() == true
+    end)
+    if sIntentTag == nil and bPreview then
+      sIntentTag = "build"
+    end
+    if sIntentTag ~= nil then
+      pcall(function()
+        local BaseEditMode = require("Editors.Shared.BaseEditMode")
+        local mode = WorldAPIs().ModeHelperComponent:GetCurrentMode(BaseEditMode.GetModeHelperEntity())
+        local mo = type(mode) == "table" and (mode.moveObject or mode.cMoveObject or mode.cShapeStampMoveObject) or nil
+        if mo ~= nil then
+          local v = mo.GetPosition ~= nil and mo:GetPosition() or
+            (mo.GetTransform ~= nil and mo:GetTransform():GetPosition() or nil)
+          if v ~= nil then
+            local x, y, z = v:GetX(), v:GetY(), v:GetZ()
+            if type(x) == "number" and x == x and type(y) == "number" and y == y and type(z) == "number" and z == z then
+              bx, by, bz = x, y, z
+            end
+          end
+        end
+      end)
+    end
   end
   Bridge.SendPacket(c_nCursor, nil, tPacket)
+  -- Broadcast build-intent on unreliable JSON 0x13 only while active (or once to clear when exiting a tool).
+  if sIntentTag ~= nil then
+    local sSig = sIntentTag .. ":" .. (bx and string.format("%.1f,%.1f,%.1f", bx, by, bz) or "")
+    if sSig ~= s.sLastIntentSig or (s.nClock - (s.nLastIntentAt or -1e9)) >= 0.25 then
+      s.sLastIntentSig = sSig
+      s.nLastIntentAt = s.nClock
+      Bridge.SendPacket(0x13, nil, {k = "bintent", bt = sIntentTag, bx = bx, by = by, bz = bz})
+    end
+  elseif s.sLastIntentSig ~= nil then
+    s.sLastIntentSig = nil
+    s.nLastIntentAt = s.nClock
+    Bridge.SendPacket(0x13, nil, {k = "bintent"})
+  end
 end
 
 -- ---- friend avatar validation & sync (packet 0x12, trust boundary) ------------------------------
@@ -809,6 +1058,7 @@ end
 
 local ForgetFriend = function(p)
   p.tFriendRing = Destroy(p.tFriendRing)
+  p.tFriendBuildRing = Destroy(p.tFriendBuildRing)
   DestroyFriendBody(p)
   s.tRemoteOpenGates[p.nSlot] = nil
   pcall(HideLabel, p)
@@ -1042,7 +1292,8 @@ local UpdateFriend = function(p, _nDt)
         Log("friend avatar error: " .. tostring(sError))
         p.bFriendAvatarFailed = true
       elseif tBody.nAvatar ~= nil then
-        SetBodyHidden(tBody, tVehFriend ~= nil and tVehFriend.bHidden == true)
+        local bDragged = s.tGuestDrag ~= nil and s.tGuestDrag.nSlot == p.nSlot
+        SetBodyHidden(tBody, (tVehFriend ~= nil and tVehFriend.bHidden == true) or bDragged)
         if tVehFriend ~= nil then
           local sClip = tVehFriend.clip or "$OnRideSitIdle"
           if tBody.tAnim ~= nil and tBody.tAnim.sOverrideSuffix ~= sClip then
@@ -1082,6 +1333,18 @@ local UpdateFriend = function(p, _nDt)
     if IsReady(p.tFriendRing, _nDt) then
       Place(p.tFriendRing, sh.x, sh.y, sh.z, sh.yaw)
     end
+  end
+  -- Live partner build-intent ring: marks the partner's active ghost/brush position when holding a build tool.
+  local tBi = p.tBuildIntent
+  if tBi ~= nil and tBi.bx ~= nil and s.nClock - (tBi.nRxAt or 0) <= 2.5 then
+    if p.tFriendBuildRing == nil then
+      p.tFriendBuildRing = Spawn(c_sRing, "PZ2CoopFriendBuildRing" .. p.nSlot, nil)
+    end
+    if IsReady(p.tFriendBuildRing, _nDt) then
+      Place(p.tFriendBuildRing, tBi.bx, tBi.by, tBi.bz, sh.yaw)
+    end
+  elseif p.tFriendBuildRing ~= nil and p.tFriendBuildRing.bReady then
+    Place(p.tFriendBuildRing, c_vHidden:GetX(), c_vHidden:GetY(), c_vHidden:GetZ(), 0)
   end
   local bLabel, sError = pcall(ShowLabel, p, sh.x, (sh.ySmooth or sh.y) + c_nLabelHeight, sh.z)
   if not bLabel and not s.bLabelErrorLogged then
@@ -1181,12 +1444,13 @@ local ApplyThirdPerson = function(_tData, _nDt)
   end
 
   -- Smooth sprint blend [0,1] for FOV kick + subtle pullback + elastic follow feel.
+  local bSprintKick = Pref("sprint_fov", true) == true
   local nSmoothSpeed = s.nOwnSmoothSpeed or 0
-  local nSprintGoal = (s.tSeatOverride == nil and not s.bOwnInWater and nSmoothSpeed >= 4.0) and 1.0 or 0.0
+  local nSprintGoal = (bSprintKick and s.tSeatOverride == nil and not s.bOwnInWater and nSmoothSpeed >= 4.0) and 1.0 or 0.0
   s.nSprintBlend = (s.nSprintBlend or 0) + (nSprintGoal - (s.nSprintBlend or 0)) * (1 - math.exp(-c_nFovRate * nDt))
   if tFinal.nCameraFOV ~= nil then
     local nBaseFov = DefaultFOV()
-    tFinal.nCameraFOV = nBaseFov + c_nSprintFovAdd * s.nSprintBlend
+    tFinal.nCameraFOV = nBaseFov + (bSprintKick and (c_nSprintFovAdd * s.nSprintBlend) or 0)
   end
 
   local nTarget = s.bThirdPerson and (s.nCamTarget or c_nThirdBack) or 0
@@ -1254,7 +1518,9 @@ local ApplyThirdPerson = function(_tData, _nDt)
   local nYaw, nPitch = vYPR:GetX(), vYPR:GetY()
   local fx, fy, fz = math.sin(nYaw) * math.cos(nPitch), -math.sin(nPitch), math.cos(nYaw) * math.cos(nPitch)
   local rx, rz = math.cos(nYaw), -math.sin(nYaw)
-  local nShoulder = c_nShoulderOffset * nLag
+  local sShoulder = Pref("cam_shoulder", "right")
+  local nShoulderSign = sShoulder == "left" and -1 or (sShoulder == "center" and 0 or 1)
+  local nShoulder = c_nShoulderOffset * nShoulderSign * nLag
 
   -- Smoothly ramped stride cadence micro-bob so tapping/releasing WASD never snaps vertically.
   local nBobTargetAmp = 0
@@ -2437,11 +2703,18 @@ local InstallCameraWrap = function()
   end
 
   -- Snap WalkingCamera immediately onto door exit position when exiting a vehicle (eliminates vanilla's
-  -- vDispHint slide from the trailing 3P vehicle camera 5.5 m behind the buggy into the side door!).
+  -- vDispHint slide from the trailing 3P vehicle camera 5.5 m behind the buggy into the side door!),
+  -- and apply the player's default on-foot camera preference (first / third / remember last).
   if type(WalkingCamera.Init) == "function" and rawget(WalkingCamera, "__PZ2CoopOriginalInit") == nil then
     local fnOrigInit = WalkingCamera.Init
     rawset(WalkingCamera, "__PZ2CoopOriginalInit", fnOrigInit)
     WalkingCamera.Init = function(_tData, _tWorldAPIs, _tInitTable, ...)
+      local sCamView = Pref("cam_view", "last")
+      if sCamView == "first" then
+        s.bThirdPerson = false
+      elseif sCamView == "third" then
+        s.bThirdPerson = true
+      end
       local r = fnOrigInit(_tData, _tWorldAPIs, _tInitTable, ...)
       local tExit = s.tPendingVehicleExit
       if tExit ~= nil and type(_tData) == "table" and type(_tData.tFinal) == "table" then
@@ -2476,6 +2749,18 @@ local InstallCameraWrap = function()
         s.nCamDist = s.bThirdPerson and (s.nCamTarget or c_nThirdBack) or 0
       end
       return r
+    end
+  end
+
+  -- Scale on-foot walk & sprint movement speed according to the player's walk_speed preference (0.5x..2.5x).
+  if type(WalkingCamera.AdvanceWalkingWASD) == "function" and rawget(WalkingCamera, "__PZ2CoopOriginalWASD") == nil then
+    local fnOrigWASD = WalkingCamera.AdvanceWalkingWASD
+    rawset(WalkingCamera, "__PZ2CoopOriginalWASD", fnOrigWASD)
+    WalkingCamera.AdvanceWalkingWASD = function(_tData, _tWorldAPIs, _nUnscaledDeltaTime, _nDeltaTime, ...)
+      local nPct = tonumber(Pref("walk_speed", 100)) or 100
+      local nScale = math.max(0.5, math.min(2.5, nPct / 100.0))
+      local nDtScaled = type(_nUnscaledDeltaTime) == "number" and (_nUnscaledDeltaTime * nScale) or _nUnscaledDeltaTime
+      return fnOrigWASD(_tData, _tWorldAPIs, nDtScaled, _nDeltaTime, ...)
     end
   end
 
@@ -3135,6 +3420,9 @@ local HandleExploreHotkey = function()
   if not Bridge.TakeExploreHotkey() then
     return
   end
+  if Bridge.IsStrictGuest ~= nil and Bridge.IsStrictGuest() then
+    return
+  end
   local sUIMode = CurrentUIMode()
   local sCamMode = WorldAPIs().CameraModeManager:GetCurrentModeName()
   if sUIMode == "WalkingCameraInit" or not c_tExploreHotkeyCamModes[sCamMode] then
@@ -3634,7 +3922,700 @@ local GoToFriend = function(_nSlot)
   Log(string.format("go to friend: walking from %.1f, %.1f, %.1f", vStart:GetX(), vStart:GetY(), vStart:GetZ()))
 end
 
+;(function()
+  local G = {}
+  s.tGuest = G
+  local IsStrictGuest = function()
+    return Bridge.IsStrictGuest ~= nil and Bridge.IsStrictGuest() == true
+  end
+  G.IsStrictGuest = IsStrictGuest
+
+  local c_tGuestAllowedUIModes = {
+    WalkingCamera = true,
+    DriveVehicle = true,
+    Photo = true,
+  }
+  G.tAllowedUIModes = c_tGuestAllowedUIModes
+
+  local c_tGuestAllowedCamModes = {
+    Walking = true,
+    Vehicle = true,
+    ThirdPersonVehicle = true,
+    Photo = true,
+  }
+
+  -- Returns (vEyePos, vYPR) at the park entrance (walkable ground + walking eye height).
+  local GetEntranceSpawnPose = function()
+  local tWorld = WorldAPIs()
+  local nX, nY, nZ, nYaw = 0, 0, 0, 0
+  local bFound = false
+  local ReadEntityPose = function(_nEnt)
+    if _nEnt == nil or tWorld.transform == nil then
+      return false
+    end
+    local bOk, tr = pcall(tWorld.transform.CalculateWorldTransform, tWorld.transform, _nEnt)
+    if bOk and tr ~= nil then
+      local vP = tr.GetPos and tr:GetPos() or tr:Pos()
+      local x, y, z = ReadVec3(vP)
+      if x ~= nil then
+        nX, nY, nZ = x, y, z
+        pcall(function()
+          local q = tr.GetOr and tr:GetOr() or tr:Or()
+          if q ~= nil and q.GetF ~= nil then
+            local vF = q:GetF()
+            local fx, _, fz = ReadVec3(vF)
+            if fx ~= nil and (fx * fx + fz * fz) > 1e-4 then
+              nYaw = math.atan(fx, fz)
+            end
+          end
+        end)
+        return true
+      end
+    end
+    if tWorld.transform.CalculateWorldPosition ~= nil then
+      local bPosOk, vP = pcall(tWorld.transform.CalculateWorldPosition, tWorld.transform, _nEnt)
+      if bPosOk and vP ~= nil then
+        local x, y, z = ReadVec3(vP)
+        if x ~= nil then
+          nX, nY, nZ = x, y, z
+          return true
+        end
+      end
+    end
+    return false
+  end
+
+  if tWorld.park ~= nil then
+    if not bFound and tWorld.park.GetSpawnPoints ~= nil then
+      local bOk, tPts = pcall(tWorld.park.GetSpawnPoints, tWorld.park)
+      if bOk and type(tPts) == "table" and tPts[1] ~= nil then
+        bFound = ReadEntityPose(tPts[1])
+      end
+    end
+    if not bFound and tWorld.park.GetParkEntrances ~= nil then
+      local bOk, tEnts = pcall(tWorld.park.GetParkEntrances, tWorld.park)
+      if bOk and type(tEnts) == "table" and tEnts[1] ~= nil then
+        bFound = ReadEntityPose(tEnts[1])
+      end
+    end
+    if not bFound and tWorld.park.GetParkEntranceFocus ~= nil then
+      local bOk, vFocus = pcall(tWorld.park.GetParkEntranceFocus, tWorld.park)
+      if bOk and vFocus ~= nil then
+        local x, y, z = ReadVec3(vFocus)
+        if x ~= nil then
+          nX, nY, nZ = x, y, z
+          bFound = true
+        end
+      end
+    end
+  end
+  if not bFound and tWorld.research ~= nil and tWorld.research.GetResearchOutpost ~= nil then
+    local bOk, nOutpost = pcall(tWorld.research.GetResearchOutpost, tWorld.research)
+    if bOk and nOutpost ~= nil then
+      bFound = ReadEntityPose(nOutpost)
+    end
+  end
+  -- Snap to walkable ground via CameraUtils.FocusRaycast (generous vertical range around entrance).
+  local nGroundY = TrySampleGroundY(nX, nY + 4.0, nZ, 30.0, 50.0)
+  if nGroundY ~= nil then
+    nY = nGroundY
+  end
+  return Vector3:new(nX, nY + WalkingHeight(), nZ), Vector3:new(nYaw, 0, 0)
+end
+
+local TeleportLocalToEyePose = function(_vEyePos, _vYPR)
+  if _vEyePos == nil then
+    return false
+  end
+  local bActOk, Actions = pcall(require, "PZ2Coop.Actions")
+  if bActOk and Actions ~= nil and Actions.GetActiveSeat ~= nil and Actions.GetActiveSeat() ~= nil then
+    pcall(Actions.StandUp, true)
+  end
+  local vYPR = _vYPR or Vector3:new(0, 0, 0)
+  local sUIMode = CurrentUIMode()
+  if sUIMode == "WalkingCamera" then
+    local cmm = WorldAPIs().CameraModeManager
+    if cmm ~= nil and cmm.RequestMode ~= nil then
+      cmm:RequestMode("Walking", {vStartingPos = _vEyePos, vStartingYPR = vYPR,
+        bIsWildArea = true, bMagnifyEnabled = false, bWalkingRotateLock = true})
+      return true
+    end
+  end
+  local bOk, BaseUIMode = pcall(require, "Editors.Shared.BaseUIMode")
+  if bOk and BaseUIMode ~= nil and BaseUIMode.SetNewMode ~= nil then
+    BaseUIMode.SetNewMode("WalkingCamera", {vStartingPos = _vEyePos, vStartingYPR = vYPR})
+    return true
+  end
+  return false
+end
+
+Presence.GetEntranceSpawnPose = GetEntranceSpawnPose
+
+Presence.TeleportToEntrance = function()
+  local vEyePos, vYPR = GetEntranceSpawnPose()
+  local bOk = TeleportLocalToEyePose(vEyePos, vYPR)
+  if bOk then
+    Log(string.format("teleport to entrance: %.1f, %.1f, %.1f", vEyePos:GetX(), vEyePos:GetY(), vEyePos:GetZ()))
+  end
+  return bOk, vEyePos
+end
+
+Presence.TeleportToPoint = function(_nX, _nY, _nZ, _nYaw)
+  if type(_nX) ~= "number" or type(_nY) ~= "number" or type(_nZ) ~= "number" or
+    _nX ~= _nX or _nY ~= _nY or _nZ ~= _nZ or
+    math.abs(_nX) > 1000 or math.abs(_nY) > 1000 or math.abs(_nZ) > 1000 then
+    return false
+  end
+  local nYaw = (type(_nYaw) == "number" and _nYaw == _nYaw) and _nYaw or 0
+  local nGroundY = TrySampleGroundY(_nX, _nY, _nZ, 2.0, 2.0)
+  local nFinalY = nGroundY ~= nil and nGroundY or _nY
+  local vEyePos = Vector3:new(_nX, nFinalY + WalkingHeight(), _nZ)
+  local vYPR = Vector3:new(nYaw, 0, 0)
+  local bOk = TeleportLocalToEyePose(vEyePos, vYPR)
+  if bOk then
+    Log(string.format("relocated to %.2f, %.2f, %.2f (yaw=%.2f)", _nX, nFinalY, _nZ, nYaw))
+  end
+  return bOk
+end
+
+Presence.EnforceStrictGuestMode = function(_bToEntrance)
+  if not IsStrictGuest() then
+    return false
+  end
+  if _bToEntrance then
+    return Presence.TeleportToEntrance()
+  end
+  local sUIMode = CurrentUIMode()
+  if sUIMode == "WalkingCamera" or sUIMode == "Photo" then
+    return true
+  end
+  if sUIMode == "DriveVehicle" then
+    local bVehOk, Vehicles = pcall(require, "PZ2Coop.Vehicles")
+    if bVehOk and Vehicles ~= nil and Vehicles.GetLocalSeat ~= nil and Vehicles.GetLocalSeat() == 1 then
+      -- Driver became a Guest: move to a passenger seat if free, otherwise exit to entrance.
+      if Vehicles.SwapToNextSeat ~= nil and Vehicles.SwapToNextSeat() then
+        return true
+      end
+      return Presence.TeleportToEntrance()
+    end
+    return true
+  end
+  -- Cancel any build/Select/free-cam tool immediately into Explore mode at current walkable ground or entrance.
+  local vEyePos, vYPR = nil, nil
+  pcall(function()
+    local cmm = WorldAPIs().CameraModeManager
+    if cmm ~= nil and cmm.GetPosYPRZoom ~= nil then
+      local vCam, vCamYPR = cmm:GetPosYPRZoom()
+      local cx, cy, cz = ReadVec3(vCam)
+      if cx ~= nil and math.abs(cx) <= 950 and math.abs(cz) <= 950 then
+        local nGroundY = TrySampleGroundY(cx, cy, cz, 5.0, 60.0)
+        if nGroundY ~= nil then
+          vEyePos = Vector3:new(cx, nGroundY + WalkingHeight(), cz)
+          local cyaw = vCamYPR ~= nil and (vCamYPR.GetX and vCamYPR:GetX() or vCamYPR:X()) or 0
+          vYPR = Vector3:new(cyaw or 0, 0, 0)
+        end
+      end
+    end
+  end)
+  if vEyePos == nil then
+    return Presence.TeleportToEntrance()
+  end
+  Log(string.format("strict guest: switching from %s to WalkingCamera at %.1f, %.1f, %.1f",
+    tostring(sUIMode), vEyePos:GetX(), vEyePos:GetY(), vEyePos:GetZ()))
+  return TeleportLocalToEyePose(vEyePos, vYPR)
+end
+
+local InstallStrictGuestWraps = function()
+  local bCamOk, CameraModeManager = pcall(require, "Components.Cameras.CameraModeManager")
+  if bCamOk and type(CameraModeManager) == "table" and rawget(CameraModeManager, "__PZ2CoopGuestLock") == nil then
+    rawset(CameraModeManager, "__PZ2CoopGuestLock", true)
+    if type(CameraModeManager.DoesScenarioPreventModeChange) == "function" then
+      local fnOrigPrevent = CameraModeManager.DoesScenarioPreventModeChange
+      CameraModeManager.DoesScenarioPreventModeChange = function(self, _sCurrentMode, _sRequestedMode, ...)
+        if IsStrictGuest() and not c_tGuestAllowedCamModes[_sRequestedMode] then
+          return true
+        end
+        return fnOrigPrevent(self, _sCurrentMode, _sRequestedMode, ...)
+      end
+    end
+    if type(CameraModeManager.RequestMode) == "function" then
+      local fnOrigReq = CameraModeManager.RequestMode
+      CameraModeManager.RequestMode = function(self, _sModeName, ...)
+        if IsStrictGuest() and not c_tGuestAllowedCamModes[_sModeName] then
+          Log("strict guest: blocked camera mode " .. tostring(_sModeName))
+          return
+        end
+        return fnOrigReq(self, _sModeName, ...)
+      end
+    end
+    if type(CameraModeManager.RequestDefaultMode) == "function" then
+      local fnOrigDef = CameraModeManager.RequestDefaultMode
+      CameraModeManager.RequestDefaultMode = function(self, ...)
+        if IsStrictGuest() then
+          Log("strict guest: blocked RequestDefaultMode")
+          return
+        end
+        return fnOrigDef(self, ...)
+      end
+    end
+  end
+
+  local bWalkOk, WalkingCameraUIMode = pcall(require, "Editors.Cameras.WalkingCameraUIMode")
+  if bWalkOk and type(WalkingCameraUIMode) == "table" and rawget(WalkingCameraUIMode, "__PZ2CoopGuestExitLock") == nil then
+    rawset(WalkingCameraUIMode, "__PZ2CoopGuestExitLock", true)
+    if type(WalkingCameraUIMode.ExitMode) == "function" then
+      local fnOrigExit = WalkingCameraUIMode.ExitMode
+      WalkingCameraUIMode.ExitMode = function(self, ...)
+        if IsStrictGuest() then
+          Log("strict guest: blocked WalkingCameraUIMode.ExitMode")
+          return
+        end
+        return fnOrigExit(self, ...)
+      end
+    end
+  end
+
+  local bBaseOk, BaseUIMode = pcall(require, "Editors.Shared.BaseUIMode")
+  if bBaseOk and type(BaseUIMode) == "table" and rawget(BaseUIMode, "__PZ2CoopGuestModeLock") == nil then
+    rawset(BaseUIMode, "__PZ2CoopGuestModeLock", true)
+    if type(BaseUIMode.RequestNewModeWithCallback) == "function" then
+      local fnOrigReqUI = BaseUIMode.RequestNewModeWithCallback
+      BaseUIMode.RequestNewModeWithCallback = function(_fnCallback, _sMode, ...)
+        if IsStrictGuest() and type(_sMode) == "string" and not c_tGuestAllowedUIModes[_sMode] then
+          Log("strict guest: blocked UI mode " .. _sMode)
+          if type(_fnCallback) == "function" then
+            pcall(_fnCallback, false)
+          end
+          return
+        end
+        return fnOrigReqUI(_fnCallback, _sMode, ...)
+      end
+    end
+  end
+end
+
+-- ---- host dragging walking guests (IMP-03) ------------------------------------------------------
+local c_nDragCapsuleRadius = 0.50
+local c_nDragCapsuleHeight = 1.85
+local c_nDragDropAnimDur = 0.55
+
+local IsSlotInVehicle = function(_nSlot)
+  local p = GetPlayer(_nSlot)
+  if p ~= nil and p.tVehicleFriendOverride ~= nil then
+    return true
+  end
+  local bOk, Vehicles = pcall(require, "PZ2Coop.Vehicles")
+  if bOk and Vehicles ~= nil and Vehicles.GetState ~= nil then
+    local tVS = Vehicles.GetState()
+    if tVS ~= nil and type(tVS.tSeats) == "table" then
+      for _, tOcc in pairs(tVS.tSeats) do
+        if tOcc ~= nil and tOcc.slot == _nSlot then
+          return true
+        end
+      end
+    end
+  end
+  return false
+end
+
+local CancelGuestDrag = function(_sWhy)
+  local tDrag = s.tGuestDrag
+  if tDrag == nil then
+    return false
+  end
+  s.tGuestDrag = nil
+  if tDrag.tPreview ~= nil then
+    if tDrag.tPreview.tAnim ~= nil then
+      pcall(Avatar.DetachProp, tDrag.tPreview.tAnim)
+    end
+    pcall(Destroy, tDrag.tPreview.tParent)
+  end
+  if tDrag.nRing ~= nil and api.entity ~= nil and api.entity.DestroyEntity ~= nil then
+    pcall(api.entity.DestroyEntity, tDrag.nRing)
+  end
+  if tDrag.tCursor ~= nil then
+    pcall(function() tDrag.tCursor:Release() end)
+  end
+  local p = GetPlayer(tDrag.nSlot)
+  if p ~= nil and p.tFriendBody ~= nil and p.tFriendBody.nAvatar ~= nil then
+    SetBodyHidden(p.tFriendBody, p.tVehicleFriendOverride ~= nil and p.tVehicleFriendOverride.bHidden == true)
+  end
+  Log("guest drag ended for slot " .. tostring(tDrag.nSlot) .. " (" .. tostring(_sWhy or "done") .. ")")
+  return true
+end
+
+local SetGuestDragCursor = function(_tDrag, _sCursor)
+  if _tDrag.sCursor == _sCursor then
+    return
+  end
+  if _tDrag.tCursor ~= nil then
+    pcall(function() _tDrag.tCursor:Release() end)
+    _tDrag.tCursor = nil
+  end
+  _tDrag.sCursor = _sCursor
+  if _sCursor ~= nil and api.cursor ~= nil and api.cursor.RequestCursor ~= nil then
+    pcall(function()
+      _tDrag.tCursor = api.cursor.RequestCursor(api.cursor.Priority_Editor, _sCursor, "PZ2CoopGuestDrag")
+    end)
+  end
+end
+
+local StartDragGuest = function(_nSlot)
+  if Bridge.GetRole() ~= "host" and not Bridge.IsLoopback() then
+    return false, "host_only"
+  end
+  local nSlot = tonumber(_nSlot)
+  if nSlot == nil then
+    return false, "bad_slot"
+  end
+  local p = GetPlayer(nSlot)
+  if p == nil or p.tFriend == nil or (p.tFriend.m or 0) < 1 then
+    return false, "not_walking"
+  end
+  if IsSlotInVehicle(nSlot) then
+    if api.audio ~= nil and api.audio.SendGUIEvent ~= nil then
+      pcall(api.audio.SendGUIEvent, "Staff_Invalid_Placement")
+    end
+    Log("guest drag refused: slot " .. tostring(nSlot) .. " is in a vehicle")
+    return false, "in_vehicle"
+  end
+  if s.tGuestDrag ~= nil then
+    CancelGuestDrag("restart")
+  end
+  if CurrentUIMode() ~= "Select" then
+    pcall(function()
+      require("Editors.Shared.BaseUIMode").SetNewMode("Select")
+    end)
+  end
+  local tLook = p.tFriendAvatarData
+  if tLook == nil then
+    local bOk, tOwn = pcall(ReadOwnAvatar)
+    if bOk and tOwn ~= nil then
+      tLook = tOwn
+    end
+  end
+  local nRing = nil
+  if api.entity ~= nil and api.entity.InstantiatePrefab ~= nil then
+    local bRingOk, nId = pcall(api.entity.InstantiatePrefab, "Char_Props_PlacementRing")
+    if bRingOk then
+      nRing = nId
+    end
+  end
+  local tPreview = {
+    nAge = 0,
+    sPhase = "in",
+    nPhaseTime = 0,
+    bHasPos = false,
+    bHidden = false,
+    tLook = tLook,
+    x = p.tFriend.px, y = p.tFriend.py, z = p.tFriend.pz, yaw = p.tFriend.yaw or 0,
+    tx = p.tFriend.px, ty = p.tFriend.py, tz = p.tFriend.pz,
+    vx = 0, vz = 0,
+    pitch = 0, pitchVel = 0,
+    roll = 0, rollVel = 0,
+    tParent = Spawn({Components = {Transform = {}}}, "PZ2CoopGuestDragPreview", nil,
+      TransformQ.Identity:WithPos(c_vHidden)),
+  }
+  s.tGuestDrag = {
+    nSlot = nSlot,
+    sId = p.sId,
+    nRing = nRing,
+    tPreview = tPreview,
+    tCursor = nil,
+    sCursor = nil,
+    bDropPlaying = false,
+    nDropTime = 0,
+    nStartedAt = s.nClock or 0,
+  }
+  SetGuestDragCursor(s.tGuestDrag, "hand_pointer")
+  if p.tFriendBody ~= nil and p.tFriendBody.nAvatar ~= nil then
+    SetBodyHidden(p.tFriendBody, true)
+  end
+  Log("guest drag started for slot " .. tostring(nSlot))
+  return true
+end
+
+local AdvanceDragPreviewAvatar = function(_tPrev, _nDt)
+  if _tPrev.tLook == nil then
+    return
+  end
+  if _tPrev.co == nil then
+    local tLook = _tPrev.tLook
+    _tPrev.sGroup = tLook.group
+    _tPrev.co = coroutine.create(function()
+      local nAvatar, bAnimated, tMeta = Avatar.CreateAnimated(tLook, _tPrev.tParent.nId, "player", "$PickedUp_In")
+      _tPrev.nAvatar = nAvatar
+      _tPrev.tAnim = Avatar.CreateAnimState(tLook.group, bAnimated, tMeta, "$PickedUp_In")
+    end)
+  end
+  if coroutine.status(_tPrev.co) ~= "dead" and _tPrev.nAge < c_nAvatarTimeout then
+    _tPrev.nAge = _tPrev.nAge + _nDt
+    pcall(coroutine.resume, _tPrev.co)
+  end
+end
+
+-- Ray-vs-vertical-capsule distance check for Host clicking a walking peer in Select mode.
+local PickWalkingPeerUnderCursor = function()
+  local tWorld = WorldAPIs()
+  if tWorld.InputManager == nil then
+    return nil
+  end
+  local bRayOk, RaycastUtils = pcall(require, "Utilities.RaycastUtils")
+  if not bRayOk or type(RaycastUtils) ~= "table" or RaycastUtils.GetCursorRaycast == nil then
+    return nil
+  end
+  local bOk, vStart, vDir = pcall(RaycastUtils.GetCursorRaycast, tWorld.InputManager)
+  if not bOk or vStart == nil or vDir == nil then
+    return nil
+  end
+  local ox, oy, oz = ReadVec3(vStart)
+  local dx, dy, dz = ReadVec3(vDir)
+  if ox == nil or dx == nil then
+    return nil
+  end
+  local nBestSlot, nBestT = nil, math.huge
+  for nSlot, p in pairs(s.tPlayers) do
+    if nSlot > 0 and p.tFriend ~= nil and (p.tFriend.m or 0) >= 1 and not IsSlotInVehicle(nSlot) then
+      local tPose = p.tShown or p.tFriend
+      local px, py, pz = tPose.x or tPose.px, tPose.y or tPose.py, tPose.z or tPose.pz
+      if px ~= nil and py ~= nil and pz ~= nil then
+        -- Sample 3 points along the vertical body capsule (feet+0.35, torso+0.95, head+1.55).
+        for _, nOffY in ipairs({0.35, 0.95, 1.55}) do
+          local vx, vy, vz = px - ox, (py + nOffY) - oy, pz - oz
+          local t = vx * dx + vy * dy + vz * dz
+          if t > 0.5 and t < 150.0 and t < nBestT then
+            local cx, cy, cz = ox + dx * t - px, oy + dy * t - (py + nOffY), oz + dz * t - pz
+            local nDistSq = cx * cx + cy * cy + cz * cz
+            if nDistSq <= (c_nDragCapsuleRadius * c_nDragCapsuleRadius) then
+              nBestT = t
+              nBestSlot = nSlot
+            end
+          end
+        end
+      end
+    end
+  end
+  return nBestSlot
+end
+
+local UpdateHostDrag = function(_nDt)
+  local nDt = (type(_nDt) == "number" and _nDt > 0) and math.min(_nDt, 0.1) or (1 / 60)
+  local tDrag = s.tGuestDrag
+  if tDrag == nil then
+    -- Host in Select mode: left-click on a walking remote peer starts dragging them.
+    if (Bridge.GetRole() == "host" or Bridge.IsLoopback()) and CurrentUIMode() == "Select" and next(s.tPlayers) ~= nil then
+      local tWorld = WorldAPIs()
+      local tMouse = tWorld.InputManager ~= nil and tWorld.InputManager:GetMouseInput() or nil
+      if tMouse ~= nil and tMouse.Button == "mouseleft" and tMouse.Action == "click" then
+        local nHitSlot = PickWalkingPeerUnderCursor()
+        if nHitSlot ~= nil then
+          StartDragGuest(nHitSlot)
+        end
+      end
+    end
+    return
+  end
+
+  -- Cancel if peer disconnected or left the room.
+  if not Bridge.IsLoopback() and Bridge.IsPlayerHere ~= nil and not Bridge.IsPlayerHere(tDrag.nSlot) then
+    CancelGuestDrag("peer_disconnected")
+    return
+  end
+  if not tDrag.bDropPlaying and CurrentUIMode() ~= "Select" then
+    CancelGuestDrag("mode_changed")
+    return
+  end
+
+  local tPrev = tDrag.tPreview
+  if tDrag.bDropPlaying then
+    tDrag.nDropTime = (tDrag.nDropTime or 0) - nDt
+    if tPrev ~= nil and tPrev.tParent ~= nil then
+      Place(tPrev.tParent, tPrev.x, tPrev.y, tPrev.z, tPrev.yaw, 0, 0)
+      if tPrev.nAvatar ~= nil then
+        SetBodyHidden(tPrev, false)
+      end
+    end
+    if tDrag.nDropTime <= 0 then
+      CancelGuestDrag("dropped")
+    end
+    return
+  end
+
+  if tPrev ~= nil and IsReady(tPrev.tParent, nDt) then
+    pcall(AdvanceDragPreviewAvatar, tPrev, nDt)
+  end
+
+  local tWorld = WorldAPIs()
+  local vStart = nil
+  pcall(function()
+    local cmm = tWorld.CameraModeManager
+    if cmm ~= nil and cmm.GetWalkingStartPos ~= nil then
+      vStart = cmm:GetWalkingStartPos()
+    end
+  end)
+
+  if vStart == nil then
+    SetGuestDragCursor(tDrag, "invalid")
+    if tDrag.nRing ~= nil and tWorld.transform ~= nil and tWorld.transform:HasTransform(tDrag.nRing) then
+      pcall(tWorld.transform.SetPosition, tWorld.transform, tDrag.nRing, c_vHidden)
+    end
+    if tPrev ~= nil and tPrev.tParent ~= nil and tPrev.tParent.bReady then
+      Place(tPrev.tParent, c_vHidden:GetX(), c_vHidden:GetY(), c_vHidden:GetZ(), 0, 0, 0)
+      SetBodyHidden(tPrev, true)
+      tPrev.bHasPos = false
+    end
+  else
+    SetGuestDragCursor(tDrag, "hand_pointer")
+    local nWalkH = WalkingHeight()
+    local nTargetX = vStart.GetX and vStart:GetX() or vStart:X()
+    local nGroundY = (vStart.GetY and vStart:GetY() or vStart:Y()) - nWalkH
+    local nTargetY = nGroundY + c_nExplorePreviewLiftY
+    local nTargetZ = vStart.GetZ and vStart:GetZ() or vStart:Z()
+    if tDrag.nRing ~= nil and tWorld.transform ~= nil and tWorld.transform:HasTransform(tDrag.nRing) then
+      pcall(tWorld.transform.SetPosition, tWorld.transform, tDrag.nRing, Vector3:new(nTargetX, nGroundY + 0.05, nTargetZ))
+    end
+    if tPrev ~= nil and tPrev.tParent ~= nil and tPrev.tParent.bReady then
+      local nDesiredYaw = tPrev.yaw or 0
+      pcall(function()
+        local cmm = tWorld.CameraModeManager
+        if cmm ~= nil and cmm.GetPosYPRZoom ~= nil then
+          local vCamPos = cmm:GetPosYPRZoom()
+          local cx, _, cz = ReadVec3(vCamPos)
+          if cx ~= nil then
+            local dcx, dcz = cx - nTargetX, cz - nTargetZ
+            if dcx * dcx + dcz * dcz > 1e-4 then
+              nDesiredYaw = math.atan(dcx, dcz)
+            end
+          end
+        end
+      end)
+      local dxJump, dyJump, dzJump = nTargetX - tPrev.x, nTargetY - tPrev.y, nTargetZ - tPrev.z
+      if not tPrev.bHasPos or (dxJump * dxJump + dyJump * dyJump + dzJump * dzJump) > (c_nExplorePreviewSnapDist ^ 2) then
+        tPrev.x, tPrev.y, tPrev.z = nTargetX, nTargetY, nTargetZ
+        tPrev.tx, tPrev.ty, tPrev.tz = nTargetX, nTargetY, nTargetZ
+        tPrev.yaw = nDesiredYaw
+        tPrev.vx, tPrev.vz = 0, 0
+        tPrev.bHasPos = true
+      else
+        local rawVx = Clamp((nTargetX - tPrev.tx) / nDt, -c_nExplorePreviewMaxSpeed, c_nExplorePreviewMaxSpeed)
+        local rawVz = Clamp((nTargetZ - tPrev.tz) / nDt, -c_nExplorePreviewMaxSpeed, c_nExplorePreviewMaxSpeed)
+        local kVel = 1 - math.exp(-c_nExplorePreviewVelRate * nDt)
+        tPrev.vx = tPrev.vx + (rawVx - tPrev.vx) * kVel
+        tPrev.vz = tPrev.vz + (rawVz - tPrev.vz) * kVel
+        tPrev.tx, tPrev.ty, tPrev.tz = nTargetX, nTargetY, nTargetZ
+        local kPos = 1 - math.exp(-c_nExplorePreviewSmoothPos * nDt)
+        tPrev.x = tPrev.x + (nTargetX - tPrev.x) * kPos
+        tPrev.y = tPrev.y + (nTargetY - tPrev.y) * kPos
+        tPrev.z = tPrev.z + (nTargetZ - tPrev.z) * kPos
+        local nYawDiff = WrapAngle(nDesiredYaw - tPrev.yaw)
+        local nMaxStep = c_nExplorePreviewTurnRate * nDt
+        tPrev.yaw = WrapAngle(tPrev.yaw + Clamp(nYawDiff, -nMaxStep, nMaxStep))
+      end
+      if tPrev.nAvatar ~= nil and tPrev.tAnim ~= nil then
+        SetBodyHidden(tPrev, false)
+        tPrev.nPhaseTime = (tPrev.nPhaseTime or 0) + nDt
+        if tPrev.sPhase == "in" and tPrev.nPhaseTime >= 0.40 then
+          tPrev.sPhase = "loop"
+          tPrev.nPhaseTime = 0
+          Avatar.SetBaseOverride(tPrev.tAnim, tPrev.nAvatar, "$PickedUp_Loop", 0.25)
+        end
+      end
+      local nSin, nCos = math.sin(tPrev.yaw), math.cos(tPrev.yaw)
+      local nVelFwd = tPrev.vx * nSin + tPrev.vz * nCos
+      local nVelRight = tPrev.vx * nCos - tPrev.vz * nSin
+      local nTargetPitch = Clamp(nVelFwd * c_nExplorePreviewDangleGain, -c_nExplorePreviewDangleMax, c_nExplorePreviewDangleMax)
+      local nTargetRoll = Clamp(-nVelRight * c_nExplorePreviewDangleGain, -c_nExplorePreviewDangleMax, c_nExplorePreviewDangleMax)
+      tPrev.pitch, tPrev.pitchVel = StepUnderdampedSpring(tPrev.pitch, tPrev.pitchVel, nTargetPitch,
+        c_nExplorePreviewSpringOmega, c_nExplorePreviewSpringZeta, nDt)
+      tPrev.roll, tPrev.rollVel = StepUnderdampedSpring(tPrev.roll, tPrev.rollVel, nTargetRoll,
+        c_nExplorePreviewSpringOmega, c_nExplorePreviewSpringZeta, nDt)
+      Place(tPrev.tParent, tPrev.x, tPrev.y, tPrev.z, tPrev.yaw, tPrev.pitch, tPrev.roll)
+    end
+  end
+
+  -- Ignore the same click frame that started dragging.
+  if (s.nClock or 0) - (tDrag.nStartedAt or 0) < 0.12 then
+    return
+  end
+
+  local tMouse = tWorld.InputManager ~= nil and tWorld.InputManager:GetMouseInput() or nil
+  local bCancel = (tMouse ~= nil and tMouse.Button == "mouseright" and tMouse.Action == "click") or
+    (tWorld.InputManager ~= nil and tWorld.InputManager.GetGamepadButtonDown ~= nil and
+      tWorld.InputManager:GetGamepadButtonDown("Gamepad_BackButton")) or
+    (tWorld.InputManager ~= nil and tWorld.InputManager.GetKeyPressed ~= nil and
+      tWorld.InputManager:GetKeyPressed("Escape"))
+  if bCancel then
+    CancelGuestDrag("cancelled")
+    return
+  end
+
+  local bDrop = (tMouse ~= nil and tMouse.Button == "mouseleft" and tMouse.Action == "click") or
+    (tWorld.InputManager ~= nil and tWorld.InputManager.GetGamepadButtonDown ~= nil and
+      tWorld.InputManager:GetGamepadButtonDown("Gamepad_Select"))
+  if bDrop then
+    if vStart == nil then
+      if api.audio ~= nil and api.audio.SendGUIEvent ~= nil then
+        pcall(api.audio.SendGUIEvent, "Staff_Invalid_Placement")
+      end
+      return
+    end
+    local nWalkH = WalkingHeight()
+    local nDropX = vStart.GetX and vStart:GetX() or vStart:X()
+    local nDropY = (vStart.GetY and vStart:GetY() or vStart:Y()) - nWalkH
+    local nDropZ = vStart.GetZ and vStart:GetZ() or vStart:Z()
+    local nDropYaw = (tPrev and tPrev.yaw) or 0
+    if tDrag.nRing ~= nil and api.entity ~= nil and api.entity.DestroyEntity ~= nil then
+      pcall(api.entity.DestroyEntity, tDrag.nRing)
+      tDrag.nRing = nil
+    end
+    SetGuestDragCursor(tDrag, nil)
+    if tPrev ~= nil then
+      tPrev.x, tPrev.y, tPrev.z = nDropX, nDropY, nDropZ
+      tPrev.pitch, tPrev.roll = 0, 0
+      if tPrev.nAvatar ~= nil and tPrev.tAnim ~= nil then
+        Avatar.PlayOneShot(tPrev.tAnim, tPrev.nAvatar, "$PickedUp_Out")
+      end
+    end
+    tDrag.bDropPlaying = true
+    tDrag.nDropTime = c_nDragDropAnimDur
+    Bridge.SendPacket(c_nAvatar, nil, {
+      k = "session",
+      op = "relocate",
+      slot = tDrag.nSlot,
+      x = math.floor(nDropX * 100 + 0.5),
+      y = math.floor(nDropY * 100 + 0.5),
+      z = math.floor(nDropZ * 100 + 0.5),
+      yaw = math.floor(nDropYaw * 1000 + 0.5),
+    })
+    Log(string.format("guest drag dropped slot %d at %.2f, %.2f, %.2f", tDrag.nSlot, nDropX, nDropY, nDropZ))
+  end
+end
+
+Presence.StartDragGuest = StartDragGuest
+Presence.CancelDragGuest = CancelGuestDrag
+Presence.GetDragState = function()
+  return s.tGuestDrag
+end
+Presence.OnPeerDisconnected = function(_nSlot)
+  if s.tGuestDrag ~= nil and (_nSlot == nil or _nSlot < 0 or s.tGuestDrag.nSlot == _nSlot) then
+    CancelGuestDrag("peer_disconnected")
+  end
+end
+  Presence.IsFriendWalking = function(_nSlot)
+    local p = GetPlayer(_nSlot)
+    return p ~= nil and p.tFriend ~= nil and (p.tFriend.m or 0) >= 1 and not IsSlotInVehicle(p.nSlot)
+  end
+
+  G.InstallStrictGuestWraps = InstallStrictGuestWraps
+  G.UpdateHostDrag = UpdateHostDrag
+  G.CancelGuestDrag = CancelGuestDrag
+end)()
+
 local ViewFriend = function(_nSlot)
+  if s.tGuest.IsStrictGuest() then
+    Log("view friend: blocked for strict guest")
+    return
+  end
   local p = GetPlayer(_nSlot)
   local t = p and p.tFriend
   if t == nil then
@@ -3971,6 +4952,7 @@ Presence.Install = function()
   InstallExploreInitWrap()
   InstallVehicleWrap()
   InstallWalkingUIModeWrap()
+  s.tGuest.InstallStrictGuestWraps()
   InstallFirstPersonInteractionWrap()
   -- Hydrate avatars from the Bridge cache immediately after a main-menu join or resync reload.
   HydrateAvatars()
@@ -4079,6 +5061,18 @@ Presence.Update = function(_nDt, _bActive)
     end
   end
   UpdateExplorePreview(_nDt)
+  local bDragOk, sDragErr = pcall(s.tGuest.UpdateHostDrag, _nDt)
+  if not bDragOk and not s.bDragErrorLogged then
+    s.bDragErrorLogged = true
+    Log("guest drag error: " .. tostring(sDragErr))
+  end
+  if s.tGuest.IsStrictGuest() then
+    local sMode = CurrentUIMode()
+    if sMode ~= nil and not s.tGuest.tAllowedUIModes[sMode] and (s.nClock or 0) >= (s.nGuestEnforceCooldown or 0) then
+      s.nGuestEnforceCooldown = (s.nClock or 0) + 0.5
+      pcall(Presence.EnforceStrictGuestMode, false)
+    end
+  end
   UpdateVehicleExitPrebuild(_nDt)
   UpdateOwnBody(_nDt)
   if s.tPendingExploreExitHUD ~= nil then
@@ -4121,6 +5115,19 @@ Presence.OnPacket = function(_tMsg)
     -- If the peer just finished loading and sent their avatar while ours was sent earlier, re-send ours too.
     if not Bridge.IsLoopback() and s.nAvatarSentAt ~= nil and (s.nClock - s.nAvatarSentAt) > 2.0 then
       s.sAvatarPeerKey = nil
+    end
+    return true
+  end
+  if _tMsg.nType == 0x13 and type(d) == "table" and d.k == "bintent" then
+    local p = GetPlayer(_tMsg.nSender or 0, true)
+    local sLabel = type(d.bt) == "string" and s.tBuildIntentLabels[d.bt] or nil
+    if sLabel == nil then
+      p.tBuildIntent = nil
+    else
+      local bHasPos = IsFiniteNum(d.bx) and IsFiniteNum(d.by) and IsFiniteNum(d.bz)
+      p.tBuildIntent = {bt = d.bt, sLabel = sLabel,
+        bx = bHasPos and d.bx or nil, by = bHasPos and d.by or nil, bz = bHasPos and d.bz or nil,
+        nRxAt = s.nClock}
     end
     return true
   end
@@ -4177,6 +5184,9 @@ Presence.RequestGoToFriend = function(_nSlot)
 end
 
 Presence.RequestViewFriend = function(_nSlot)
+  if s.tGuest.IsStrictGuest() then
+    return
+  end
   s.nRequestSlot = _nSlot
   s.bViewRequest = true
 end
@@ -4399,6 +5409,25 @@ Presence.SetThirdPerson = function(_bOn)
   Log("third person " .. (s.bThirdPerson and "on" or "off"))
 end
 
+Presence.GetLabelMuxState = function()
+  local bOk, manager, nType = pcall(LabelManager)
+  if not bOk or manager == nil or nType == nil then
+    return nil
+  end
+  local mux = manager.__pz2CoopLabelMux
+  if mux == nil then
+    return nil
+  end
+  return {
+    nVanilla = #mux.tVanillaData,
+    nCoop = #mux.tCoopData,
+    nLastV = mux.nLastV,
+    nLastC = mux.nLastC,
+    bActive = mux.bActive,
+    bLabelsPushed = s.bLabelsPushed == true,
+  }
+end
+
 Presence.Shutdown = function()
   local tNow = {}
   for _, p in pairs(s.tPlayers) do
@@ -4408,7 +5437,11 @@ Presence.Shutdown = function()
     pcall(ForgetFriend, p)
   end
   s.tPlayers = {}
+  if s.fnClearCoopLabels ~= nil then
+    pcall(s.fnClearCoopLabels)
+  end
   DestroyExplorePreview()
+  s.tGuest.CancelGuestDrag("shutdown")
   DestroyVehicleExitPrebuild()
   DestroyOwnBody()
   s.bExploreInitActive = false
@@ -4431,12 +5464,18 @@ Presence.Shutdown = function()
   s.tOpenPortals = {}
   s.nLocalOpenGate = nil
   s.tRemoteOpenGates = {}
+  s.bLabelsPushed = false
 end
 
 Presence.Reset = function()
+  if s.fnClearCoopLabels ~= nil then
+    pcall(s.fnClearCoopLabels)
+  end
   s.tPlayers, s.tOwnBody = {}, nil
+  s.bLabelsPushed = false
   s.bExploreInitActive, s.tExplorePreview, s.tExploreDrop, s.tExploreCamEase, s.nExploreDropBaseClearAt,
     s.tPendingExploreExitHUD, s.vExploreStartPos, s.bExploreStartPosFresh = false, nil, nil, nil, nil, nil, nil, false
+  s.tGuestDrag, s.bDragErrorLogged, s.nGuestEnforceCooldown = nil, false, 0
   s.sExploreUIState = "idle"
   s.bPendingExploreDrop, s.nExploreDropUntil = false, 0
   s.tOwnPose = nil

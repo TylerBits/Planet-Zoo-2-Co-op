@@ -239,12 +239,149 @@ Plan.Register = function(ctx)
     Record("pl_gate_leave", g.open3.open == true and g.leave3.open == false and g.open3.walk >= 3.1 and g.leave3.walk < 2.0,
       string.format("open=%s walk=%.2f/3.20 | afterLeave open=%s walk=%.2f/3.20", tostring(g.open3.open), g.open3.walk,
       tostring(g.leave3.open), g.leave3.walk))
-    SetStage("pl_cleanup")
+    SetStage("pl_guest_strict")
+  end
+
+  local CurrentUI = function()
+    local bOk, sM = pcall(function()
+      local BaseUIMode = require("Editors.Shared.BaseUIMode")
+      return api.world.GetWorldAPIs().ModeHelperComponent:GetCurrentModeName(BaseUIMode.GetModeHelperEntity())
+    end)
+    return bOk and sM or nil
+  end
+
+  local StepGuestStrict = function()
+    local pl = s.pl
+    local Bridge = require("PZ2Coop.Bridge")
+    local BaseUIMode = require("Editors.Shared.BaseUIMode")
+    if pl.gsStep == nil then
+      pl.gsStep = 1
+      pl.gsAt = s.nStageTime
+      pcall(BaseUIMode.SetNewMode, "Select")
+      return
+    end
+    if pl.gsStep == 1 and s.nStageTime - pl.gsAt >= 0.4 then
+      pl.gsStep = 2
+      pl.gsAt = s.nStageTime
+      Bridge.SetStrictGuestOverride(true)
+      Presence().EnforceStrictGuestMode(false)
+      return
+    end
+    if pl.gsStep == 2 and s.nStageTime - pl.gsAt >= 0.6 then
+      pl.gsModeAfterLock = CurrentUI()
+      -- Attempt blocked transitions: Select, Terrain, and Standard free-cam.
+      pcall(BaseUIMode.SetNewMode, "Select")
+      pcall(BaseUIMode.SetNewMode, "Terrain")
+      pcall(function() api.world.GetWorldAPIs().CameraModeManager:RequestMode("Standard", {}) end)
+      pl.gsStep = 3
+      pl.gsAt = s.nStageTime
+      return
+    end
+    if pl.gsStep == 3 and s.nStageTime - pl.gsAt >= 0.6 then
+      local sAfterBlocked = CurrentUI()
+      Record("pl_guest_strict_lock", pl.gsModeAfterLock == "WalkingCamera" and sAfterBlocked == "WalkingCamera",
+        string.format("afterLock=%s afterBlocked=%s", tostring(pl.gsModeAfterLock), tostring(sAfterBlocked)))
+      SetStage("pl_guest_entrance")
+    end
+  end
+
+  local StepGuestEntrance = function()
+    local pl = s.pl
+    local Bridge = require("PZ2Coop.Bridge")
+    local BaseUIMode = require("Editors.Shared.BaseUIMode")
+    if pl.geStep == nil then
+      pl.geStep = 1
+      pl.geAt = s.nStageTime
+      local bOk, vEnt = Presence().TeleportToEntrance()
+      pl.geEntOk = bOk == true
+      pl.geEntPos = vEnt
+      return
+    end
+    if pl.geStep == 1 and s.nStageTime - pl.geAt >= 0.7 then
+      local vCam = api.world.GetWorldAPIs().CameraModeManager:GetPosYPRZoom()
+      local nDist = -1
+      if vCam ~= nil and pl.geEntPos ~= nil then
+        local dx = vCam:GetX() - pl.geEntPos:GetX()
+        local dz = vCam:GetZ() - pl.geEntPos:GetZ()
+        nDist = math.sqrt(dx * dx + dz * dz)
+      end
+      local sMode = CurrentUI()
+      Record("pl_guest_entrance_spawn", pl.geEntOk and sMode == "WalkingCamera" and nDist >= 0 and nDist < 1.5,
+        string.format("ok=%s mode=%s dist=%.2fm", tostring(pl.geEntOk), tostring(sMode), nDist))
+      -- Unlock back to builder and verify Select mode works again.
+      Bridge.SetStrictGuestOverride(false)
+      pcall(BaseUIMode.SetNewMode, "Select")
+      pl.geStep = 2
+      pl.geAt = s.nStageTime
+      return
+    end
+    if pl.geStep == 2 and s.nStageTime - pl.geAt >= 0.6 then
+      local sUnlocked = CurrentUI()
+      Bridge.SetStrictGuestOverride(nil)
+      Record("pl_guest_unlock_builder", sUnlocked == "Select", "mode=" .. tostring(sUnlocked))
+      SetStage("pl_guest_relocate")
+    end
+  end
+
+  local StepGuestRelocate = function()
+    local pl = s.pl
+    local Bridge = require("PZ2Coop.Bridge")
+    Feed()
+    if pl.grStep == nil then
+      pl.grStep = 1
+      pl.grAt = s.nStageTime
+      -- 1. Verify host-only trust boundary on relocate op.
+      pl.grSpoofBlocked = Bridge.IsMessageAllowedFromSender({
+        nType = 0x12, nSender = 1, tData = {k = "session", op = "relocate", slot = 1, x = 0, y = 0, z = 0}
+      }) == false
+      pl.grHostAllowed = Bridge.IsMessageAllowedFromSender({
+        nType = 0x12, nSender = 0, tData = {k = "session", op = "relocate", slot = 1, x = 0, y = 0, z = 0}
+      }) == true
+      -- 2. Verify Host drag start & cancel on walking peer (slot 1).
+      local bStarted = Presence().StartDragGuest(1)
+      local bHasState = Presence().GetDragState() ~= nil
+      Presence().CancelDragGuest("autotest")
+      local bCleared = Presence().GetDragState() == nil
+      pl.grDragOk = bStarted == true and bHasState == true and bCleared == true
+      -- 3. Enter WalkingCamera and send a loopback host relocate packet.
+      local Vector3 = require("Vector3")
+      local vStart = Vector3:new(pl.x, pl.y + 1.55, pl.z)
+      pcall(require("Editors.Shared.BaseUIMode").SetNewMode, "WalkingCamera", {vStartingPos = vStart})
+      return
+    end
+    if pl.grStep == 1 and s.nStageTime - pl.grAt >= 0.6 then
+      pl.grStep = 2
+      pl.grAt = s.nStageTime
+      pl.grTx = pl.x + 4.0
+      pl.grTz = pl.z + 4.0
+      pl.grTy = H.RaycastGroundY(pl.grTx, pl.grTz, pl.y + 5.0)
+      Bridge.SendPacket(0x12, nil, {
+        k = "session", op = "relocate", slot = 0,
+        x = math.floor(pl.grTx * 100 + 0.5),
+        y = math.floor(pl.grTy * 100 + 0.5),
+        z = math.floor(pl.grTz * 100 + 0.5),
+        yaw = 500,
+      })
+      return
+    end
+    if pl.grStep == 2 and s.nStageTime - pl.grAt >= 0.7 then
+      local vCam = api.world.GetWorldAPIs().CameraModeManager:GetPosYPRZoom()
+      local nOff = -1
+      if vCam ~= nil then
+        local dx, dz = vCam:GetX() - pl.grTx, vCam:GetZ() - pl.grTz
+        nOff = math.sqrt(dx * dx + dz * dz)
+      end
+      Record("pl_guest_relocate", pl.grSpoofBlocked and pl.grHostAllowed and pl.grDragOk and nOff >= 0 and nOff < 1.0,
+        string.format("spoofBlocked=%s hostAllowed=%s dragOk=%s off=%.2fm",
+          tostring(pl.grSpoofBlocked), tostring(pl.grHostAllowed), tostring(pl.grDragOk), nOff))
+      SetStage("pl_cleanup")
+    end
   end
 
   local StepCleanup = function()
     if not s.pl.bCleaned then
       s.pl.bCleaned = true
+      require("PZ2Coop.Bridge").SetStrictGuestOverride(nil)
       pcall(require("Editors.Shared.BaseUIMode").SetNewMode, "Select")
     elseif s.nStageTime >= 6.0 then -- the made-up players time out
       local Bridge = require("PZ2Coop.Bridge")
@@ -261,6 +398,9 @@ Plan.Register = function(ctx)
     pl_leave = StepLeave,
     pl_gate_build = tGateSetup.gp_setup,
     pl_gate = StepGate,
+    pl_guest_strict = StepGuestStrict,
+    pl_guest_entrance = StepGuestEntrance,
+    pl_guest_relocate = StepGuestRelocate,
     pl_cleanup = StepCleanup,
   }
 end

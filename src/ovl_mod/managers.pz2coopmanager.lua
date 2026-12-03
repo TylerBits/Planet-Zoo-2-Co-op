@@ -195,6 +195,9 @@ PZ2CoopManager.Shutdown = function(self)
   Bridge.SetEditListener(nil)
   Bridge.SetForgetListener(nil)
   BuildSync.SetRepairListener(nil)
+  if BuildSync.SetUndoBlockedListener ~= nil then
+    BuildSync.SetUndoBlockedListener(nil)
+  end
   ConflictSync.SetReportListener(nil)
   ConflictSync.Reset()
   DriftSync.Reset()
@@ -306,6 +309,11 @@ PZ2CoopManager._Start = function(self)
   BuildSync.SetRepairListener(function(_sWhat, _nSender, _bOwn, _tArea)
     self:_OnRepairNeeded(_sWhat, _nSender, _bOwn, _tArea)
   end)
+  if BuildSync.SetUndoBlockedListener ~= nil then
+    BuildSync.SetUndoBlockedListener(function(_sMsg)
+      self:_NotifyRepair("undo", _sMsg)
+    end)
+  end
   Bridge.SetWaitingQuery(function(_nSlot)
     local a, b = BuildSync.LowestWaiting(_nSlot), TerrainSync.LowestWaiting(_nSlot)
     return a ~= nil and b ~= nil and math.min(a, b) or a or b
@@ -344,6 +352,11 @@ PZ2CoopManager._Start = function(self)
   -- still connected: re-send handshake metadata + baseline save once the new park settles so the friend follows.
   if Bridge.GetRole() == "host" and Bridge.IsPeerConnected() then
     self.nAutoBaselineTimer = 1.5
+  elseif Bridge.GetRole() == "client" and Bridge.IsPeerConnected() then
+    Bridge.SendPacket(c_nSessionPacket, nil, {k = "session", op = "guest_ready"})
+    if Bridge.IsStrictGuest ~= nil and Bridge.IsStrictGuest() then
+      self.nGuestSpawnDelay = 0.4
+    end
   end
   Bridge.Log("park manager started (" .. sMode ..
     (self.sScenarioCode and (" scenario=" .. self.sScenarioCode) or "") ..
@@ -457,6 +470,19 @@ PZ2CoopManager._Advance = function(self)
   Presence.Update(nDt, Bridge.GetRole() ~= "none")
   Actions.Update(nDt, Bridge.GetRole() ~= "none")
   Vehicles.Update(nDt, Bridge.GetRole() ~= "none")
+  if self.nGuestSpawnDelay ~= nil then
+    if Bridge.IsStrictGuest == nil or not Bridge.IsStrictGuest() then
+      self.nGuestSpawnDelay = nil
+    else
+      self.nGuestSpawnDelay = self.nGuestSpawnDelay - nDt
+      if self.nGuestSpawnDelay <= 0 then
+        self.nGuestSpawnDelay = nil
+        if Presence.EnforceStrictGuestMode ~= nil then
+          pcall(Presence.EnforceStrictGuestMode, true)
+        end
+      end
+    end
+  end
   if self.nAutoBaselineTimer ~= nil then
     if Bridge.GetRole() ~= "host" or not Bridge.IsPeerConnected() then
       self.nAutoBaselineTimer = nil
@@ -516,6 +542,11 @@ PZ2CoopManager._Notify = function(self, _sText, _sColour)
     return
   end
   Bridge.Log("notify (" .. tostring(_sColour or "default") .. "): " .. sSafe)
+  local tPrefs = Bridge.GetPrefs and Bridge.GetPrefs()
+  local sNotifMode = tPrefs and tPrefs.notifications or "all"
+  if sNotifMode == "off" or (sNotifMode == "important" and _sColour == nil) then
+    return
+  end
   pcall(function()
     local nm = self.tEnvironment and self.tEnvironment:RequestInterface("Interfaces.INotificationManager")
     if nm ~= nil and type(nm.tTimelinePopOutQueue) == "table" then
@@ -538,7 +569,7 @@ PZ2CoopManager._SendHandshakeHello = function(self)
     scenario = self.sScenarioCode,
     diff = self.sGameDifficulty,
     wild = self.bIsWildArea == true,
-    ver = Bridge.GetModVersion and Bridge.GetModVersion() or "0.5.0-beta.1",
+    ver = Bridge.GetModVersion and Bridge.GetModVersion() or "0.5.0-beta.3",
   })
 end
 
@@ -615,18 +646,31 @@ PZ2CoopManager._OnSessionEvent = function(self, _tEvent)
     end
   elseif sEvent == "peer_disconnected" then
     if _tEvent.connected == true then
-      Vehicles.OnPeerDisconnected(tonumber(_tEvent.slot) or -1) -- the other guests are still here
+      local nLeftSlot = tonumber(_tEvent.slot) or -1
+      Vehicles.OnPeerDisconnected(nLeftSlot) -- the other guests are still here
+      if Presence.OnPeerDisconnected ~= nil then
+        Presence.OnPeerDisconnected(nLeftSlot)
+      end
     else
       Vehicles.OnPeerDisconnected()
+      if Presence.OnPeerDisconnected ~= nil then
+        Presence.OnPeerDisconnected()
+      end
       self:_ClearHostOverrides()
       self.bMismatchNotified = false
       SaveGuard.SyncAutosaveState()
     end
-    local sRemoved = _tEvent.reason == "banned" and "banned" or (_tEvent.reason == "kicked" and "removed" or nil)
+    local sReason = type(_tEvent.reason) == "string" and _tEvent.reason ~= "" and _tEvent.reason or nil
+    local sRemoved = sReason == "banned" and "banned" or (sReason == "kicked" and "removed" or nil)
     local sRemovedSelf = sRemoved ~= nil and Bridge.GetRole() == "client" and ("The host " .. sRemoved .. " you") or nil
     if Bridge.IsGuestWorld() and not Bridge.IsLoopback() then
-      self:_Notify((sRemovedSelf or "Host left the co-op session") .. " — returning to main menu", "Red")
-      self:_ScheduleReturnToMenu(2.0, "host disconnected")
+      local sPersist = sReason or "connection_lost"
+      if Bridge.SetDisconnectReason ~= nil then
+        Bridge.SetDisconnectReason(sPersist)
+      end
+      local sMsg = sRemovedSelf or (sReason == "host_left" and "Host left the co-op session" or "Connection to host lost")
+      self:_Notify(sMsg .. " — returning to main menu", "Red")
+      self:_ScheduleReturnToMenu(2.0, sPersist)
     elseif sRemovedSelf ~= nil then
       self:_Notify(sRemovedSelf, "Red")
     else
@@ -634,35 +678,52 @@ PZ2CoopManager._OnSessionEvent = function(self, _tEvent)
     end
   elseif sEvent == "role_changed" then
     if _tEvent.role == "viewer" then
-      self:_Notify("The host made you a guest: your builds are not shared", "Red")
+      self.nGuestSpawnDelay = nil
+      if Presence.EnforceStrictGuestMode ~= nil then
+        pcall(Presence.EnforceStrictGuestMode, false)
+      end
+      self:_Notify("Role changed to Guest", "Red")
     else
-      self:_Notify("The host made you a builder", "Green")
+      self.nGuestSpawnDelay = nil
+      self:_Notify("Role changed to Builder — free-cam & building unlocked", "Green")
     end
   elseif sEvent == "viewer_edit" then
     self:_Notify("You are a guest: what you build is not shared", "Red")
   elseif sEvent == "left" then
     Vehicles.OnPeerDisconnected()
+    if Presence.OnPeerDisconnected ~= nil then
+      Presence.OnPeerDisconnected()
+    end
     self:_ClearHostOverrides()
     self.bMismatchNotified = false
     SaveGuard.SyncAutosaveState()
   elseif sEvent == "error" then
     local sCode = tostring(_tEvent.code)
-    if sCode == "connection_lost" then
+    if sCode == "connection_lost" or sCode == "host_left" then
       if Bridge.IsGuestWorld() and not Bridge.IsLoopback() then
+        if Bridge.SetDisconnectReason ~= nil then
+          Bridge.SetDisconnectReason(sCode)
+        end
         if self.nReturnToMenuTimer == nil then
-          self:_Notify("Connection to host lost — returning to main menu", "Red")
-          self:_ScheduleReturnToMenu(2.0, "connection lost")
+          local sMsg = sCode == "host_left" and "Host left the co-op session" or "Connection to host lost"
+          self:_Notify(sMsg .. " — returning to main menu", "Red")
+          self:_ScheduleReturnToMenu(2.0, sCode)
         end
       else
-        self:_Notify("Connection to host lost", "Red")
+        self:_Notify(sCode == "host_left" and "Host left the co-op session" or "Connection to host lost", "Red")
       end
-    elseif sCode == "connect_failed" then
+    elseif sCode == "connect_failed" or sCode == "connect_timeout" then
       self:_Notify("Could not connect to host", "Red")
-    elseif sCode == "zoo_transfer_failed" then
+    elseif sCode == "zoo_transfer_failed" or sCode == "host_save_timeout" or sCode == "download_stalled" then
       if Bridge.HasHostZoo() then
-        self:_ScheduleReturnToMenu(2.0, "zoo transfer failed")
+        if Bridge.SetDisconnectReason ~= nil then
+          Bridge.SetDisconnectReason(sCode)
+        end
+        self:_ScheduleReturnToMenu(2.0, sCode)
       end
       self:_Notify("Host zoo download failed", "Red")
+    elseif sCode == "save_send_failed" then
+      self:_Notify("Could not send your zoo to your friend", "Red")
     end
   end
 end
@@ -753,6 +814,10 @@ PZ2CoopManager._StartSaveJob = function(self)
     return -- left again
   end
   self.saveJob = coroutine.create(function()
+    Bridge.Log("join: StartSaveJob begin mask=" .. tostring(self.nSaveTo))
+    if Bridge.SetHostJoinStage ~= nil then
+      Bridge.SetHostJoinStage(self.nSaveTo, "waiting_settle", true)
+    end
     Bridge.StartFence(self.nSaveTo)
     local bNotified = false
     while not (Bridge.IsFenced() and IsSettled()) do
@@ -773,6 +838,10 @@ PZ2CoopManager._StartSaveJob = function(self)
       coroutine.yield()
     end
     local parkLoadSaveManager = api.game.GetEnvironment():RequireInterface("Interfaces.IParkLoadSaveManager")
+    if Bridge.SetHostJoinStage ~= nil then
+      Bridge.SetHostJoinStage(self.nSaveTo, "saving", true)
+    end
+    Bridge.Log("join: saving baseline park for mask=" .. tostring(self.nSaveTo))
     Bridge.HoldEdits()
     local tBase = Bridge.GetBase()
     local bOk, sResult = parkLoadSaveManager:SaveParkToFile(Bridge.GetPrefix() .. c_sBaselineName, false, true)
@@ -780,6 +849,10 @@ PZ2CoopManager._StartSaveJob = function(self)
     if bOk then
       local nTo = Recipients() -- may have left while saving
       if nTo ~= 0 or Bridge.IsLoopback() then
+        if Bridge.SetHostJoinStage ~= nil then
+          Bridge.SetHostJoinStage(nTo, "sending", true, 0, 0)
+        end
+        Bridge.Log("join: sending baseline park to mask=" .. tostring(nTo))
         Bridge.SendPacket(c_nSaveChunkData, c_sBaselineName .. ".bin", {to = nTo})
         for nSlot in pairs(tTo) do -- which edits that save holds
           Bridge.SendPacket(c_nSessionPacket, nil, {k = "session", op = "base", slot = nSlot, b = tBase})
@@ -808,6 +881,9 @@ PZ2CoopManager._EndSaveJob = function(self)
   local bRan = self.saveJob ~= nil
   self.saveJob = nil
   if bRan and (self.nSaveTo or 0) ~= 0 then
+    if Bridge.SetHostJoinStage ~= nil then
+      Bridge.SetHostJoinStage(self.nSaveTo, nil, true)
+    end
     Bridge.SendCommand("save_fail", {to = self.nSaveTo})
   end
   self.nSaveTo = 0
@@ -1136,6 +1212,14 @@ PZ2CoopManager._OnSessionPacket = function(self, _tData, _nSender)
       Bridge.NoteViewerEdit(_nSender)
     end
     return
+  elseif sOp == "guest_ready" then
+    if Bridge.GetRole() == "host" and (_nSender or 0) > 0 then
+      if Bridge.SetHostJoinStage ~= nil then
+        Bridge.SetHostJoinStage(_nSender, nil, false)
+      end
+      Bridge.Log("join: guest slot " .. tostring(_nSender) .. " is ready in zoo")
+    end
+    return
   end
   if sOp == "unsent" then
     if Bridge.GetRole() == "host" and (_nSender or 0) > 0 then
@@ -1153,9 +1237,21 @@ PZ2CoopManager._OnSessionPacket = function(self, _tData, _nSender)
     return
   end
   if sOp == "speed" then
-    -- Guest -> host request.
+    -- Guest -> host request (honours host's speed_control setting: builders / everyone / host).
     if Bridge.GetRole() ~= "host" then
       return
+    end
+    local tPrefs = Bridge.GetPrefs and Bridge.GetPrefs()
+    local sSpeedControl = tPrefs and tPrefs.speed_control or "builders"
+    if sSpeedControl == "host" and (_nSender or 0) > 0 then
+      return
+    end
+    if sSpeedControl == "builders" and (_nSender or 0) > 0 then
+      local tPlayers = Bridge.GetPlayers and Bridge.GetPlayers()
+      local tSender = tPlayers and tPlayers[_nSender]
+      if tSender ~= nil and tSender.sRole == "viewer" then
+        return
+      end
     end
     local nSpeed = tonumber(_tData.speed)
     if nSpeed == nil then
@@ -1170,6 +1266,40 @@ PZ2CoopManager._OnSessionPacket = function(self, _tData, _nSender)
     self.bLedgerDirty = true
   elseif sOp == "rep" then
     self:_ApplyReputation(_tData, false)
+  elseif sOp == "relocate" then
+    local _, nSelf = Bridge.GetPlayers()
+    local nTargetSlot = tonumber(_tData.slot)
+    local bForMe = (Bridge.GetRole() == "client" and nSelf ~= nil and nTargetSlot == nSelf) or
+      (Bridge.IsLoopback() and (nTargetSlot == nil or nTargetSlot == 0 or nTargetSlot == nSelf))
+    if not bForMe then
+      return
+    end
+    local nX = tonumber(_tData.x)
+    local nY = tonumber(_tData.y)
+    local nZ = tonumber(_tData.z)
+    local nYaw = tonumber(_tData.yaw) or 0
+    if nX == nil or nY == nil or nZ == nil then
+      return
+    end
+    nX, nY, nZ = nX / 100.0, nY / 100.0, nZ / 100.0
+    nYaw = nYaw / 1000.0
+    if nX ~= nX or nY ~= nY or nZ ~= nZ or nYaw ~= nYaw or
+      math.abs(nX) > 1000 or math.abs(nY) > 1000 or math.abs(nZ) > 1000 then
+      return
+    end
+    -- Race guard: ignore safely if currently in a vehicle.
+    if Vehicles.IsLocalInVehicle ~= nil and Vehicles.IsLocalInVehicle() then
+      Bridge.Log("relocate ignored: local player is in a vehicle")
+      return
+    end
+    -- Stand up cleanly if seated.
+    if Actions.GetActiveSeat ~= nil and Actions.GetActiveSeat() ~= nil then
+      pcall(Actions.StandUp, true)
+    end
+    if Presence.TeleportToPoint ~= nil and Presence.TeleportToPoint(nX, nY, nZ, nYaw) then
+      self:_Notify("Host moved you")
+    end
+    return
   elseif sOp == "host_left_world" then
     if Bridge.IsGuestWorld() and not Bridge.IsLoopback() then
       self:_ClearHostOverrides()

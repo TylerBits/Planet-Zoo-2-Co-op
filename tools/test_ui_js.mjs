@@ -21,6 +21,7 @@ for (const name of ['CoopMenu.js', 'JoinFriends.js', 'EmoteWheel.js']) {
 
 // 2. Verify CoopMenu, JoinFriends, EmoteWheel & Browser patch source invariants
 const coopSrc = fs.readFileSync(path.join(UI_DIR, 'CoopMenu.js'), 'utf8');
+const coopCss = fs.readFileSync(path.join(UI_DIR, 'CoopMenu.css'), 'utf8');
 const joinSrc = fs.readFileSync(path.join(UI_DIR, 'JoinFriends.js'), 'utf8');
 const wheelSrc = fs.readFileSync(path.join(UI_DIR, 'EmoteWheel.js'), 'utf8');
 const browserItemsPatch = fs.readFileSync(path.join(UI_DIR, 'browseritemsdatabase_patch.js'), 'utf8');
@@ -36,6 +37,9 @@ assert.match(coopSrc, /requestRadialDisable/, 'CoopMenu must disable radial menu
 assert.match(coopSrc, /hasGlobalInput:\s*true/, 'CoopMenu ScrollPane must enable controller scrolling');
 assert.match(coopSrc, /defaultFocus:\s*true/, 'CoopMenu must set defaultFocus for controllers');
 assert.match(coopSrc, /viewfriend/, 'CoopMenu must expose Jump camera (viewfriend)');
+assert.match(coopSrc, /returnentrance/, 'CoopMenu must expose Return to Entrance / Unstuck (returnentrance)');
+assert.match(coopSrc, /movefriend/, 'CoopMenu must expose Move walking player (movefriend)');
+assert.match(coopSrc, /!p\.me && !isGuest/, 'CoopMenu must hide Jump camera button for strict Guests');
 assert.match(coopSrc, /askResync\(s\)/, 'CoopMenu must expose Resync zoo for everyone');
 assert.match(coopSrc, /askResync\(s, p\.id\)/, 'CoopMenu must expose Resync zoo for one player');
 assert.equal((coopSrc.match(/this\.resyncZoo\(/g) || []).length, 2, 'every Resync button must go through askResync');
@@ -166,6 +170,8 @@ assert.match(statusOf({ role: 'host', connected: true, players: [{ me: true }, {
 for (const part of ['setrole', 'kick', 'ban', 'unban', 'streamer', 'hudcode', 'DialogContainer', 'ToggleSwitch', 'StatItem']) {
     assert.ok(coopSrc.includes(part), `CoopMenu must use ${part}`);
 }
+assert.match(coopSrc, /s\.dev && !s\.connected && preact\.h\(SectionHeader, \{ text: 'Solo test mode' \}\)/,
+    'Solo test mode must be hidden in non-dev builds');
 assert.match(pausePatch, /RoomCodeHud/, 'PauseMenuModule patch must mount the HUD room code');
 assert.deepEqual(parseCoopState(''), {});
 assert.deepEqual(parseCoopState('{bad'), {});
@@ -181,6 +187,25 @@ const stDownload = statusOf({ role: 'client', phase: 'download', partner: 'Alex'
 assert.match(stDownload.text, /Step 3 of 3.*50%.*2\.0 MB.*12 s/);
 assert.equal(stDownload.slow, false);
 assert.equal(statusOf({ role: 'client', phase: 'joining', phaseSecs: 65 }).slow, true);
+
+const stHostSave = statusOf({ role: 'host', connected: true, hostJoin: { name: 'Sam', stage: 'saving', secs: 4 } });
+assert.match(stHostSave.text, /Sam is joining.*saving zoo.*4 s/);
+assert.equal(stHostSave.waiting, true);
+const stHostSend = statusOf({ role: 'host', connected: true, hostJoin: { name: 'Sam', stage: 'sending', pct: 60, bytes: 3145728, secs: 7 } });
+assert.match(stHostSend.text, /Sam is joining.*sending zoo 60%.*3\.0 MB.*7 s/);
+const stHostLoad = statusOf({ role: 'host', connected: true, hostJoin: { name: 'Sam', stage: 'loading', secs: 2 } });
+assert.match(stHostLoad.text, /Sam is loading your zoo.*2 s/);
+assert.match(coopSrc, /status\.waiting && s\.role !== 'host'/, 'Cancel button must remain visible for pre-joined clients');
+assert.match(joinSrc, /disconnectReason/, 'JoinFriends must surface Start Screen disconnectReason');
+assert.match(joinSrc, /dismiss_disconnect/, 'JoinFriends must dismiss disconnectReason');
+assert.doesNotMatch(coopCss, /\.CoopMenu_status\.live\s+\.InnerPanel_bg/, 'CoopMenu.css must not tint InnerPanel_bg blue when live');
+assert.match(coopCss, /\.CoopMenu_badge--host/, 'CoopMenu.css must style host role badge');
+assert.match(coopCss, /\.CoopMenu_badge--builder/, 'CoopMenu.css must style builder role badge');
+assert.match(coopCss, /\.CoopMenu_badge--guest/, 'CoopMenu.css must style guest role badge');
+assert.match(coopSrc, /CoopMenu_badge--host/, 'CoopMenu.js must render role badges');
+assert.match(coopSrc, /CoopMenu_statusDot/, 'CoopMenu.js StatusPanel must render live status dot');
+assert.doesNotMatch(coopSrc, /diag\.log/, 'CoopMenu.js must not show diag.log jargon in UI copy');
+assert.doesNotMatch(joinSrc, /diag\.log/, 'JoinFriends.js must not show diag.log jargon in UI copy');
 
 assert.deepEqual(joinPill(JSON.stringify({ friendsAvailable: false })), { text: 'Offline', live: false });
 assert.deepEqual(joinPill(JSON.stringify({ friendsAvailable: true, friends: [{ lobby: '123' }, { lobby: '' }] })), { text: '1 Online', live: true });
