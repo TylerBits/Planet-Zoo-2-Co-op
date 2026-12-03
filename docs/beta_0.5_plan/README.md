@@ -12,7 +12,7 @@ This folder breaks the Beta 0.5 playtest report (`BUG-01`..`BUG-06` and `IMP-01`
 | 2 | [`02_ui_polish_and_name_tags.md`](./02_ui_polish_and_name_tags.md) | `BUG-06`, `IMP-06` | Fix `WidgetType_WidgetLabel` flickering during build mode; remove blue background on `"Playing with (name)"`; concise Co-op UI copy & scannable role badges | Step 01 | [ ] |
 | 3 | [`03_staff_hire_and_seats.md`](./03_staff_hire_and_seats.md) | `BUG-02`, `BUG-05` | Fix Host crash on remote staff hire; fix player-guest sitting conflicts with mirrored/hidden NPCs | None (parallelizable with 01–02) | [x] |
 | 4 | [`04_guest_role_and_dragging.md`](./04_guest_role_and_dragging.md) | `IMP-02`, `IMP-03` | Strict Guest role (park entrance spawn, Return to Entrance/Unstuck, no free-cam, no local build, live role switch); Host dragging walking Guests | Step 02 | [x] |
-| 5 | [`05_unlimited_research_vehicles.md`](./05_unlimited_research_vehicles.md) | `IMP-04` | Remove 1-outpost placement cap (`bMultipleOutposts` C++ patch) & refactor `pz2coop.vehicles.lua` for multi-vehicle spatial keying, seats, and recall | Step 04 (soft) | [ ] |
+| 5 | [`05_unlimited_research_vehicles.md`](./05_unlimited_research_vehicles.md) | `IMP-04` | Remove 1-outpost placement cap (`bMultipleOutposts` C++ patch) & refactor `pz2coop.vehicles.lua` for multi-vehicle spatial keying, seats, and recall | Step 04 (soft) | [x] |
 | 6 | [`06_physics_object_sync.md`](./06_physics_object_sync.md) | `IMP-01` | Live Havok/transform probe + smoothed, host-authoritative physics object sync with concurrent interaction handling | Step 01 | [ ] |
 
 ### ID-to-Step Quick Map

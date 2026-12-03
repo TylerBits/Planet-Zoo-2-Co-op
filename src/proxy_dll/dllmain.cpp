@@ -157,6 +157,7 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID /*reserved*/) {
             pz2::installAutotestInputHook(); // passthrough XInputGetState hook for headless vehicle autotests
             // Threads only start running after the loader lock is released.
             pz2::startDiagnosticScan();
+            pz2::startOutpostPatch();
             pz2::startUiOverlayBuild(); // patched game UI built from the player's own files
             pz2::startIpcBridge();
             pz2::startSteamP2P();

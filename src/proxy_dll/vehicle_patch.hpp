@@ -11,13 +11,21 @@ namespace pz2 {
 bool setVehicleForcedBoundariesRemoved(bool remove);
 bool isVehicleForcedBoundariesRemoved();
 
+// Removes or restores the 1-outpost placement cap (`bMultipleOutposts`, bit 35) in
+// PlanetZoo2.exe's placement-validation result handler so players can build unlimited
+// Research Outposts / Vehicle Stations.
+bool setMultipleOutpostsAllowed(bool allow);
+bool isMultipleOutpostsAllowed();
+void startOutpostPatch();
+
 // Installs the XINPUT1_4.dll Ordinal 2 (XInputGetState) passthrough hook used exclusively
 // during automated live tests to drive forward throttle deterministically without desktop focus.
 void installAutotestInputHook();
 void setAutotestDriveThrottle(bool active);
 
-// Pure buffer helper exposed for selftest.cpp: locates the unique CarPhysicsComponentManager
-// forced-boundary branch inside [data, data + size) and applies or restores the 6-byte jump patch.
+// Pure buffer helpers exposed for selftest.cpp: locate the unique binary signatures inside
+// [data, data + size) and apply or restore each patch.
 bool patchVehicleBoundsInBuffer(std::uint8_t* data, std::size_t size, bool remove);
+bool patchMultipleOutpostsInBuffer(std::uint8_t* data, std::size_t size, bool allow);
 
 } // namespace pz2
