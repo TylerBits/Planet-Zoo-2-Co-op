@@ -41,7 +41,7 @@ local c_nLoopLimit = 200
 local c_nPlayerList, c_nSaveBegin, c_nSaveLoading = 0x04, 0x05, 0x06
 local c_nHandshakeHello, c_nSaveChunkData, c_nSaveLoadCommit, c_nCursor, c_nLedgerSync, c_nPresenceAvatar, c_nVehiclePose =
   0x01, 0x02, 0x03, 0x10, 0x11, 0x12, 0x13
-local c_sModVersion = "0.5.0-beta.1"
+local c_sModVersion = "0.5.0-beta.3"
 -- Offline/local park modes supported in co-op. Franchise is strictly excluded (CLAUDE.md rules 6 & 8).
 local c_tAllowedModes = {
   Sandbox = true,
@@ -867,14 +867,74 @@ end
 
 -- Details for the co-op screen (pz2coop.ui.lua); role/connected stay in s.sRole / s.bPeerConnected.
 -- ponytail: lives in the bridge state so it survives module reloads like the rest of the session.
+local DefaultPrefs = function()
+  return {
+    veh_speed = 100,
+    veh_free_roam = true,
+    veh_auto_gates = true,
+    walk_speed = 100,
+    cam_view = "last",
+    cam_shoulder = "right",
+    sprint_fov = true,
+    name_tags = "always",
+    hud_ping = "off",
+    notifications = "all",
+    visitor_cap = 200,
+    mob_sync = true,
+    default_privacy = "friends",
+    default_role = "friends_builder",
+    speed_control = "builders",
+  }
+end
+
 local Session = function()
   s.tSession = s.tSession or {sPrivacy = "friends", tFriends = {}, bFriendsAvailable = false, tInvited = {},
-    tAvatars = {}}
+    tAvatars = {}, tPrefs = DefaultPrefs()}
+  if s.tSession.tPrefs == nil then
+    s.tSession.tPrefs = DefaultPrefs()
+  end
   return s.tSession
 end
 
 local c_tQuietEvents = {status = true, friends = true, prefs = true, invited = true, avatar = true, save_progress = true,
-  hotkey_explore = true}
+  send_progress = true, hotkey_explore = true}
+
+local c_nJoiningTimeout = 25.0       -- lobby joined, waiting for P2P peer_connected
+local c_nWaitZooTimeout = 45.0       -- connected, waiting for SAVE_BEGIN / first save chunk
+local c_nDownloadStallTimeout = 30.0 -- downloading save with zero chunk progress
+
+local SetHostJoinStage = function(_nMaskOrSlot, _sStage, _bIsMask, _nPct, _nBytes)
+  if _nMaskOrSlot == nil then
+    if _sStage == nil then
+      s.tHostJoin = nil
+    end
+    return
+  end
+  s.tHostJoin = s.tHostJoin or {}
+  local ApplySlot = function(_nSlot)
+    if _sStage == nil then
+      s.tHostJoin[_nSlot] = nil
+    else
+      local tCur = s.tHostJoin[_nSlot]
+      local nAge = (tCur ~= nil and tCur.sStage == _sStage) and (tCur.nAge or 0) or 0
+      s.tHostJoin[_nSlot] = {
+        sStage = _sStage,
+        nPct = _nPct or (tCur and tCur.nPct) or 0,
+        nBytes = _nBytes or (tCur and tCur.nBytes) or 0,
+        nAge = nAge,
+      }
+    end
+  end
+  if _bIsMask then
+    for nSlot = 1, 31 do
+      if (_nMaskOrSlot & (1 << nSlot)) ~= 0 then
+        ApplySlot(nSlot)
+      end
+    end
+  else
+    ApplySlot(_nMaskOrSlot)
+  end
+end
 
 local SetPlayers = function(_tData)
   local tPlayers = {}
@@ -912,25 +972,32 @@ local TrackSession = function(_tEvent)
   local tSession = Session()
   if sEvent == "room_code" then
     s.sRole = "host"
-    s.tHostMissing, s.tRepair = nil, nil
+    s.tHostMissing, s.tRepair, s.tHostJoin = nil, nil, nil
     ResetCounts()
     tSession.sCode = "PZ-" .. tostring(_tEvent.code)
     tSession.sError = nil
+    tSession.sDisconnectReason = nil
   elseif sEvent == "lobby_joined" then
     s.sRole = "client"
+    s.nClientPhaseAge, s.sClientWaitPhase = 0, nil
     ResetCounts()
     tSession.sError = nil
+    tSession.sDisconnectReason = nil
     tSession.tZoo = nil
   elseif sEvent == "players" then
     SetPlayers(_tEvent)
   elseif sEvent == "peer_connected" then
     s.bPeerConnected = true
+    s.nClientPhaseAge, s.sClientWaitPhase = 0, nil
   elseif sEvent == "peer_disconnected" and _tEvent.connected == true then
     -- Host: one guest left, the others are still here.
     local nSlot = tonumber(_tEvent.slot)
     if nSlot ~= nil then
       (s.tPeerAvatars or {})[nSlot] = nil;
       (s.tVersionMismatch or {})[nSlot] = nil
+      if s.tHostJoin ~= nil then
+        s.tHostJoin[nSlot] = nil
+      end
     end
     if tSession.sPartnerId == _tEvent.id then
       tSession.sPartner = nil -- the next status names another guest
@@ -941,6 +1008,7 @@ local TrackSession = function(_tEvent)
     s.bPeerConnected = false
     s.tPeerAvatars = nil
     s.tVersionMismatch = nil
+    s.tHostJoin = nil
     s.sHostMode = nil
     s.sHostScenario = nil
     s.sHostDifficulty = nil
@@ -950,10 +1018,13 @@ local TrackSession = function(_tEvent)
     tSession.tZoo = nil
   elseif sEvent == "left" then
     DropHeldIn("left the session")
+    s.sMenuLoad = nil
+    s.nClientPhaseAge, s.sClientWaitPhase = 0, nil
     s.tPlayers, s.nSelfSlot = nil, nil
     s.bLoopback = false
     s.bPeerConnected = false
     s.tPeerAvatars = nil
+    s.tHostJoin = nil
     s.sRole = "none"
     s.tVersionMismatch = nil
     s.sHostMode = nil
@@ -981,6 +1052,23 @@ local TrackSession = function(_tEvent)
     tSession.bStreamer = _tEvent.streamer == true
     tSession.bHudCode = _tEvent.hud_code == true
     tSession.tBans = type(_tEvent.bans) == "table" and _tEvent.bans or {}
+    local p = tSession.tPrefs or DefaultPrefs()
+    tSession.tPrefs = p
+    if type(_tEvent.veh_speed) == "number" then p.veh_speed = _tEvent.veh_speed end
+    if _tEvent.veh_free_roam ~= nil then p.veh_free_roam = _tEvent.veh_free_roam == true end
+    if _tEvent.veh_auto_gates ~= nil then p.veh_auto_gates = _tEvent.veh_auto_gates == true end
+    if type(_tEvent.walk_speed) == "number" then p.walk_speed = _tEvent.walk_speed end
+    if type(_tEvent.cam_view) == "string" then p.cam_view = _tEvent.cam_view end
+    if type(_tEvent.cam_shoulder) == "string" then p.cam_shoulder = _tEvent.cam_shoulder end
+    if _tEvent.sprint_fov ~= nil then p.sprint_fov = _tEvent.sprint_fov == true end
+    if type(_tEvent.name_tags) == "string" then p.name_tags = _tEvent.name_tags end
+    if type(_tEvent.hud_ping) == "string" then p.hud_ping = _tEvent.hud_ping end
+    if type(_tEvent.notifications) == "string" then p.notifications = _tEvent.notifications end
+    if type(_tEvent.visitor_cap) == "number" then p.visitor_cap = _tEvent.visitor_cap end
+    if _tEvent.mob_sync ~= nil then p.mob_sync = _tEvent.mob_sync == true end
+    if type(_tEvent.default_privacy) == "string" then p.default_privacy = _tEvent.default_privacy end
+    if type(_tEvent.default_role) == "string" then p.default_role = _tEvent.default_role end
+    if type(_tEvent.speed_control) == "string" then p.speed_control = _tEvent.speed_control end
   elseif sEvent == "friends" then
     tSession.bFriendsAvailable = _tEvent.available == true
     tSession.tFriends = type(_tEvent.list) == "table" and _tEvent.list or {}
@@ -995,9 +1083,29 @@ local TrackSession = function(_tEvent)
     end
   elseif sEvent == "save_progress" then
     s.nHeldInAge = 0 -- still arriving
+    s.nClientPhaseAge = 0
     -- Guest: the host's park arriving chunk by chunk (version.dll file_bridge.cpp).
     tSession.tZoo = {nGot = tonumber(_tEvent.got) or 0, nTotal = tonumber(_tEvent.total) or 0,
       nBytes = tonumber(_tEvent.bytes) or 0, bReceived = false}
+  elseif sEvent == "send_progress" then
+    local nTo = tonumber(_tEvent.to) or 0
+    local nSent = tonumber(_tEvent.sent) or 0
+    local nTotal = tonumber(_tEvent.total) or 1
+    local nBytes = tonumber(_tEvent.bytes) or 0
+    local nPct = nTotal > 0 and math.floor(100 * nSent / nTotal) or 0
+    SetHostJoinStage(nTo, "sending", true, nPct, nBytes)
+  elseif sEvent == "save_send_failed" then
+    SetHostJoinStage(tonumber(_tEvent.to) or 0, nil, true)
+    tSession.sError = "save_send_failed"
+  elseif sEvent == "guest_loading" then
+    local nSlot = tonumber(_tEvent.slot)
+    if nSlot ~= nil and nSlot > 0 then
+      SetHostJoinStage(nSlot, "loading", false, 100)
+    end
+  elseif sEvent == "invite_join" then
+    if type(_tEvent.lobby) == "string" and _tEvent.lobby ~= "" then
+      s.sPendingInviteLobby = _tEvent.lobby
+    end
   elseif sEvent == "invited" then
     tSession.tInvited[tostring(_tEvent.id)] = true
   elseif sEvent == "hotkey_explore" then
@@ -1019,6 +1127,18 @@ Bridge.GetSession = function()
   return Session()
 end
 
+Bridge.GetPrefs = function()
+  return Session().tPrefs
+end
+
+Bridge.ResetPrefsLocal = function()
+  local tSession = Session()
+  tSession.bStreamer = false
+  tSession.bHudCode = false
+  tSession.tPrefs = DefaultPrefs()
+  return tSession.tPrefs
+end
+
 -- True while a Sandbox/Challenge park runs its sync manager (co-op is offered only then).
 Bridge.SetSyncedPark = function(_bSynced)
   s.bSyncedPark = _bSynced == true
@@ -1026,6 +1146,59 @@ end
 
 Bridge.IsSyncedPark = function()
   return s.bSyncedPark == true
+end
+
+Bridge.SetHostJoinStage = function(_nMaskOrSlot, _sStage, _bIsMask, _nPct, _nBytes)
+  SetHostJoinStage(_nMaskOrSlot, _sStage, _bIsMask == true, _nPct, _nBytes)
+end
+
+Bridge.GetHostJoinStage = function(_nSlot)
+  return s.tHostJoin and s.tHostJoin[_nSlot] or nil
+end
+
+Bridge.GetActiveHostJoin = function()
+  if s.tHostJoin == nil then
+    return nil
+  end
+  for nSlot = 1, 31 do
+    local t = s.tHostJoin[nSlot]
+    if t ~= nil then
+      return {
+        slot = nSlot,
+        name = Bridge.GetPlayerName(nSlot) or "A friend",
+        stage = t.sStage,
+        pct = t.nPct or 0,
+        bytes = t.nBytes or 0,
+        secs = math.floor(t.nAge or 0),
+      }
+    end
+  end
+  return nil
+end
+
+Bridge.SetDisconnectReason = function(_sReason)
+  local tSession = Session()
+  tSession.sDisconnectReason = type(_sReason) == "string" and _sReason ~= "" and _sReason or nil
+  tSession.nVersion = (tSession.nVersion or 0) + 1
+end
+
+Bridge.ClearDisconnectReason = function()
+  local tSession = Session()
+  if tSession.sDisconnectReason ~= nil then
+    tSession.sDisconnectReason = nil
+    tSession.nVersion = (tSession.nVersion or 0) + 1
+  end
+end
+
+Bridge.TakePendingInviteLobby = function()
+  local sLobby = s.sPendingInviteLobby
+  s.sPendingInviteLobby = nil
+  return sLobby
+end
+
+Bridge.InjectMsgForTest = function(_tMsg)
+  s.tLoopIn = s.tLoopIn or {}
+  table.insert(s.tLoopIn, _tMsg)
 end
 
 -- ---- players and roles (the host's DLL checks packet types; kinds inside the JSON are checked here) ------------
@@ -1055,8 +1228,26 @@ end
 local c_tHostTypes = {[c_nSaveChunkData] = true, [c_nSaveLoadCommit] = true, [c_nPlayerList] = true, [c_nSaveBegin] = true,
   [c_nLedgerSync] = true, [0x31] = true}
 local c_tHostKinds = {roster = true, crowd = true, mobs = true, ground = true, digest = true}
-local c_tHostSessionOps = {rep = true, host_left_world = true, host_missing = true, base = true}
+local c_tHostSessionOps = {rep = true, host_left_world = true, host_missing = true, base = true, relocate = true}
 local c_tViewerKinds = {action = true, vehicle = true, avatar_req = true}
+
+-- True when connected as a client whose assigned room role is "viewer" (Guest).
+-- Strict Guests stay in Explore mode, cannot build or free-cam, and can ride vehicles only as passengers.
+Bridge.SetStrictGuestOverride = function(_bVal)
+  s.bStrictGuestOverride = _bVal
+end
+
+Bridge.IsStrictGuest = function()
+  if s.bStrictGuestOverride ~= nil then
+    return s.bStrictGuestOverride == true
+  end
+  if s.sRole ~= "client" then
+    return false
+  end
+  local nSelf = s.nSelfSlot
+  local tSelf = nSelf ~= nil and s.tPlayers and s.tPlayers[nSelf] or nil
+  return tSelf ~= nil and tSelf.sRole == "viewer"
+end
 
 -- A guest's packet that only the host may send, or that its role does not allow, is dropped.
 local IsAllowedFromSender = function(_tMsg)
@@ -1070,18 +1261,23 @@ local IsAllowedFromSender = function(_tMsg)
   end
   local tPlayer = s.tPlayers and s.tPlayers[nSender]
   if tPlayer ~= nil and tPlayer.sRole == "viewer" then
+    local bAllowViewerSpeed = Session().tPrefs ~= nil and Session().tPrefs.speed_control == "everyone"
     return _tMsg.nType == c_nHandshakeHello or _tMsg.nType == c_nCursor or
       (_tMsg.nType == c_nPresenceAvatar and (d.k == nil or c_tViewerKinds[d.k] == true or
-        (d.k == "session" and (d.op == "repair" or d.op == "unsent" or d.op == "drift" or d.op == "viewer_edit"))))
+        (d.k == "session" and (d.op == "repair" or d.op == "unsent" or d.op == "drift" or d.op == "viewer_edit" or
+          d.op == "guest_ready" or (bAllowViewerSpeed and d.op == "speed")))))
   end
   return true
 end
 
--- Guest: the host's zoo will not come, so the join ends instead of playing on without it.
-local FailJoin = function(_sWhy)
+Bridge.IsMessageAllowedFromSender = IsAllowedFromSender
+local FailJoin = function(_sWhy, _sCode)
   DropHeldIn(_sWhy)
-  Bridge.Log("join failed: " .. _sWhy)
-  local tError = {event = "error", code = "zoo_transfer_failed"}
+  s.sMenuLoad = nil
+  s.nClientPhaseAge, s.sClientWaitPhase = 0, nil
+  local sCode = type(_sCode) == "string" and _sCode ~= "" and _sCode or "zoo_transfer_failed"
+  Bridge.Log("join failed (" .. sCode .. "): " .. _sWhy)
+  local tError = {event = "error", code = sCode}
   TrackSession(tError)
   if s.fnHandler ~= nil then
     s.fnHandler({sKind = "event", tData = tError})
@@ -1145,6 +1341,37 @@ Bridge.Pump = function(_nDeltaTime)
   if not s.bAnnounced and Bridge.IsConnected() then
     s.bAnnounced = true
     Bridge.Log("Lua bridge connected (codec ok, table claimed)")
+  end
+  if s.sRole == "host" and s.tHostJoin ~= nil then
+    for _, tJoin in pairs(s.tHostJoin) do
+      tJoin.nAge = (tJoin.nAge or 0) + _nDeltaTime
+    end
+  end
+  if s.sRole == "client" and not s.bGuestWorld and not s.bLoading and not s.bLoopback then
+    local tZoo = Session().tZoo
+    local sWait, nLimit, sCode, sWhy = nil, nil, nil, nil
+    if not s.bPeerConnected then
+      sWait, nLimit, sCode, sWhy = "joining", c_nJoiningTimeout, "connect_timeout",
+        "could not connect to host within " .. c_nJoiningTimeout .. " s"
+    elseif tZoo == nil and not s.bTransfer then
+      sWait, nLimit, sCode, sWhy = "waitzoo", c_nWaitZooTimeout, "host_save_timeout",
+        "host did not start sending its zoo within " .. c_nWaitZooTimeout .. " s"
+    elseif tZoo ~= nil and not tZoo.bReceived then
+      sWait, nLimit, sCode, sWhy = "download", c_nDownloadStallTimeout, "download_stalled",
+        "zoo download stalled for " .. c_nDownloadStallTimeout .. " s"
+    end
+    if sWait == nil then
+      s.sClientWaitPhase, s.nClientPhaseAge = nil, 0
+    elseif sWait ~= s.sClientWaitPhase then
+      s.sClientWaitPhase, s.nClientPhaseAge = sWait, 0
+    else
+      s.nClientPhaseAge = (s.nClientPhaseAge or 0) + _nDeltaTime
+      if s.nClientPhaseAge > nLimit then
+        FailJoin(sWhy, sCode)
+      end
+    end
+  else
+    s.sClientWaitPhase, s.nClientPhaseAge = nil, 0
   end
   if s.tHeldIn ~= nil then
     s.nHeldInAge = s.nHeldInAge + _nDeltaTime
