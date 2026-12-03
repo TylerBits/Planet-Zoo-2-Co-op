@@ -9,6 +9,8 @@ local math = global.math
 local pcall = global.pcall
 local tostring = global.tostring
 local type = global.type
+local pairs = global.pairs
+local table = global.table
 local require = global.require
 local Bridge = require("PZ2Coop.Bridge")
 local H = require("PZ2Coop.AT_Helpers")
@@ -320,6 +322,131 @@ Plan.Register = function(ctx)
       Record("veh_passenger_exit_tracks", bOk,
         string.format("localSeat=%s maxErrBefore=%.2fm maxErrAfter=%.2fm minUp=%.2f nativeSpd=%.2f",
           tostring(st.nLocalSeat), vc.nMaxErrBefore, vc.nMaxErrAfter, vc.nMinUp, vc.nMaxSpd))
+      SetStage("vc_multi")
+    end
+  end
+
+  -- IMP-04: Unlimited Research Outposts (`bMultipleOutposts` C++ patch) & independent multi-vehicle sync.
+  local StepMulti = function()
+    local vc = s.vc
+    local V = Vehicles()
+    local BuildSync = require("PZ2Coop.BuildSync")
+    local Stat = function(_sKey)
+      local tSt = BuildSync.GetStats and BuildSync.GetStats() or nil
+      return (tSt ~= nil and tSt[_sKey]) or 0
+    end
+    local tM = vc.tMulti
+    if tM == nil then
+      tM = {
+        sPhase = "place",
+        nAt = s.nStageTime,
+        nBefore = Stat("applied part FAC_Wild_ResearchOutpost"),
+        nFailBefore = Stat("apply failed"),
+      }
+      vc.tMulti = tM
+      local x1, z1 = vc.gx + 28, vc.gz + 28
+      local x2, z2 = vc.gx + 28, vc.gz + 52
+      local y1 = RaycastGroundY(x1, z1, vc.gy)
+      local y2 = RaycastGroundY(x2, z2, vc.gy)
+      BuildSync.OnPacket({nType = 0x20, tData = {
+        k = "p", n = "FAC_Wild_ResearchOutpost", yaw = 0, pitch = 0, roll = 0, h = 0, r = 600,
+        x = math.floor(x1 * 100 + 0.5), y = math.floor(y1 * 100 + 0.5), z = math.floor(z1 * 100 + 0.5),
+      }})
+      BuildSync.OnPacket({nType = 0x20, tData = {
+        k = "p", n = "FAC_Wild_ResearchOutpost", yaw = 0, pitch = 0, roll = 0, h = 0, r = 600,
+        x = math.floor(x2 * 100 + 0.5), y = math.floor(y2 * 100 + 0.5), z = math.floor(z2 * 100 + 0.5),
+      }})
+      Log(string.format("vc_multi: queued 2 FAC_Wild_ResearchOutpost placements at (%.1f,%.1f) and (%.1f,%.1f)",
+        x1, z1, x2, z2))
+      return
+    end
+
+    if tM.sPhase == "place" then
+      local nPlaced = Stat("applied part FAC_Wild_ResearchOutpost") - tM.nBefore
+      local nFailed = Stat("apply failed") - tM.nFailBefore
+      local tAll = V.GetVehicles()
+      local tOutpostVehs = {}
+      local tWorld = api.world.GetWorldAPIs()
+      for sVid, tRec in pairs(tAll) do
+        if tRec.nVehicle ~= vc.nVeh then
+          local bHasSp = false
+          pcall(function()
+            bHasSp = tWorld.vehicles ~= nil and tWorld.vehicles.GetSpawnPoint ~= nil and
+              tWorld.vehicles:GetSpawnPoint(tRec.nVehicle) ~= nil
+          end)
+          table.insert(tOutpostVehs, {vid = sVid, rec = tRec, hasSp = bHasSp})
+        end
+      end
+      if #tOutpostVehs >= 2 or (s.nStageTime - tM.nAt >= 15.0) then
+        local bOk = #tOutpostVehs >= 2 and
+          tOutpostVehs[1].vid ~= tOutpostVehs[2].vid and tOutpostVehs[1].hasSp and tOutpostVehs[2].hasSp
+        Record("veh_unlimited_outposts", bOk,
+          string.format("outpostVehs=%d vid1=%s(sp=%s) vid2=%s(sp=%s)",
+            #tOutpostVehs,
+            tostring(tOutpostVehs[1] and tOutpostVehs[1].vid), tostring(tOutpostVehs[1] and tOutpostVehs[1].hasSp),
+            tostring(tOutpostVehs[2] and tOutpostVehs[2].vid), tostring(tOutpostVehs[2] and tOutpostVehs[2].hasSp)))
+        if not bOk then
+          Record("veh_multi_no_crosstalk", false, "skipped: fewer than 2 outpost vehicles spawned")
+          SetStage("vc_cleanup")
+          return
+        end
+        tM.v1, tM.v2 = tOutpostVehs[1].rec, tOutpostVehs[2].rec
+        tM.x1, tM.y1, tM.z1, tM.yaw1 = VehPose(tM.v1.nVehicle)
+        tM.x2, tM.y2, tM.z2, tM.yaw2 = VehPose(tM.v2.nVehicle)
+        tM.v1.tSeats[1] = {peer = 1, name = "P1"}
+        tM.v2.tSeats[1] = {peer = 2, name = "P2"}
+        -- Toggle headlights on vid1 ONLY via sender 1; vid2 must stay OFF.
+        V.OnPacket({nType = c_nEventPacket, nSender = 1, tData = {k = "vehicle", op = "lights", vid = tM.v1.sVid, on = true}})
+        tM.bLightsOk = (tM.v1.bHeadlightsOn == true) and (tM.v2.bHeadlightsOn == false)
+        tM.bSlotHelperOk = V.IsSlotInAnyVehicle(1) == true and V.IsSlotInAnyVehicle(2) == true and V.IsSlotInAnyVehicle(99) == false
+        tM.sPhase = "drive"
+        tM.nAt = s.nStageTime
+      end
+      return
+    end
+
+    if tM.sPhase == "drive" then
+      local nT = s.nStageTime - tM.nAt
+      local nStep = math.min(4.0, nT * 3.0)
+      -- Drive vid1 along +X only and vid2 along +Z only.
+      V.OnPacket({nType = c_nPosePacket, nSender = 1, tData = {
+        k = "vpose", vid = tM.v1.sVid, x = tM.x1 + nStep, y = tM.y1, z = tM.z1, yaw = tM.yaw1, pitch = 0, roll = 0, spd = 3, steer = 0,
+      }})
+      V.OnPacket({nType = c_nPosePacket, nSender = 2, tData = {
+        k = "vpose", vid = tM.v2.sVid, x = tM.x2, y = tM.y2, z = tM.z2 + nStep, yaw = tM.yaw2, pitch = 0, roll = 0, spd = 3, steer = 0,
+      }})
+      if nT >= 2.5 then
+        local cx1, _, cz1 = VehPose(tM.v1.nVehicle)
+        local cx2, _, cz2 = VehPose(tM.v2.nVehicle)
+        tM.v1dx, tM.v1dz = (cx1 or tM.x1) - tM.x1, (cz1 or tM.z1) - tM.z1
+        tM.v2dx, tM.v2dz = (cx2 or tM.x2) - tM.x2, (cz2 or tM.z2) - tM.z2
+        -- Recall vid1 to outpost ONLY; vid2 must remain at +4m Z.
+        V.OnPacket({nType = c_nEventPacket, nSender = 1, tData = {
+          k = "vehicle", op = "recall", vid = tM.v1.sVid, outpost = true,
+          x = math.floor(tM.x1 * 100), y = math.floor(tM.y1 * 100), z = math.floor(tM.z1 * 100), yaw = 0,
+        }})
+        tM.sPhase = "recall"
+        tM.nAt = s.nStageTime
+      end
+      return
+    end
+
+    if s.nStageTime - tM.nAt >= 0.6 then
+      local rx1, _, rz1 = VehPose(tM.v1.nVehicle)
+      local rx2, _, rz2 = VehPose(tM.v2.nVehicle)
+      local nV1Back = math.sqrt(((rx1 or 999) - tM.x1) ^ 2 + ((rz1 or 999) - tM.z1) ^ 2)
+      local nV2Stay = math.sqrt(((rx2 or 0) - tM.x2) ^ 2 + ((rz2 or 0) - (tM.z2 + 4.0)) ^ 2)
+      local bPoseOk = math.abs(tM.v1dx - 4.0) < 0.6 and math.abs(tM.v1dz) < 0.6 and
+        math.abs(tM.v2dz - 4.0) < 0.6 and math.abs(tM.v2dx) < 0.6
+      local bRecallOk = nV1Back < 1.5 and nV2Stay < 0.8
+      local bOk = tM.bLightsOk and tM.bSlotHelperOk and bPoseOk and bRecallOk
+      Record("veh_multi_no_crosstalk", bOk,
+        string.format("lights=%s slots=%s v1=(%.2f,%.2f) v2=(%.2f,%.2f) v1Back=%.2fm v2StayErr=%.2fm",
+          tostring(tM.bLightsOk), tostring(tM.bSlotHelperOk), tM.v1dx, tM.v1dz, tM.v2dx, tM.v2dz, nV1Back, nV2Stay))
+      tM.v1.tSeats[1] = nil
+      tM.v2.tSeats[1] = nil
+      tM.v1.tRemotePose, tM.v1.tSmoothPose = nil, nil
+      tM.v2.tRemotePose, tM.v2.tSmoothPose = nil, nil
       SetStage("vc_cleanup")
     end
   end
@@ -345,6 +472,7 @@ Plan.Register = function(ctx)
     vc_many = StepMany,
     vc_lights = StepLights,
     vc_exit = StepExit,
+    vc_multi = StepMulti,
     vc_cleanup = StepCleanup,
   }
 end

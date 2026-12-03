@@ -260,6 +260,22 @@ int main(int argc, char** argv) {
         host.hub->setRole(2, pz2::PeerRole::Builder);
         clear();
 
+        // Builder cap: promoting past maxBuilders swaps out the lowest-slot builder; maxBuilders=0 refuses promotion.
+        check(host.hub->builderCount() == 3, "all three guests start as builders");
+        check(!host.hub->setRole(2, pz2::PeerRole::Builder, 0), "maxBuilders=0 refuses promotion");
+        check(host.hub->setRole(1, pz2::PeerRole::Viewer) && host.hub->setRole(2, pz2::PeerRole::Viewer) &&
+                  host.hub->setRole(3, pz2::PeerRole::Viewer) && host.hub->builderCount() == 0,
+              "demoting all guests leaves zero remote builders");
+        check(host.hub->setRole(1, pz2::PeerRole::Builder, 1) && host.hub->builderCount() == 1 &&
+                  host.hub->peer(1)->role == pz2::PeerRole::Builder,
+              "first promotion fills single builder slot");
+        check(host.hub->setRole(2, pz2::PeerRole::Builder, 1) && host.hub->builderCount() == 1 &&
+                  host.hub->peer(1)->role == pz2::PeerRole::Viewer && host.hub->peer(2)->role == pz2::PeerRole::Builder,
+              "promoting second guest with maxBuilders=1 demotes first builder");
+        host.hub->setRole(1, pz2::PeerRole::Builder);
+        host.hub->setRole(3, pz2::PeerRole::Builder);
+        clear();
+
         // Hello is between two games; poses of two players never hide each other; an old pose is dropped.
         guests[0].hub->sendLocal(bytes(T::HANDSHAKE_HELLO, "{}"));
         check(host.got.size() == 1 && guests[1].got.empty(), "hello is not relayed");
@@ -359,8 +375,13 @@ int main(int argc, char** argv) {
             for (Node& g : guests) {
                 g.hub->sendLocal(bytes(T::SAVE_LOADING, "{}"));
             }
-            check(std::none_of(host.got.begin(), host.got.end(), [](const Got& m) { return m.type == T::SAVE_LOADING; }),
-                  "fence: SAVE_LOADING is for the host's DLL only");
+            check(std::count_if(host.got.begin(), host.got.end(), [](const Got& m) { return m.type == T::SAVE_LOADING; }) == 3 &&
+                      std::all_of(guests.begin(), guests.end(),
+                                  [](const Node& g) {
+                                      return std::none_of(g.got.begin(), g.got.end(),
+                                                          [](const Got& m) { return m.type == T::SAVE_LOADING; });
+                                  }),
+                  "fence: SAVE_LOADING forwards to host Lua and is never relayed to guests");
             fs::remove_all(dir, ec);
         }
         clear();
@@ -431,6 +452,29 @@ int main(int argc, char** argv) {
         host.hub->receive(100, f.data(), f.size());
         check(host.dropped.size() == 1 && host.dropped[0].second == "mod version mismatch" && host.got.empty(),
               "another mod version is dropped once");
+
+        // SAVE_LOADING from a guest is forwarded to host Lua (not relayed to other guests).
+        clear();
+        guests[1].hub->sendLocal(bytes(T::SAVE_LOADING, ""));
+        check(host.got.size() == 1 && host.got[0].type == T::SAVE_LOADING && host.got[0].sender == 2,
+              "SAVE_LOADING delivered to host with guest slot");
+        check(guests[0].got.empty() && guests[2].got.empty(), "SAVE_LOADING is not relayed to other guests");
+
+        // A non-limit reliable send failure drops the peer cleanly instead of silently discarding a chunk.
+        {
+            std::vector<std::pair<pz2::PeerHub::Conn, std::string>> failDrops;
+            pz2::PeerHub failHub{{
+                [](pz2::PeerHub::Conn, const std::uint8_t*, std::uint32_t, bool) { return pz2::SendResult::Failed; },
+                [](T, std::uint8_t, const std::uint8_t*, std::uint32_t) {},
+                [&](pz2::PeerHub::Conn c, const char* why) { failDrops.push_back({c, why}); },
+            }};
+            failHub.reset(true);
+            failHub.addPeer(77, 777);
+            failHub.saveBegin(2);
+            failHub.sendLocal(bytes(T::SAVE_CHUNK_DATA, "12345678payload"), 2);
+            check(failDrops.size() == 1 && failDrops[0].first == 77 && failDrops[0].second == "reliable send failed",
+                  "reliable send failure drops peer cleanly instead of dropping chunk");
+        }
     }
 
     // A full queue keeps the rest in order instead of losing it.
@@ -498,6 +542,10 @@ int main(int argc, char** argv) {
                   pz2::fixedPayloadSize(pz2::PacketType::VEHICLE_POSE_20HZ) == 0 &&
                   !pz2::isEchoGuarded(pz2::PacketType::VEHICLE_POSE_20HZ),
               "0x13 VEHICLE_POSE_20HZ is known, unreliable, variable-size JSON, and not echo-guarded");
+        check(pz2::isKnownPacketType(0x31) && pz2::isUnreliable(pz2::PacketType::ANIMAL_WAYPOINT_10HZ) &&
+                  pz2::isHostOnly(pz2::PacketType::ANIMAL_WAYPOINT_10HZ) &&
+                  !pz2::isEchoGuarded(pz2::PacketType::ANIMAL_WAYPOINT_10HZ),
+              "0x31 ANIMAL_WAYPOINT_10HZ is host-only, unreliable, and not echo-guarded");
     }
     {
         const auto ledger = pz2::packFixed(pz2::PacketType::LEDGER_SYNC_1HZ, R"({"cash":123456,"cc":42,"speed":1,"tod":12.5})");
@@ -590,7 +638,14 @@ int main(int argc, char** argv) {
             fs::remove_all(rxDir, ec);
         }
         const std::string in1 = readText(dir / "in_1.txt");
-        check(in1 == "sid t1\n33 - " + deleteJson +
+        check(in1 == "sid t1"
+                         "\n{\"event\":\"send_progress\",\"to\":2,\"sent\":1,\"total\":3,\"bytes\":262144}"
+                         "\n{\"event\":\"send_progress\",\"to\":2,\"sent\":2,\"total\":3,\"bytes\":524288}"
+                         "\n{\"event\":\"send_progress\",\"to\":2,\"sent\":3,\"total\":3,\"bytes\":614400}"
+                         "\n#end\n",
+              "sendSave emits outbound send_progress per chunk");
+        const std::string in2 = readText(dir / "in_2.txt");
+        check(in2 == "sid t1\n33 - " + deleteJson +
                          "\n{\"event\":\"save_progress\",\"got\":1,\"total\":3,\"bytes\":262144}"
                          "\n{\"event\":\"save_progress\",\"got\":2,\"total\":3,\"bytes\":524288}"
                          "\n{\"event\":\"save_progress\",\"got\":3,\"total\":3,\"bytes\":614400}"
@@ -598,17 +653,17 @@ int main(int argc, char** argv) {
               "in file contents (delete arrives with its part name, save progress per chunk)");
         check(fs::file_size(dir / "rx_save.bin", ec) == 600 * 1024 && readText(dir / "rx_0.bin") == "BLUEPRINT",
               "save + attachment written");
-        writeText(dir / "out_2.txt", "{\"cmd\":\"ack\",\"n\":\"1\"}\n#end\n");
+        writeText(dir / "out_2.txt", "{\"cmd\":\"ack\",\"n\":\"2\"}\n#end\n");
         bridge.poll([](bool, std::string_view, std::uint16_t) {}, t0 + std::chrono::milliseconds(100));
-        check(!fs::exists(dir / "in_1.txt"), "ack deletes in file");
+        check(!fs::exists(dir / "in_1.txt") && !fs::exists(dir / "in_2.txt"), "ack deletes in files");
         // A commit without its chunks tells the guest's UI instead of leaving it waiting.
         bridge.forward({pz2::MsgKind::Packet, std::vector<std::uint8_t>{0x03, '{', '}'}});
         bridge.poll([](bool, std::string_view, std::uint16_t) {}, t0 + std::chrono::milliseconds(150));
-        check(readText(dir / "in_2.txt") == "sid t1\n{\"event\":\"error\",\"code\":\"zoo_transfer_failed\"}\n#end\n",
+        check(readText(dir / "in_3.txt") == "sid t1\n{\"event\":\"error\",\"code\":\"zoo_transfer_failed\"}\n#end\n",
               "incomplete save reports zoo_transfer_failed");
 
         // 0x01 HANDSHAKE_HELLO forwards JSON metadata (mode, scenario, diff, wild, ver) and keeps empty hello.
-        writeText(dir / "out_3.txt", "{\"cmd\":\"ack\",\"n\":\"2\"}\n#end\n");
+        writeText(dir / "out_3.txt", "{\"cmd\":\"ack\",\"n\":\"3\"}\n#end\n");
         bridge.poll([](bool, std::string_view, std::uint16_t) {}, t0 + std::chrono::milliseconds(160));
         const std::string helloJson = R"({"mode":"ScenarioCareer","scenario":"Scenario_01","diff":"Default","wild":false,"ver":"0.4.0"})";
         std::vector<std::uint8_t> helloPkt{0x01};
@@ -624,13 +679,40 @@ int main(int argc, char** argv) {
         bigHello.back() = '}';
         bridge.forward({pz2::MsgKind::Packet, bigHello});
         bridge.poll([](bool, std::string_view, std::uint16_t) {}, t0 + std::chrono::milliseconds(200));
-        check(readText(dir / "in_3.txt") == "sid t1\n1 - {}\n1 - " + helloJson + "\n#end\n",
+        check(readText(dir / "in_4.txt") == "sid t1\n1 - {}\n1 - " + helloJson + "\n#end\n",
               "HANDSHAKE_HELLO forwards valid JSON and rejects malformed/oversize payloads");
+
+        // Missing save file emits save_fail command and save_send_failed event instead of hanging silently.
+        writeText(dir / "out_4.txt", "{\"cmd\":\"ack\",\"n\":\"4\"}\n2 missing_save.bin {\"to\":2}\n#end\n");
+        std::vector<std::pair<bool, std::string>> saveDeliveries;
+        bridge.poll([&](bool isText, std::string_view d, std::uint16_t) { saveDeliveries.push_back({isText, std::string(d)}); },
+                    t0 + std::chrono::milliseconds(250));
+        check(saveDeliveries.size() == 1 && saveDeliveries[0].first &&
+                  saveDeliveries[0].second == R"({"cmd":"save_fail","to":2})",
+              "missing save file emits save_fail command");
+        check(readText(dir / "in_5.txt") == "sid t1\n{\"event\":\"save_send_failed\",\"to\":2}\n#end\n",
+              "missing save file notifies host Lua");
+
+        // SAVE_LOADING packet forwards as guest_loading event with sender slot.
+        writeText(dir / "out_5.txt", "{\"cmd\":\"ack\",\"n\":\"5\"}\n#end\n");
+        bridge.poll([](bool, std::string_view, std::uint16_t) {}, t0 + std::chrono::milliseconds(260));
+        bridge.forward({pz2::MsgKind::Packet, std::vector<std::uint8_t>{0x06}, 2});
+        bridge.poll([](bool, std::string_view, std::uint16_t) {}, t0 + std::chrono::milliseconds(300));
+        check(readText(dir / "in_6.txt") == "sid t1\n{\"event\":\"guest_loading\",\"slot\":2}\n#end\n",
+              "SAVE_LOADING forwards guest_loading event to host Lua");
 
         bridge.poll([](bool, std::string_view, std::uint16_t) {}, t0 + std::chrono::seconds(30));
         check(!bridge.alive(), "silent Lua times out");
         fs::remove_all(dir, ec);
     }
+
+    // Steam +connect_lobby command-line / Rich Presence parsing.
+    check(pz2::parseConnectLobby("+connect_lobby 109775241012345678") == 109775241012345678ULL,
+          "parseConnectLobby parses standard connect string");
+    check(pz2::parseConnectLobby(R"("PlanetZoo2.exe" -foo +connect_lobby "109775241012345678" -bar)") == 109775241012345678ULL,
+          "parseConnectLobby parses quoted command line");
+    check(!pz2::parseConnectLobby("PlanetZoo2.exe -solo"), "parseConnectLobby returns nullopt when absent");
+    check(!pz2::parseConnectLobby("+connect_lobby abc"), "parseConnectLobby rejects non-numeric id");
 
     // Shared-table bridge: a fake Lua array (16-byte TValues, integer tag 0x13) in this process.
     {
@@ -801,6 +883,37 @@ int main(int argc, char** argv) {
         // Missing signature must be rejected cleanly.
         std::vector<std::uint8_t> empty(64, 0xCC);
         check(!pz2::patchVehicleBoundsInBuffer(empty.data(), empty.size(), true), "vehicle patch rejects missing sig");
+    }
+
+    // Multiple Research Outposts (`bMultipleOutposts`) AOB patcher checks.
+    {
+        std::vector<std::uint8_t> buf(80, 0x90);
+        const std::uint8_t sig[15] = {
+            0x48, 0xB8, 0x00, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00,
+            0xE9, 0x04, 0xFF, 0xFF, 0xFF,
+        };
+        std::memcpy(buf.data() + 16, sig, sizeof(sig));
+        check(pz2::patchMultipleOutpostsInBuffer(buf.data(), buf.size(), true),
+              "outpost patch applies to unique sig");
+        check(buf[26] == 0xE9 && buf[27] == 0x7D && buf[28] == 0x05 && buf[29] == 0x00 && buf[30] == 0x00,
+              "outpost patch redirects jmp to valid epilogue");
+        // Idempotent re-apply on already-patched buffer must succeed without corrupting bytes.
+        check(pz2::patchMultipleOutpostsInBuffer(buf.data(), buf.size(), true),
+              "outpost patch is idempotent");
+        check(buf[26] == 0xE9 && buf[27] == 0x7D && buf[28] == 0x05 && buf[29] == 0x00 && buf[30] == 0x00,
+              "outpost patch preserves patched bytes on re-apply");
+        check(pz2::patchMultipleOutpostsInBuffer(buf.data(), buf.size(), false),
+              "outpost patch restores original jmp");
+        check(buf[26] == 0xE9 && buf[27] == 0x04 && buf[28] == 0xFF && buf[29] == 0xFF && buf[30] == 0xFF,
+              "outpost patch restores original bytes");
+        // Duplicate signature must be rejected cleanly.
+        std::memcpy(buf.data() + 48, sig, sizeof(sig));
+        check(!pz2::patchMultipleOutpostsInBuffer(buf.data(), buf.size(), true),
+              "outpost patch rejects ambiguous sig");
+        // Missing signature must be rejected cleanly.
+        std::vector<std::uint8_t> empty(64, 0xCC);
+        check(!pz2::patchMultipleOutpostsInBuffer(empty.data(), empty.size(), true),
+              "outpost patch rejects missing sig");
     }
 
     std::printf("selftest: %d check(s) failed\n", g_failures);

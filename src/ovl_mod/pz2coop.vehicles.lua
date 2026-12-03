@@ -106,7 +106,11 @@ if s == nil then
   s = {
     bInstalled = false,
     nClock = 0,
-    nVehicle = nil,           -- active/known vehicle entity ID
+    nVehicle = nil,           -- active/known vehicle entity ID (alias to active tV.nVehicle)
+    sLocalVid = nil,          -- deterministic spatial key of the vehicle the local player is currently inside
+    sLastLocalVid = nil,      -- most recently driven/ridden vehicle vid for smart Recall
+    tVehicles = {},           -- [sVid] = per-vehicle state record (nVehicle, tSeats, tRemotePose, tFriendDriver, headlights)
+    tEntToVid = {},           -- [nVehicle] = sVid reverse map
     nLocalSeat = nil,         -- nil = on foot / build cam, 1..4 = seated inside vehicle
     nPendingEnterSeat = nil,  -- seat chosen via closest-seat prompt before TransitionIn
     nPhotoReturnSeat = nil,   -- preserved seat index while in PhotoUIMode
@@ -428,29 +432,98 @@ local ExtractTransformYPR = function(_tr)
   return 0, 0, 0
 end
 
--- ---- seat occupancy registry (supports 1..4 players) --------------------------------------------
+-- ---- multi-vehicle registry & seat occupancy (supports 1..4 players per vehicle) ----------------
 
-local IsSeatOccupiedByOther = function(_nSeat, _sSelfPeer)
+local EnsureMultiTables = function()
+  if type(s.tVehicles) ~= "table" then s.tVehicles = {} end
+  if type(s.tEntToVid) ~= "table" then s.tEntToVid = {} end
+  if type(s.tSeats) ~= "table" then s.tSeats = {} end
+end
+
+local GetActiveVehicleRecord = function()
+  EnsureMultiTables()
+  if s.sLocalVid ~= nil and s.tVehicles[s.sLocalVid] ~= nil then
+    return s.tVehicles[s.sLocalVid]
+  end
+  if s.nVehicle ~= nil then
+    local sVid = s.tEntToVid[s.nVehicle]
+    if sVid ~= nil and s.tVehicles[sVid] ~= nil then
+      return s.tVehicles[sVid]
+    end
+  end
+  local sOnly = nil
+  for sVid in pairs(s.tVehicles) do
+    if sOnly ~= nil then
+      return nil
+    end
+    sOnly = sVid
+  end
+  return sOnly ~= nil and s.tVehicles[sOnly] or nil
+end
+
+-- Keeps legacy single-vehicle state fields synced to the active/sole vehicle so existing callers & tests stay valid.
+local SyncActiveVehicleAliases = function(_bSyncPose)
+  EnsureMultiTables()
+  local tV = GetActiveVehicleRecord()
+  if tV ~= nil then
+    s.nVehicle = tV.nVehicle
+    s.tSeats = tV.tSeats
+    if _bSyncPose or tV.tRemotePose ~= nil then
+      s.tRemotePose = tV.tRemotePose
+      s.tSmoothPose = tV.tSmoothPose
+    end
+    s.tFriendDriver = tV.tFriendDriver
+    s.bHeadlightsOn = tV.bHeadlightsOn == true
+    s.bHeadlightsManual = tV.bHeadlightsManual == true
+  elseif next(s.tVehicles) == nil then
+    s.tSeats = s.tSeats or {}
+  end
+end
+
+local IsSeatOccupiedByOther = function(_nSeat, _sSelfPeer, _tV)
   local sSelf = _sSelfPeer or "local"
-  local tOcc = s.tSeats[_nSeat]
+  local tV = _tV or GetActiveVehicleRecord()
+  local tSeats = tV ~= nil and tV.tSeats or s.tSeats
+  local tOcc = tSeats[_nSeat]
   return tOcc ~= nil and tOcc.peer ~= sSelf
 end
 
+-- Clears _sPeer from ALL vehicles (a player can only occupy one seat across all vehicles at a time).
 local ClearPeerFromSeats = function(_sPeer)
+  EnsureMultiTables()
   local bChanged = false
+  for _, tV in pairs(s.tVehicles) do
+    for i = 1, 4 do
+      if tV.tSeats[i] ~= nil and tV.tSeats[i].peer == _sPeer then
+        tV.tSeats[i] = nil
+        if i == 1 and _sPeer ~= "local" then
+          tV.tRemotePose = nil
+          tV.tSmoothPose = nil
+        end
+        bChanged = true
+      end
+    end
+  end
   for i = 1, 4 do
     if s.tSeats[i] ~= nil and s.tSeats[i].peer == _sPeer then
       s.tSeats[i] = nil
       bChanged = true
     end
   end
+  SyncActiveVehicleAliases()
   return bChanged
 end
 
-local AssignPeerToSeat = function(_sPeer, _nSeat, _sName)
+local AssignPeerToSeat = function(_sPeer, _nSeat, _sName, _tV)
   ClearPeerFromSeats(_sPeer)
   if type(_nSeat) == "number" and _nSeat >= 1 and _nSeat <= 4 and math.floor(_nSeat) == _nSeat then
-    s.tSeats[_nSeat] = {peer = _sPeer, name = _sName or (_sPeer == "local" and "You" or "Friend")}
+    local tV = _tV or GetActiveVehicleRecord()
+    local tSeats = tV ~= nil and tV.tSeats or s.tSeats
+    tSeats[_nSeat] = {peer = _sPeer, name = _sName or (_sPeer == "local" and "You" or "Friend")}
+    if tV ~= nil then
+      tV.nLastUsedClock = s.nClock or 0
+    end
+    SyncActiveVehicleAliases()
     return true
   end
   return false
@@ -569,31 +642,177 @@ local IsValidVehicleEntity = function(_nEnt)
   return bOk and bValid == true
 end
 
-local DiscoverVehicleEntity = function()
-  if s.nVehicle ~= nil and IsValidVehicleEntity(s.nVehicle) then
-    s.bHasVehicle = true
-    return s.nVehicle
+local QuantizeVid = function(_x, _y, _z)
+  return string.format("%d,%d,%d",
+    math.floor(_x * 100 + 0.5),
+    math.floor(_y * 100 + 0.5),
+    math.floor(_z * 100 + 0.5))
+end
+
+local ParseVidCoords = function(_sVid)
+  if type(_sVid) ~= "string" then
+    return nil
   end
-  local nFound = nil
+  local sx, sy, sz = string.match(_sVid, "^(-?%d+),(-?%d+),(-?%d+)$")
+  if sx == nil then
+    return nil
+  end
+  return tonumber(sx) / 100, tonumber(sy) / 100, tonumber(sz) / 100
+end
+
+-- Deterministic zero-ID spatial key (cm) anchored to the vehicle's owning VehicleSpawnPoint.
+local VehicleKey = function(_tWorld, _nVeh)
+  if _nVeh == nil then
+    return nil
+  end
+  EnsureMultiTables()
+  local bOk, sVid, vx, vy, vz = pcall(function()
+    local tWorld = _tWorld or WorldAPIs()
+    if tWorld == nil or tWorld.transform == nil then
+      return nil
+    end
+    local nAnchor = nil
+    if tWorld.vehicles ~= nil and tWorld.vehicles.GetSpawnPoint ~= nil then
+      local bSp, nSp = pcall(tWorld.vehicles.GetSpawnPoint, tWorld.vehicles, _nVeh)
+      if bSp and nSp ~= nil and tWorld.transform:HasTransform(nSp) == true then
+        nAnchor = nSp
+      end
+    end
+    if nAnchor ~= nil then
+      local tr = tWorld.transform:CalculateWorldTransform(nAnchor)
+      local x, y, z = ReadVec3(tr and (tr.GetPos and tr:GetPos() or tr:Pos()))
+      if x ~= nil then
+        return QuantizeVid(x, y, z), x, y, z
+      end
+    end
+    -- Fallback when GetSpawnPoint is unavailable: reuse cached key or quantize initial vehicle transform.
+    if s.tEntToVid[_nVeh] ~= nil then
+      local sCached = s.tEntToVid[_nVeh]
+      local tV = s.tVehicles[sCached]
+      return sCached, tV and tV.sx or nil, tV and tV.sy or nil, tV and tV.sz or nil
+    end
+    if tWorld.transform:HasTransform(_nVeh) == true then
+      local tr = tWorld.transform:CalculateWorldTransform(_nVeh)
+      local x, y, z = ReadVec3(tr and (tr.GetPos and tr:GetPos() or tr:Pos()))
+      if x ~= nil then
+        return QuantizeVid(x, y, z), x, y, z
+      end
+    end
+    return nil
+  end)
+  if bOk and sVid ~= nil then
+    return sVid, vx, vy, vz
+  end
+  return s.tEntToVid[_nVeh]
+end
+
+local EnsureVehicleRecord = function(_nVeh, _tWorld)
+  if _nVeh == nil then
+    return nil
+  end
+  EnsureMultiTables()
+  local sExisting = s.tEntToVid[_nVeh]
+  if sExisting ~= nil and s.tVehicles[sExisting] ~= nil then
+    local tV = s.tVehicles[sExisting]
+    tV.nVehicle = _nVeh
+    return tV
+  end
+  local sVid, sx, sy, sz = VehicleKey(_tWorld, _nVeh)
+  if sVid == nil then
+    return nil
+  end
+  local tV = s.tVehicles[sVid]
+  if tV == nil then
+    tV = {
+      sVid = sVid,
+      nVehicle = _nVeh,
+      sx = sx,
+      sy = sy,
+      sz = sz,
+      tSeats = {},
+      tRemotePose = nil,
+      tSmoothPose = nil,
+      tFriendDriver = nil,
+      nFriendDriverRetryAt = nil,
+      bHeadlightsOn = false,
+      bHeadlightsManual = false,
+      nLastUsedClock = 0,
+    }
+    s.tVehicles[sVid] = tV
+  else
+    if tV.nVehicle ~= nil and tV.nVehicle ~= _nVeh then
+      s.tEntToVid[tV.nVehicle] = nil
+    end
+    tV.nVehicle = _nVeh
+    if sx ~= nil then
+      tV.sx, tV.sy, tV.sz = sx, sy, sz
+    end
+  end
+  s.tEntToVid[_nVeh] = sVid
+  s.bHasVehicle = true
+  return tV
+end
+
+local ResolveVehicleByVid = function(_sVid)
+  EnsureMultiTables()
+  if type(_sVid) == "string" and _sVid ~= "" then
+    if s.tVehicles[_sVid] ~= nil then
+      return s.tVehicles[_sVid]
+    end
+    -- Tolerance <= 25 cm for float rounding differences between Host and Client spawn transforms.
+    local tx, ty, tz = ParseVidCoords(_sVid)
+    if tx ~= nil then
+      local tBest, nBestD2 = nil, 0.25 * 0.25
+      for _, tV in pairs(s.tVehicles) do
+        if tV.sx ~= nil then
+          local dx, dy, dz = tV.sx - tx, tV.sy - ty, tV.sz - tz
+          local d2 = dx * dx + dy * dy + dz * dz
+          if d2 <= nBestD2 then
+            nBestD2 = d2
+            tBest = tV
+          end
+        end
+      end
+      if tBest ~= nil then
+        return tBest
+      end
+    end
+    return nil
+  end
+  -- Backwards-safe fallback when an incoming packet omits vid (legacy fixture): match sole vehicle.
+  local tOnly = nil
+  for _, tV in pairs(s.tVehicles) do
+    if tOnly ~= nil then
+      return nil
+    end
+    tOnly = tV
+  end
+  return tOnly
+end
+
+local DestroyFriendDriver = nil -- forward declaration for pruning destroyed outposts/vehicles
+
+local RefreshVehicles = function(_tWorld)
+  EnsureMultiTables()
+  local tFound = {}
   pcall(function()
-    local tWorld = WorldAPIs()
+    local tWorld = _tWorld or WorldAPIs()
     if tWorld == nil then
       return
     end
-    -- 1. Check active FirstPersonInteraction vehicle entries (works in both Reserves & normal Zoos)
+    -- 1. Enumerate ALL active FirstPersonInteraction vehicle entries (multi-outpost ready)
     local fpi = tWorld.FirstPersonInteraction
     if fpi ~= nil and type(fpi.tEntities) == "table" then
       for nEnt, tInfo in pairs(fpi.tEntities) do
         if type(tInfo) == "table" and tInfo.sType == "Vehicle" then
           local nVeh = tInfo.nParentEntityID or nEnt
           if IsValidVehicleEntity(nVeh) then
-            nFound = nVeh
-            return
+            tFound[nVeh] = true
           end
         end
       end
     end
-    -- 2. Check Research Outpost -> VehicleSpawnPoint -> GetVehicleFromSpawnPoint
+    -- 2. Fallback: Research Outpost -> VehicleSpawnPoint -> GetVehicleFromSpawnPoint
     if tWorld.research ~= nil and tWorld.research.GetResearchOutpost ~= nil and
       tWorld.vehicles ~= nil and tWorld.vehicles.GetVehicleFromSpawnPoint ~= nil and
       api.entity ~= nil and api.entity.FindEntityByName ~= nil then
@@ -603,19 +822,79 @@ local DiscoverVehicleEntity = function()
         if nSpawn ~= nil then
           local nVeh = tWorld.vehicles:GetVehicleFromSpawnPoint(nSpawn)
           if IsValidVehicleEntity(nVeh) then
-            nFound = nVeh
+            tFound[nVeh] = true
           end
         end
       end
     end
+    if s.nVehicle ~= nil and IsValidVehicleEntity(s.nVehicle) then
+      tFound[s.nVehicle] = true
+    end
+    for nVeh in pairs(tFound) do
+      EnsureVehicleRecord(nVeh, tWorld)
+    end
   end)
-  if nFound ~= nil then
-    s.nVehicle = nFound
-    s.bHasVehicle = true
-    return nFound
+
+  -- Prune destroyed vehicles cleanly (e.g. an outpost was deleted while a peer or local player was inside).
+  local tPrune = {}
+  for sVid, tV in pairs(s.tVehicles) do
+    if not IsValidVehicleEntity(tV.nVehicle) then
+      table.insert(tPrune, sVid)
+    end
   end
-  s.bHasVehicle = false
-  return nil
+  for _, sVid in ipairs(tPrune) do
+    local tV = s.tVehicles[sVid]
+    if tV ~= nil then
+      if DestroyFriendDriver ~= nil then
+        DestroyFriendDriver(tV, "vehicle destroyed")
+      end
+      for i = 1, 4 do
+        local tOcc = tV.tSeats[i]
+        if tOcc ~= nil and tOcc.peer ~= "local" and Presence.SetVehicleFriendOverride ~= nil then
+          Presence.SetVehicleFriendOverride(nil, tOcc.peer)
+        end
+      end
+      if tV.nVehicle ~= nil then
+        s.tEntToVid[tV.nVehicle] = nil
+      end
+      if s.nVehicle == tV.nVehicle then
+        s.nVehicle = nil
+      end
+      if s.sLastLocalVid == sVid then
+        s.sLastLocalVid = nil
+      end
+      if s.sLocalVid == sVid then
+        s.sLocalVid = nil
+        if s.nLocalSeat ~= nil then
+          s.nLocalSeat = nil
+          pcall(function()
+            require("Editors.Shared.BaseUIMode").SetNewMode("WalkingCamera", {})
+          end)
+        end
+      end
+      s.tVehicles[sVid] = nil
+    end
+  end
+
+  local nFirst = nil
+  if s.sLocalVid ~= nil and s.tVehicles[s.sLocalVid] ~= nil then
+    nFirst = s.tVehicles[s.sLocalVid].nVehicle
+  elseif s.nVehicle ~= nil and IsValidVehicleEntity(s.nVehicle) then
+    nFirst = s.nVehicle
+  else
+    for _, tV in pairs(s.tVehicles) do
+      nFirst = tV.nVehicle
+      break
+    end
+  end
+  s.nVehicle = nFirst
+  s.bHasVehicle = next(s.tVehicles) ~= nil
+  SyncActiveVehicleAliases()
+  return nFirst
+end
+
+local DiscoverVehicleEntity = function()
+  return RefreshVehicles()
 end
 
 -- ---- native vehicle headlights (L) ---------------------------------------------------------------
@@ -694,11 +973,18 @@ local SetNativeLightState = function(_nLightId, _bOn)
   end
 end
 
-local ApplyHeadlights = function(_bOn, _nVehicle)
+local ApplyHeadlights = function(_bOn, _nVehicle, _tV)
   local bNext = _bOn == true
-  s.bHeadlightsOn = bNext
-  s.bHeadlightsManual = true
-  local nVeh = _nVehicle or DiscoverVehicleEntity()
+  local nVeh = _nVehicle or (_tV and _tV.nVehicle) or DiscoverVehicleEntity()
+  local tV = _tV or (nVeh ~= nil and EnsureVehicleRecord(nVeh)) or GetActiveVehicleRecord()
+  if tV ~= nil then
+    tV.bHeadlightsOn = bNext
+    tV.bHeadlightsManual = true
+  end
+  if tV == nil or tV == GetActiveVehicleRecord() then
+    s.bHeadlightsOn = bNext
+    s.bHeadlightsManual = true
+  end
   if nVeh == nil then
     return
   end
@@ -709,8 +995,11 @@ local ApplyHeadlights = function(_bOn, _nVehicle)
   Log("native headlights " .. (bNext and "ON" or "OFF") .. " (toggled " .. tostring(#tLights) .. " lights)")
 end
 
-local StepNativeHeadlights = function(_nVehicle)
-  if not s.bHeadlightsManual or not s.bHeadlightsOn or _nVehicle == nil then
+local StepNativeHeadlights = function(_nVehicle, _tV)
+  local tV = _tV or (_nVehicle ~= nil and s.tEntToVid[_nVehicle] and s.tVehicles[s.tEntToVid[_nVehicle]]) or nil
+  local bManual = tV ~= nil and tV.bHeadlightsManual or s.bHeadlightsManual
+  local bOn = tV ~= nil and tV.bHeadlightsOn or s.bHeadlightsOn
+  if not bManual or not bOn or _nVehicle == nil then
     return
   end
   local lighting = api.lighting
@@ -725,14 +1014,17 @@ local StepNativeHeadlights = function(_nVehicle)
 end
 
 Vehicles.ToggleHeadlights = function(_bForceState, _bNoSend)
+  local tV = GetActiveVehicleRecord()
+  local bCurOn = tV ~= nil and (tV.bHeadlightsOn == true) or (s.bHeadlightsOn == true)
   -- Only the Seat 1 occupant controls the headlights; passengers keep the current state.
   if s.nLocalSeat ~= 1 then
     PlayUiSound("Staff_Invalid_Placement")
     ShowToast("Only the driver can switch the headlights", "Red")
-    return s.bHeadlightsOn == true
+    return bCurOn
   end
-  local bNext = (_bForceState ~= nil) and (_bForceState == true) or (not s.bHeadlightsOn)
-  ApplyHeadlights(bNext, s.nVehicle)
+  local bNext = (_bForceState ~= nil) and (_bForceState == true) or (not bCurOn)
+  local nVeh = tV ~= nil and tV.nVehicle or s.nVehicle
+  ApplyHeadlights(bNext, nVeh, tV)
   local bAudio = false
   pcall(function()
     local ga = WorldAPIs() and WorldAPIs().gameaudio
@@ -745,7 +1037,7 @@ Vehicles.ToggleHeadlights = function(_bForceState, _bNoSend)
     PlayUiSound("gui_click")
   end
   if not _bNoSend then
-    SendVehicleEvent({op = "lights", on = bNext})
+    SendVehicleEvent({op = "lights", on = bNext, vid = tV and tV.sVid or s.sLocalVid})
   end
   return bNext
 end
@@ -1354,15 +1646,20 @@ Vehicles.FindClosestSeatPrompt = function(_nVehicle, _px, _py, _pz)
         tDoors[i] = {x = wx, y = wy, z = wz, vPos = vPos}
       end
     end
-    local tRes = Vehicles.PickClosestSeat(tDoors, _px, _py, _pz, s.tSeats, "local")
+    local tV = EnsureVehicleRecord(_nVehicle, tWorld)
+    local tSeats = tV ~= nil and tV.tSeats or s.tSeats
+    local tRes = Vehicles.PickClosestSeat(tDoors, _px, _py, _pz, tSeats, "local")
     if tRes ~= nil then
       tRes.nVehicle = _nVehicle
+      tRes.sVid = tV and tV.sVid or nil
       tRes.vPos = Vector3:new(tRes.x, tRes.y, tRes.z)
     end
     return tRes
   end)
   if bOk and tPrompt ~= nil then
-    s.nVehicle = _nVehicle
+    if s.nLocalSeat == nil then
+      s.nVehicle = _nVehicle
+    end
     s.bHasVehicle = true
     s.tHoveredPrompt = tPrompt
     return tPrompt
@@ -1491,12 +1788,28 @@ local SyncFriendVehicleAvatar = function(_nVehicle)
   if Presence.SetVehicleFriendOverride == nil then
     return
   end
+  EnsureMultiTables()
   local tSeated = {}
-  for i = 1, 4 do
-    local tOcc = s.tSeats[i]
-    if tOcc ~= nil and tOcc.peer ~= "local" and _nVehicle ~= nil then
-      tSeated[tOcc.peer] = true
-      SyncOneFriendVehicleAvatar(_nVehicle, tOcc.peer, i)
+  local bHadAnyVehicle = false
+  for _, tV in pairs(s.tVehicles) do
+    bHadAnyVehicle = true
+    if tV.nVehicle ~= nil then
+      for i = 1, 4 do
+        local tOcc = tV.tSeats[i]
+        if tOcc ~= nil and tOcc.peer ~= "local" then
+          tSeated[tOcc.peer] = true
+          SyncOneFriendVehicleAvatar(tV.nVehicle, tOcc.peer, i)
+        end
+      end
+    end
+  end
+  if not bHadAnyVehicle and _nVehicle ~= nil then
+    for i = 1, 4 do
+      local tOcc = s.tSeats[i]
+      if tOcc ~= nil and tOcc.peer ~= "local" then
+        tSeated[tOcc.peer] = true
+        SyncOneFriendVehicleAvatar(_nVehicle, tOcc.peer, i)
+      end
     end
   end
   for nSlot in pairs(s.tSeatedShown or {}) do
@@ -1735,12 +2048,36 @@ end
 -- vanilla uses for the local driver, built from their sanitized look under our own holder entity on SeatDriver
 -- (StartScreenAvatar replaces any "Avatar" child of its parent, so the local SeatDriver avatar stays untouched).
 
-local DestroyFriendDriver = function(_sReason)
-  local tFD = s.tFriendDriver
+DestroyFriendDriver = function(_tV, _sReason)
+  -- Support legacy call DestroyFriendDriver("reason") or DestroyFriendDriver() -> destroys ALL friend driver rigs.
+  if type(_tV) == "string" or _tV == nil then
+    local sReason = type(_tV) == "string" and _tV or _sReason
+    EnsureMultiTables()
+    for _, tRec in pairs(s.tVehicles) do
+      if tRec.tFriendDriver ~= nil then
+        DestroyFriendDriver(tRec, sReason)
+      end
+    end
+    local tFD = s.tFriendDriver
+    if tFD ~= nil then
+      s.tFriendDriver = nil
+      if tFD.nHolder ~= nil then
+        pcall(api.entity.DestroyEntity, tFD.nHolder)
+      end
+      if sReason ~= nil then
+        Log("friend driver rig removed (" .. tostring(sReason) .. ")")
+      end
+    end
+    return
+  end
+  local tFD = _tV.tFriendDriver
   if tFD == nil then
     return
   end
-  s.tFriendDriver = nil
+  _tV.tFriendDriver = nil
+  if s.tFriendDriver == tFD then
+    s.tFriendDriver = nil
+  end
   if tFD.nHolder ~= nil then
     pcall(api.entity.DestroyEntity, tFD.nHolder)
   end
@@ -1749,24 +2086,28 @@ local DestroyFriendDriver = function(_sReason)
   end
 end
 
-local StepFriendDriver = function(_nDt, _nVehicle)
-  local bFriendDrives = _nVehicle ~= nil and s.tSeats[1] ~= nil and s.tSeats[1].peer ~= "local"
-  local tLook = bFriendDrives and Presence.GetFriendAvatarData ~= nil and
-    Presence.GetFriendAvatarData(s.tSeats[1].peer) or nil
-  if not bFriendDrives or tLook == nil then
-    DestroyFriendDriver(s.tFriendDriver ~= nil and "friend left driver seat" or nil)
+local StepFriendDriver = function(_nDt, _tV)
+  if type(_tV) ~= "table" then
     return
   end
-  local tFD = s.tFriendDriver
-  if tFD ~= nil and (tFD.nVehicle ~= _nVehicle or tFD.tLook ~= tLook) then
-    DestroyFriendDriver("vehicle or friend look changed")
+  local nVehicle = _tV.nVehicle
+  local bFriendDrives = nVehicle ~= nil and _tV.tSeats[1] ~= nil and _tV.tSeats[1].peer ~= "local"
+  local tLook = bFriendDrives and Presence.GetFriendAvatarData ~= nil and
+    Presence.GetFriendAvatarData(_tV.tSeats[1].peer) or nil
+  if not bFriendDrives or tLook == nil then
+    DestroyFriendDriver(_tV, _tV.tFriendDriver ~= nil and "friend left driver seat" or nil)
+    return
+  end
+  local tFD = _tV.tFriendDriver
+  if tFD ~= nil and (tFD.nVehicle ~= nVehicle or tFD.tLook ~= tLook) then
+    DestroyFriendDriver(_tV, "vehicle or friend look changed")
     tFD = nil
   end
   if tFD == nil then
-    if s.nFriendDriverRetryAt ~= nil and (s.nClock or 0) < s.nFriendDriverRetryAt then
+    if _tV.nFriendDriverRetryAt ~= nil and (s.nClock or 0) < _tV.nFriendDriverRetryAt then
       return
     end
-    local bOkSeat, nSeatEnt = pcall(api.entity.FindEntityByName, "SeatDriver", _nVehicle)
+    local bOkSeat, nSeatEnt = pcall(api.entity.FindEntityByName, "SeatDriver", nVehicle)
     if not bOkSeat or nSeatEnt == nil then
       return
     end
@@ -1783,10 +2124,10 @@ local StepFriendDriver = function(_nDt, _nVehicle)
       token, TransformQ.Identity, nSeatEnt, true, nil)
     if not bOkH or nHolder == nil then
       Log("friend driver holder spawn failed: " .. tostring(nHolder))
-      s.nFriendDriverRetryAt = (s.nClock or 0) + 5.0
+      _tV.nFriendDriverRetryAt = (s.nClock or 0) + 5.0
       return
     end
-    tFD = {nVehicle = _nVehicle, nHolder = nHolder, nAvatar = nil, nAge = 0, nSteer = 0, tLook = tLook}
+    tFD = {nVehicle = nVehicle, nHolder = nHolder, nAvatar = nil, nAge = 0, nSteer = 0, tLook = tLook}
     tFD.co = coroutine.create(function()
       while not api.entity.HaveRequestsCompleted(token) do
         coroutine.yield()
@@ -1795,7 +2136,8 @@ local StepFriendDriver = function(_nDt, _nVehicle)
       oSSA:Create(tAvatar, nHolder, "driver", "Static")
       tFD.nAvatar = oSSA.nAnimatedEntityID
     end)
-    s.tFriendDriver = tFD
+    _tV.tFriendDriver = tFD
+    SyncActiveVehicleAliases()
     Log("building friend driver rig on SeatDriver (holder " .. tostring(nHolder) .. ")")
   end
   local nDt = (type(_nDt) == "number" and _nDt > 0) and _nDt or (1 / 60)
@@ -1804,8 +2146,8 @@ local StepFriendDriver = function(_nDt, _nVehicle)
     local bOk, sErr = coroutine.resume(tFD.co)
     if not bOk or tFD.nAge >= c_nDriverAvatarTimeout then
       Log("friend driver rig build " .. (bOk and "timed out" or ("error: " .. tostring(sErr))))
-      DestroyFriendDriver()
-      s.nFriendDriverRetryAt = (s.nClock or 0) + 5.0
+      DestroyFriendDriver(_tV)
+      _tV.nFriendDriverRetryAt = (s.nClock or 0) + 5.0
       return
     end
     if coroutine.status(tFD.co) ~= "dead" then
@@ -1814,8 +2156,8 @@ local StepFriendDriver = function(_nDt, _nVehicle)
     tFD.co = nil
     if tFD.nAvatar == nil then
       Log("friend driver rig build returned no avatar")
-      DestroyFriendDriver()
-      s.nFriendDriverRetryAt = (s.nClock or 0) + 5.0
+      DestroyFriendDriver(_tV)
+      _tV.nFriendDriverRetryAt = (s.nClock or 0) + 5.0
       return
     end
     local tWorld = WorldAPIs()
@@ -1825,7 +2167,7 @@ local StepFriendDriver = function(_nDt, _nVehicle)
     Log("friend driver rig ready (entity " .. tostring(tFD.nAvatar) .. ")")
   end
   -- Drive the wheel animation from the remote driver's steering (same variables vanilla Advance writes).
-  local nSteer = (s.tRemotePose ~= nil and IsFinite(s.tRemotePose.steer)) and Clamp(s.tRemotePose.steer, -1, 1) or 0
+  local nSteer = (_tV.tRemotePose ~= nil and IsFinite(_tV.tRemotePose.steer)) and Clamp(_tV.tRemotePose.steer, -1, 1) or 0
   tFD.nSteer = nSteer
   local tWorld = WorldAPIs()
   local mg = tWorld and tWorld.motiongraph
@@ -1927,23 +2269,25 @@ Vehicles.SwapToSeat = function(_nTargetSeat)
       Presence.CancelVehicleExit()
     end
   end
-  if IsSeatOccupiedByOther(nTarget, "local") then
+  local tV = GetActiveVehicleRecord()
+  if IsSeatOccupiedByOther(nTarget, "local", tV) then
     PlayUiSound("Staff_Invalid_Placement")
-    local tOcc = s.tSeats[nTarget]
+    local tSeats = tV ~= nil and tV.tSeats or s.tSeats
+    local tOcc = tSeats[nTarget]
     ShowToast((c_tSeatDefs[nTarget].label) .. " is occupied by " .. tostring(tOcc and tOcc.name or "your friend"), "Red")
     return false
   end
   local nPrev = s.nLocalSeat
   s.nLocalSeat = nTarget
   local tSession = Bridge.GetSession()
-  AssignPeerToSeat("local", nTarget, tSession and tSession.sSelf or "You")
+  AssignPeerToSeat("local", nTarget, tSession and tSession.sSelf or "You", tV)
   if nPrev == 1 then
     ReleaseAutoGate()
     RestoreVehicleIgnoredCollisions(s.nVehicle)
   end
   ApplyLocalSeatMode(s.tDriveModeSelf, nPrev, nTarget)
   PlayUiSound("gui_click")
-  SendVehicleEvent({op = "seat", seat = nTarget})
+  SendVehicleEvent({op = "seat", seat = nTarget, vid = tV and tV.sVid or s.sLocalVid})
   Log("swapped seat " .. tostring(nPrev) .. " -> " .. tostring(nTarget) .. " (" .. c_tSeatDefs[nTarget].label .. ")")
   return true
 end
@@ -1952,11 +2296,13 @@ Vehicles.SwapToNextSeat = function()
   if s.nLocalSeat == nil or s.nVehicle == nil then
     return false
   end
+  local tV = GetActiveVehicleRecord()
+  local tSeats = tV ~= nil and tV.tSeats or s.tSeats
   if Bridge.IsStrictGuest ~= nil and Bridge.IsStrictGuest() then
     local nCur = s.nLocalSeat
     for step = 1, 3 do
       local nCand = ((nCur - 2 + step) % 3) + 2
-      if nCand ~= nCur and not IsSeatOccupiedByOther(nCand, "local") then
+      if nCand ~= nCur and not IsSeatOccupiedByOther(nCand, "local", tV) then
         return Vehicles.SwapToSeat(nCand)
       end
     end
@@ -1964,7 +2310,7 @@ Vehicles.SwapToNextSeat = function()
     ShowToast("All other passenger seats are occupied", "Red")
     return false
   end
-  local nNext = Vehicles.NextAvailableSeat(s.nLocalSeat, s.tSeats, "local")
+  local nNext = Vehicles.NextAvailableSeat(s.nLocalSeat, tSeats, "local")
   if nNext == nil then
     PlayUiSound("Staff_Invalid_Placement")
     ShowToast("All other vehicle seats are occupied", "Red")
@@ -1975,41 +2321,79 @@ end
 
 -- ---- vehicle recall (on foot or Co-op menu) ------------------------------------------------------
 
+local PickRecallTarget = function(_tWorld, _px, _py, _pz)
+  EnsureMultiTables()
+  if s.sLocalVid ~= nil and s.tVehicles[s.sLocalVid] ~= nil then
+    return s.tVehicles[s.sLocalVid]
+  end
+  if s.sLastLocalVid ~= nil then
+    local tLast = s.tVehicles[s.sLastLocalVid]
+    if tLast ~= nil and IsValidVehicleEntity(tLast.nVehicle) and not IsSeatOccupiedByOther(1, "local", tLast) then
+      return tLast
+    end
+  end
+  local tBest, nBestD2 = nil, math.huge
+  local tAnyBusy = nil
+  for _, tV in pairs(s.tVehicles) do
+    if IsValidVehicleEntity(tV.nVehicle) then
+      if IsSeatOccupiedByOther(1, "local", tV) then
+        tAnyBusy = tAnyBusy or tV
+      else
+        local d2 = 0
+        if _px ~= nil and _tWorld ~= nil and _tWorld.transform ~= nil then
+          local bOk, tr = pcall(_tWorld.transform.CalculateWorldTransform, _tWorld.transform, tV.nVehicle)
+          local vx, vy, vz = ReadVec3(bOk and tr and (tr.GetPos and tr:GetPos() or tr:Pos()))
+          if vx ~= nil then
+            d2 = (vx - _px) ^ 2 + (vy - _py) ^ 2 + (vz - _pz) ^ 2
+          end
+        end
+        if tBest == nil or d2 < nBestD2 then
+          tBest = tV
+          nBestD2 = d2
+        end
+      end
+    end
+  end
+  return tBest or tAnyBusy
+end
+
 Vehicles.RecallVehicle = function(_bToOutpost)
-  local nVeh = DiscoverVehicleEntity()
+  RefreshVehicles()
+  local tWorld = WorldAPIs()
+  if tWorld == nil then
+    return false
+  end
+  local px, py, pz, nYaw = nil, nil, nil, 0
+  pcall(function()
+    local tPose = Presence.GetOwnPose and Presence.GetOwnPose() or nil
+    if tPose ~= nil then
+      px, py, pz, nYaw = tPose.x, tPose.y, tPose.z, tPose.camYaw or tPose.yaw or 0
+    elseif tWorld.CameraModeManager ~= nil then
+      local vPos, vYpr = tWorld.CameraModeManager:GetPosYPRZoom()
+      local cx, cy, cz = ReadVec3(vPos)
+      local cyaw = ReadVec3(vYpr)
+      if cx ~= nil then
+        px, py, pz, nYaw = cx, cy - WalkingHeight(), cz, cyaw or 0
+      end
+    end
+  end)
+
+  local tV = PickRecallTarget(tWorld, px, py, pz)
+  local nVeh = tV ~= nil and tV.nVehicle or nil
   if nVeh == nil then
     ShowToast("Place a Research Outpost (Facilities -> Transport) first", "Red")
     return false
   end
-  if IsSeatOccupiedByOther(1, "local") then
+  if IsSeatOccupiedByOther(1, "local", tV) then
     PlayUiSound("Staff_Invalid_Placement")
     ShowToast("Your friend is currently driving the vehicle", "Red")
-    return false
-  end
-  local tWorld = WorldAPIs()
-  if tWorld == nil then
     return false
   end
 
   local bMovedNearPlayer = false
   local nNewX, nNewY, nNewZ, nNewYaw = nil, nil, nil, 0
-  if not _bToOutpost and s.nLocalSeat == nil then
+  if not _bToOutpost and s.nLocalSeat == nil and px ~= nil then
     pcall(function()
-      local tPose = Presence.GetOwnPose and Presence.GetOwnPose() or nil
-      local px, py, pz, nYaw = nil, nil, nil, 0
-      if tPose ~= nil then
-        px, py, pz, nYaw = tPose.x, tPose.y, tPose.z, tPose.camYaw or tPose.yaw or 0
-      elseif tWorld.CameraModeManager ~= nil then
-        local vPos, vYpr = tWorld.CameraModeManager:GetPosYPRZoom()
-        local cx, cy, cz = ReadVec3(vPos)
-        local cyaw = ReadVec3(vYpr)
-        if cx ~= nil then
-          px, py, pz, nYaw = cx, cy - WalkingHeight(), cz, cyaw or 0
-        end
-      end
-      if px == nil then
-        return
-      end
       local fx, fz = math.sin(nYaw), math.cos(nYaw)
       local tx = px + fx * c_nRecallForwardDist
       local tz = pz + fz * c_nRecallForwardDist
@@ -2048,11 +2432,13 @@ Vehicles.RecallVehicle = function(_bToOutpost)
     end
   end
 
+  s.sLastLocalVid = tV.sVid
   PlayUiSound("gui_click")
   ShowToast(bMovedNearPlayer and "Research Vehicle recalled nearby" or "Research Vehicle returned to Outpost", "Green")
   if nNewX ~= nil then
     SendVehicleEvent({
       op = "recall",
+      vid = tV.sVid,
       outpost = not bMovedNearPlayer,
       x = math.floor(nNewX * 100 + 0.5),
       y = math.floor(nNewY * 100 + 0.5),
@@ -2060,7 +2446,7 @@ Vehicles.RecallVehicle = function(_bToOutpost)
       yaw = math.floor(nNewYaw * 1000 + 0.5),
     })
   end
-  Log("recalled vehicle (" .. (bMovedNearPlayer and "near player" or "to outpost") .. ")")
+  Log("recalled vehicle " .. tostring(tV.sVid) .. " (" .. (bMovedNearPlayer and "near player" or "to outpost") .. ")")
   return true
 end
 
@@ -2285,10 +2671,12 @@ local InstallDriveModeWrap = function()
     if nSeat < 1 or nSeat > 4 or math.floor(nSeat) ~= nSeat then
       nSeat = 1
     end
+    local tV = tParams.nVehicle ~= nil and EnsureVehicleRecord(tParams.nVehicle) or GetActiveVehicleRecord()
+    local tSeats = tV ~= nil and tV.tSeats or s.tSeats
     if Bridge.IsStrictGuest ~= nil and Bridge.IsStrictGuest() and nSeat == 1 then
       local nPass = nil
       for i = 2, 4 do
-        if not IsSeatOccupiedByOther(i, "local") then
+        if not IsSeatOccupiedByOther(i, "local", tV) then
           nPass = i
           break
         end
@@ -2300,8 +2688,8 @@ local InstallDriveModeWrap = function()
       end
       nSeat = nPass
     end
-    if IsSeatOccupiedByOther(nSeat, "local") then
-      local nAlt = Vehicles.NextAvailableSeat(nSeat, s.tSeats, "local")
+    if IsSeatOccupiedByOther(nSeat, "local", tV) then
+      local nAlt = Vehicles.NextAvailableSeat(nSeat, tSeats, "local")
       if nAlt == nil then
         ShowToast("Vehicle is full", "Red")
         pcall(function() require("Editors.Shared.BaseUIMode").SetNewMode("WalkingCamera", {}) end)
@@ -2316,13 +2704,17 @@ local InstallDriveModeWrap = function()
     -- Temporarily mark desired seat BEFORE fnOrigIn calls SwitchCamera.
     s.nLocalSeat = nSeat
     s.nVehicle = tParams.nVehicle
+    s.sLocalVid = tV ~= nil and tV.sVid or nil
+    if s.sLocalVid ~= nil then
+      s.sLastLocalVid = s.sLocalVid
+    end
     s.bHasVehicle = tParams.nVehicle ~= nil
     s.tDriveModeSelf = self
     s.bInPhotoFromVehicle = false
     s.bSwapKeyWasDown = false
     s.bLightsKeyWasDown = false
     local tSession = Bridge.GetSession()
-    AssignPeerToSeat("local", nSeat, tSession and tSession.sSelf or "You")
+    AssignPeerToSeat("local", nSeat, tSession and tSession.sSelf or "You", tV)
 
     local r = fnOrigIn(self, tParams, ...)
 
@@ -2341,8 +2733,8 @@ local InstallDriveModeWrap = function()
       EnsureDriverAvatar(self)
     end
 
-    SendVehicleEvent({op = "seat", seat = nSeat})
-    Log("entered vehicle " .. tostring(self.nVehicle) .. " in seat " .. tostring(nSeat) ..
+    SendVehicleEvent({op = "seat", seat = nSeat, vid = tV and tV.sVid or s.sLocalVid})
+    Log("entered vehicle " .. tostring(self.nVehicle) .. " (" .. tostring(s.sLocalVid) .. ") in seat " .. tostring(nSeat) ..
       " (" .. c_tSeatDefs[nSeat].label .. ")")
     return r
   end
@@ -2358,6 +2750,7 @@ local InstallDriveModeWrap = function()
     self.nAvatar = nil
     local bToPhoto = s.bInPhotoFromVehicle == true
     if not bToPhoto then
+      local sExitVid = s.sLocalVid or (self.nVehicle ~= nil and s.tEntToVid[self.nVehicle] or nil)
       ReleaseAutoGate()
       RestoreVehicleIgnoredCollisions(self.nVehicle)
       if Presence.SetVehicleOwnOverride ~= nil then
@@ -2365,8 +2758,9 @@ local InstallDriveModeWrap = function()
       end
       ClearPeerFromSeats("local")
       s.nLocalSeat = nil
+      s.sLocalVid = nil
       s.tCamGlide = nil
-      SendVehicleEvent({op = "seat", seat = 0})
+      SendVehicleEvent({op = "seat", seat = 0, vid = sExitVid})
     end
     s.bSwapKeyWasDown = false
     s.bLightsKeyWasDown = false
@@ -2486,10 +2880,11 @@ local InstallDriveModeWrap = function()
             bThirdPersonCamera = self.bThirdPersonCamera,
           })
         elseif inp:GetKeyPressed("Vehicle_Respawn") then
-          if s.nLocalSeat == 1 or not IsSeatOccupiedByOther(1, "local") then
+          local tV = GetActiveVehicleRecord()
+          if s.nLocalSeat == 1 or not IsSeatOccupiedByOther(1, "local", tV) then
             self.vehiclesAPI:TeleportVehicleToSpawnPoint(self.nVehicle)
             self:SwitchCamera(self.bThirdPersonCamera)
-            SendVehicleEvent({op = "respawn"})
+            SendVehicleEvent({op = "respawn", vid = tV and tV.sVid or s.sLocalVid})
           else
             PlayUiSound("Staff_Invalid_Placement")
             ShowToast("Only the driver can respawn the vehicle", "Red")
@@ -2666,10 +3061,11 @@ local InstallWalkEntryWrap = function()
         return
       end
       local nDesiredSeat = tHover.nSeat or 1
+      local tV = EnsureVehicleRecord(_nEntityID)
       if Bridge.IsStrictGuest ~= nil and Bridge.IsStrictGuest() and nDesiredSeat == 1 then
         local nPass = nil
         for i = 2, 4 do
-          if not IsSeatOccupiedByOther(i, "local") then
+          if not IsSeatOccupiedByOther(i, "local", tV) then
             nPass = i
             break
           end
@@ -2694,7 +3090,77 @@ local InstallWalkEntryWrap = function()
   Log("WalkingCameraUIMode._DriveVehicle wrapped (enters closest hovered seat)")
 end
 
+-- Allows placing unlimited Research Outposts / Vehicle Stations by treating `bMultipleOutposts` as non-blocking
+-- in Sandbox/Challenge parks while preserving every other placement validation check (water, obstruction, bounds, etc.).
+local InstallOutpostUndoWrap = function()
+  local undo = api.undo
+  if type(undo) ~= "table" or rawget(undo, "__PZ2CoopOutpostWrapped") ~= nil then
+    return
+  end
+  local fnOrigCan = undo.CanCommitPreview
+  local fnOrigReasons = undo.GetCommitFailReasons
+  if type(fnOrigCan) ~= "function" or type(fnOrigReasons) ~= "function" then
+    return
+  end
+  rawset(undo, "__PZ2CoopOutpostWrapped", true)
+  rawset(undo, "__PZ2CoopOrigCanCommit", fnOrigCan)
+  rawset(undo, "__PZ2CoopOrigFailReasons", fnOrigReasons)
+  undo.CanCommitPreview = function(_token, ...)
+    local bCan = fnOrigCan(_token, ...)
+    if bCan == false then
+      local bOk, tReasons = pcall(fnOrigReasons, _token)
+      if bOk and type(tReasons) == "table" and tReasons.bMultipleOutposts == true then
+        local bHasOther = false
+        for k, v in pairs(tReasons) do
+          if k ~= "bMultipleOutposts" and k ~= "bUnknown" and v == true then
+            bHasOther = true
+            break
+          end
+        end
+        if not bHasOther then
+          return true
+        end
+      end
+    end
+    return bCan
+  end
+  undo.GetCommitFailReasons = function(_token, ...)
+    local tReasons = fnOrigReasons(_token, ...)
+    if type(tReasons) == "table" and tReasons.bMultipleOutposts then
+      tReasons.bMultipleOutposts = false
+      tReasons.bUnknown = false
+    end
+    return tReasons
+  end
+  Log("api.undo wrapped for unlimited Research Outposts (bMultipleOutposts cleared)")
+end
+
+local UninstallOutpostUndoWrap = function()
+  local undo = api.undo
+  if type(undo) ~= "table" or rawget(undo, "__PZ2CoopOutpostWrapped") == nil then
+    return
+  end
+  local fnOrigCan = rawget(undo, "__PZ2CoopOrigCanCommit")
+  local fnOrigReasons = rawget(undo, "__PZ2CoopOrigFailReasons")
+  if fnOrigCan ~= nil then
+    undo.CanCommitPreview = fnOrigCan
+  end
+  if fnOrigReasons ~= nil then
+    undo.GetCommitFailReasons = fnOrigReasons
+  end
+  rawset(undo, "__PZ2CoopOutpostWrapped", nil)
+  rawset(undo, "__PZ2CoopOrigCanCommit", nil)
+  rawset(undo, "__PZ2CoopOrigFailReasons", nil)
+end
+
 -- ---- 20 Hz co-op vehicle sync & trust-boundary packet validation ---------------------------------
+
+local SanitizeVid = function(_v)
+  if type(_v) == "string" and #_v > 0 and #_v <= 64 then
+    return _v
+  end
+  return nil
+end
 
 Vehicles.ValidatePosePacket = function(_d)
   if type(_d) ~= "table" or _d.k ~= "vpose" then
@@ -2707,6 +3173,7 @@ Vehicles.ValidatePosePacket = function(_d)
   local nSpd = IsFinite(_d.spd) and Clamp(_d.spd, -40, 60) or 0
   local nSteer = IsFinite(_d.steer) and Clamp(_d.steer, -1, 1) or 0
   return {
+    vid = SanitizeVid(_d.vid),
     x = _d.x, y = _d.y, z = _d.z,
     yaw = WrapAngle(_d.yaw),
     pitch = Clamp(_d.pitch, -1.5, 1.5),
@@ -2721,22 +3188,23 @@ Vehicles.ValidateEventPacket = function(_d)
     return nil
   end
   local sOp = _d.op
+  local sVid = SanitizeVid(_d.vid)
   if sOp == "seat" then
     local nSeat = tonumber(_d.seat)
     if nSeat == nil or math.floor(nSeat) ~= nSeat or nSeat < 0 or nSeat > 4 then
       return nil
     end
-    return {op = "seat", seat = nSeat}
+    return {op = "seat", seat = nSeat, vid = sVid}
   elseif sOp == "lights" then
-    return {op = "lights", on = _d.on == true}
+    return {op = "lights", on = _d.on == true, vid = sVid}
   elseif sOp == "respawn" or sOp == "seats" then
-    return {op = sOp}
+    return {op = sOp, vid = sVid}
   elseif sOp == "recall" then
     if not (IsFinite(_d.x) and IsFinite(_d.y) and IsFinite(_d.z)) then
       return nil
     end
     local nYaw = IsFinite(_d.yaw) and WrapAngle(_d.yaw / 1000) or 0
-    return {op = "recall", outpost = _d.outpost == true, x = _d.x / 100, y = _d.y / 100, z = _d.z / 100, yaw = nYaw}
+    return {op = "recall", vid = sVid, outpost = _d.outpost == true, x = _d.x / 100, y = _d.y / 100, z = _d.z / 100, yaw = nYaw}
   end
   return nil
 end
@@ -2761,8 +3229,11 @@ local SendDriverPose = function()
     local yaw, pitch, roll = ExtractTransformYPR(trVeh)
     local nSpd = tWorld.vehicles and tWorld.vehicles.GetVehicleSpeed and tWorld.vehicles:GetVehicleSpeed(s.nVehicle) or 0
     local nSteer = tWorld.vehicles and tWorld.vehicles.GetSteeringWheel and tWorld.vehicles:GetSteeringWheel(s.nVehicle) or 0
+    local tV = EnsureVehicleRecord(s.nVehicle, tWorld)
+    local sVid = (tV and tV.sVid) or s.sLocalVid
     Bridge.SendPacket(c_nVehiclePosePacket, nil, {
       k = "vpose",
+      vid = sVid,
       x = x, y = y, z = z,
       yaw = yaw, pitch = pitch, roll = roll,
       spd = nSpd, steer = nSteer,
@@ -2770,20 +3241,24 @@ local SendDriverPose = function()
   end)
 end
 
-local StepRemoteVehiclePose = function(_nDt, _nVehicle)
-  if s.nLocalSeat == 1 or s.tRemotePose == nil or _nVehicle == nil then
+local StepRemoteVehiclePose = function(_nDt, _tV)
+  if type(_tV) ~= "table" or _tV.tRemotePose == nil or _tV.nVehicle == nil then
     return
   end
-  local nAge = (s.nClock or 0) - (s.tRemotePose.rxAt or 0)
+  if s.nLocalSeat == 1 and s.sLocalVid == _tV.sVid then
+    return
+  end
+  local nAge = (s.nClock or 0) - (_tV.tRemotePose.rxAt or 0)
   if nAge > c_nPoseTimeout then
-    s.tRemotePose = nil
-    s.tSmoothPose = nil
+    _tV.tRemotePose = nil
+    _tV.tSmoothPose = nil
+    SyncActiveVehicleAliases()
     return
   end
-  local rp = s.tRemotePose
-  local sp = s.tSmoothPose
+  local rp = _tV.tRemotePose
+  local sp = _tV.tSmoothPose
   if sp == nil or ((rp.x - sp.x) ^ 2 + (rp.y - sp.y) ^ 2 + (rp.z - sp.z) ^ 2) > (c_nPoseSnapDist * c_nPoseSnapDist) then
-    s.tSmoothPose = {x = rp.x, y = rp.y, z = rp.z, yaw = rp.yaw, pitch = rp.pitch, roll = rp.roll}
+    _tV.tSmoothPose = {x = rp.x, y = rp.y, z = rp.z, yaw = rp.yaw, pitch = rp.pitch, roll = rp.roll}
   else
     local nDt = (type(_nDt) == "number" and _nDt > 0) and math.min(_nDt, 0.1) or (1 / 60)
     local k = 1 - math.exp(-c_nPoseSmoothRate * nDt)
@@ -2794,11 +3269,12 @@ local StepRemoteVehiclePose = function(_nDt, _nVehicle)
     sp.pitch = sp.pitch + (rp.pitch - sp.pitch) * k
     sp.roll = sp.roll + (rp.roll - sp.roll) * k
   end
-  sp = s.tSmoothPose
+  sp = _tV.tSmoothPose
+  SyncActiveVehicleAliases()
   pcall(function()
     local trApi = WorldAPIs() and WorldAPIs().transform
     if trApi ~= nil and trApi.SetTransform ~= nil then
-      trApi:SetTransform(_nVehicle, PoseTransform(sp.x, sp.y, sp.z, sp.yaw, sp.pitch, sp.roll))
+      trApi:SetTransform(_tV.nVehicle, PoseTransform(sp.x, sp.y, sp.z, sp.yaw, sp.pitch, sp.roll))
     end
   end)
 end
@@ -2829,6 +3305,7 @@ Vehicles.Install = function()
   InstallVehicleCameraWrap()
   InstallPhotoModeWrap()
   InstallWalkEntryWrap()
+  InstallOutpostUndoWrap()
   if Presence.SetVehiclePromptProvider ~= nil then
     Presence.SetVehiclePromptProvider(Vehicles.FindClosestSeatPrompt)
   end
@@ -2839,6 +3316,7 @@ Vehicles.Install = function()
 end
 
 Vehicles.Uninstall = function()
+  UninstallOutpostUndoWrap()
   DestroyRailColliders()
   s.bAppliedFreeRoam = nil
   s.tPrevDrivePos = nil
@@ -2860,6 +3338,10 @@ Vehicles.Uninstall = function()
   end
   s.bInstalled = false
   s.nLocalSeat = nil
+  s.sLocalVid = nil
+  s.sLastLocalVid = nil
+  s.tVehicles = {}
+  s.tEntToVid = {}
   s.tSeats = {}
   s.tDriveModeSelf = nil
   s.tDriverAvatarBuild = nil
@@ -2884,6 +3366,10 @@ Vehicles.Reset = function()
   DestroyFriendDriver()
   s.nFriendDriverRetryAt = nil
   s.nVehicle = nil
+  s.sLocalVid = nil
+  s.sLastLocalVid = nil
+  s.tVehicles = {}
+  s.tEntToVid = {}
   s.bHasVehicle = false
   s.nLocalSeat = nil
   s.nPendingEnterSeat = nil
@@ -2919,12 +3405,16 @@ Vehicles.Reset = function()
 end
 
 Vehicles.OnPeerConnected = function()
+  local tV = GetActiveVehicleRecord()
+  local sVid = (tV and tV.sVid) or s.sLocalVid
   if s.nLocalSeat ~= nil then
-    SendVehicleEvent({op = "seat", seat = s.nLocalSeat})
+    SendVehicleEvent({op = "seat", seat = s.nLocalSeat, vid = sVid})
   end
   if s.nLocalSeat == 1 then
-    if s.bHeadlightsManual then
-      SendVehicleEvent({op = "lights", on = s.bHeadlightsOn})
+    local bManual = tV ~= nil and tV.bHeadlightsManual or s.bHeadlightsManual
+    local bOn = tV ~= nil and tV.bHeadlightsOn or s.bHeadlightsOn
+    if bManual then
+      SendVehicleEvent({op = "lights", on = bOn, vid = sVid})
     end
     SendDriverPose()
   end
@@ -2932,19 +3422,43 @@ end
 
 -- _nSlot: the player who left; nil = the session ended.
 Vehicles.OnPeerDisconnected = function(_nSlot)
-  local bDriverLeft = _nSlot == nil
-  for i = 1, 4 do
-    local tOcc = s.tSeats[i]
-    if tOcc ~= nil and tOcc.peer ~= "local" and (_nSlot == nil or tOcc.peer == _nSlot) then
-      s.tSeats[i] = nil
-      bDriverLeft = bDriverLeft or i == 1
+  EnsureMultiTables()
+  local bAnyDriverLeft = _nSlot == nil
+  for _, tV in pairs(s.tVehicles) do
+    local bDriverLeft = _nSlot == nil
+    for i = 1, 4 do
+      local tOcc = tV.tSeats[i]
+      if tOcc ~= nil and tOcc.peer ~= "local" and (_nSlot == nil or tOcc.peer == _nSlot) then
+        tV.tSeats[i] = nil
+        bDriverLeft = bDriverLeft or i == 1
+      end
+    end
+    if bDriverLeft then
+      bAnyDriverLeft = true
+      DestroyFriendDriver(tV, "peer disconnected")
+      tV.tRemotePose = nil
+      tV.tSmoothPose = nil
     end
   end
-  if bDriverLeft then
-    DestroyFriendDriver("peer disconnected")
+  if next(s.tVehicles) == nil or _nSlot == nil then
+    for i = 1, 4 do
+      local tOcc = s.tSeats[i]
+      if tOcc ~= nil and tOcc.peer ~= "local" and (_nSlot == nil or tOcc.peer == _nSlot) then
+        s.tSeats[i] = nil
+        if i == 1 then
+          bAnyDriverLeft = true
+        end
+      end
+    end
+  end
+  if bAnyDriverLeft then
+    if _nSlot == nil then
+      DestroyFriendDriver("peer disconnected")
+    end
     s.tRemotePose = nil
     s.tSmoothPose = nil
   end
+  SyncActiveVehicleAliases(bAnyDriverLeft)
   if Presence.SetVehicleFriendOverride ~= nil then
     Presence.SetVehicleFriendOverride(nil, _nSlot)
   end
@@ -2974,11 +3488,11 @@ Vehicles.Update = function(_nDt, _bActive)
     s.bPromptsAdded = bOk and bAdded == true
   end
 
-  -- Periodically discover Research Outpost / Vehicle presence so Co-op Recall stays accurate.
+  -- Periodically discover all Research Outpost / Vehicle entities so multi-vehicle sync & Recall stay accurate.
   s.nVehicleScanTimer = (s.nVehicleScanTimer or 0) - nDt
   if s.nVehicleScanTimer <= 0 then
     s.nVehicleScanTimer = 1.0
-    DiscoverVehicleEntity()
+    RefreshVehicles()
   end
 
   -- Execute deferred Co-op menu commands (vehicle recall).
@@ -2990,7 +3504,7 @@ Vehicles.Update = function(_nDt, _bActive)
     end
   end
 
-  local nVeh = s.nVehicle or (s.bHasVehicle and DiscoverVehicleEntity() or nil)
+  local nVeh = s.nVehicle or (s.bHasVehicle and RefreshVehicles() or nil)
 
   -- Broadcast 20 Hz vehicle pose while we are driving.
   if _bActive and s.nLocalSeat == 1 and nVeh ~= nil then
@@ -3003,23 +3517,29 @@ Vehicles.Update = function(_nDt, _bActive)
 
   StepRailColliders(nDt)
 
-  -- Apply remote driver's interpolated vehicle pose, friend occupant avatar placement, & manual native headlights.
+  -- Apply remote drivers' interpolated poses, driver rigs, occupant avatars, & manual native headlights per vehicle.
   StepDriverAvatarBuild(s.tDriveModeSelf, nDt)
-  for i = 1, 4 do
-    local tOcc = s.tSeats[i]
-    if tOcc ~= nil and tOcc.peer ~= "local" and Bridge.IsPlayerHere ~= nil and not Bridge.IsPlayerHere(tOcc.peer) then
-      s.tSeats[i] = nil -- that player left the lobby
-      if i == 1 then
-        s.tRemotePose, s.tSmoothPose = nil, nil
+  EnsureMultiTables()
+  local bSyncPose = false
+  for _, tV in pairs(s.tVehicles) do
+    for i = 1, 4 do
+      local tOcc = tV.tSeats[i]
+      if tOcc ~= nil and tOcc.peer ~= "local" and Bridge.IsPlayerHere ~= nil and not Bridge.IsPlayerHere(tOcc.peer) then
+        tV.tSeats[i] = nil -- that player left the lobby
+        if i == 1 then
+          tV.tRemotePose, tV.tSmoothPose = nil, nil
+          bSyncPose = true
+        end
       end
     end
+    StepFriendDriver(nDt, tV)
+    if tV.nVehicle ~= nil then
+      StepRemoteVehiclePose(nDt, tV)
+      StepNativeHeadlights(tV.nVehicle, tV)
+    end
   end
-  StepFriendDriver(nDt, nVeh)
-  if nVeh ~= nil then
-    StepRemoteVehiclePose(nDt, nVeh)
-    SyncFriendVehicleAvatar(nVeh)
-    StepNativeHeadlights(nVeh)
-  end
+  SyncFriendVehicleAvatar(nVeh)
+  SyncActiveVehicleAliases(bSyncPose)
 end
 
 Vehicles.OnPacket = function(_tMsg)
@@ -3035,16 +3555,37 @@ Vehicles.OnPacket = function(_tMsg)
     if tPose == nil then
       return true
     end
-    -- Never override our own vehicle while we are driving (incl. solo loopback).
-    if s.nLocalSeat == 1 then
+    local tV = ResolveVehicleByVid(tPose.vid)
+    if tV == nil then
+      RefreshVehicles()
+      tV = ResolveVehicleByVid(tPose.vid)
+    end
+    if tV == nil then
+      if next(s.tVehicles) ~= nil or tPose.vid ~= nil then
+        return true
+      end
+      if s.nLocalSeat == 1 then
+        return true
+      end
+      local tDriver = s.tSeats[1]
+      if tDriver ~= nil and tDriver.peer ~= "local" and tDriver.peer ~= (_tMsg.nSender or 0) then
+        return true
+      end
+      tPose.rxAt = s.nClock or 0
+      s.tRemotePose = tPose
       return true
     end
-    local tDriver = s.tSeats[1]
+    -- Never override our own vehicle while we are driving it (incl. solo loopback).
+    if s.nLocalSeat == 1 and s.sLocalVid == tV.sVid then
+      return true
+    end
+    local tDriver = tV.tSeats[1]
     if tDriver ~= nil and tDriver.peer ~= "local" and tDriver.peer ~= (_tMsg.nSender or 0) then
       return true -- only the driver moves the vehicle
     end
     tPose.rxAt = s.nClock or 0
-    s.tRemotePose = tPose
+    tV.tRemotePose = tPose
+    SyncActiveVehicleAliases(true)
     return true
   end
   -- Reliable vehicle events on 0x12 (k = "vehicle")
@@ -3057,15 +3598,22 @@ Vehicles.OnPacket = function(_tMsg)
     if Bridge.IsLoopback() and (tEv.op == "seat" or tEv.op == "seats") then
       return true
     end
-    local nVeh = DiscoverVehicleEntity()
+    local tV = ResolveVehicleByVid(tEv.vid)
+    if tV == nil then
+      RefreshVehicles()
+      tV = ResolveVehicleByVid(tEv.vid)
+    end
+    local bLegacyFallback = tV == nil and next(s.tVehicles) == nil and tEv.vid == nil
+    local nVeh = tV ~= nil and tV.nVehicle or nil
     local nSlot = _tMsg.nSender or 0
     if tEv.op == "seat" or tEv.op == "seats" then
       if tEv.op == "seats" or tEv.seat == 0 then
-        if s.tSeats[1] == nil or s.tSeats[1].peer == nSlot then
+        local bWasDriver = (s.tSeats[1] ~= nil and s.tSeats[1].peer == nSlot)
+        ClearPeerFromSeats(nSlot)
+        if bWasDriver then
           s.tRemotePose = nil
           s.tSmoothPose = nil
         end
-        ClearPeerFromSeats(nSlot)
         if Presence.SetVehicleFriendOverride ~= nil then
           Presence.SetVehicleFriendOverride(nil, nSlot)
         end
@@ -3073,47 +3621,52 @@ Vehicles.OnPacket = function(_tMsg)
         if tEv.op == "seats" then
           Vehicles.OnPeerConnected()
         end
-      else
+      elseif tV ~= nil or bLegacyFallback then
         local sName = Bridge.GetPlayerName ~= nil and Bridge.GetPlayerName(nSlot) or "Friend"
-        -- If a player claimed the seat we're in (simultaneous race), the higher slot yields (the host is slot 0).
+        -- If a player claimed the seat we're in on THIS SAME vehicle (simultaneous race), the higher slot yields.
         local nSelf = nil
         if Bridge.GetPlayers ~= nil then
           local _, nListed = Bridge.GetPlayers()
           nSelf = nListed
         end
+        local bSameVeh = bLegacyFallback or (s.sLocalVid == tV.sVid)
+        local tSeats = tV ~= nil and tV.tSeats or s.tSeats
         local bYield = Bridge.GetRole() == "client" and (nSelf == nil or nSelf > nSlot)
-        local bKeep = s.nLocalSeat == tEv.seat and not bYield
-        if s.nLocalSeat == tEv.seat and bYield then
-          local nNext = Vehicles.NextAvailableSeat(s.nLocalSeat, s.tSeats, "local")
+        local bKeep = bSameVeh and s.nLocalSeat == tEv.seat and not bYield
+        if bSameVeh and s.nLocalSeat == tEv.seat and bYield then
+          local nNext = Vehicles.NextAvailableSeat(s.nLocalSeat, tSeats, "local")
           if nNext ~= nil then
             Vehicles.SwapToSeat(nNext)
           end
         end
         if not bKeep then -- the other side yields and announces its next seat
-          AssignPeerToSeat(nSlot, tEv.seat, sName)
+          AssignPeerToSeat(nSlot, tEv.seat, sName, tV)
         end
-        Log("friend entered seat " .. tostring(tEv.seat) .. " (" .. c_tSeatDefs[tEv.seat].label .. ")")
+        Log("friend entered vehicle " .. tostring(tV and tV.sVid or "legacy") .. " seat " .. tostring(tEv.seat) ..
+          " (" .. c_tSeatDefs[tEv.seat].label .. ")")
       end
     elseif tEv.op == "lights" then
-      -- Only honour a toggle from the peer who occupies Seat 1 (Driver).
-      if s.tSeats[1] ~= nil and s.tSeats[1].peer == nSlot then
-        ApplyHeadlights(tEv.on, nVeh)
+      local tSeats = tV ~= nil and tV.tSeats or (bLegacyFallback and s.tSeats or nil)
+      -- Only honour a toggle from the peer who occupies Seat 1 (Driver) of THIS vehicle.
+      if tSeats ~= nil and tSeats[1] ~= nil and tSeats[1].peer == nSlot then
+        ApplyHeadlights(tEv.on, nVeh, tV)
       else
         Log("ignored headlight toggle from non-driver friend")
       end
     elseif tEv.op == "respawn" then
-      if nVeh ~= nil then
+      if tV ~= nil and nVeh ~= nil then
         pcall(function()
           local tWorld = WorldAPIs()
           if tWorld ~= nil and tWorld.vehicles ~= nil and tWorld.vehicles.TeleportVehicleToSpawnPoint ~= nil then
             tWorld.vehicles:TeleportVehicleToSpawnPoint(nVeh)
           end
         end)
+        tV.tRemotePose = nil
+        tV.tSmoothPose = nil
+        SyncActiveVehicleAliases()
       end
-      s.tRemotePose = nil
-      s.tSmoothPose = nil
     elseif tEv.op == "recall" then
-      if nVeh ~= nil and s.nLocalSeat ~= 1 then
+      if tV ~= nil and nVeh ~= nil and not (s.nLocalSeat == 1 and s.sLocalVid == tV.sVid) then
         pcall(function()
           local tWorld = WorldAPIs()
           if tEv.outpost and tWorld ~= nil and tWorld.vehicles ~= nil and
@@ -3123,9 +3676,10 @@ Vehicles.OnPacket = function(_tMsg)
             tWorld.transform:SetTransform(nVeh, PoseTransform(tEv.x, tEv.y, tEv.z, tEv.yaw, 0, 0))
           end
         end)
+        tV.tRemotePose = nil
+        tV.tSmoothPose = nil
+        SyncActiveVehicleAliases()
       end
-      s.tRemotePose = nil
-      s.tSmoothPose = nil
     end
     return true
   end
@@ -3150,7 +3704,32 @@ Vehicles.GetLocalSeat = function()
   return s.nLocalSeat
 end
 
+Vehicles.GetVehicleKey = function(_nVeh)
+  return VehicleKey(nil, _nVeh)
+end
+
+Vehicles.GetVehicles = function()
+  RefreshVehicles()
+  return s.tVehicles
+end
+
+Vehicles.IsSlotInAnyVehicle = function(_nSlot)
+  if _nSlot == nil then
+    return false
+  end
+  EnsureMultiTables()
+  for _, tV in pairs(s.tVehicles) do
+    for i = 1, 4 do
+      if tV.tSeats[i] ~= nil and tV.tSeats[i].peer == _nSlot then
+        return true
+      end
+    end
+  end
+  return false
+end
+
 Vehicles.GetState = function()
+  SyncActiveVehicleAliases()
   return s
 end
 
