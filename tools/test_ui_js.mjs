@@ -189,6 +189,55 @@ const { hudRoomCode, playersOf, literal, formatModVersion, parseCoopState, isGue
     }
 }
 
+// 3c. G6 banned list: collapsed by default, toggle shows one compact row per ban, Unban sends that player's id.
+{
+    const start = coopSrc.indexOf('\n    renderBans(');
+    assert.ok(start >= 0, 'missing CoopMenu method renderBans');
+    let depth = 0, end = -1;
+    for (let i = coopSrc.indexOf('{', start); i < coopSrc.length; i++) {
+        if (coopSrc[i] === '{') depth++;
+        else if (coopSrc[i] === '}' && --depth === 0) { end = i + 1; break; }
+    }
+    assert.match(coopSrc, /bansOpen: false/, 'banned list must start collapsed');
+    const Menu = new Function('literal', `
+        const ICON = { visible: 'visible', hidden: 'hidden' };
+        const Button = 'Button';
+        const preact = { h: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }) };
+        return class {
+            constructor() { this.state = { bansOpen: false }; this.sent = []; }
+            send(cmd, arg) { this.sent.push(cmd + ':' + arg); }
+            setState(patch) { Object.assign(this.state, patch); }
+            ${coopSrc.slice(start + 1, end)}
+        };`)(literal);
+    const walk = (node, pred, out = []) => {
+        if (node && typeof node === 'object') {
+            if (pred(node)) out.push(node);
+            (node.children || []).forEach((c) => walk(c, pred, out));
+        }
+        return out;
+    };
+    const buttons = (node) => walk(node, (n) => n.type === 'Button');
+    const rows = (node) => walk(node, (n) => /CoopMenu_banRow/.test(n.props.className || ''));
+    const s = { bans: [{ id: '76561198000000001', name: 'Griefer' }, { id: '76561198000000002', name: '' }] };
+    const menu = new Menu();
+    assert.equal(menu.renderBans({ bans: [] }), false, 'no bans: no banned list');
+    assert.equal(menu.renderBans({}), false, 'missing bans: no banned list');
+    let tree = menu.renderBans(s);
+    assert.equal(rows(tree).length, 0, 'banned list is collapsed by default');
+    assert.deepEqual(buttons(tree).map((b) => b.props.label), ['[STRING_LITERAL:Value=|Banned players (2)|]'], 'collapsed list shows only the toggle with the count');
+    buttons(tree)[0].props.onSelect();
+    assert.equal(menu.state.bansOpen, true, 'toggle opens the banned list');
+    tree = menu.renderBans(s);
+    assert.equal(rows(tree).length, 2, 'open list shows one row per ban');
+    assert.deepEqual(rows(tree).map((r) => walk(r, (n) => n.props.className === 'CoopMenu_name')[0].children[0]), ['Griefer', '76561198000000002'], 'row shows the name, falling back to the Steam id');
+    const unbans = buttons(tree).filter((b) => b.props.label === '[STRING_LITERAL:Value=|Unban|]');
+    assert.equal(unbans.length, 2, 'every ban row has an Unban button');
+    unbans[1].props.onSelect();
+    assert.deepEqual(menu.sent, ['unban:76561198000000002'], 'Unban sends the Steam id of that row');
+    buttons(tree)[0].props.onSelect();
+    assert.equal(rows(menu.renderBans(s)).length, 0, 'toggle collapses the list again');
+}
+
 // 4. Test browseritemsdatabase_patch.js + browserutils_patch.js unlock logic (Sandbox vs Franchise, Outpost vs AcousticMonitor)
 const isVehFnSrc = extractFn(browserItemsPatch, 'isPz2CoopResearchVehicleItem');
 const isPz2CoopResearchVehicleItem = new Function(`${isVehFnSrc}\nreturn isPz2CoopResearchVehicleItem;`)();

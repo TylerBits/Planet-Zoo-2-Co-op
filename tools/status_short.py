@@ -13,7 +13,7 @@ SHORT = [
 ("Jump to Friend / Walk Beside camera","Live 2-PC","w","Verified in Beta 0.5 2-PC (incl. Teleport)"),
 ("Esc Co-op menu & Join HUD","Live 2-PC","w","IMP-06 UI polish coded (tabs, InnerPanel, version, role badges)"),
 ("Streamer mode & persistent coop_prefs.txt","Live Solo","b","Needs 2-PC check"),
-("Roles, Steam-friend auto-Builder, Kick / Ban / Unban","Live 2-PC + Offline","w","Beta 0.5 2-PC: roles, auto-Builder & Kick; IMP-02 strict Guest coded (offline)"),
+("Roles, Steam-friend auto-Builder, Kick / Ban / Unban","Live 2-PC + Offline","w","Beta 0.5 2-PC: roles, auto-Builder & Kick; IMP-02 strict Guest & G6 banned list coded (offline; layout check pending)"),
 ("Controller / Steam Deck menu focus","Offline Only","s","Physical gamepad untested"),
 ("Cursor-jump guard during remote apply","Live 2-PC","w","Verified in 2-PC"),
 ("Terrain brush strokes","Live 2-PC","w","Verified in 2-PC; no blue outline left on peer (solo)"),
