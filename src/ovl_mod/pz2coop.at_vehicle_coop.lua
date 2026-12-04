@@ -9,6 +9,7 @@ local math = global.math
 local pcall = global.pcall
 local tostring = global.tostring
 local type = global.type
+local tonumber = global.tonumber
 local pairs = global.pairs
 local ipairs = global.ipairs
 local next = global.next
@@ -530,6 +531,33 @@ Plan.Register = function(ctx)
     end
     if s.nStageTime >= 0.5 then
       pcall(api.entity.DestroyEntity, vc.nVeh)
+      SetStage("vc_speed")
+    end
+  end
+
+  -- C5: a mid-session change of the host's vehicle speed multiplier reaches the guest (loopback takes the host's
+  -- periodic "vspd" broadcast as a guest would) and is applied to the native speed patch within 2.5 s.
+  local StepSpeed = function()
+    local vc = s.vc
+    local tPrefs = Bridge.GetPrefs()
+    if vc.tSpd == nil then
+      local nOld = tonumber(tPrefs.veh_speed) or 100
+      vc.tSpd = {nOld = nOld, nWant = (nOld == 150) and 175 or 150, nAt = s.nStageTime}
+      tPrefs.veh_speed = vc.tSpd.nWant
+      Log("vc_speed: host veh_speed " .. tostring(nOld) .. " -> " .. tostring(vc.tSpd.nWant))
+      return
+    end
+    local t = vc.tSpd
+    local nHost = Bridge.GetHostVehSpeed and Bridge.GetHostVehSpeed() or nil
+    local nApplied = Vehicles().GetState().nAppliedSpeedPct
+    if t.nDone == nil and ((nHost == t.nWant and nApplied == t.nWant) or s.nStageTime - t.nAt >= 2.5) then
+      Record("veh_live_speed_multiplier", nHost == t.nWant and nApplied == t.nWant,
+        string.format("host pref %s -> %s: guest hostVehSpeed=%s applied=%s after %.2fs (want %s within 2.5 s)",
+          tostring(t.nOld), tostring(t.nWant), tostring(nHost), tostring(nApplied), s.nStageTime - t.nAt, tostring(t.nWant)))
+      tPrefs.veh_speed = t.nOld
+      t.nDone = s.nStageTime
+    end
+    if t.nDone ~= nil and (Bridge.GetHostVehSpeed() == t.nOld or s.nStageTime - t.nDone >= 2.5) then
       SetStage("vc_guest")
     end
   end
@@ -702,6 +730,7 @@ Plan.Register = function(ctx)
     vc_exit = StepExit,
     vc_multi = StepMulti,
     vc_cleanup = StepCleanup,
+    vc_speed = StepSpeed,
     vc_guest = StepGuest,
   }
 end

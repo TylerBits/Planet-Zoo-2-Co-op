@@ -3187,6 +3187,12 @@ Vehicles.ValidateEventPacket = function(_d)
     return {op = "lights", on = _d.on == true, vid = sVid}
   elseif sOp == "respawn" or sOp == "seats" then
     return {op = sOp, vid = sVid}
+  elseif sOp == "vspd" then
+    local nPct = tonumber(_d.pct)
+    if not IsFinite(nPct) or nPct < 50 or nPct > 250 then
+      return nil
+    end
+    return {op = "vspd", pct = math.floor(nPct + 0.5)}
   elseif sOp == "recall" then
     if not (IsFinite(_d.x) and IsFinite(_d.y) and IsFinite(_d.z)) then
       return nil
@@ -3476,6 +3482,16 @@ Vehicles.Update = function(_nDt, _bActive)
   if s.bAppliedFreeRoam ~= Pref("veh_free_roam", true) then
     Vehicles.SyncFreeRoamSetting()
   end
+  -- C5: the host re-sends its multiplier every second and on change, so guests follow a mid-session slider move.
+  if Bridge.GetRole() == "host" then
+    local nHostPct = math.max(50, math.min(250, math.floor((tonumber(Pref("veh_speed", 100)) or 100) + 0.5)))
+    s.nVspdTimer = (s.nVspdTimer or 0) - nDt
+    if s.nVspdTimer <= 0 or s.nVspdSent ~= nHostPct then
+      s.nVspdTimer = 1.0
+      s.nVspdSent = nHostPct
+      SendVehicleEvent({op = "vspd", pct = nHostPct})
+    end
+  end
   local nWantSpeedPct = SpeedPct()
   if s.nAppliedSpeedPct ~= nWantSpeedPct then
     Vehicles.SyncSpeedSetting()
@@ -3603,6 +3619,14 @@ Vehicles.OnPacket = function(_tMsg)
   if _tMsg.nType == c_nVehicleEventPacket and _tMsg.tData.k == "vehicle" then
     local tEv = Vehicles.ValidateEventPacket(_tMsg.tData)
     if tEv == nil then
+      return true
+    end
+    -- C5: the host's live vehicle speed multiplier (only the host, slot 0, sets it; the snapshot carries it at join).
+    if tEv.op == "vspd" then
+      if (_tMsg.nSender or 0) == 0 and (Bridge.GetRole() == "client" or Bridge.IsLoopback()) and
+        Bridge.SetHostVehSpeed ~= nil then
+        Bridge.SetHostVehSpeed(tEv.pct)
+      end
       return true
     end
     -- In solo loopback, never treat our own echoed seat packet as a separate friend locking our seat.
