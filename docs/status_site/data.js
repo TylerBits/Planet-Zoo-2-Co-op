@@ -488,15 +488,16 @@ window.STATUS={
      "state": "Live Solo",
      "kind": "b",
      "pct": 82,
-     "note": "G4 no duplicate after a hit + toys block guest walker (solo verified); needs 2-PC",
+     "note": "G4 no duplicate after a hit; players kick toys with lease handoff (solo verified); needs 2-PC",
      "done": [
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
       "physics_sync PASS solo (spawn, roster, interp, lease).",
-      "G4: after a host hit the guest re-seats its own body at the settled synced pose (no ghost duplicate, handle identity) and synced toys block the guest's walking avatar (ps_hit, ps_hit_one_instance, ps_guest_blocks_walk)."
+      "G4: after a host hit the guest re-seats its own body at the settled synced pose (no ghost duplicate, handle identity).",
+      "Players kick toys like vanilla (walker's FirstPersonCollider claims the lease, host re-seats its body where the lease owner left it) (ps_hit, ps_hit_one_instance, ps_guest_kicks_toy)."
      ],
      "left": [
       "Confirm between two real Steam PCs.",
-      "Guest pushing a toy and real 2-PC need checking."
+      "Real 2-PC needs checking."
      ],
      "full": "Dynamic physics / enrichment object sync (IMP-01)",
      "fullstate": "Live Solo"

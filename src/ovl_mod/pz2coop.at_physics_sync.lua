@@ -11,7 +11,9 @@
 --               guest gets the pre-hit roster, then the post-hit poses. Exactly one ball may exist in the guest
 --               copy, and its physics body (pose read before the overlay) must sit at the synced pose, not at
 --               the old spot (a ghost there is the duplicate players saw)
---   ps_guest_blocks_walk G4: a walking-camera sweep through the guest's synced ball must stop in front of it
+--   ps_guest_kicks_toy G4: a pusher named like the walker's FirstPersonCollider kicks the guest's re-seated ball: it
+--               rolls >= 1 m, the guest claims it and hands it back with one body at the synced spot; the host then
+--               takes a peer-kicked ball back where that peer left it (re-seat on lease expiry)
 --   ps_release  resets guest mode cleanly
 local global = _G
 local api = global.api
@@ -403,7 +405,7 @@ Plan.Register = function(ctx)
         if m == nil or m.nEnt ~= h.nGuestBall then
           Record("ps_hit_one_instance", false, "guest copy not bound: bound=" .. tostring(m and m.nEnt) ..
             " guestCopy=" .. tostring(h.nGuestBall))
-          SetStage("ps_guest_blocks_walk")
+          SetStage("ps_guest_kicks_toy")
           return
         end
         h.nRowAt = -1
@@ -434,30 +436,162 @@ Plan.Register = function(ctx)
       Record("ps_hit_one_instance", bOk,
         string.format("guestBalls=%d (want 1) bodyToSynced=%.2fm (want<=0.35) bound=%s alive=%s",
           nBalls, nGhost, tostring(m and m.nEnt), tostring(bAlive)))
-      SetStage("ps_guest_blocks_walk")
+      SetStage("ps_guest_kicks_toy")
     end,
 
-    ps_guest_blocks_walk = function()
+    -- G4 follow-up: the guest walker's pusher (vanilla FirstPersonCollider) kicks the re-seated toy like vanilla.
+    -- Guest half: the toy rolls >= 1 m, the guest claims it, takes the host's grant, and after handing it back it
+    -- keeps exactly one body at the synced spot. Host half: the host takes the toy back where the guest left it.
+    ps_guest_kicks_toy = function()
       local ps = s.ps
       local h = ps.hit
-      local m = ps.M.GetStateForTest().tClientObjs[h.nHandle]
-      if m == nil or m.tTo == nil then
-        Record("ps_guest_blocks_walk", false, "no synced guest ball (bound=" .. tostring(m and m.nEnt) .. ")")
+      local tWorld = World()
+      local St = ps.M.GetStateForTest
+      local k = h.kick
+      local Row = function(_nHandle, _nEnt, _x, _y, _z, _nOwner, _nSeq)
+        local tr = tWorld.transform:CalculateWorldTransform(_nEnt)
+        local f, u = tr:GetF(), tr:GetU()
+        local tQ = ps.M.QuantizePose(_x, _y, _z, f:GetX(), f:GetY(), f:GetZ(), u:GetX(), u:GetY(), u:GetZ())
+        return Arr({_nHandle, tQ[1], tQ[2], tQ[3], tQ[4], tQ[5], tQ[6], tQ[7], tQ[8], tQ[9], _nOwner, _nSeq})
+      end
+      local SendRow = function(_tRow)
+        require("PZ2Coop.MobSync").OnPacket({sKind = "packet", nType = 0x31, tData = Wire({k = "mobs", a = Arr(), p = Arr({_tRow})})})
+      end
+      local Finish = function(_bOk, _sWhy)
+        if k ~= nil and k.nPusher ~= nil then
+          pcall(api.entity.DestroyEntity, k.nPusher)
+          k.nPusher = nil
+        end
+        Record("ps_guest_kicks_toy", _bOk, _sWhy)
         SetStage("ps_release")
+      end
+      local Settled = function(_nEnt)
+        local x, y, z = PosFwd(_nEnt)
+        local bSettled = k.tLast ~= nil and Dist3(x, y, z, k.tLast[1], k.tLast[2], k.tLast[3]) < 0.02
+        if k.tLast == nil or s.nStageTime - k.tLast[4] >= 0.5 then
+          k.tLast = {x, y, z, s.nStageTime}
+          return bSettled
+        end
+        return false
+      end
+
+      if k == nil then
+        local m = St().tClientObjs[h.nHandle]
+        if m == nil or m.nEnt == nil then
+          Finish(false, "no synced guest toy (bound=" .. tostring(m and m.nEnt) .. ")")
+          return
+        end
+        local x0, y0, z0 = PosFwd(m.nEnt)
+        local tr = TransformQ.FromOrPos(Quaternion.FromYawPitchRoll(Vector3:new(0, 0, 0)), Vector3:new(x0 - 2.5, y0 + 0.4, z0))
+        h.kick = {sPhase = "push", x0 = x0, y0 = y0, z0 = z0, nT0 = s.nStageTime, nSeq0 = St().nLocalClaimSeq,
+          nPusher = api.entity.InstantiatePrefab("FirstPersonCollider", "FirstPersonCollider",
+            api.entity.CreateRequestCompletionToken(), tr)}
         return
       end
-      local WalkingCamera = require("Components.Cameras.WalkingCamera")
-      local tx, ty, tz = m.tTo[1], m.tTo[2], m.tTo[3]
-      local nGy = require("PZ2Coop.AT_Helpers").RaycastGroundY(tx, tz, ty + 5)
-      local vA = Vector3:new(tx - 4, nGy + 1.55, tz)
-      local vB = Vector3:new(tx + 4, nGy + 1.55, tz)
-      local r = WalkingCamera.SweepAndSlide(api.entity.FindEntityByName("MainPhysicsWorld"), vA, vB,
-        WalkingCamera.GetCollisionFlags(true), 0.15, 4)
-      local nWalked = r:GetX() - vA:GetX()
-      local bOk = nWalked >= 2.0 and nWalked <= 3.7
-      Record("ps_guest_blocks_walk", bOk, string.format("walked=%.2fm toward ball 4.00m ahead (want 2.00..3.70) ball=(%.2f,%.2f,%.2f)",
-        nWalked, tx, ty, tz))
-      SetStage("ps_release")
+      local t = s.nStageTime - k.nT0
+
+      if k.sPhase == "push" or k.sPhase == "roll" then
+        local m = St().tClientObjs[h.nHandle]
+        if m == nil or m.nEnt == nil then
+          Finish(false, "guest toy unbound during the kick")
+          return
+        end
+        -- The host grants the claim: its next row names us owner (pose = the host's, which we must not apply).
+        if not k.bGranted and m.nClaimSeq ~= nil and St().nLocalClaimSeq > k.nSeq0 then
+          k.bGranted = true
+          k.nSlot, k.nSeq = m.nClaimSlot, m.nClaimSeq
+          SendRow(Row(h.nHandle, m.nEnt, m.tTo[1], m.tTo[2], m.tTo[3], k.nSlot, k.nSeq))
+        end
+        if k.sPhase == "push" then
+          if t <= 2.2 then
+            pcall(tWorld.transform.SetTransform, tWorld.transform, k.nPusher, TransformQ.FromOrPos(
+              Quaternion.FromYawPitchRoll(Vector3:new(0, 0, 0)), Vector3:new(k.x0 - 2.5 + math.min(t, 2.0) * 3.0, k.y0 + 0.4, k.z0)))
+          else
+            pcall(api.entity.DestroyEntity, k.nPusher)
+            k.nPusher = nil
+            k.sPhase = "roll"
+          end
+          return
+        end
+        if Settled(m.nEnt) then
+          if not k.bGranted then
+            Finish(false, string.format("guest never claimed the kicked toy (claims %d -> %d)", k.nSeq0, St().nLocalClaimSeq))
+            return
+          end
+          -- The guest's lease ends: the host now streams the pose the guest left it at, owner back to the host.
+          local x, y, z = PosFwd(m.nEnt)
+          k.tLeft = {x, y, z}
+          k.nOwnerDuring = m.nOwner
+          SendRow(Row(h.nHandle, m.nEnt, x, y, z, 0, k.nSeq))
+          k.sPhase = "back"
+          k.nBackAt = s.nStageTime
+        elseif t >= 14.0 then
+          Finish(false, "kicked guest toy did not settle")
+        end
+        return
+      end
+
+      if k.sPhase == "back" then
+        if s.nStageTime - k.nBackAt < 1.5 then
+          return
+        end
+        local m = St().tClientObjs[h.nHandle]
+        local tSim = m and m.tPrevSim or nil
+        k.sGuest = string.format("guest: moved=%.2fm (want>=1) claimed=%s ownerDuring=%s ownerBack=%s guestBalls=%d (want 1) bodyToSynced=%.2fm (want<=0.35)",
+          Dist3(k.tLeft[1], k.tLeft[2], k.tLeft[3], k.x0, k.y0, k.z0), tostring(k.bGranted), tostring(k.nOwnerDuring),
+          tostring(m and m.nOwner), CountBalls(ps.sPrefab, ps.nAz + c_nGuestOffsetZ),
+          (tSim and m.tTo) and Dist3(tSim[1], tSim[2], tSim[3], m.tTo[1], m.tTo[2], m.tTo[3]) or -1)
+        k.bGuestOk = Dist3(k.tLeft[1], k.tLeft[2], k.tLeft[3], k.x0, k.y0, k.z0) >= 1.0 and k.nOwnerDuring == k.nSlot and
+          m ~= nil and m.nOwner == 0 and CountBalls(ps.sPrefab, ps.nAz + c_nGuestOffsetZ) == 1 and tSim ~= nil and
+          Dist3(tSim[1], tSim[2], tSim[3], m.tTo[1], m.tTo[2], m.tTo[3]) <= 0.35
+
+        -- Host half: peer 1 claims the host ball, streams it 2.5 m along -Z, then stops (lease expires).
+        ps.M.SetTestGuest(false)
+        ps.M.BuildRoster()
+        local nH = nil
+        for nHandle, o in pairs(St().tHostObjs) do
+          if o.nEnt == ps.nEnt then
+            nH = nHandle
+          end
+        end
+        if nH == nil then
+          Finish(false, k.sGuest .. " | host ball " .. tostring(ps.nEnt) .. " not tracked")
+          return
+        end
+        local x, y, z = PosFwd(ps.nEnt)
+        k.nHostHandle, k.tRemote = nH, {x, y, z - 2.5}
+        ps.M.OnPacket({sKind = "packet", nType = 0x12, nSender = 1, tData = Wire({k = "phys_claim", h = nH, seq = 1})})
+        k.sPhase = "host"
+        k.nHostT0 = s.nStageTime
+        k.nPoseAt = -1
+        return
+      end
+
+      -- sPhase == "host"
+      local nHt = s.nStageTime - k.nHostT0
+      local o = St().tHostObjs[k.nHostHandle]
+      if nHt < 0.4 and o ~= nil and s.nStageTime - k.nPoseAt >= 0.1 then
+        k.nPoseAt = s.nStageTime
+        local tRow = Row(k.nHostHandle, o.nEnt, k.tRemote[1], k.tRemote[2], k.tRemote[3], 0, 0)
+        ps.M.OnPacket({sKind = "packet", nType = 0x12, nSender = 1, tData = Wire({k = "phys_pose", h = k.nHostHandle, r = tRow})})
+        k.bHostOwner1 = k.bHostOwner1 or o.nOwner == 1
+      end
+      if nHt < 1.5 or (o ~= nil and (o.nOwner ~= 0 or o.tReseat ~= nil) and nHt < 6.0) then
+        return
+      end
+      local bAlive = o ~= nil and select(2, pcall(tWorld.transform.HasTransform, tWorld.transform, o.nEnt)) == true
+      local nBody = -1
+      if bAlive then
+        local hx, hy, hz = PosFwd(o.nEnt)
+        nBody = Dist3(hx, hy, hz, k.tRemote[1], k.tRemote[2], k.tRemote[3])
+        ps.nEnt = o.nEnt
+      end
+      local nHostBalls = CountBalls(ps.sPrefab, ps.nAz)
+      local bHostOk = k.bHostOwner1 == true and bAlive and o.nOwner == 0 and nBody >= 0 and nBody <= 0.35 and nHostBalls == 1 and
+        St().tEntToHandle[o.nEnt] == k.nHostHandle
+      Finish(k.bGuestOk and bHostOk, string.format("%s | host: owner1=%s ownerBack=%s bodyToLeft=%.2fm (want<=0.35) hostBalls=%d (want 1) handle=%s",
+        k.sGuest, tostring(k.bHostOwner1), tostring(o and o.nOwner), nBody, nHostBalls,
+        tostring(o and St().tEntToHandle[o.nEnt] == k.nHostHandle)))
     end,
 
     ps_release = function()
