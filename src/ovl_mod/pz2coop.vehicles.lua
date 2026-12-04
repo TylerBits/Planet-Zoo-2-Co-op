@@ -160,6 +160,11 @@ local Pref = function(_sKey, _vDefault)
   return _vDefault
 end
 
+-- A guest drives at the host's multiplier from its snapshot; otherwise this player's own setting.
+local SpeedPct = function()
+  return (Bridge.GetHostVehSpeed and Bridge.GetHostVehSpeed()) or tonumber(Pref("veh_speed", 100)) or 100
+end
+
 local Log = function(_sMsg)
   Bridge.Log("vehicles: " .. tostring(_sMsg))
 end
@@ -3192,7 +3197,7 @@ Vehicles.SyncFreeRoamSetting = function()
 end
 
 Vehicles.SyncSpeedSetting = function()
-  local nPct = tonumber(Pref("veh_speed", 100)) or 100
+  local nPct = SpeedPct()
   nPct = math.max(50, math.min(250, math.floor(nPct + 0.5)))
   s.nAppliedSpeedPct = nPct
   if Bridge.SendCommand ~= nil then
@@ -3383,7 +3388,7 @@ Vehicles.Update = function(_nDt, _bActive)
   if s.bAppliedFreeRoam ~= Pref("veh_free_roam", true) then
     Vehicles.SyncFreeRoamSetting()
   end
-  local nWantSpeedPct = tonumber(Pref("veh_speed", 100)) or 100
+  local nWantSpeedPct = SpeedPct()
   if s.nAppliedSpeedPct ~= nWantSpeedPct then
     Vehicles.SyncSpeedSetting()
   end

@@ -161,6 +161,7 @@ export const ERRORS = {
 // A choice made in the UI is shown at once and trusted for this long while Lua/Steam confirm it, so a
 // click never flips back and forth.
 const OPTIMISTIC_MS = 4000;
+const GUEST_RESYNC_MS = 5000; // the host takes one Resync ask per guest per 5 s
 
 // Game text goes through the localiser; a literal tag shows our English text as-is.
 // '|', '[' and ']' would break the tag; '<', '>' and '&' would be markup where the game draws rich text (dialogs).
@@ -776,7 +777,18 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
             preact.h(SectionHeader, { text: `Players (${players.length})` }),
             viewer && preact.h(Notice, { text: 'You are a Guest — explore on foot, emote, and ride as a passenger.' }),
             viewer && preact.h(Button, { icon: ICON.walk, label: literal('Return to Entrance / Unstuck'), modifiers: 'stretch white', onSelect: () => { this.send('returnentrance'); this.props.onClose?.(); } }),
-            players.map((p) => this.playerRow(p, s)));
+            players.map((p) => this.playerRow(p, s)),
+            s.connected && preact.h(Button, { icon: ICON.refresh, label: literal(this.askedResync() ? 'Snapshot requested...' : 'Resync my zoo'), modifiers: 'stretch white', disabled: this.askedResync(), onSelect: () => this.requestResync() }),
+            s.connected && preact.h("div", { className: 'CoopMenu_hint' }, 'Asks the host for a fresh copy of the zoo to fix desync.'));
+    }
+    // Guest: the host sends its join-time snapshot again; the button rests as long as the host's throttle.
+    requestResync() {
+        this.send('requestresync');
+        this.setState({ resyncedAt: { ...this.state.resyncedAt, self: Date.now() } });
+        this.refreshLater(GUEST_RESYNC_MS);
+    }
+    askedResync() {
+        return Date.now() - (this.state.resyncedAt.self ?? 0) < GUEST_RESYNC_MS;
     }
     // Solo test mode: find the mirrored copy of yourself (pz2coop.presence.lua); real players have their own buttons.
     renderTogether(s) {

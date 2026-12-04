@@ -127,6 +127,68 @@ const helpersCode = [
 
 const { hudRoomCode, playersOf, literal, formatModVersion, parseCoopState, isGuestWorld, coopMenuValue, statusOf, joinPill, parseEmoteState, polarSegmentIndex } = new Function(helpersCode)();
 
+// 3b. G5 guest Resync button: renderClient with a stub preact.h; press it, it asks the host once and rests 5 s.
+{
+    const extractMethod = (src, name) => {
+        const start = src.indexOf(`\n    ${name}(`);
+        assert.ok(start >= 0, `missing CoopMenu method ${name}`);
+        let depth = 0;
+        for (let i = src.indexOf('{', start); i < src.length; i++) {
+            if (src[i] === '{') depth++;
+            else if (src[i] === '}' && --depth === 0) return src.slice(start + 1, i + 1);
+        }
+        throw new Error(`unclosed method ${name}`);
+    };
+    const gapMatch = coopSrc.match(/const GUEST_RESYNC_MS = (\d+);/);
+    assert.ok(gapMatch, 'CoopMenu must define GUEST_RESYNC_MS');
+    assert.equal(Number(gapMatch[1]), 5000, 'guest Resync must rest as long as the host throttle (5 s)');
+    const Menu = new Function('playersOf', 'literal', `
+        const GUEST_RESYNC_MS = ${gapMatch[1]};
+        const ICON = { walk: 'walk', refresh: 'refresh' };
+        const Button = 'Button', SectionHeader = 'SectionHeader', Notice = 'Notice';
+        const preact = { h: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }) };
+        return class {
+            constructor() { this.state = { resyncedAt: {} }; this.sent = []; this.props = {}; }
+            send(cmd, arg) { this.sent.push(arg === undefined ? cmd : cmd + ':' + arg); }
+            setState(patch) { Object.assign(this.state, patch); }
+            refreshLater() {}
+            playerRow(p) { return { type: 'row', props: { key: p.id }, children: [] }; }
+            ${extractMethod(coopSrc, 'renderClient')}
+            ${extractMethod(coopSrc, 'requestResync')}
+            ${extractMethod(coopSrc, 'askedResync')}
+        };`)(playersOf, literal);
+    const buttons = (node, out = []) => {
+        if (node && typeof node === 'object') {
+            if (node.type === 'Button') out.push(node);
+            (node.children || []).forEach((c) => buttons(c, out));
+        }
+        return out;
+    };
+    const resyncButton = (menu, s) => buttons(menu.renderClient(s)).find((b) => b.props.icon === 'refresh');
+    const guest = { role: 'client', connected: true, players: [{ slot: 0, role: 'host', id: '1', name: 'Host' }, { slot: 1, role: 'viewer', id: '2', name: 'Me', me: true }] };
+    const realNow = Date.now;
+    let now = 1_000_000;
+    Date.now = () => now;
+    try {
+        const menu = new Menu();
+        assert.equal(resyncButton(menu, { ...guest, connected: false }), undefined, 'guest Resync button needs a connected host');
+        const before = resyncButton(menu, guest);
+        assert.ok(before, 'guest co-op menu must show a Resync button');
+        assert.equal(before.props.disabled, false, 'guest Resync button starts enabled');
+        before.props.onSelect();
+        assert.deepEqual(menu.sent, ['requestresync'], 'guest Resync must send requestresync once');
+        now += 4999;
+        const resting = resyncButton(menu, guest);
+        assert.equal(resting.props.disabled, true, 'guest Resync button rests for 5 s after a press');
+        now += 1;
+        assert.equal(resyncButton(menu, guest).props.disabled, false, 'guest Resync button is enabled again after 5 s');
+        resyncButton(menu, { ...guest, players: [guest.players[0], { ...guest.players[1], role: 'builder' }] }).props.onSelect();
+        assert.deepEqual(menu.sent, ['requestresync', 'requestresync'], 'builders get the guest Resync button too');
+    } finally {
+        Date.now = realNow;
+    }
+}
+
 // 4. Test browseritemsdatabase_patch.js + browserutils_patch.js unlock logic (Sandbox vs Franchise, Outpost vs AcousticMonitor)
 const isVehFnSrc = extractFn(browserItemsPatch, 'isPz2CoopResearchVehicleItem');
 const isPz2CoopResearchVehicleItem = new Function(`${isVehFnSrc}\nreturn isPz2CoopResearchVehicleItem;`)();

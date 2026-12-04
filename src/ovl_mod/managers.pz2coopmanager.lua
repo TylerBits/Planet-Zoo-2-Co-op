@@ -862,8 +862,14 @@ PZ2CoopManager._StartSaveJob = function(self)
         end
         Bridge.Log("join: sending baseline park to mask=" .. tostring(nTo))
         Bridge.SendPacket(c_nSaveChunkData, c_sBaselineName .. ".bin", {to = nTo})
-        for nSlot in pairs(tTo) do -- which edits that save holds
-          Bridge.SendPacket(c_nSessionPacket, nil, {k = "session", op = "base", slot = nSlot, b = tBase})
+        -- Which edits that save holds, and the host's vehicle speed multiplier (a setting, not in the save).
+        local tPrefs = Bridge.GetPrefs()
+        local nVspd = tonumber(tPrefs and tPrefs.veh_speed) or 100
+        for nSlot in pairs(tTo) do
+          Bridge.SendPacket(c_nSessionPacket, nil, {k = "session", op = "base", slot = nSlot, b = tBase, vspd = nVspd})
+        end
+        if Bridge.IsLoopback() then -- solo test: the looped-back "guest" takes the multiplier as a guest would
+          Bridge.SendPacket(c_nSessionPacket, nil, {k = "session", op = "base", slot = 0, vspd = nVspd})
         end
         self.bLedgerDirty = true
         self.nSaveTo = 0 -- sent: nothing to take back
@@ -1227,6 +1233,20 @@ PZ2CoopManager._OnSessionPacket = function(self, _tData, _nSender)
       end
       Bridge.Log("join: guest slot " .. tostring(_nSender) .. " is ready in zoo")
     end
+    return
+  elseif sOp == "resync_request" then
+    -- Guest Co-op menu "Resync": the join-time snapshot again, at most once per 5 s per guest.
+    local nSlot = _nSender or 0
+    if Bridge.GetRole() ~= "host" or (nSlot <= 0 and not Bridge.IsLoopback()) then
+      return
+    end
+    if not Bridge.AllowGuestResync(nSlot, api.time.GetTotalTimeUnscaled()) then
+      Bridge.Log("resync: guest slot " .. nSlot .. " asked again within 5 s, ignored")
+      return
+    end
+    self:_Notify((Bridge.GetPlayerName(nSlot) or "A friend") .. " asked for a resync: sending your zoo...", "Green")
+    Bridge.Log("resync: guest slot " .. nSlot .. " asked for a fresh baseline")
+    self:_SendBaseline(nSlot)
     return
   end
   if sOp == "unsent" then

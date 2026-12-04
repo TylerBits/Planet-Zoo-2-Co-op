@@ -32,6 +32,7 @@ local c_nFlushInterval = 0.025
 local c_nHeartbeat = 1.0
 local c_nMaxPendingLines = 4000
 local c_nJoinHoldTimeout = 300.0 -- s a guest keeps the host's edits while the host's zoo loads
+local c_nGuestResyncGap = 5.0 -- s between two snapshots one guest may ask for (G5 Resync button)
 -- ponytail: engine-side file APIs (SaveParkToFile, blueprints) take paths whose root is still unverified;
 -- version.dll's diag.log records the real path the first time one is used.
 local c_sEnginePrefix = "/run/PZ2Coop/"
@@ -504,6 +505,37 @@ Bridge.RequestResync = function(_sId)
       s.tResync[nSlot] = tPlayer.sId
     end
   end
+end
+
+-- Guest Co-op menu "Resync": asks the host for the join-time snapshot. Solo test: it loops back to this host.
+Bridge.RequestHostResync = function()
+  if (s.sRole == "client" and s.bPeerConnected == true) or s.bLoopback then
+    Bridge.SendPacket(c_nPresenceAvatar, nil, {k = "session", op = "resync_request"})
+  end
+end
+
+-- Host: one guest's own Resync ask, at most one per c_nGuestResyncGap s per slot (the packet is the guest's to send).
+Bridge.AllowGuestResync = function(_nSlot, _nNow)
+  s.tGuestResyncAt = s.tGuestResyncAt or {}
+  if _nNow - (s.tGuestResyncAt[_nSlot] or -1e9) < c_nGuestResyncGap then
+    s.nGuestResyncRefused = (s.nGuestResyncRefused or 0) + 1
+    return false
+  end
+  s.tGuestResyncAt[_nSlot] = _nNow
+  s.nGuestResyncTaken = (s.nGuestResyncTaken or 0) + 1
+  return true
+end
+
+-- Guest: the host's vehicle speed multiplier (percent) from its snapshot; nil = this player's own setting.
+Bridge.SetHostVehSpeed = function(_nPct)
+  s.nHostVehSpeed = _nPct
+end
+
+Bridge.GetHostVehSpeed = function()
+  if s.sRole == "client" or s.bLoopback then
+    return s.nHostVehSpeed
+  end
+  return nil
 end
 
 -- Players whose zoo misses an edit; a fresh save of the host's zoo ends that. nil = every guest.
@@ -1039,6 +1071,7 @@ local TrackSession = function(_tEvent)
     s.sHostScenario = nil
     s.sHostDifficulty = nil
     s.bHostWildArea = false
+    s.nHostVehSpeed = nil
     tSession.sPartner = nil
     tSession.nPing = nil
     tSession.tZoo = nil
@@ -1051,6 +1084,7 @@ local TrackSession = function(_tEvent)
     s.bPeerConnected = false
     s.tPeerAvatars = nil
     s.tHostJoin = nil
+    s.nHostVehSpeed = nil
     s.sRole = "none"
     s.tVersionMismatch = nil
     s.sHostMode = nil
@@ -1292,7 +1326,7 @@ local IsAllowedFromSender = function(_tMsg)
     return _tMsg.nType == c_nHandshakeHello or _tMsg.nType == c_nCursor or
       (_tMsg.nType == c_nPresenceAvatar and (d.k == nil or c_tViewerKinds[d.k] == true or
         (d.k == "session" and (d.op == "repair" or d.op == "unsent" or d.op == "drift" or d.op == "viewer_edit" or
-          d.op == "guest_ready" or (bAllowViewerSpeed and d.op == "speed")))))
+          d.op == "guest_ready" or d.op == "resync_request" or (bAllowViewerSpeed and d.op == "speed")))))
   end
   return true
 end
@@ -1488,6 +1522,12 @@ Bridge.Pump = function(_nDeltaTime)
         tMsg.tData.op == "base" then
       if s.sRole == "client" and tMsg.tData.slot == s.nSelfSlot then
         Bridge.RaiseBase(tMsg.tData.b)
+      end
+      -- The host's vehicle speed multiplier travels with its snapshot (join and Resync).
+      local nVspd = type(tMsg.tData.vspd) == "number" and math.floor(tMsg.tData.vspd + 0.5) or nil
+      if nVspd ~= nil and nVspd >= 50 and nVspd <= 250 and
+          ((s.sRole == "client" and tMsg.tData.slot == s.nSelfSlot) or s.bLoopback) then
+        s.nHostVehSpeed = nVspd
       end
     elseif tMsg.nType == c_nSaveLoadCommit and (s.sRole == "client" or s.bLoopback) then
       OnSaveArrived()
