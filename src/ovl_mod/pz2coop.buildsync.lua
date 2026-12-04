@@ -88,6 +88,7 @@ local c_nDefaultExtentCm = 5000 -- footprint of a remote building whose sender g
 local c_nMaxExtentCm = 100000
 local c_nEditorGoneFrames = 10
 local c_nSameSpotMm = 20 -- a replayed place this close to an equal object is already in the loaded zoo
+local c_nGroupFitCm = 10 -- a remote group delete takes only a group this close to the sender's box size
 local c_nEditorWait = 5 -- seconds a remote part waits for an idle editor before other jobs get a turn
 local c_nRetryDelay = 2.0
 local c_nMaxFails = 3 -- retries of a refused remote edit; then the host is asked to repair it
@@ -917,7 +918,9 @@ local SendDelete = function(_tKey, _obj, _nMv)
   local nHint = bPart and (PartIDOf(_obj) or 0) or _obj
   Count(bPart and "sent part delete" or "sent group delete")
   Bridge.SendPacket(c_nDeleteSpatial, nil, {h = nHint, x = tPos.x, y = tPos.y, z = tPos.z,
-    r = c_nSearchRadiusMm, mv = _nMv, p = tNet and 1 or nil, k = bPart and "p" or nil, n = bPart and _tKey.sName or nil})
+    r = c_nSearchRadiusMm, mv = _nMv, p = tNet and 1 or nil, k = bPart and "p" or nil, n = bPart and _tKey.sName or nil,
+    ex = not bPart and _tKey.ex or nil, ey = not bPart and _tKey.ey or nil, ez = not bPart and _tKey.ez or nil,
+    m = not bPart and _tKey.nMembers or nil})
 end
 
 local InPremade = function(_x0, _z0, _x1, _z1, _nLonger)
@@ -1176,7 +1179,8 @@ local ProcessSettled = function(_bSending, _bLocal)
         local tFix = {x = 2 * tPend.x - tKey.x, y = 2 * tPend.y - tKey.y, z = 2 * tPend.z - tKey.z,
           tNet = {x = tPend.x, y = tPend.y, z = tPend.z, bCorrected = true}}
         Bridge.Log("build sync: re-placing " .. Label(obj, tKey) .. " once with its landing offset corrected")
-        local tDel = {h = obj, x = tKey.x, y = tKey.y, z = tKey.z, r = c_nSearchRadiusMm}
+        local tDel = {h = obj, x = tKey.x, y = tKey.y, z = tKey.z, r = c_nSearchRadiusMm, ex = tKey.ex, ey = tKey.ey,
+          ez = tKey.ez, m = tKey.nMembers}
         -- To the front (pushed in reverse): a later delete of this building must find it at its final position.
         local sFile = tPend.sFile
         QueueRemote(function()
@@ -2139,6 +2143,18 @@ local Yielding_ListNear = function(_xCm, _yCm, _zCm, _nRadiusCm)
   return tOut
 end
 
+-- A group delete names the sender's box size and member count (SendDelete). Only a group of that size and count is
+-- the one meant: the nearest group by centre alone was another building's (play test 2026-12-04: the friend's
+-- edited house was re-placed beside the original, a duplicate). Packets without them (older senders) match any group.
+local GroupFits = function(_tKey, _tData)
+  for _, sAxis in ipairs({"ex", "ey", "ez"}) do
+    if IsNum(_tData[sAxis]) and IsNum(_tKey[sAxis]) and math.abs(_tKey[sAxis] - _tData[sAxis]) > c_nGroupFitCm then
+      return false
+    end
+  end
+  return not (IsNum(_tData.m) and _tKey.nMembers ~= nil and _tKey.nMembers ~= _tData.m)
+end
+
 -- Candidates: objects seen this session + sender's ID hint + spatial query for pre-existing save objects;
 -- the spatial key (and, for parts, the resource name) always decides (CLAUDE.md rule 3).
 -- Second result: how many matched. _bAll: also look for objects of the save when a known one matched.
@@ -2158,7 +2174,7 @@ FindNear = function(_tData, _bAll)
     local bestObj, nBestDist, nFound = nil, nil, 0
     for obj in pairs(tCandidates) do
       local tKey = KeyOf(obj)
-      if tKey ~= nil and (not bPart or tKey.sName == _tData.n) then
+      if tKey ~= nil and (bPart and tKey.sName == _tData.n or not bPart and GroupFits(tKey, _tData)) then
         local tMatch = s.tNetKey[obj] or tKey
         local nDist = DistCm(tMatch, _tData.x, _tData.y, _tData.z)
         if nDist <= nRadiusCm then
@@ -2188,7 +2204,8 @@ local FindDrifted = function(_tData)
       return "gone"
     end
   end
-  local obj, nFound = FindNear({k = _tData.k, n = _tData.n, x = _tData.x, y = _tData.y, z = _tData.z, r = c_nDriftSearchMm}, true)
+  local obj, nFound = FindNear({k = _tData.k, n = _tData.n, x = _tData.x, y = _tData.y, z = _tData.z, r = c_nDriftSearchMm,
+    ex = _tData.ex, ey = _tData.ey, ez = _tData.ez, m = _tData.m}, true)
   return nFound == 1 and obj or nil
 end
 
@@ -2249,14 +2266,22 @@ Job_ApplyDelete = function(_tData, _bMayMiss)
   end
   Breadcrumb("delete " .. Label(obj, KeyOf(obj)))
   local bDeleted, bViaEditor = Yielding_ApplyChange("group delete", _tData, function(hierarchy)
-    local group = SceneryEditHelper.Yielding_EditExistingPart_Group(hierarchy, obj)
-    local tEditObjs = SceneryEditHelper.Yielding_EditGroupContents(tWorldAPIs, hierarchy, group)
+    -- Vanilla building delete (components.ui.selectandeditcomponent.lua:268-282, DeleteModularScenery): the group's
+    -- part set into a destroy composite, then Yielding_DestroyCompositeContents, which sets the refund position
+    -- (SetCashPos from the OBB) and destroys the emptied group itself. The hand-made teardown it replaces (copied
+    -- from a blueprint-swap debug path) set no cash position: the refund message carried a garbage vPos.
+    local sc = tWorldAPIs.scenery
+    if sc == nil or sc.CreateBuildingPartSet == nil then
+      return false
+    end
+    local partSet = sc:CreateBuildingPartSet()
+    partSet:Add(obj)
+    if partSet:Count() == 0 then
+      return false
+    end
     local composite = hierarchy:CreateCompositeObject({})
-    hierarchy:AddPartsToCompositeObject(composite, tEditObjs)
-    group:RemoveMember(composite)
-    group:ClearMembers()
-    group:Destroy()
-    composite:Destroy()
+    SceneryEditHelper.NonYielding_AddSelectionToDestroyIntoCompositeObject(hierarchy, composite, partSet)
+    SceneryEditHelper.Yielding_DestroyCompositeContents(tWorldAPIs, hierarchy, composite)
     return true
   end)
   if bDeleted == nil then
@@ -2677,7 +2702,8 @@ local PerformOp = function(_op, _sWhat)
       end
     end, true, true, PlaceArea(tData))
   else
-    local tData = {h = 0, x = k.x, y = k.y, z = k.z, r = c_nSearchRadiusMm, mv = _op.mv}
+    local tData = {h = 0, x = k.x, y = k.y, z = k.z, r = c_nSearchRadiusMm, mv = _op.mv, ex = k.ex, ey = k.ey, ez = k.ez,
+      m = k.nMembers}
     Bridge.SendPacket(c_nDeleteSpatial, nil, tData)
     QueueRemote(function() Job_ApplyDelete(tData, true) end, false, true, DeleteArea(tData))
   end
@@ -3171,6 +3197,8 @@ BuildSync.HasObjects = function(_xCm, _yCm, _zCm, _nRadiusCm)
   return bOk and type(tHits) == "table" and tHits[1] ~= nil
 end
 BuildSync.QueueRemote = QueueRemote
+BuildSync.FindNear = FindNear -- autotest: the group a remote delete would take
+BuildSync.KeyOf = KeyOf
 BuildSync.ClaimFile = ClaimFile
 BuildSync.RetrySend = RetrySend
 BuildSync.NeedRepair = NeedRepair

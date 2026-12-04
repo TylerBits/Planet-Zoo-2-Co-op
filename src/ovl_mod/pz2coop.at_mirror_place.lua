@@ -52,6 +52,8 @@ local c_tMPCases = {
   {sName = "mp_aquarium_persist", sKind = "aq", nLagMs = 350, bPersist = true, nSpot = -2},
   -- G2: the player's brush stroke (a 1 m pit) mirrored, then Ctrl+Z; records mp_terrain_outline as well.
   {sName = "mp_terrain_undo", sKind = "terrain", nSpot = -3},
+  -- P0 #2: a group delete takes the group of the sender's size, not the nearest centre (StepGroupDeleteCase).
+  {sName = "mp_aquarium_delete_exact", sKind = "gdel", nSpot = -4},
 }
 local c_nPersistS = 10.0
 
@@ -603,6 +605,153 @@ local StepTerrainCase = function(_c)
     tostring(_c.bEditTimeout), tostring(not bSettled)))
 end
 
+-- P0 #2 (play test 2026-12-04): a friend deleted one roof piece of their building; the receiver deleted another group
+-- whose centre sat nearer the delete packet, and the edited building was re-placed beside the old one (a duplicate).
+-- Decoy D: an aquarium whose top piece a remote part delete removed. Target T: a full aquarium c_nGdelOffCm beside D's
+-- centre. The delete names T's box size and member count at D's exact centre (a copy that landed off its target).
+-- PASS: T gone, D and its missing top piece unchanged, one group fewer, every refund vPos finite and near the spot.
+local c_nGdelOffCm = 12
+local c_nGdelWait = 30.0
+local c_nGdelCashM = 100
+
+local GdelIdle = function(_c, _nCounter0, _sPattern)
+  return Stat(_sPattern) > _nCounter0 and require("PZ2Coop.BuildSync").IsIdle() and _c.nT >= 2.0
+end
+
+local GdelGroupsNear = function(_tKey)
+  local _, n = require("PZ2Coop.BuildSync").FindNear({x = _tKey.x, y = _tKey.y, z = _tKey.z, r = 20000}, true)
+  return n or 0
+end
+
+local StartGroupDeleteCase = function(_c, _nX, _nY, _nZ)
+  _c.tAt = {x = _nX, y = _nY + (s.mp.nAqHalfCm or 690), z = _nZ}
+  _c.nCnt0 = AppliedGroups()
+  require("PZ2Coop.BuildSync").OnPacket({sKind = "packet", nType = 0x20, sFile = Bridge.GetPrefix() .. "test_aquarium.bin",
+    tData = {x = _c.tAt.x, y = _c.tAt.y, z = _c.tAt.z}})
+  _c.sPhase = "gd_place"
+  ResetCaseClock(_c)
+end
+
+local FinishGroupDeleteCase = function(_c, _bPass, _sDetail)
+  if _c.fnCash ~= nil then
+    pcall(function() api.messaging.UnregisterReceiver(api.messaging.MsgType_CashSpentMessage, _c.fnCash) end)
+  end
+  FinishMPCase(_bPass, _sDetail)
+end
+
+local StepGroupDeleteCase = function(_c)
+  local BuildSync = require("PZ2Coop.BuildSync")
+  local sg = api.world.GetWorldAPIs().scenery_group
+  if _c.sPhase == "gd_place" then
+    if not GdelIdle(_c, _c.nCnt0, "applied group=(%d+)") then
+      if _c.nT >= c_nGdelWait then
+        FinishGroupDeleteCase(_c, false, "decoy aquarium never applied")
+      end
+      return
+    end
+    _c.nD = BuildSync.FindNear({x = _c.tAt.x, y = _c.tAt.y, z = _c.tAt.z, r = 2000})
+    _c.tD0 = _c.nD ~= nil and BuildSync.KeyOf(_c.nD) or nil
+    local bOk, tMembers = pcall(function() return sg:GetGroupMembers(_c.nD) end)
+    local tTop = nil
+    for _, nPart in ipairs(bOk and type(tMembers) == "table" and tMembers or {}) do
+      local tKey = BuildSync.KeyOf("p" .. nPart)
+      if tKey ~= nil and (tTop == nil or tKey.y > tTop.tKey.y) then
+        tTop = {nPart = nPart, tKey = tKey}
+      end
+    end
+    if _c.tD0 == nil or tTop == nil then
+      FinishGroupDeleteCase(_c, false, "decoy group or its top piece not found: group=" .. tostring(_c.nD))
+      return
+    end
+    _c.tTop = tTop
+    _c.nCnt0 = Stat("applied part delete=(%d+)")
+    BuildSync.OnPacket({sKind = "packet", nType = 0x21, tData = {k = "p", n = tTop.tKey.sName, h = 0, r = 250,
+      x = tTop.tKey.x, y = tTop.tKey.y, z = tTop.tKey.z}})
+    _c.sPhase = "gd_roof"
+    ResetCaseClock(_c)
+  elseif _c.sPhase == "gd_roof" then
+    if not GdelIdle(_c, _c.nCnt0, "applied part delete=(%d+)") then
+      if _c.nT >= c_nGdelWait then
+        FinishGroupDeleteCase(_c, false, "top piece delete never applied")
+      end
+      return
+    end
+    _c.tD = BuildSync.KeyOf(_c.nD)
+    _c.bTopGone = BuildSync.KeyOf("p" .. _c.tTop.nPart) == nil
+    if _c.tD == nil then
+      FinishGroupDeleteCase(_c, false, "decoy group gone after its top piece was deleted")
+      return
+    end
+    _c.tTAt = {x = _c.tD.x + c_nGdelOffCm, y = _c.tD.y, z = _c.tD.z}
+    _c.nCnt0 = AppliedGroups()
+    BuildSync.OnPacket({sKind = "packet", nType = 0x20, sFile = Bridge.GetPrefix() .. "test_aquarium.bin",
+      tData = {x = _c.tTAt.x, y = _c.tTAt.y, z = _c.tTAt.z}})
+    _c.sPhase = "gd_target"
+    ResetCaseClock(_c)
+  elseif _c.sPhase == "gd_target" then
+    if not GdelIdle(_c, _c.nCnt0, "applied group=(%d+)") then
+      if _c.nT >= c_nGdelWait then
+        FinishGroupDeleteCase(_c, false, "target aquarium never applied")
+      end
+      return
+    end
+    local t0 = _c.tD0
+    _c.nTg = BuildSync.FindNear({x = _c.tTAt.x, y = _c.tTAt.y, z = _c.tTAt.z, r = 250, ex = t0.ex, ey = t0.ey, ez = t0.ez,
+      m = t0.nMembers})
+    _c.tT = _c.nTg ~= nil and _c.nTg ~= _c.nD and BuildSync.KeyOf(_c.nTg) or nil
+    if _c.tT == nil then
+      FinishGroupDeleteCase(_c, false, "target group not found apart from the decoy: " .. tostring(_c.nTg))
+      return
+    end
+    local tDel = {h = 0, x = _c.tD.x, y = _c.tD.y, z = _c.tD.z, r = 250, ex = _c.tT.ex, ey = _c.tT.ey, ez = _c.tT.ez,
+      m = _c.tT.nMembers}
+    -- The match before the fix (centre only): must be the decoy, or this case does not reproduce the play test.
+    _c.nOldPick = BuildSync.FindNear({x = tDel.x, y = tDel.y, z = tDel.z, r = tDel.r})
+    _c.nGroups0 = GdelGroupsNear(_c.tD)
+    _c.tCash = {}
+    _c.fnCash = function(_tMessages)
+      for _, t in pairs(type(_tMessages) == "table" and _tMessages or {}) do
+        pcall(function()
+          if type(t) == "table" and type(t.nDelta) == "number" and t.nDelta > 0 and t.vPos ~= nil then
+            table.insert(_c.tCash, {t.vPos:GetX(), t.vPos:GetY(), t.vPos:GetZ()})
+          end
+        end)
+      end
+    end
+    pcall(function() api.messaging.RegisterReceiver(api.messaging.MsgType_CashSpentMessage, _c.fnCash) end)
+    _c.nCnt0 = Stat("applied group delete=(%d+)")
+    BuildSync.OnPacket({sKind = "packet", nType = 0x21, tData = tDel})
+    _c.sPhase = "gd_delete"
+    ResetCaseClock(_c)
+  else
+    if not GdelIdle(_c, _c.nCnt0, "applied group delete=(%d+)") and _c.nT < c_nGdelWait then
+      return
+    end
+    local nDeleted = Stat("applied group delete=(%d+)") - _c.nCnt0
+    local bTGone = BuildSync.KeyOf(_c.nTg) == nil
+    local tDNow = BuildSync.KeyOf(_c.nD)
+    local bDKept = tDNow ~= nil and tDNow.sSig == _c.tD.sSig
+    local bTopGone = _c.bTopGone and BuildSync.KeyOf("p" .. _c.tTop.nPart) == nil
+    local bOneLess = (tDNow ~= nil and GdelGroupsNear(_c.tD) or -1) == _c.nGroups0 - 1
+    local nBadCash = 0
+    for _, v in ipairs(_c.tCash) do
+      local bFinite = v[1] == v[1] and v[2] == v[2] and v[3] == v[3] and math.abs(v[1]) < 1e7 and math.abs(v[2]) < 1e7 and
+        math.abs(v[3]) < 1e7
+      if not bFinite or math.abs(v[1] - _c.tD.x / 100) > c_nGdelCashM or math.abs(v[3] - _c.tD.z / 100) > c_nGdelCashM then
+        nBadCash = nBadCash + 1
+      end
+    end
+    local bOldWrong = _c.nOldPick == _c.nD
+    local v = _c.tCash[1]
+    FinishGroupDeleteCase(_c, bOldWrong and nDeleted == 1 and bTGone and bDKept and bTopGone and bOneLess and
+      #_c.tCash >= 1 and nBadCash == 0,
+      string.format("oldPickWasDecoy=%s deleted=%d targetGone=%s decoyKept=%s topGone=%s groups=%d->%d refunds=%d badVPos=%d vPos=%s",
+        tostring(bOldWrong), nDeleted, tostring(bTGone), tostring(bDKept), tostring(bTopGone), _c.nGroups0,
+        tDNow ~= nil and GdelGroupsNear(_c.tD) or -1, #_c.tCash, nBadCash,
+        v and string.format("(%.2f,%.2f,%.2f)", v[1], v[2], v[3]) or "nil"))
+  end
+end
+
 local StepMPCase = function()
   local mp = s.mp
   local RegionSync = require("PZ2Coop.RegionSync")
@@ -652,6 +801,10 @@ local StepMPCase = function()
     local nX, nY, nZ = math.floor(c.x * 100 + 0.5), math.floor(c.y * 100 + 0.5), math.floor(c.z * 100 + 0.5)
     if tCase.sKind == "terrain" then
       StartTerrainCase(c)
+      return
+    end
+    if tCase.sKind == "gdel" then
+      StartGroupDeleteCase(c, nX, nY, nZ)
       return
     end
     if tCase.sKind == "path" then
@@ -733,6 +886,10 @@ local StepMPCase = function()
   end
   if tCase.sKind == "terrain" then
     StepTerrainCase(c)
+    return
+  end
+  if tCase.sKind == "gdel" then
+    StepGroupDeleteCase(c)
     return
   end
   -- wait phase
