@@ -318,12 +318,14 @@ window.STATUS={
      "state": "Live 2-PC",
      "kind": "w",
      "pct": 90,
-     "note": "Delete/move edge cases and BLD-05 need re-check",
+     "note": "P0 roof-delete crash/duplicate fixed solo; 2-PC delete/move and BLD-05 re-check",
      "done": [
       "Verified between two real Steam PCs.",
-      "Core works in 2-PC."
+      "Core works in 2-PC.",
+      "P0 roof-delete fix (vanilla group teardown, refund vPos fixed."
      ],
      "left": [
+      "Delete takes only a group of the sender's size + member count, no duplicate house) passed solo mp_aquarium_delete_exact, needs 2-PC re-check.",
       "Delete/move edge cases & BLD-05 need 2-PC re-check."
      ],
      "full": "Building groups, floors, walls & blueprints (place / move / delete, 0 cm drift)",
