@@ -250,6 +250,18 @@ def failure_signatures(lines: list[tuple[int, str]], limit: int = 12) -> list[tu
     return [(k, v[0], v[1]) for k, v in list(buckets.items())[:limit]]
 
 
+def archive_diag(diag_log: pathlib.Path) -> pathlib.Path | None:
+    """Copy of the last run's diag.log as diag_YYYYMMDD_HHMMSS[_n].log, the same name version.dll's rotateDiagLog
+    (src/proxy_dll/diag_rotate.hpp) gives; the DLL keeps the newest 10. Run before diag.log is moved away."""
+    stem = time.strftime("diag_%Y%m%d_%H%M%S", time.localtime(diag_log.stat().st_mtime))
+    for n in range(10):
+        archive = diag_log.with_name(stem + (f"_{n}" if n else "") + ".log")
+        if not archive.exists():
+            shutil.copy2(diag_log, archive)
+            return archive
+    return None
+
+
 def diag_slice(first_line: int, sig_lines: list[int], last_line: int, context: int = 10) -> str:
     """The diag.log window a reader needs: from shortly before the first problem line to the end of the run."""
     start = max(first_line, min(sig_lines) - context) if sig_lines else first_line
@@ -376,6 +388,7 @@ def run_single_plan(
         else:
             if diag_log.is_file():
                 try:
+                    archive_diag(diag_log)  # a playtest log must survive the test launch that follows it
                     os.replace(diag_log, coop_dir / "diag.prev.log")
                 except PermissionError:
                     start_pos = diag_log.stat().st_size

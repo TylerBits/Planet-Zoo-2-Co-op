@@ -1,4 +1,5 @@
 #include "diag.hpp"
+#include "diag_rotate.hpp"
 #include "spsc_queue.hpp"
 #include "ui_overlay.hpp"
 
@@ -69,7 +70,7 @@ void writeLine(const wchar_t* tag, const wchar_t* text) {
         dir = dir.substr(0, dir.find_last_of(L"\\/") + 1) + L"PZ2Coop";
         CreateDirectoryW(dir.c_str(), nullptr);
         // Keep the previous run's log: a test is often only reported after the game was restarted.
-        MoveFileExW((dir + L"\\diag.log").c_str(), (dir + L"\\diag.prev.log").c_str(), MOVEFILE_REPLACE_EXISTING);
+        rotateDiagLog(dir);
         g_log = _wfsopen((dir + L"\\diag.log").c_str(), L"w, ccs=UTF-8", _SH_DENYNO);
         if (g_log == nullptr) {
             return;
