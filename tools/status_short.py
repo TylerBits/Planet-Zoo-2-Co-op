@@ -43,7 +43,7 @@ SHORT = [
 ("Radial Emote Wheel","Live 2-PC","w","Verified on both screens (Social & Reactions; Props hidden)"),
 ("Third-person avatars & name tags (AVA-03)","Live 2-PC / Solo","w","BUG-06 flicker & hover-exit passed live solo (avatar_ui PASS); 2-PC pending"),
 ("World interactions (photo boards, doors)","Live Solo / Offline","b","Doors, facility doors & vines passed solo (prop pickups disabled); needs 2-PC"),
-("4-seat Research Vehicles","Live Solo / 2-PC","b","IMP-04 multi-outpost, gate bounds & 2x speed live solo; 2-PC checks open"),
+("4-seat Research Vehicles","Live Solo / 2-PC","b","IMP-04 multi-outpost, gate bounds & 2x speed; G3 park border + NPC pass-through live solo; 2-PC open"),
 ("World seating (benches, tables, bleachers)","Live Solo (partial)","b","BUG-05 mirrored-NPC occupancy passed live solo; pose checks & 2-PC pending"),
 ("Held props, pickups & trash tossing","Deferred / Disabled","o","Disabled in build (c_bPropsEnabled=false, verified live); code kept for later"),
 ("Host dragging walking Guests (IMP-03)","Offline Only","s","Coded & committed (drag + ground snap); NOT verified in game"),

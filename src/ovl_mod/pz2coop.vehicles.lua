@@ -1420,6 +1420,46 @@ local StepAutoGates = function(_nVehicle)
   end)
 end
 
+-- Guests and staff carry a "Character" physics body (no api.physics.Flag_*; GetFlagValueFromName("Character") = 8) that
+-- stops the car dead and throws it back; vanilla's look-ahead braked before reaching them, which vehicle_patch.cpp
+-- skips. SetCollisionEnabled on such a body crashes the game (PlanetZoo2.exe+0x12ee03fe, 2026-12-04), so the car's own
+-- chassis ghosts instead, only while one is near and the swept path holds nothing solid (walls, scenery, rails, the
+-- park border, other cars), so it never drives through those.
+local c_nNpcGhostRadius = 4.5 -- metres around the car centre (bumpers ~2 m out)
+local c_nNpcSweepRadius = 1.2 -- car half-width ~0.9 m + margin
+local c_nNpcSweepBack = 3.0   -- metres behind the centre
+local c_nNpcSweepAhead = 3.0  -- metres ahead of the centre, plus c_nNpcSweepPerSpd seconds of travel
+local c_nNpcSweepPerSpd = 0.15
+local c_tNpcSolidFlags = {"Flag_Building", "Flag_Scenery", "Flag_NonStaticScenery", "Flag_Prop", "Flag_HabitatBoundary",
+  "Flag_Tree_trunk", "Flag_Facility", "Flag_Ride", "Flag_Car_OffTrack", "Flag_Exhibit", "Flag_StaticEnrichment",
+  "Flag_Enrichment"}
+
+local IsNpcPassThrough = function(_p, _nPhys, _vx, _vy, _vz, _fx, _fz, _nSpd)
+  s.nCharacterFlag = s.nCharacterFlag or _p.GetFlagValueFromName("Character")
+  local tNpc = _p.IntersectSphere(_nPhys, Vector3:new(_vx, _vy + 0.9, _vz), c_nNpcGhostRadius, s.nCharacterFlag)
+  if type(tNpc) ~= "table" or next(tNpc) == nil then
+    return false
+  end
+  if s.nNpcSolidFlags == nil then
+    local n = 0
+    for _, k in ipairs(c_tNpcSolidFlags) do
+      n = n | (_p[k] or 0)
+    end
+    s.nNpcSolidFlags = n
+  end
+  local nAhead = c_nNpcSweepAhead + math.max(_nSpd or 0, 0) * c_nNpcSweepPerSpd
+  local tHits = _p.SphereSweep(_nPhys, Vector3:new(_vx - _fx * c_nNpcSweepBack, _vy + 0.8, _vz - _fz * c_nNpcSweepBack),
+    Vector3:new(_vx + _fx * nAhead, _vy + 0.8, _vz + _fz * nAhead), c_nNpcSweepRadius, s.nNpcSolidFlags, 8)
+  for _, h in ipairs(type(tHits) == "table" and tHits or {}) do
+    local nEnt = type(h) == "table" and (h.nEntityID or h.entityID) or h
+    if nEnt ~= s.nVehPhysEnt then
+      return false
+    end
+  end
+  return true
+end
+Vehicles.IsNpcPassThrough = IsNpcPassThrough
+
 -- Allows the driving vehicle to pass cleanly through opened large doors / guest doors and wide entrance
 -- cutouts on habitat walls by temporarily disabling collision on the vehicle's own chassis physics body
 -- (wheels still support the buggy on terrain via Flag_Landscape raycasts!) strictly while aligned inside
@@ -1517,6 +1557,14 @@ local StepVehiclePortalPassThrough = function(_nVehicle)
       end
     end
 
+    -- 4. A guest or staff member near the car, with nothing solid in its path.
+    if not bInPortal and s.nVehPhysEnt ~= nil then
+      local nPhys = api.entity.FindEntityByName("MainPhysicsWorld")
+      local nSpd = tWorld.vehicles ~= nil and tWorld.vehicles.GetVehicleSpeed ~= nil and
+        tWorld.vehicles:GetVehicleSpeed(_nVehicle) or 0
+      bInPortal = nPhys ~= nil and IsNpcPassThrough(p, nPhys, vx, vy, vz, vfx, vfz, nSpd)
+    end
+
     if s.nVehPhysEnt ~= nil then
       if bInPortal then
         -- Re-assert every frame while inside an open portal corridor so engine physics/vehicle ticks
@@ -1581,6 +1629,36 @@ local SpawnRailCollider = function(_p)
   return tIds
 end
 
+-- The park border has no collider once vehicle_patch.cpp skips the CarPhysics keep-out check (free roam), and the
+-- terrain ends ~11 m past it, so the car drove off the map. The same capsules line the border near the car.
+local c_nBorderStep = 1.0 -- metres between border capsules (each 1.2 m long)
+local AddParkBorderPieces = function(_vx, _vz, _tPieces)
+  local tWorld = WorldAPIs()
+  local vC, vH = tWorld.park:GetParkBoundary()
+  local cx, cz, hx, hz = vC:GetX(), vC:GetZ(), vH:GetX(), vH:GetZ()
+  local nTerrain = tWorld.CameraModeManager:GetVoxelTerrainID()
+  -- {key, fixed coordinate, edge runs along z (constant x)?, along-edge min, along-edge max}
+  for _, e in ipairs({
+    {"x+", cx + hx, true, cz - hz, cz + hz}, {"x-", cx - hx, true, cz - hz, cz + hz},
+    {"z+", cz + hz, false, cx - hx, cx + hx}, {"z-", cz - hz, false, cx - hx, cx + hx},
+  }) do
+    local bAlongZ = e[3]
+    if math.abs((bAlongZ and _vx or _vz) - e[2]) <= c_nRailRange then
+      local nAlong = bAlongZ and _vz or _vx
+      for i = math.ceil((nAlong - c_nRailRange) / c_nBorderStep), math.floor((nAlong + c_nRailRange) / c_nBorderStep) do
+        local t = i * c_nBorderStep
+        if t >= e[4] and t <= e[5] then
+          local x, z = bAlongZ and e[2] or t, bAlongZ and t or e[2]
+          local nDist = tWorld.voxelterrain:RayCast(nTerrain, Vector3:new(x, 500, z), Vector3:new(0, -1, 0), 1000)
+          if type(nDist) == "number" then
+            _tPieces["border|" .. e[1] .. "|" .. i] = {x = x, y = 500 - nDist, z = z, yaw = bAlongZ and 0 or math.pi * 0.5}
+          end
+        end
+      end
+    end
+  end
+end
+
 local StepRailColliders = function(_nDt)
   if s.nLocalSeat ~= 1 or s.nVehicle == nil or Presence.GetClosedRailingPieces == nil then
     if s.tRailBodies ~= nil then
@@ -1601,6 +1679,7 @@ local StepRailColliders = function(_nDt)
     s.tRailBodies = s.tRailBodies or {}
     s.tRailOpen = s.tRailOpen or {}
     local tPieces = Presence.GetClosedRailingPieces(vx, vy, vz, c_nRailRange, s.tRailOpen)
+    AddParkBorderPieces(vx, vz, tPieces)
     for sKey, t in pairs(s.tRailBodies) do
       if tPieces[sKey] == nil then
         for _, nId in ipairs(t) do
