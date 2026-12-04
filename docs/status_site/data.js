@@ -122,13 +122,16 @@ window.STATUS={
      "state": "Live 2-PC",
      "kind": "w",
      "pct": 95,
-     "note": "Verified in Beta 0.5 2-PC; IMP-05 disconnect banner coded (offline)",
+     "note": "Verified in Beta 0.5 2-PC; IMP-05 disconnect banner coded (offline); P0-3 modal OK/close fixed (coop_ui live)",
      "done": [
       "Verified between two real Steam PCs.",
-      "Verified in Beta 0.5 2-PC."
+      "Verified in Beta 0.5 2-PC.",
+      "P0-3 disconnect/banned modal OK & close fixed (command parser dropped _ names: softlock.",
+      "test_menujoin.py + coop_ui live."
      ],
      "left": [
-      "IMP-05 Start Screen disconnect reason banner & distinct close reasons coded (offline only — needs live & 2-PC check)."
+      "IMP-05 Start Screen disconnect reason banner & distinct close reasons coded (offline only — needs live & 2-PC check).",
+      "2-PC banned check pending)."
      ],
      "full": "Host returns to main menu / host quits cleanly (NET-01)",
      "fullstate": "Live 2-PC"
