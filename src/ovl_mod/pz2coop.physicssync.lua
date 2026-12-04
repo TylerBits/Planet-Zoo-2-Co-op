@@ -25,7 +25,6 @@ local tonumber = global.tonumber
 local type = global.type
 local setmetatable = global.setmetatable
 local require = global.require
-local next = global.next
 
 local bHasVec, Vector3 = pcall(require, "Vector3")
 if not bHasVec then Vector3 = nil end
@@ -66,7 +65,6 @@ local c_nBindFallbackM = 100.0
 
 local c_nLeaseDur = 0.5        -- rolling lease duration while active
 local c_nMinLeaseHold = 0.25   -- anti-oscillation minimum hold before transfer
-local c_nClaimMoveM = 0.04     -- 4 cm local Havok displacement triggers interaction claim
 local c_nClaimRangeM = 3.5     -- local avatar/camera proximity required to claim
 local c_nClientPoseInterval = 0.1
 local c_nLogLimit = 120
@@ -74,9 +72,7 @@ local c_nLogLimit = 120
 local c_nReseatM = 0.5         -- guest body further than this from the settled synced pose is re-seated there
 local c_nReseatSettle = 1.0    -- s after the last interpolation ends before re-seating (a short pause mid-roll is not rest)
 local c_nReseatGap = 1.0       -- s between re-seat attempts of one object
--- shortcut: one footprint for every toy (large ball ~0.3 m radius + 0.24 m walker pad, as Presence's door slabs);
--- size it per prefab if small toys feel too wide.
-local c_nBlockRadiusM = 0.54
+local c_nClaimSpeed = 1.0      -- m/s of local Havok motion near our walker that claims the toy (frame-rate independent)
 
 local s = {
   bInstalled = false,
@@ -101,6 +97,7 @@ local s = {
   tClientObjs = {},  -- handle -> {nHandle, sPrefab, nEnt, tFrom, tTo, tCur, nAt, nDur, nLastRx, nOwner, nLeaseSeq, tPrevSim, nLastClaimAt}
   tBound = {},       -- local entity ID -> handle
   tLocalPool = {},   -- cached {nEnt, sPrefab, x, y, z}
+  tReseating = {},   -- entity IDs of re-seated bodies still loading
 }
 
 -- ---- pure helpers (exported for offline unit tests) -------------------------------------------------------
@@ -226,43 +223,6 @@ end
 -- Deterministic lease arbitration (pure function for unit & live tests).
 -- tCur: {nOwner, nLeaseSeq, nExpiresAt, nGrantedAt} (may be nil)
 -- Returns: bGranted, tNextLease
--- Keeps a walk (_sx, _sz) -> (_rx, _rz) outside discs {cx, cz, r}: stops at the rim and slides along its
--- tangent; a walker already inside (the toy rolled onto them) may only move away. Returns rx, rz, bHit.
-PhysicsSync.ClampWalk = function(_sx, _sz, _rx, _rz, _tDiscs)
-  local rx, rz, bHit = _rx, _rz, false
-  for _, d in ipairs(_tDiscs) do
-    local cx, cz, r = d[1], d[2], d[3]
-    local dx, dz = rx - _sx, rz - _sz
-    local fx, fz = _sx - cx, _sz - cz
-    local nStartSq = fx * fx + fz * fz
-    if nStartSq <= r * r then
-      if (rx - cx) ^ 2 + (rz - cz) ^ 2 < nStartSq then
-        rx, rz, bHit = _sx, _sz, true
-      end
-    else
-      local a = dx * dx + dz * dz
-      local b = 2 * (fx * dx + fz * dz)
-      local nDisc = b * b - 4 * a * (nStartSq - r * r)
-      if a > 1e-12 and b < 0 and nDisc >= 0 then
-        local t = (-b - math.sqrt(nDisc)) / (2 * a)
-        if t < 1 then
-          local hx, hz = _sx + dx * t, _sz + dz * t
-          local nx, nz = (hx - cx) / r, (hz - cz) / r
-          local mx, mz = rx - hx, rz - hz
-          local nDot = mx * nx + mz * nz
-          rx, rz, bHit = rx - nx * nDot, rz - nz * nDot, true
-          local ox, oz = rx - cx, rz - cz
-          local nLen = math.sqrt(ox * ox + oz * oz)
-          if nLen < r and nLen > 1e-6 then
-            rx, rz = cx + ox / nLen * r, cz + oz / nLen * r
-          end
-        end
-      end
-    end
-  end
-  return rx, rz, bHit
-end
-
 PhysicsSync.ArbitrateLease = function(_tCur, _nClaimant, _nClaimSeq, _nNow)
   local nNow = IsFinite(_nNow) and _nNow or 0
   local nSlot = IsFinite(_nClaimant) and math.floor(_nClaimant) or 0
@@ -477,6 +437,66 @@ local PoseQ = function(_t)
   return Quaternion.FromFU(Vector3:new(_t[4], _t[5], _t[6]), Vector3:new(_t[7], _t[8], _t[9]))
 end
 
+-- Case B (live 2026-12-04): SetTransform moves only the rendered pose; a peer's own Havok body stays where it last
+-- rolled. After a host hit the guest therefore kept a second, solid ball at the old spot (the duplicate), and after a
+-- guest kick the host kept its body where it was. A fresh instance of the same prefab replaces the local body at the
+-- pose the toy should have (DestroyEntity + InstantiatePrefab, live-verified; the spawner does not respawn).
+-- Identity stays the handle, never the position, so the swap keeps the binding (_tMap: entity -> handle).
+local StartReseat = function(_nHandle, _m, _tPose)
+  _m.nReseatAt = s.nClock
+  local q = PoseQ(_tPose)
+  if q == nil or TransformQ == nil or Vector3 == nil then
+    return
+  end
+  if _m.sRawPrefab == nil then
+    local bName, sRaw = pcall(api.entity.GetEntityName, _m.nEnt)
+    _m.sRawPrefab = bName and type(sRaw) == "string" and string.match(sRaw, "^_Prefab%s+(.-)%s+%d+$") or nil
+    if _m.sRawPrefab == nil then
+      return
+    end
+  end
+  local oToken = api.entity.CreateRequestCompletionToken()
+  -- Name keeps the "_Prefab <name> <digits>" form NormalizePrefabKey expects.
+  local bNew, nNew = pcall(api.entity.InstantiatePrefab, _m.sRawPrefab,
+    string.format("_Prefab %s %d", _m.sRawPrefab, 900000 + _nHandle), oToken,
+    TransformQ.FromOrPos(q, Vector3:new(_tPose[1], _tPose[2] + 0.02, _tPose[3])))
+  if bNew and nNew ~= nil then
+    _m.tReseat = {nEnt = nNew, oToken = oToken}
+    s.tReseating[nNew] = true -- neither discovered as a new toy nor bound while it loads
+    Log(string.format("re-seat h=%s %s -> %s", tostring(_nHandle), tostring(_m.nEnt), tostring(nNew)))
+  end
+end
+
+-- Swaps in the re-seated body once it has loaded; the old one stays drawn until then.
+local FinishReseat = function(_nHandle, _m, _tMap)
+  local bDone, bReady = pcall(api.entity.HaveRequestsCompleted, _m.tReseat.oToken)
+  if not bDone or bReady ~= true then
+    return false
+  end
+  pcall(api.entity.DestroyEntity, _m.nEnt)
+  _tMap[_m.nEnt] = nil
+  s.tReseating[_m.tReseat.nEnt] = nil
+  _m.nEnt = _m.tReseat.nEnt
+  _tMap[_m.nEnt] = _nHandle
+  _m.tReseat = nil
+  _m.bReseated = true
+  _m.tPrevSim = nil
+  return true
+end
+
+-- A peer's lease ended: the host takes the toy back where that peer left it (its own body never followed).
+local ExpireLease = function(_nHandle, _o)
+  if _o.tRemoteRow ~= nil and _o.tReseat == nil then
+    local tPose = PhysicsSync.DequantizePose(_o.tRemoteRow)
+    if tPose ~= nil then
+      StartReseat(_nHandle, _o, tPose)
+      s.tSent[_nHandle] = nil
+    end
+  end
+  _o.nOwner = 0
+  _o.tRemoteRow = nil
+end
+
 -- ---- host: discovery, roster & pose streaming -------------------------------------------------------------
 
 local RefreshHostObjects = function(_tWorld)
@@ -487,7 +507,7 @@ local RefreshHostObjects = function(_tWorld)
   for _, item in ipairs(tScanned) do
     tAliveEnt[item.nEnt] = true
     local nHandle = s.tEntToHandle[item.nEnt]
-    if nHandle == nil then
+    if nHandle == nil and not s.tReseating[item.nEnt] then
       s.nNextHandle = s.nNextHandle + 1
       nHandle = s.nNextHandle
       s.tEntToHandle[item.nEnt] = nHandle
@@ -508,7 +528,8 @@ local RefreshHostObjects = function(_tWorld)
 
   -- Prune deleted/destroyed physics entities immediately.
   for nEnt, nHandle in pairs(s.tEntToHandle) do
-    if not tAliveEnt[nEnt] then
+    local o = s.tHostObjs[nHandle]
+    if not tAliveEnt[nEnt] and not (o ~= nil and o.tReseat ~= nil) then
       s.tEntToHandle[nEnt] = nil
       s.tHostObjs[nHandle] = nil
       s.tSent[nHandle] = nil
@@ -577,8 +598,7 @@ PhysicsSync.TakeRows = function()
   for nHandle, o in pairs(s.tHostObjs) do
     -- Expire stale non-host leases automatically.
     if o.nOwner ~= 0 and s.nClock >= o.nExpiresAt then
-      o.nOwner = 0
-      o.tRemoteRow = nil
+      ExpireLease(nHandle, o)
     end
     local bHasTr, bTr = pcall(tWorld.transform.HasTransform, tWorld.transform, o.nEnt)
     if not (bHasTr and bTr == true) then
@@ -658,7 +678,13 @@ local HostUpdate = function(_nDt, _tWorld)
   if Bridge ~= nil then
     Bridge.BeginApply()
   end
-  for _, o in pairs(s.tHostObjs) do
+  for nHandle, o in pairs(s.tHostObjs) do
+    if o.tReseat ~= nil then
+      FinishReseat(nHandle, o, s.tEntToHandle)
+    end
+    if o.nOwner ~= 0 and s.nClock >= o.nExpiresAt then
+      ExpireLease(nHandle, o)
+    end
     if o.nOwner ~= 0 and o.tRemoteRow ~= nil and s.nClock < o.nExpiresAt then
       local tPose = PhysicsSync.DequantizePose(o.tRemoteRow)
       local q = tPose and PoseQ(tPose) or nil
@@ -720,7 +746,7 @@ local BindRosterRow = function(_tRow, _tLocal)
   -- Zero-ID spatial matching: nearest unmatched local entity of same sPrefab.
   local nBestIdx, nBestDistSq = nil, c_nBindFallbackM * c_nBindFallbackM
   for idx, item in ipairs(_tLocal) do
-    if item.sPrefab == sPrefab and s.tBound[item.nEnt] == nil then
+    if item.sPrefab == sPrefab and s.tBound[item.nEnt] == nil and not s.tReseating[item.nEnt] then
       local dx, dy, dz = item.x - rx, item.y - ry, item.z - rz
       local dSq = dx * dx + dy * dy + dz * dz
       if dSq < nBestDistSq then
@@ -857,103 +883,19 @@ PhysicsSync.OnRows = function(_tRows)
   end
 end
 
--- Case B (live 2026-12-04): SetTransform moves only the rendered pose; the guest's own Havok body stays where it
--- last rolled. After a host hit the guest therefore kept a second, solid ball at the old spot (the duplicate) and
--- nothing solid where the synced ball is drawn. Once the synced pose has settled, a fresh instance of the same
--- prefab replaces the local body there (DestroyEntity + InstantiatePrefab, live-verified; the spawner does not
--- respawn). Identity stays the host handle, never the position, so the swap keeps the binding.
-local StartReseat = function(_nHandle, _m)
-  _m.nReseatAt = s.nClock
-  local q = PoseQ(_m.tTo)
-  if q == nil or TransformQ == nil or Vector3 == nil then
-    return
-  end
-  if _m.sRawPrefab == nil then
-    local bName, sRaw = pcall(api.entity.GetEntityName, _m.nEnt)
-    _m.sRawPrefab = bName and type(sRaw) == "string" and string.match(sRaw, "^_Prefab%s+(.-)%s+%d+$") or nil
-    if _m.sRawPrefab == nil then
-      return
-    end
-  end
-  local oToken = api.entity.CreateRequestCompletionToken()
-  -- Name keeps the "_Prefab <name> <digits>" form NormalizePrefabKey expects.
-  local bNew, nNew = pcall(api.entity.InstantiatePrefab, _m.sRawPrefab,
-    string.format("_Prefab %s %d", _m.sRawPrefab, 900000 + _nHandle), oToken,
-    TransformQ.FromOrPos(q, Vector3:new(_m.tTo[1], _m.tTo[2] + 0.02, _m.tTo[3])))
-  if bNew and nNew ~= nil then
-    _m.tReseat = {nEnt = nNew, oToken = oToken}
-    s.tBound[nNew] = _nHandle
-    Log(string.format("re-seat h=%s %s -> %s", tostring(_nHandle), tostring(_m.nEnt), tostring(nNew)))
-  end
-end
-
--- Swaps in the re-seated body once it has loaded; the old one stays drawn until then.
-local FinishReseat = function(_m)
-  local bDone, bReady = pcall(api.entity.HaveRequestsCompleted, _m.tReseat.oToken)
-  if not bDone or bReady ~= true then
-    return false
-  end
-  pcall(api.entity.DestroyEntity, _m.nEnt)
-  s.tBound[_m.nEnt] = nil
-  _m.nEnt = _m.tReseat.nEnt
-  _m.tReseat = nil
-  _m.bReseated = true
-  _m.tPrevSim = nil
-  return true
-end
-
--- Guest-synced toys have no collider any walking sweep hits (live probe: no physics flag), and the guest's body
--- may lag the synced pose, so the walker is kept out of a disc around each synced pose. Wraps the outermost
--- WalkingCamera.SweepAndSlide (Presence wraps it too, possibly later: then this wraps Presence's wrapper).
-local EnsureWalkClamp = function()
-  if s.WalkingCamera == nil then
-    local bOk, WC = pcall(require, "Components.Cameras.WalkingCamera")
-    if not bOk or type(WC) ~= "table" then
-      return
-    end
-    s.WalkingCamera = WC
-  end
-  local WC = s.WalkingCamera
-  if type(WC.SweepAndSlide) ~= "function" or WC.SweepAndSlide == s.fnSweepWrap or Vector3 == nil then
-    return
-  end
-  local fnInner = WC.SweepAndSlide
-  local fnWrap = nil
-  fnWrap = function(_nPhysWorld, _vStart, _vEnd, ...)
-    local vRes = fnInner(_nPhysWorld, _vStart, _vEnd, ...)
-    if not s.bInstalled or not IsGuest() or vRes == nil or _vStart == nil or next(s.tClientObjs) == nil then
-      return vRes
-    end
-    local bOk, vOut = pcall(function()
-      local sx, sy, sz = _vStart:GetX(), _vStart:GetY(), _vStart:GetZ()
-      local nSelf = SelfSlot()
-      local tDiscs = {}
-      for _, m in pairs(s.tClientObjs) do
-        local p = m.tCur or m.tTo
-        if p ~= nil and m.nEnt ~= nil and m.nOwner ~= nSelf and p[2] <= sy + 0.5 and p[2] >= sy - 2.5 and
-          (p[1] - sx) ^ 2 + (p[3] - sz) ^ 2 < 100 then
-          tDiscs[#tDiscs + 1] = {p[1], p[3], c_nBlockRadiusM}
-        end
-      end
-      if #tDiscs == 0 then
-        return vRes
-      end
-      local rx, rz, bHit = PhysicsSync.ClampWalk(sx, sz, vRes:GetX(), vRes:GetZ(), tDiscs)
-      return bHit and Vector3:new(rx, vRes:GetY(), rz) or vRes
-    end)
-    return (bOk and vOut ~= nil) and vOut or vRes
-  end
-  s.fnSweepWrap = fnWrap
-  WC.SweepAndSlide = fnWrap
-end
-
 local GuestUpdate = function(_nDt, _tWorld)
   local nSelf = SelfSlot()
-  EnsureWalkClamp()
-  local vCam = nil
-  if _tWorld.CameraModeManager ~= nil then
+  -- The walking camera's kinematic FirstPersonCollider is what kicks toys (vanilla walkingcamera.lua names it so);
+  -- the camera stands in when there is none.
+  local vNear = nil
+  local bP, nPusher = pcall(api.entity.FindEntityByName, "FirstPersonCollider")
+  if bP and nPusher ~= nil then
+    local bT, trP = pcall(_tWorld.transform.CalculateWorldTransform, _tWorld.transform, nPusher)
+    if bT and trP ~= nil then vNear = trP:GetPos() end
+  end
+  if vNear == nil and _tWorld.CameraModeManager ~= nil then
     local bOk, v = pcall(_tWorld.CameraModeManager.GetPosYPRZoom, _tWorld.CameraModeManager)
-    if bOk then vCam = v end
+    if bOk then vNear = v end
   end
 
   s.nClientPoseTimer = s.nClientPoseTimer - _nDt
@@ -968,7 +910,7 @@ local GuestUpdate = function(_nDt, _tWorld)
 
   for nHandle, m in pairs(s.tClientObjs) do
     if m.tReseat ~= nil then
-      FinishReseat(m)
+      FinishReseat(nHandle, m, s.tBound)
     end
     if m.nEnt ~= nil then
       local bHas, bTr = pcall(_tWorld.transform.HasTransform, _tWorld.transform, m.nEnt)
@@ -980,19 +922,22 @@ local GuestUpdate = function(_nDt, _tWorld)
         local bW, trSim = pcall(_tWorld.transform.CalculateWorldTransform, _tWorld.transform, m.nEnt)
         if bW and trSim ~= nil then
           local sx, sy, sz = VecXYZ(trSim:GetPos())
-          if m.tPrevSim ~= nil and vCam ~= nil and m.nOwner ~= nSelf and (s.nClock - m.nLastClaimAt) >= 0.25 then
+          if m.tPrevSim ~= nil and vNear ~= nil and m.nOwner ~= nSelf and (s.nClock - m.nLastClaimAt) >= 0.25 then
             local dSimSq = (sx - m.tPrevSim[1]) ^ 2 + (sy - m.tPrevSim[2]) ^ 2 + (sz - m.tPrevSim[3]) ^ 2
-            local dCamSq = (sx - vCam:GetX()) ^ 2 + (sz - vCam:GetZ()) ^ 2
-            if dSimSq >= c_nClaimMoveM * c_nClaimMoveM and dCamSq <= c_nClaimRangeM * c_nClaimRangeM then
+            local dNearSq = (sx - vNear:GetX()) ^ 2 + (sz - vNear:GetZ()) ^ 2
+            local nMinMove = math.max(c_nClaimSpeed * _nDt, 0.005)
+            if dSimSq >= nMinMove * nMinMove and dNearSq <= c_nClaimRangeM * c_nClaimRangeM then
               m.nLastClaimAt = s.nClock
-              PhysicsSync.RequestLease(nHandle, nSelf)
+              local _, nSlot, nSeq = PhysicsSync.RequestLease(nHandle, nSelf)
+              m.nClaimSlot, m.nClaimSeq = nSlot, nSeq
             end
           end
           m.tPrevSim = {sx, sy, sz}
+          -- Not right after our own kick: the host's grant is still on its way (a refused claim is re-seated later).
           if m.nOwner ~= nSelf and m.tTo ~= nil and m.tReseat == nil and s.nClock - m.nAt >= m.nDur + c_nReseatSettle and
-            s.nClock - (m.nReseatAt or -10) >= c_nReseatGap and
+            s.nClock - (m.nReseatAt or -10) >= c_nReseatGap and s.nClock - m.nLastClaimAt >= c_nReseatGap + c_nReseatSettle and
             (sx - m.tTo[1]) ^ 2 + (sy - m.tTo[2]) ^ 2 + (sz - m.tTo[3]) ^ 2 > c_nReseatM * c_nReseatM then
-            StartReseat(nHandle, m)
+            StartReseat(nHandle, m, m.tTo)
           end
         end
 
@@ -1108,11 +1053,14 @@ end
 
 PhysicsSync.ResetSnapshot = function()
   -- A re-seat still loading would otherwise be left in the zoo beside the body it was meant to replace.
-  for _, m in pairs(s.tClientObjs) do
-    if m.tReseat ~= nil then
-      pcall(api.entity.DestroyEntity, m.tReseat.nEnt)
+  for _, tObjs in ipairs({s.tClientObjs, s.tHostObjs}) do
+    for _, m in pairs(tObjs) do
+      if m.tReseat ~= nil then
+        pcall(api.entity.DestroyEntity, m.tReseat.nEnt)
+      end
     end
   end
+  s.tReseating = {}
   s.nClock = 0
   s.nScanTimer = 0
   s.nRosterTimer = 0

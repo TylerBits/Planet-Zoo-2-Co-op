@@ -422,4 +422,5 @@ code → **inspect at runtime**). Sync-relevant types:
   for 1 s), and no physics flag's `RayCast` / walking sweep hits these toys. Vanilla's kinematic `FirstPersonCollider`
   prefab (`api.entity.InstantiatePrefab("FirstPersonCollider", ...)`, moved by `SetTransform`) pushes them like the
   walking camera does. `DestroyEntity` + `InstantiatePrefab("<name from _Prefab <name> <n>>", ...)` re-seats a toy as
-  a new body at any pose; its spawner does not respawn one (G4, `pz2coop.physicssync.lua` StartReseat).
+  a new body at any pose; its spawner does not respawn one (G4, `pz2coop.physicssync.lua` StartReseat). The
+  walking camera names its pusher `"FirstPersonCollider"` (`api.entity.FindEntityByName` finds it).
