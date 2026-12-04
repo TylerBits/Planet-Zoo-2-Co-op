@@ -765,12 +765,16 @@ window.STATUS={
      "feature": "4-seat Research Vehicles",
      "state": "Live Solo / 2-PC",
      "kind": "b",
-     "pct": 88,
-     "note": "IMP-04 multi-outpost, gate bounds & 2x speed live solo; 2-PC checks open",
+     "pct": 90,
+     "note": "IMP-04 multi-outpost, gate bounds & 2x speed; G3 park border + NPC pass-through live solo; 2-PC open",
      "done": [
       "Verified between two real Steam PCs.",
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
       "Guest-gate auto-open, wall bounds & native CarPhysics 2x speed multiplier verified live solo (vehicle_bounds PASS).",
+      "G3 the driven car stops at the park border (invisible border capsules, vb_world_border) and drives through staff and guests (chassis ghosts while a Character body is near and the path holds nothing solid.",
+      "vb_npc_staff, and veh_npc_guest in vehicle_coop with a real walking visitor) and animals (vb_npc_animal.",
+      "The car already passed animals before G3), live solo 2026-12-04.",
+      "A guest beside a railing or other solid still stops the car.",
       "Open 2-PC checks: VEH-01, VEH-03, VEH-04."
      ],
      "left": [

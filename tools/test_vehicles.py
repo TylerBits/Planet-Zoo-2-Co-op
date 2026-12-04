@@ -92,6 +92,8 @@ local bDriverAvatarExists = true
 local gateNormalId = 801
 local gateAquariumId = 802
 local vehPose = {x = 100.0, y = 0.0, z = 100.0, yaw = 0.0, pitch = 0.0, roll = 0.0}
+parkCentre, parkHalf, terrainY = makeVec(0, 0, 0), makeVec(500, 500, 500), 0.0
+npcBodies, solidHits = {}, {}
 local vehSpeed = 0.0
 local vehSteer = 0.0
 local playerPos = {100.0, 0.0, 100.0}
@@ -165,6 +167,8 @@ local tWorldAPIs = {
     UpdateCameraPerspective = function(_, name, id) call("UpdateCameraPerspective", name, id) end,
     CameraTorchToggle = function(_, bOn) call("CameraTorchToggle", bOn) end,
   },
+  park = {GetParkBoundary = function() return parkCentre, parkHalf end},
+  voxelterrain = {RayCast = function(_, _, vFrom) return vFrom:GetY() - terrainY end},
   CameraModeManager = {
     GetCurrentModeName = function() return activeCamMode end,
     GetPosYPRZoom = function() return makeVec(playerPos[1], playerPos[2] + 1.55, playerPos[3]), makeVec(playerYaw, 0, 0), 1 end,
@@ -248,6 +252,10 @@ api = {
     Parse = function() return true, {} end,
   },
   time = {GetTotalTimeUnscaled = function() return 1 end},
+  physics = {
+    GetFlagValueFromName = function(s) return s == "Character" and 8 or 32 end,
+    IntersectSphere = function(_, _, _, nFlags) call("IntersectSphere", nFlags) return npcBodies end,
+  },
 }
 
 local Bridge = {
@@ -964,6 +972,74 @@ do
   Vehicles.Update(0.05, true)
   assert(Count("DestroyEntity") == 4 and vst.tRailBodies == nil, "leaving the driver seat must remove every capsule")
   vst.nLocalSeat, vst.nVehicle, Presence.GetClosedRailingPieces = savedSeat, savedVeh, savedGet
+end
+
+-- G3 park border: within 16 m of an edge, capsules stand on the terrain every 1 m along it (no railing needed); a
+-- park whose edges are far away gets none.
+do
+  local vst = Vehicles.GetState()
+  local savedSeat, savedVeh, savedGet = vst.nLocalSeat, vst.nVehicle, Presence.GetClosedRailingPieces
+  local vPos = api.world.GetWorldAPIs().transform:CalculateWorldTransform(vehId):GetPos()
+  local px, pz = vPos:GetX(), vPos:GetZ()
+  Presence.GetClosedRailingPieces = function() return {} end
+  local tSpawned = {}
+  local fnInst = api.entity.InstantiatePrefab
+  api.entity.InstantiatePrefab = function(prefab, name, tok, tr, ...)
+    if prefab == "PZ2CoopRailCollider" then
+      local v = tr.v
+      table.insert(tSpawned, {x = v:GetX(), y = v:GetY(), z = v:GetZ()})
+    end
+    return fnInst(prefab, name, tok, tr, ...)
+  end
+  vst.nLocalSeat, vst.nVehicle, vst.tRailBodies, vst.nRailTimer = 1, vehId, nil, nil
+  Vehicles.Update(0.3, true)
+  assert(#tSpawned == 0, "no border capsules far from the park edges, got " .. #tSpawned)
+  -- +X edge 10 m ahead of the car, terrain at y = 2.
+  parkCentre, terrainY = makeVec(px + 10 - 500, 0, pz), 2.0
+  vst.nRailTimer = nil
+  Vehicles.Update(0.3, true)
+  local nWant = 2 * (math.floor(pz + 16) - math.ceil(pz - 16) + 1)
+  assert(#tSpawned == nWant, "border edge needs 2 capsules per metre within 16 m, want " .. nWant .. " got " .. #tSpawned)
+  for _, t in ipairs(tSpawned) do
+    assert(math.abs(t.x - (px + 10)) < 1e-6 and (math.abs(t.y - 2.45) < 1e-6 or math.abs(t.y - 2.9) < 1e-6),
+      "border capsule must stand on the edge line on the terrain")
+  end
+  vst.nLocalSeat = nil
+  Vehicles.Update(0.05, true)
+  assert(vst.tRailBodies == nil, "leaving the driver seat must remove the border capsules")
+  parkCentre, terrainY = makeVec(0, 0, 0), 0.0
+  api.entity.InstantiatePrefab = fnInst
+  vst.nLocalSeat, vst.nVehicle, Presence.GetClosedRailingPieces = savedSeat, savedVeh, savedGet
+end
+
+-- G3 guests and staff: their "Character" bodies (SetCollisionEnabled on them crashes the game) make the car's own
+-- chassis ghost only while nothing solid lies in the swept path; the car's own body in the sweep does not count.
+do
+  local vst = Vehicles.GetState()
+  local savedPhys = vst.nVehPhysEnt
+  vst.nVehPhysEnt = 900
+  local p = api.physics
+  local tSweep
+  p.Flag_Building, p.Flag_Car_OffTrack = 4, 16
+  p.SphereSweep = function(_, a, b, r, nFlags) tSweep = {a = a, b = b, r = r, f = nFlags} return solidHits end
+  npcBodies, solidHits = {}, {}
+  assert(Vehicles.IsNpcPassThrough(p, 1, 0, 0, 0, 1, 0, 10) == false, "no guest near: chassis stays solid")
+  npcBodies = {501}
+  solidHits = {{nEntityID = 900}}
+  calls = {}
+  assert(Vehicles.IsNpcPassThrough(p, 1, 0, 0, 0, 1, 0, 10) == true, "guest near, path clear: chassis ghosts")
+  local nFlag
+  for _, c in ipairs(calls) do
+    if c.name == "IntersectSphere" then nFlag = c.args[1] end
+  end
+  assert(nFlag == 8, "NPC query must use the Character physics flag")
+  assert(tSweep.f & 4 ~= 0 and tSweep.f & 16 ~= 0, "walls and other cars must count as solid")
+  assert(math.abs(tSweep.a:GetX() + 3.0) < 1e-6 and math.abs(tSweep.b:GetX() - 4.5) < 1e-6,
+    "sweep runs 3 m behind to 3 m + 0.15 s ahead")
+  solidHits = {{nEntityID = 900}, {nEntityID = 77}}
+  assert(Vehicles.IsNpcPassThrough(p, 1, 0, 0, 0, 1, 0, 10) == false, "a wall in the path keeps the chassis solid")
+  npcBodies, solidHits, p.SphereSweep = {}, {}, nil
+  vst.nVehPhysEnt = savedPhys
 end
 
 print("ok: 4-seat research vehicle tests passed")

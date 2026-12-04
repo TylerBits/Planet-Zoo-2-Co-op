@@ -10,6 +10,8 @@ local pcall = global.pcall
 local tostring = global.tostring
 local type = global.type
 local pairs = global.pairs
+local ipairs = global.ipairs
+local next = global.next
 local table = global.table
 local require = global.require
 local Bridge = require("PZ2Coop.Bridge")
@@ -468,6 +470,160 @@ Plan.Register = function(ctx)
     end
     if s.nStageTime >= 0.5 then
       pcall(api.entity.DestroyEntity, vc.nVeh)
+      SetStage("vc_guest")
+    end
+  end
+
+  -- G3: we drive a fresh buggy from 8 m behind a walking park visitor along its walking direction (the crowd sim
+  -- overrides teleports and nobody stands still), only where nothing solid lies on that run-up. Collision = the buggy slows below 70% of its entry speed in the pass
+  -- window (opens c_nGuestNear before the visitor) or never passes; push = the visitor moves >= 1 m along the lane.
+  local c_nGuestNear = 3.0
+  local c_nGuestRun = 8.0
+  local c_nGuestLead = 2.8 -- seconds from the sample to the buggy reaching the visitor
+  local c_tSolidFlags = {"Flag_Building", "Flag_Scenery", "Flag_NonStaticScenery", "Flag_Prop", "Flag_HabitatBoundary",
+    "Flag_Tree_trunk", "Flag_Facility", "Flag_Ride", "Flag_Car_OffTrack", "Flag_Exhibit", "Flag_StaticEnrichment",
+    "Flag_Enrichment", "Flag_Animal"}
+  local VisitorPos = function(_n)
+    local bP, vP = pcall(function() return api.world.GetWorldAPIs().transform:CalculateWorldTransform(_n):GetPos() end)
+    return bP and vP or nil
+  end
+  local StepGuest = function()
+    local tWorld = api.world.GetWorldAPIs()
+    local Vector3 = require("Vector3")
+    local Quaternion = require("Quaternion")
+    local TransformQ = require("TransformQ")
+    local BaseUIMode = require("Editors.Shared.BaseUIMode")
+    local vc = s.vc
+    vc.g = vc.g or {sPhase = "sample", nAt = s.nStageTime, tPos0 = {}}
+    local g = vc.g
+    local nT = s.nStageTime - g.nAt
+    if g.sPhase == "sample" then
+      if next(g.tPos0) == nil then
+        for _, n in ipairs(require("PZ2Coop.VisitorSync").ListVisitors()) do
+          g.tPos0[n] = VisitorPos(n)
+        end
+        return
+      end
+      if g.tPos1 == nil then
+        if nT >= 1.0 then
+          g.tPos1 = {}
+          for n in pairs(g.tPos0) do g.tPos1[n] = VisitorPos(n) end
+        end
+        return
+      end
+      if nT < 2.0 then
+        return
+      end
+      local ph = api.physics
+      local nPhys = api.entity.FindEntityByName("MainPhysicsWorld")
+      local nSolid = 0
+      for _, k in ipairs(c_tSolidFlags) do nSolid = nSolid | (ph[k] or 0) end
+      local nStill, tMoves = 0, {}
+      for n, v0 in pairs(g.tPos0) do
+        local vM, v1 = g.tPos1[n], VisitorPos(n)
+        if v0 ~= nil and v1 ~= nil then tMoves[#tMoves + 1] = (v1 - v0):WithY(0):Length() end
+        if g.nGuest == nil and v0 ~= nil and vM ~= nil and v1 ~= nil then
+          -- Straight walkers only: both 1 s steps 0.4..1.6 m with headings within ~10 degrees.
+          local ax, az, bx, bz = vM:GetX() - v0:GetX(), vM:GetZ() - v0:GetZ(), v1:GetX() - vM:GetX(), v1:GetZ() - vM:GetZ()
+          local la, lb = math.sqrt(ax * ax + az * az), math.sqrt(bx * bx + bz * bz)
+          if la >= 0.4 and la <= 1.6 and lb >= 0.4 and lb <= 1.6 and (ax * bx + az * bz) / (la * lb) >= 0.985 then
+            nStill = nStill + 1
+            local dx, dz = bx / lb, bz / lb
+            -- Where the visitor will be when the buggy (spawn 0.5 s + enter 0.8 s + ~1.5 s run) reaches it.
+            local px, pz = v1:GetX() + bx * c_nGuestLead, v1:GetZ() + bz * c_nGuestLead
+            local py = RaycastGroundY(px, pz, nil)
+            local x0, z0 = px - dx * c_nGuestRun, pz - dz * c_nGuestRun
+            local y0 = RaycastGroundY(x0, z0, nil)
+            local yM = RaycastGroundY(px - dx * c_nGuestRun * 0.5, pz - dz * c_nGuestRun * 0.5, nil)
+            if py ~= nil and y0 ~= nil and yM ~= nil and math.abs(y0 - py) < 0.4 and math.abs(yM - py) < 0.4 then
+              local bS, tH = pcall(ph.SphereSweep, nPhys, Vector3:new(x0 - dx * 3, y0 + 0.9, z0 - dz * 3),
+                Vector3:new(px + dx * 4, py + 0.9, pz + dz * 4), 1.5, nSolid, 4)
+              -- Path railings get their colliders only while someone drives (Vehicles rail capsules): none near the run-up.
+              local bRail = false
+              local Presence = require("PZ2Coop.Presence")
+              local bR, tRail = pcall(Presence.GetClosedRailingPieces, (x0 + px) * 0.5, py, (z0 + pz) * 0.5, 12.0, {})
+              for _, r in pairs(bR and type(tRail) == "table" and tRail or {}) do
+                local t = math.max(-3, math.min(c_nGuestRun + 4, (r.x - x0) * dx + (r.z - z0) * dz))
+                local ex, ez = r.x - (x0 + dx * t), r.z - (z0 + dz * t)
+                if ex * ex + ez * ez < 2.0 * 2.0 then bRail = true end
+              end
+              if bS and (type(tH) ~= "table" or tH[1] == nil) and not bRail then
+                g.nGuest, g.dx, g.dz, g.x, g.y, g.z = n, dx, dz, x0, y0, z0
+                g.yaw = math.atan(dx, dz)
+              end
+            end
+          end
+        end
+      end
+      if g.nGuest == nil then
+        table.sort(tMoves)
+        Record("veh_npc_guest", false, string.format("no walking visitor with a clear 8 m run-up (walkers=%d visitors=%d slowest=%.2f,%.2f,%.2f m in 2 s)",
+          nStill, #tMoves, tMoves[1] or -1, tMoves[2] or -1, tMoves[3] or -1))
+        SetStage("cleanup")
+        return
+      end
+      local bOk, nV = pcall(api.entity.InstantiatePrefab, "VEH_Staff_Buggy", "AutotestGuestBuggy", nil,
+        TransformQ.FromOrPos(Quaternion.FromYawPitchRoll(Vector3:new(g.yaw, 0, 0)), Vector3:new(g.x, g.y + 0.25, g.z)),
+        api.entity.NullEntityID, true, {})
+      g.nVeh = bOk and nV or nil
+      g.sPhase, g.nAt = "spawn", s.nStageTime
+      Log(string.format("vc_guest: visitor %s walking, buggy %s at (%.1f,%.1f,%.1f) dir=(%.2f,%.2f) walkers=%d",
+        tostring(g.nGuest), tostring(g.nVeh), g.x, g.y, g.z, g.dx, g.dz, nStill))
+      return
+    end
+    if g.sPhase == "spawn" then
+      if g.nVeh ~= nil and tWorld.transform:HasTransform(g.nVeh) and nT >= 0.5 then
+        BaseUIMode.SetNewMode("DriveVehicle", {nVehicle = g.nVeh, bThirdPersonCamera = true})
+        g.sPhase, g.nAt = "enter", s.nStageTime
+      elseif nT >= 10.0 then
+        Record("veh_npc_guest", false, "buggy never got a transform")
+        SetStage("cleanup")
+      end
+      return
+    end
+    if g.sPhase == "enter" then
+      if nT >= 0.8 then
+        -- Warm-up press (the first synthetic W after a focus change can be lost), then hold W.
+        Bridge.SendCommand("autotest_drive", {on = "1"})
+        Bridge.SendCommand("autotest_drive", {on = "0"})
+        Bridge.SendCommand("autotest_drive", {on = "1"})
+        g.sPhase, g.nAt = "drive", s.nStageTime
+      end
+      return
+    end
+    local trV = tWorld.transform:CalculateWorldTransform(g.nVeh)
+    local vG = VisitorPos(g.nGuest)
+    if trV ~= nil and vG ~= nil and not g.bPassed then
+      local vx, vz = trV:GetPos():GetX(), trV:GetPos():GetZ()
+      local spd = tWorld.vehicles:GetVehicleSpeed(g.nVeh) or 0
+      local nAlong = (vG:GetX() - vx) * g.dx + (vG:GetZ() - vz) * g.dz
+      if g.vG0 == nil and nAlong <= c_nGuestNear then
+        g.vG0, g.nSpd0, g.nMinSpd, g.nPush = vG, spd, spd, 0
+      end
+      if g.vG0 ~= nil then
+        g.nMinSpd = math.min(g.nMinSpd, spd)
+        g.nPush = math.max(g.nPush, (vG:GetX() - g.vG0:GetX()) * g.dx + (vG:GetZ() - g.vG0:GetZ()) * g.dz)
+        if nAlong < -1.0 then
+          g.bPassed = true
+          g.nLat = math.abs((vG:GetX() - vx) * g.dz - (vG:GetZ() - vz) * g.dx)
+        end
+      end
+      if s.nStageTime >= (g.nNextLog or 0) then
+        g.nNextLog = s.nStageTime + 0.1
+        Log(string.format("vc_guest car=(%.2f,%.2f) spd=%.2f visitor=(%.2f,%.2f) along=%.2f", vx, vz, spd, vG:GetX(),
+          vG:GetZ(), nAlong))
+      end
+    end
+    if nT >= 4.0 then
+      Bridge.SendCommand("autotest_drive", {on = "0"})
+      local bLane = g.bPassed == true and (g.nLat or 99) <= 1.0
+      local bNoHit = g.nSpd0 ~= nil and g.nSpd0 > 1.0 and g.nMinSpd >= 0.7 * g.nSpd0
+      local bNoPush = (g.nPush or 99) < 1.0
+      Record("veh_npc_guest", bLane and bNoHit and bNoPush,
+        string.format("visitor=%s passed=%s lat=%.2f spdIn=%.2f minSpd=%.2f push=%.2fm", tostring(g.nGuest),
+          tostring(g.bPassed == true), g.nLat or -1, g.nSpd0 or -1, g.nMinSpd or -1, g.nPush or -1))
+      pcall(BaseUIMode.SetNewMode, "Select")
+      pcall(api.entity.DestroyEntity, g.nVeh)
       SetStage("cleanup")
     end
   end
@@ -481,5 +637,6 @@ Plan.Register = function(ctx)
     vc_exit = StepExit,
     vc_multi = StepMulti,
     vc_cleanup = StepCleanup,
+    vc_guest = StepGuest,
   }
 end
