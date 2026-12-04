@@ -75,7 +75,7 @@ Snapshot of every feature's verification state and estimated completion percenta
 ## 5. Animals, Staff & Visitors
 | Feature | State | % | Notes / Gaps |
 |---|---|---|---|
-| Staff & habitat animal live movement mirror (`0x30`/`0x31`, `pz2coop.mobsync.lua`) | Live 2-PC + Offline upgrades | **85%** | Beta 0.5 2-PC verified: all NPCs & animal positions sync accurately; recent distance-tiered `0x31`, compact staff rows & wake-cap upgrades are **offline only** |
+| Staff & habitat animal live movement mirror (`0x30`/`0x31`, `pz2coop.mobsync.lua`) | Live 2-PC + Offline upgrades | **85%** | Beta 0.5 2-PC verified: all NPCs & animal positions sync accurately; recent distance-tiered `0x31`, compact staff rows & wake-cap upgrades are **offline only**; `mob_sync` live solo 8/8 PASS (2026-12-05); park-shutdown `tEnvironment` nil error on leave fixed (offline test; shutdown path itself only seen in 2-PC) |
 | Park visitor crowd mirror (`0x30`/`0x31`, `pz2coop.visitorsync.lua`, 120 m / 200 peeps) | Live 2-PC + Offline upgrades | **85%** | Beta 0.5 2-PC verified: NPCs sync accurately; recent time-sliced scans, close-range priority & shop-entry hot-swap upgrades are **offline only** |
 | Exhibit & habitat animal add / remove / contraceptives (`ANI-01`/`ANI-02`) | Live Solo / Offline | **75%** | Career habitat/aquarium add live solo; crate-loop fix (`ANI-02`) offline-only; needs 2-PC |
 | Staff hire / fire sync (`NPC-01`, `pz2coop.staffsync.lua`) | Live Solo | **85%** | **`BUG-02`** hardened & verified live solo (`animal_staff` PASS: `as_staff_hire_hardening`, hire & fire); needs 2-PC confirmation; relocating staff & patrol zones not synced |
