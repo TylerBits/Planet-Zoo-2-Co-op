@@ -43,7 +43,7 @@ Snapshot of every feature's verification state and estimated completion percenta
 | Feature | State | % | Notes / Gaps |
 |---|---|---|---|
 | Cursor-jump guard during remote apply (`SetCursorPos` hook) | Live 2-PC | **100%** | Verified in 2-PC |
-| Terrain brush strokes (`0x23`) | Live 2-PC | **100%** | Verified in 2-PC |
+| Terrain brush strokes (`0x23`) | Live 2-PC | **100%** | Verified in 2-PC; G2 (0.5.1): remote terrain commits turn the grid preview off and clear it, so no blue outline stays on the other peer (`mp_terrain_outline`, solo) |
 | Paths: draw / extend / demolish + ground height/action (`tg`/`ta`) | Live 2-PC | **95%** | Verified in Beta 0.5 2-PC (paths sync accurately); G1 (0.5.1): path, scenery, shop, aquarium group, terrain pit, lake and closed habitat all still stand 10 s later at 350 ms simulated lag, path re-places 0.07/s (`mirror_place` / `build_water` cold, solo); ground-height match (`tg`/`ta`) & demolish/undo edge cases need 2-PC confirmation |
 | Building groups, floors, walls & blueprints (place / move / delete, 0 cm drift) | Live 2-PC | **90%** | Core works in 2-PC; delete/move edge cases & `BLD-05` need 2-PC re-check |
 | Single scenery pieces (place / delete / rotation, incl. while walking) | Live 2-PC / Solo | **90%** | Works in 2-PC; walking replay & `BLD-05` (holding a part while friend builds) passed solo, need 2-PC confirmation |
@@ -53,7 +53,7 @@ Snapshot of every feature's verification state and estimated completion percenta
 | Fences & habitat walls (`0x22 k="fence"`, open walls + session habitats) | Live Solo | **75%** | Passes `fences_water` solo; open bug `PHY-01` & 2-PC confirmation pending |
 | Premade game-DB blueprints sent whole (`0x20 k="bp"`) | Offline Only | **70%** | Fixes aviary duplication/net bugs; **NOT verified in game** |
 | Recent building speed & fidelity upgrades (`k="pb"` batching, `k="gmove"` transform move, loose-part flexicolours `fc`, pre-commit OBB shift, lazy group snapshots, gated breadcrumb stalls, `tLive` fast scan) | Offline Only | **65%** | Passing unit + 4-peer E2E offline; **NOT verified in game** (needs retail Cobra checks on multi-part `RequestUndoOperation`, `gmove`, `SetColour`) |
-| Per-player Undo / Redo (`Ctrl+Z`/`Ctrl+Y`) — groups, loose parts, paths, water, fences, terrain, slot pinning & partner-edit conflict blocking | Mixed (Live Solo + Offline) | **65%** | Core & paths passed solo; redo (`Ctrl+Y`), water/fence/terrain undo, slot pinning & partner conflict blocking are **offline only, NOT verified in game** |
+| Per-player Undo / Redo (`Ctrl+Z`/`Ctrl+Y`) — groups, loose parts, paths, water, fences, terrain, slot pinning & partner-edit conflict blocking | Mixed (Live Solo + Offline) | **65%** | Core & paths passed solo; G2 (0.5.1): terrain brush undo refills the edit on host and mirror to 1-3 cm (`mp_terrain_undo`, solo; 2-PC guest undo NOT verified); redo (`Ctrl+Y`), water/fence/stamp undo, slot pinning & partner conflict blocking are **offline only, NOT verified in game** |
 | Live partner build-intent ghost ring & `[Tool]` label (`0x13 k="bintent"`) | Offline Only | **65%** | Coded & unit-tested; **NOT verified in game / 2-PC** |
 | Dynamic physics / enrichment object sync (`IMP-01`) | Offline Only | **70%** | Coded & committed (`pz2coop.physicssync.lua`): smoothed host-authoritative physics sync, unit + 2-peer/4-peer E2E tested; **NOT verified in game** yet (`physics_sync` live run pending) |
 

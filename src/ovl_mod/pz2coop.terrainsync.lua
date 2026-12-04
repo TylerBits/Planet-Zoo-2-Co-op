@@ -255,9 +255,11 @@ local SampleBrushPre = function(_tDab)
   end
 end
 
+-- Dabs 2.5 x the grid step, two passes: one pass of 1.5 x step refilled only 64 cm of a 95 cm pit, this leaves 1 cm
+-- (tools/eval_probes/terrain_undo_restore.lua, 2026-12-04).
 local BuildFlattenDabsFromGrid = function(_tGrid)
   local tDabs = {}
-  local nSzCm = Cm(c_nUndoStepM * 1.5)
+  local nSzCm = Cm(c_nUndoStepM * 2.5)
   for _, c in pairs(_tGrid) do
     local wx, wz = c.ix * c_nUndoStepM, c.iz * c_nUndoStepM
     local hWant = c.h
@@ -273,6 +275,10 @@ local BuildFlattenDabsFromGrid = function(_tGrid)
         dz = math.floor(-dz / nLen * 1000 + 0.5), ox0 = Cm(wx), oy0 = Cm(hWant), oz0 = Cm(wz),
       })
     end
+  end
+  local nOnePass = #tDabs
+  for i = 1, nOnePass do
+    table.insert(tDabs, tDabs[i])
   end
   return tDabs
 end
@@ -849,6 +855,20 @@ local ApplyOneDab = function(_gt, _clh, _op, _tDab, _nOxCm)
   return true
 end
 
+-- Remote terrain op setup. Vanilla commits turn the op's grid preview off (BaseEditMode.RequestUndoOperation); left on,
+-- the other peer kept a blue grid over the edited ground.
+local PrepareTerrainOp = function(_gt, _oOp)
+  if _oOp == nil then
+    return
+  end
+  if _gt.SetTerrainEditOpCollisionFlags ~= nil then
+    _gt:SetTerrainEditOpCollisionFlags(_oOp, true, false, false, false, false, _gt.CheckLakesMode_Off or 0, false)
+  end
+  if _gt.SetTerrainEditOpGridRenderingEnabled ~= nil then
+    _gt:SetTerrainEditOpGridRenderingEnabled(_oOp, false)
+  end
+end
+
 local CommitChangeListSync = function(_oChangeList)
   -- Re-verify immediately before PreviewChangeList (no yield allowed between this check and PreviewChangeList!).
   if IsLocalTerrainBusy() or not BuildSync.IsUndoFree() then
@@ -870,6 +890,11 @@ local CommitChangeListSync = function(_oChangeList)
   end
   undo.Checkpoint({sMode = "PZ2Coop"})
   undo.ClearHistory({})
+  -- Vanilla clears the terrain preview geometry when a tool exits; a remote commit has no tool exit.
+  pcall(function()
+    local tWorld = api.world.GetWorldAPIs()
+    tWorld.gameterrain:ClearPreviewRenderGeometry(tWorld.voxelterrain:GetPrimaryVoxelTerrainEntityID())
+  end)
   return bCanCommit == true
 end
 
@@ -883,9 +908,7 @@ TerrainSync.Yielding_ApplyDabs = function(_tDabs)
   end
   local AddDabs = function(_clh)
     local oOp = _clh:GetTerrainEditOperation()
-    if gt.SetTerrainEditOpCollisionFlags ~= nil then
-      gt:SetTerrainEditOpCollisionFlags(oOp, true, false, false, false, false, gt.CheckLakesMode_Off or 0, false)
-    end
+    PrepareTerrainOp(gt, oOp)
     local n = 0
     for _, tDab in ipairs(_tDabs) do
       if ApplyOneDab(gt, _clh, oOp, tDab, 0) then
@@ -955,9 +978,7 @@ local Job_ApplyTerrainBatch = function(_tBatch)
     local clh = editors:CreateTerrainUndoOperationsHierarchy()
     local oChangeList = clh:GetFullUndoChangeList()
     local oOp = clh:GetTerrainEditOperation()
-    if gt.SetTerrainEditOpCollisionFlags ~= nil then
-      gt:SetTerrainEditOpCollisionFlags(oOp, true, false, false, false, false, gt.CheckLakesMode_Off or 0, false)
-    end
+    PrepareTerrainOp(gt, oOp)
     for i = 1, #_tBatch do
       local tItem = _tBatch[i]
       if ApplyOneDab(gt, clh, oOp, tItem.dab, tItem.ox) then
@@ -1015,10 +1036,7 @@ local Job_ApplyTerrainStamp = function(_tEntry)
     end
     local bOk, sErr = pcall(function()
       local clh = editors:CreateUndoOperationsHierarchy()
-      local oOp = clh.GetTerrainEditOperation and clh:GetTerrainEditOperation() or nil
-      if oOp ~= nil and gt.SetTerrainEditOpCollisionFlags ~= nil then
-        gt:SetTerrainEditOpCollisionFlags(oOp, true, false, false, false, false, gt.CheckLakesMode_Off or 0, false)
-      end
+      PrepareTerrainOp(gt, clh.GetTerrainEditOperation and clh:GetTerrainEditOperation() or nil)
       local vSize = Vector3:new(
         math.max(0.5, math.min(c_nMaxBrushSizeM, _tData.sx / 100)),
         math.max(0.5, math.min(c_nMaxBrushSizeM, _tData.sy / 100)),
@@ -1068,10 +1086,7 @@ local Job_ApplyTerrainStamp = function(_tEntry)
       local nTerrainId = vt:GetPrimaryVoxelTerrainEntityID()
       oPrev = gt:CreateHeightStampEditPreview(nTerrainId)
       local clh = editors:CreateUndoOperationsHierarchy()
-      local oOp = clh.GetTerrainEditOperation and clh:GetTerrainEditOperation() or nil
-      if oOp ~= nil and gt.SetTerrainEditOpCollisionFlags ~= nil then
-        gt:SetTerrainEditOpCollisionFlags(oOp, true, false, false, false, false, gt.CheckLakesMode_Off or 0, false)
-      end
+      PrepareTerrainOp(gt, clh.GetTerrainEditOperation and clh:GetTerrainEditOperation() or nil)
       if Vector2 == nil then
         return
       end
@@ -1255,6 +1270,13 @@ TerrainSync.ResetSnapshot = function()
   s.tStrokePre = nil
   s.nStrokeCells = 0
   s.tStrokeArea = nil
+end
+
+-- Autotest stand-in for the terrain tool: _mode ({bMouseHeld = true}) becomes the active tool and the returned proxy
+-- records dabs like the wrapped TerrainEditMode.GameTerrainAPI. bMouseHeld = false ends the stroke; nil drops the tool.
+TerrainSync.TestToolProxy = function(_mode)
+  s.tActiveMode = _mode
+  return _mode ~= nil and WrapGameTerrainAPI(_mode, api.world.GetWorldAPIs().gameterrain) or nil
 end
 
 TerrainSync.IsIdle = function()

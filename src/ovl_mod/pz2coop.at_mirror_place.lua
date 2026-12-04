@@ -50,6 +50,8 @@ local c_tMPCases = {
   -- receiver must not keep re-placing it (< 1 apply per object per second). nSpot: own spots south of the base.
   {sName = "mp_path_persist", sKind = "path", nLagMs = 350, bPersist = true, nSpot = -1},
   {sName = "mp_aquarium_persist", sKind = "aq", nLagMs = 350, bPersist = true, nSpot = -2},
+  -- G2: the player's brush stroke (a 1 m pit) mirrored, then Ctrl+Z; records mp_terrain_outline as well.
+  {sName = "mp_terrain_undo", sKind = "terrain", nSpot = -3},
 }
 local c_nPersistS = 10.0
 
@@ -282,6 +284,10 @@ end
 
 local FinishMPCase = function(_bPass, _sDetail, _sMeasure)
   local mp = s.mp
+  if mp.case.tSpy ~= nil then
+    mp.case.tSpy.fnRestore()
+    require("PZ2Coop.TerrainSync").TestToolProxy(nil)
+  end
   rawset(global, "PZ2COOP_FORCE_EDITOR", nil)
   rawset(global, "PZ2COOP_TEST_KEEP_UNDO", nil)
   Bridge.SetLoopback(false)
@@ -444,6 +450,159 @@ local StepPersist = function(_c)
     pMin.nParts, t.nParts, tostring(_c.bKeyChanged), sRate))
 end
 
+-- ---- G2 terrain undo + outline (mp_terrain_undo, mp_terrain_outline) ----------------------------------------
+local c_nPitM = 1.0
+local c_nTerrainEditMinCm = 50 -- the stroke must have dug at least this deep on both sides
+local c_nTerrainWait = 15.0
+
+-- Outline spy. Vanilla commits turn the terrain-op grid preview off (BaseEditMode.RequestUndoOperation) and tool exits
+-- clear the preview geometry (SingleFeatureUndoablePlacementModeBase); a remote terrain commit that does neither leaves
+-- the blue grid on the other peer's ground. bDirty: a remote change list was made and no preview clear came after it.
+local SpyTerrainPreview = function()
+  local tWorld = api.world.GetWorldAPIs()
+  local t = {nOps = 0, nOff = 0, nClears = 0, bDirty = false, tOrig = {}}
+  local Wrap = function(_tbl, _sKey, _fnSpy)
+    local fnOrig = _tbl[_sKey]
+    if type(fnOrig) ~= "function" then
+      return
+    end
+    table.insert(t.tOrig, {_tbl, _sKey, rawget(_tbl, _sKey)})
+    rawset(_tbl, _sKey, function(...)
+      _fnSpy(...)
+      return fnOrig(...)
+    end)
+  end
+  local OnHierarchy = function()
+    if Bridge.IsApplying() then
+      t.nOps, t.bDirty = t.nOps + 1, true
+    end
+  end
+  Wrap(tWorld.editors, "CreateTerrainUndoOperationsHierarchy", OnHierarchy)
+  Wrap(tWorld.editors, "CreateUndoOperationsHierarchy", OnHierarchy)
+  Wrap(tWorld.gameterrain, "SetTerrainEditOpGridRenderingEnabled", function(_, _op, _bOn)
+    if Bridge.IsApplying() and _bOn == false then
+      t.nOff = t.nOff + 1
+    end
+  end)
+  Wrap(tWorld.gameterrain, "ClearPreviewRenderGeometry", function()
+    t.nClears, t.bDirty = t.nClears + 1, false
+  end)
+  t.fnRestore = function()
+    for i = #t.tOrig, 1, -1 do
+      rawset(t.tOrig[i][1], t.tOrig[i][2], t.tOrig[i][3])
+    end
+    t.tOrig = {}
+  end
+  return t
+end
+
+local SpyLeft = function(_t)
+  return _t.nOps == 0 or _t.nOff < _t.nOps or _t.bDirty
+end
+
+local SpyText = function(_t)
+  return string.format("ops=%d gridOff=%d clears=%d left=%s", _t.nOps, _t.nOff, _t.nClears, tostring(SpyLeft(_t)))
+end
+
+local GridSig = function(_t)
+  local tCm = {}
+  for i, v in ipairs(_t) do
+    tCm[i] = math.floor(v * 100 + 0.5)
+  end
+  return table.concat(tCm, ",")
+end
+
+-- The player's brush stroke through the terrain tool's capture proxy: three lower-to-plane dabs (a 1 m pit), committed
+-- like the tool commits, then the mouse release (TerrainSync.Update sends the dabs and journals the stroke).
+local StrokeTerrainPit = function(_c)
+  local TerrainSync = require("PZ2Coop.TerrainSync")
+  local Vector3 = require("Vector3")
+  local tMode = {bMouseHeld = true}
+  require("PZ2Coop.BuildSync").QueueJob(function()
+    local undo = api.undo
+    local gtp = TerrainSync.TestToolProxy(tMode)
+    local clh = api.world.GetWorldAPIs().editors:CreateTerrainUndoOperationsHierarchy()
+    local vDir, vPlane = Vector3:new(0, 1, 0), Vector3:new(_c.x, _c.y - c_nPitM, _c.z)
+    for i = -1, 1 do
+      gtp:AddLowerToPlaneWithLakeSupportToChangeList(clh, nil, Vector3:new(_c.x + i * 2, _c.y, _c.z), 5, 1, vDir, vPlane, 0)
+    end
+    local busyToken, previewToken = undo.PreviewChangeList(clh:GetFullUndoChangeList())
+    while not undo.IsOperationComplete(busyToken) do
+      coroutine.yield()
+    end
+    local bCan = undo.CanCommitPreview(previewToken)
+    while bCan == nil do
+      coroutine.yield()
+      bCan = undo.CanCommitPreview(previewToken)
+    end
+    local waitToken = bCan and undo.CommitPreview(previewToken) or undo.CancelPreview(previewToken)
+    while not undo.IsOperationComplete(waitToken) do
+      coroutine.yield()
+    end
+    tMode.bMouseHeld = false
+    _c.bStroked = bCan == true
+  end)
+end
+
+local StartTerrainCase = function(_c)
+  _c.tLoc0, _c.tMir0 = GroundGrid(_c.x, _c.z), GroundGrid(_c.x + c_nMirrorDxM, _c.z)
+  _c.tSpy = SpyTerrainPreview()
+  Bridge.SetLoopback(true)
+  StrokeTerrainPit(_c)
+  _c.sPhase = "tstroke"
+  _c.nNextPoll, _c.nSame, _c.sLastSig = c_nStablePoll, 0, nil
+  ResetCaseClock(_c)
+end
+
+-- Polls both grounds every c_nStablePoll; true once they changed from _sSig0 and held for c_nStableTicks polls.
+local TerrainSettled = function(_c, _sSig0)
+  if _c.nT < _c.nNextPoll then
+    return false
+  end
+  _c.nNextPoll = _c.nT + c_nStablePoll
+  local sSig = GridSig(GroundGrid(_c.x, _c.z)) .. "|" .. GridSig(GroundGrid(_c.x + c_nMirrorDxM, _c.z))
+  _c.nSame = sSig == _c.sLastSig and _c.nSame + 1 or 0
+  _c.sLastSig = sSig
+  return sSig ~= _sSig0 and _c.nSame >= c_nStableTicks and require("PZ2Coop.TerrainSync").IsIdle()
+end
+
+local StepTerrainCase = function(_c)
+  local sSig0 = GridSig(_c.tLoc0) .. "|" .. GridSig(_c.tMir0)
+  if _c.sPhase == "tstroke" then
+    local bSettled = _c.bStroked ~= nil and TerrainSettled(_c, sSig0)
+    if not bSettled and _c.nT < c_nTerrainWait then
+      return
+    end
+    _c.nLocEdit = GridMaxDelta(_c.tLoc0, GroundGrid(_c.x, _c.z))
+    _c.nMirEdit = GridMaxDelta(_c.tMir0, GroundGrid(_c.x + c_nMirrorDxM, _c.z))
+    _c.tSpyEdit = {nOps = _c.tSpy.nOps, nOff = _c.tSpy.nOff, nClears = _c.tSpy.nClears, bDirty = _c.tSpy.bDirty}
+    _c.sEditSig, _c.bEditTimeout = _c.sLastSig, not bSettled
+    _c.sPhase, _c.nSame = "tundo", 0
+    ResetCaseClock(_c)
+    _c.nNextPoll = c_nStablePoll
+    local bOk, sErr = RequestUndoRedo(true)
+    if not bOk then
+      _c.sUndoErr = "undo: " .. tostring(sErr)
+    end
+    return
+  end
+  local bSettled = TerrainSettled(_c, _c.sEditSig)
+  if not bSettled and _c.nT < c_nTerrainWait then
+    return
+  end
+  local nLocCm = GridMaxDelta(_c.tLoc0, GroundGrid(_c.x, _c.z))
+  local nMirCm = GridMaxDelta(_c.tMir0, GroundGrid(_c.x + c_nMirrorDxM, _c.z))
+  local bEdited = _c.bStroked == true and math.min(_c.nLocEdit, _c.nMirEdit) >= c_nTerrainEditMinCm
+  local tE = _c.tSpyEdit
+  Record("mp_terrain_outline", bEdited and not SpyLeft(tE) and not SpyLeft(_c.tSpy),
+    string.format("afterEdit[%s] afterUndo[%s] stroked=%s", SpyText(tE), SpyText(_c.tSpy), tostring(_c.bStroked)))
+  local bPass = bEdited and nLocCm <= c_nGroundTolCm and nMirCm <= c_nGroundTolCm and _c.sUndoErr == nil
+  local sDetail = string.format("editCm=%d/%d undoLeftCm=host:%d mirror:%d tol=%d stroked=%s err=%s",
+    _c.nLocEdit, _c.nMirEdit, nLocCm, nMirCm, c_nGroundTolCm, tostring(_c.bStroked), tostring(_c.sUndoErr))
+  FinishMPCase(bPass, sDetail, sDetail .. string.format(" editTimeout=%s undoTimeout=%s",
+    tostring(_c.bEditTimeout), tostring(not bSettled)))
+end
+
 local StepMPCase = function()
   local mp = s.mp
   local RegionSync = require("PZ2Coop.RegionSync")
@@ -491,6 +650,10 @@ local StepMPCase = function()
     c.nEdits0, c.nVox0 = mp.nTerrainEdits, mp.nVoxelChanges
     RegionSync.TakeLastPathDy()
     local nX, nY, nZ = math.floor(c.x * 100 + 0.5), math.floor(c.y * 100 + 0.5), math.floor(c.z * 100 + 0.5)
+    if tCase.sKind == "terrain" then
+      StartTerrainCase(c)
+      return
+    end
     if tCase.sKind == "path" then
       -- Reference copy at P (stands in for the player's own path); sent for real once it settled.
       c.rRef = {x0 = c.x - 15, y0 = c.y - 3, z0 = c.z - 15, x1 = c.x + 15, y1 = c.y + 6, z1 = c.z + 15}
@@ -566,6 +729,10 @@ local StepMPCase = function()
   end
   if c.sPhase == "persist" then
     StepPersist(c)
+    return
+  end
+  if tCase.sKind == "terrain" then
+    StepTerrainCase(c)
     return
   end
   -- wait phase

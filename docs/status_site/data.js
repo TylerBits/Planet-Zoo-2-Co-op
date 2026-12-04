@@ -282,9 +282,10 @@ window.STATUS={
      "state": "Live 2-PC",
      "kind": "w",
      "pct": 100,
-     "note": "Verified in 2-PC",
+     "note": "Verified in 2-PC; no blue outline left on peer (solo)",
      "done": [
-      "Verified between two real Steam PCs."
+      "Verified between two real Steam PCs.",
+      "G2 (0.5.1): remote terrain commits turn the grid preview off and clear it, so no blue outline stays on the other peer (mp_terrain_outline, solo)."
      ],
      "left": [],
      "full": "Terrain brush strokes (0x23)",
@@ -448,15 +449,17 @@ window.STATUS={
      "state": "Live Solo + Offline",
      "kind": "b",
      "pct": 65,
-     "note": "Redo, water/fence/terrain undo, conflict blocking offline-only",
+     "note": "Terrain brush undo solo-verified; redo, water/fence/stamp undo, conflict blocking offline-only",
      "done": [
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
       "Passes offline unit / E2E tests.",
-      "Core & paths passed solo."
+      "Core & paths passed solo.",
+      "G2 (0.5.1): terrain brush undo refills the edit on host and mirror to 1-3 cm (mp_terrain_undo, solo."
      ],
      "left": [
       "Confirm between two real Steam PCs.",
-      "Redo (Ctrl+Y), water/fence/terrain undo, slot pinning & partner conflict blocking are offline only, NOT verified in game."
+      "2-PC guest undo NOT verified).",
+      "Redo (Ctrl+Y), water/fence/stamp undo, slot pinning & partner conflict blocking are offline only, NOT verified in game."
      ],
      "full": "Per-player Undo / Redo (Ctrl+Z/Ctrl+Y) — groups, loose parts, paths, water, fences, terrain, slot pinning & partner-edit conflict blocking",
      "fullstate": "Mixed (Live Solo + Offline)"
