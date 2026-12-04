@@ -426,6 +426,7 @@ Plan.Register = function(ctx)
         k = "p", n = "FAC_Wild_ResearchOutpost", yaw = 0, pitch = 0, roll = 0, h = 0, r = 600,
         x = math.floor(x2 * 100 + 0.5), y = math.floor(y2 * 100 + 0.5), z = math.floor(z2 * 100 + 0.5),
       }})
+      vc.tOutpostPlace = {{x1, y1, z1}, {x2, y2, z2}}
       Log(string.format("vc_multi: queued 2 FAC_Wild_ResearchOutpost placements at (%.1f,%.1f) and (%.1f,%.1f)",
         x1, z1, x2, z2))
       return
@@ -517,6 +518,109 @@ Plan.Register = function(ctx)
       tM.v2.tSeats[1] = nil
       tM.v1.tRemotePose, tM.v1.tSmoothPose = nil, nil
       tM.v2.tRemotePose, tM.v2.tSmoothPose = nil, nil
+      SetStage("vc_place")
+    end
+  end
+
+  -- C5: a rotated Research Outpost placed by the other player (0x20 "p", yaw 0.7 rad) must give its vehicle a vid at the
+  -- rotated VehicleSpawnPoint, and the driver's poses must reach it under the host's vid (2 cm float drift). The outpost
+  -- replaces its first vehicle entity right after placement, so the record is looked up by vid every tick.
+  local StepPlace = function()
+    local vc = s.vc
+    local V = Vehicles()
+    local tWorld = api.world.GetWorldAPIs()
+    -- Spots around the test buggy: the next one every 3 s until a vehicle appears (the user's test zoo changes and the
+    -- editor refuses obstructed spots).
+    local tSpots = {{52, 28}, {28, 76}, {52, 52}, {76, 28}, {76, 52}, {4, 76}}
+    local p = vc.tPlace
+    if p == nil or (p.nDriveAt == nil and p.sCand == nil and s.nStageTime - p.nSpotAt >= 3.0 and p.nSpot < #tSpots) then
+      if p == nil then
+        p = {tKnown = {}, nAt = s.nStageTime, nSpot = 0, tTried = {}}
+        for sVid in pairs(V.GetVehicles()) do
+          p.tKnown[sVid] = true
+        end
+        vc.tPlace = p
+      end
+      p.nSpot = p.nSpot + 1
+      p.nSpotAt = s.nStageTime
+      local x, z = vc.gx + tSpots[p.nSpot][1], vc.gz + tSpots[p.nSpot][2]
+      local y = RaycastGroundY(x, z, vc.gy)
+      p.tTried[#p.tTried + 1] = {x, y, z}
+      require("PZ2Coop.BuildSync").OnPacket({nType = 0x20, tData = {
+        k = "p", n = "FAC_Wild_ResearchOutpost", yaw = 700, pitch = 0, roll = 0, h = 0, r = 600,
+        x = math.floor(x * 100 + 0.5), y = math.floor(y * 100 + 0.5), z = math.floor(z * 100 + 0.5),
+      }})
+      Log(string.format("vc_place: queued rotated FAC_Wild_ResearchOutpost at (%.1f,%.1f) spot %d", x, z, p.nSpot))
+      return
+    end
+    local tRec = p.sVid ~= nil and V.GetVehicles()[p.sVid] or nil
+    if p.nDriveAt == nil then
+      -- A new vehicle that stays alive for 1 s (the placement preview's buggy shows up briefly, then dies).
+      for sVid, t in pairs(V.GetVehicles()) do
+        if not p.tKnown[sVid] and t.nVehicle ~= nil and tWorld.transform:HasTransform(t.nVehicle) == true then
+          tRec = t
+        end
+      end
+      if tRec == nil or tRec.sVid ~= p.sCand then
+        p.sCand = tRec and tRec.sVid or nil
+        p.nLiveAt = s.nStageTime
+      end
+      if tRec == nil or s.nStageTime - p.nLiveAt < 1.0 then
+        if s.nStageTime - p.nAt >= 30.0 then
+          Record("veh_place_rotated_outpost", false, string.format("no live outpost vehicle for 1 s within 30 s (%d spots tried)",
+            p.nSpot))
+          SetStage("vc_cleanup")
+        end
+        return
+      end
+      p.sVid = tRec.sVid
+      -- Expected spawn point: the yaw-0 outposts' measured outpost -> spawn offset, turned by the 0.7 rad placement yaw.
+      local tM = vc.tMulti
+      local tRef, tPl = tM ~= nil and tM.v1 or nil, nil
+      for _, t in ipairs(vc.tOutpostPlace or {}) do
+        if tRef ~= nil and tRef.sx ~= nil and (tPl == nil or
+          (tRef.sx - t[1]) ^ 2 + (tRef.sz - t[3]) ^ 2 < (tRef.sx - tPl[1]) ^ 2 + (tRef.sz - tPl[3]) ^ 2) then
+          tPl = t
+        end
+      end
+      p.nSpErr = -1
+      if tPl ~= nil and tRec.sx ~= nil then
+        local dx, dy, dz = tRef.sx - tPl[1], tRef.sy - tPl[2], tRef.sz - tPl[3]
+        local c, sn = math.cos(0.7), math.sin(0.7)
+        for _, t in ipairs(p.tTried) do -- the tried spot this vehicle belongs to
+          local ex, ey, ez = t[1] + dx * c + dz * sn, t[2] + dy, t[3] - dx * sn + dz * c
+          local nErr = math.sqrt((ex - tRec.sx) ^ 2 + (ez - tRec.sz) ^ 2)
+          if p.nSpErr < 0 or nErr < p.nSpErr then
+            p.nSpErr = nErr
+            p.sWant = string.format("(%.2f,%.2f,%.2f)", ex, ey, ez)
+          end
+        end
+        -- The host computes its key from its own float transform: 2 cm off on each axis.
+        p.sHostVid = string.format("%d,%d,%d", math.floor(tRec.sx * 100 + 2.5), math.floor(tRec.sy * 100 - 1.5),
+          math.floor(tRec.sz * 100 + 2.5))
+      end
+      p.x0, p.y0, p.z0, p.yaw0 = VehPose(tRec.nVehicle)
+      tRec.tSeats[1] = {peer = 1, name = "P1"}
+      p.nDriveAt = s.nStageTime
+      return
+    end
+    local nT = s.nStageTime - p.nDriveAt
+    if p.sHostVid ~= nil and p.x0 ~= nil then
+      V.OnPacket({nType = c_nPosePacket, nSender = 1, tData = {
+        k = "vpose", vid = p.sHostVid, x = p.x0 + math.min(3.0, nT * 3.0), y = p.y0, z = p.z0, yaw = p.yaw0,
+        pitch = 0, roll = 0, spd = 3, steer = 0,
+      }})
+    end
+    if nT >= 2.0 then
+      local x = tRec ~= nil and VehPose(tRec.nVehicle) or nil
+      local nMoved = (x ~= nil and p.x0 ~= nil) and (x - p.x0) or -1
+      Record("veh_place_rotated_outpost", p.nSpErr >= 0 and p.nSpErr < 0.15 and math.abs(nMoved - 3.0) < 0.6,
+        string.format("vid=%s want spawn %s err=%.3fm (want < 0.15) hostVid=%s movedByHostVidPoses=%.2fm (want 3)",
+          tostring(p.sVid), tostring(p.sWant), p.nSpErr, tostring(p.sHostVid), nMoved))
+      if tRec ~= nil then
+        tRec.tSeats[1] = nil
+        tRec.tRemotePose, tRec.tSmoothPose = nil, nil
+      end
       SetStage("vc_cleanup")
     end
   end
@@ -729,6 +833,7 @@ Plan.Register = function(ctx)
     vc_camera = StepCamera,
     vc_exit = StepExit,
     vc_multi = StepMulti,
+    vc_place = StepPlace,
     vc_cleanup = StepCleanup,
     vc_speed = StepSpeed,
     vc_guest = StepGuest,
