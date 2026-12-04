@@ -485,21 +485,21 @@ window.STATUS={
     },
     {
      "feature": "Dynamic physics / enrichment object sync (IMP-01)",
-     "state": "Offline Only",
-     "kind": "s",
-     "pct": 70,
-     "note": "Coded & E2E tested (pz2coop.physicssync.lua); NOT verified in game",
+     "state": "Live Solo",
+     "kind": "b",
+     "pct": 82,
+     "note": "G4 no duplicate after a hit + toys block guest walker (solo verified); needs 2-PC",
      "done": [
-      "Passes offline unit / E2E tests.",
-      "Coded & committed (pz2coop.physicssync.lua): smoothed host-authoritative physics sync, unit + 2-peer/4-peer E2E tested."
+      "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
+      "physics_sync PASS solo (spawn, roster, interp, lease).",
+      "G4: after a host hit the guest re-seats its own body at the settled synced pose (no ghost duplicate, handle identity) and synced toys block the guest's walking avatar (ps_hit, ps_hit_one_instance, ps_guest_blocks_walk)."
      ],
      "left": [
       "Confirm between two real Steam PCs.",
-      "Verify in the live game (not verified in game yet).",
-      "NOT verified in game yet (physics_sync live run pending)."
+      "Guest pushing a toy and real 2-PC need checking."
      ],
      "full": "Dynamic physics / enrichment object sync (IMP-01)",
-     "fullstate": "Offline Only"
+     "fullstate": "Live Solo"
     }
    ]
   },

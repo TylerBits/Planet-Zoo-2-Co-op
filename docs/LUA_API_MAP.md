@@ -418,3 +418,8 @@ code → **inspect at runtime**). Sync-relevant types:
   rigidbody pose on the next simulation tick. Sync therefore follows the `MobSync` pattern: read simulated pose
   before writing, stream quantized 3D poses at 10 Hz (`0x31` field `p`), and apply smooth per-frame interpolated
   `SetTransform` overlays on non-owners.
+- Per-frame `SetTransform` never moves the Havok body either (live 2026-12-04: pose read before each write stayed put
+  for 1 s), and no physics flag's `RayCast` / walking sweep hits these toys. Vanilla's kinematic `FirstPersonCollider`
+  prefab (`api.entity.InstantiatePrefab("FirstPersonCollider", ...)`, moved by `SetTransform`) pushes them like the
+  walking camera does. `DestroyEntity` + `InstantiatePrefab("<name from _Prefab <name> <n>>", ...)` re-seats a toy as
+  a new body at any pose; its spawner does not respawn one (G4, `pz2coop.physicssync.lua` StartReseat).
