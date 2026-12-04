@@ -168,6 +168,17 @@ export function literal(text) {
     return `[STRING_LITERAL:Value=|${String(text).replace(/[|[\]<>&]/g, '')}|]`;
 }
 
+export function formatModVersion(version) {
+    if (typeof version !== 'string') {
+        return '';
+    }
+    const trimmed = version.trim();
+    if (trimmed === '') {
+        return '';
+    }
+    return /^v/i.test(trimmed) ? trimmed : `v${trimmed}`;
+}
+
 export function parseCoopState(json) {
     try {
         const state = typeof json === 'string' && json !== '' ? JSON.parse(json) : null;
@@ -484,11 +495,14 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
         const inSession = s.role === 'host' || s.role === 'client';
         const isGamepad = Input.getInputMethod() == InputMethod.Gamepad;
         const onSettings = state.tab === 1;
+        const ver = formatModVersion(s.version);
+        const baseSubHeader = onSettings ? 'Co-op settings' : 'Play together with friends';
+        const subHeader = ver ? `${baseSubHeader} · ${ver}` : baseSubHeader;
         return (preact.h(SpecialModal, {
             rootClassName: classNames('CoopMenu_root', props.rootClassName),
             modifiers: 'tabbedHeader',
             header: literal('Co-op'),
-            subHeader: literal(onSettings ? 'Co-op settings' : 'Play together with friends'),
+            subHeader: literal(subHeader),
             headerRightChildren: preact.h(TabBar, {
                 rootClassName: 'CoopMenu_tabs',
                 showInputIcons: isGamepad,
@@ -512,7 +526,6 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
                 !onSettings && !inSession && this.renderLobby(s),
                 !onSettings && s.role === 'host' && this.renderHost(s),
                 !onSettings && s.role === 'client' && this.renderClient(s),
-                !onSettings && s.hasVehicle && this.renderVehicleTools(s),
                 onSettings && this.renderSettings(s)),
             state.confirm && this.renderConfirm(state.confirm),
             !onSettings && inSession &&
@@ -698,6 +711,12 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
         const friends = this.filtered(s.friends || []);
         const players = playersOf(s);
         const free = Math.max(0, (s.maxPlayers || 2) - players.length);
+        const maxTotal = players.length + free;
+        const builders = players.filter((p) => p.role === 'host' || p.role === 'builder').length;
+        const maxBuildersTotal = typeof s.maxBuilders === 'number' ? s.maxBuilders + 1 : null;
+        const playersHeader = maxBuildersTotal !== null && maxTotal > 2
+            ? `Players (${players.length}/${maxTotal} · ${builders}/${maxBuildersTotal} builders)`
+            : `Players (${players.length}/${maxTotal})`;
         const privacyButton = (choice, label, icon) => {
             const selected = privacy === choice;
             return preact.h(Button, { rootClassName: 'CoopMenu_segment', icon: selected ? ICON.tick : icon, label: literal(label), modifiers: classNames('stretch center', { white: !selected }), onSelect: () => selected || this.choosePrivacy(choice) });
@@ -708,7 +727,7 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
                 preact.h("div", { className: 'CoopMenu_code' }, s.code || (s.hasCode ? 'PZ-******' : '...')),
                 preact.h(Button, { icon: copied ? ICON.tick : ICON.copy, label: literal(copied ? 'Copied!' : 'Copy'), modifiers: 'autoWidth', defaultFocus: true, disabled: !s.hasCode, onSelect: () => this.copyCode() })),
             preact.h("div", { className: 'CoopMenu_hint' }, 'Share code or invite a friend below.'),
-            preact.h(SectionHeader, { text: `Players (${players.length}/${players.length + free})` }),
+            preact.h(SectionHeader, { text: playersHeader }),
             players.map((p) => this.playerRow(p, s)),
             s.connected && preact.h("div", { className: 'CoopMenu_hint' }, 'Builders edit the zoo with you. Guests explore and emote.'),
             free > 0 &&
@@ -846,13 +865,5 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
             (s.bans || []).length > 0 &&
                 preact.h(InnerPanel, { rootClassName: 'CoopMenu_settingsGroup', modifiers: 'mediumSpacing' },
                     this.renderBans(s)));
-    }
-    renderVehicleTools(s) {
-        return preact.h("div", { key: 'vehicleTools', className: 'CoopMenu_section' },
-            preact.h(SectionHeader, { text: 'Research Vehicle' }),
-            preact.h("div", { className: 'CoopMenu_segmented' },
-                preact.h(Button, { rootClassName: 'CoopMenu_segment', label: literal('Call vehicle nearby'), modifiers: 'stretch center', onSelect: () => this.send('vrecall') }),
-                preact.h(Button, { rootClassName: 'CoopMenu_segment', label: literal('Return to Outpost'), modifiers: 'stretch center white', onSelect: () => this.send('vrecall', 'outpost') })),
-            preact.h("div", { className: 'CoopMenu_hint' }, 'Q: swap seat · L: lights · C: camera · F: photo'));
     }
 });

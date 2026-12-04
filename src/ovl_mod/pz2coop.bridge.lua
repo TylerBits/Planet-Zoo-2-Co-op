@@ -41,7 +41,7 @@ local c_nLoopLimit = 200
 local c_nPlayerList, c_nSaveBegin, c_nSaveLoading = 0x04, 0x05, 0x06
 local c_nHandshakeHello, c_nSaveChunkData, c_nSaveLoadCommit, c_nCursor, c_nLedgerSync, c_nPresenceAvatar, c_nVehiclePose =
   0x01, 0x02, 0x03, 0x10, 0x11, 0x12, 0x13
-local c_sModVersion = "0.5.0-beta.3"
+local c_sModVersion = "0.5.1"
 -- Offline/local park modes supported in co-op. Franchise is strictly excluded (CLAUDE.md rules 6 & 8).
 local c_tAllowedModes = {
   Sandbox = true,
@@ -72,6 +72,7 @@ if s == nil then
     nFlushTimer = 0,
     nSinceWrite = 0,
     bApplying = false,
+    nApplyDepth = 0,
     sRole = "none",
     bPeerConnected = false,
     fnHandler = nil,
@@ -169,12 +170,14 @@ Bridge.Open = function()
   s.sSid = "s" .. string.format("%.0f", (nNow * 1000) % 1000000000) .. string.format("%06d", math.random(0, 999999))
   s.bNeedHello = true
   s.bApplying = false
+  s.nApplyDepth = 0
   s.tApplyOut = nil
   return true
 end
 
 Bridge.Close = function()
   if s.sSid ~= nil and s.bApplying then
+    s.nApplyDepth = 1
     Bridge.EndApply()
   end
   Bridge.Flush(true)
@@ -337,7 +340,7 @@ end
 -- Guest: what the zoo it was just sent holds.
 Bridge.RaiseBase = function(_b)
   s.tRx = s.tRx or {}
-  for nSlot = 0, 9 do
+  for nSlot = 0, 15 do
     local n = type(_b) == "table" and _b[nSlot + 1] or nil
     if math.type(n) == "integer" and n > (s.tRx[nSlot] or 0) and n < 1 << 31 and nSlot ~= SelfSlot() then
       s.tRx[nSlot] = n
@@ -644,19 +647,32 @@ Bridge.IsApplying = function()
 end
 
 -- Mirrors g_IsApplyingRemoteAction in the DLL (lines are processed in order, so the guard brackets
--- exactly the messages written while applying).
+-- exactly the messages written while applying). Reference-counted so nested applies (e.g. a 1 Hz ledger
+-- or 10 Hz physics packet arriving while a multi-frame remote build is committing) never clear the outer guard.
 Bridge.BeginApply = function()
-  s.bApplying = true
-  Bridge.SendCommand("apply_begin")
+  s.nApplyDepth = (s.nApplyDepth or 0) + 1
+  if s.nApplyDepth == 1 then
+    s.bApplying = true
+    Bridge.SendCommand("apply_begin")
+  end
 end
 
 Bridge.EndApply = function()
-  s.bApplying = false
-  Bridge.SendCommand("apply_end")
-  local tOut = s.tApplyOut
-  s.tApplyOut = nil
-  for _, t in ipairs(tOut or {}) do
-    Bridge.SendPacket(t.nType, t.sFile, t.tData)
+  local n = (s.nApplyDepth or (s.bApplying and 1 or 0)) - 1
+  if n < 0 then
+    n = 0
+  end
+  s.nApplyDepth = n
+  if n == 0 then
+    if s.bApplying then
+      s.bApplying = false
+      Bridge.SendCommand("apply_end")
+    end
+    local tOut = s.tApplyOut
+    s.tApplyOut = nil
+    for _, t in ipairs(tOut or {}) do
+      Bridge.SendPacket(t.nType, t.sFile, t.tData)
+    end
   end
 end
 
@@ -1058,6 +1074,7 @@ local TrackSession = function(_tEvent)
     tSession.nPing = _tEvent.ping
     tSession.bPending = _tEvent.pending == true
     tSession.nMaxPlayers = tonumber(_tEvent.max_players)
+    tSession.nMaxBuilders = tonumber(_tEvent.max_builders)
   elseif sEvent == "prefs" then
     tSession.bStreamer = _tEvent.streamer == true
     tSession.bHudCode = _tEvent.hud_code == true

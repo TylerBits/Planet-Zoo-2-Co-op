@@ -62,6 +62,12 @@ local c_nAfterLocalCommit = 1.0 -- seconds a remote editor change waits after th
 -- recycled late. ponytail: undo of a building whose slot was reused restores the wrong blueprint.
 local c_nClipSlots = 512
 local c_nJournalLimit = 100
+local c_nPartBatchMin = 4 -- >= this many neighbouring loose parts in one settle travel as one k = "pb" batch packet
+local c_nPartBatchMax = 16 -- max loose parts per batched packet or coalesced editor operation
+local c_nPartBatchMaxSpanCm = 2500 -- 25 m: batch only neighbouring parts so unrelated areas are never blocked (Task 5.2)
+local c_nMaxRemoteEdits = 256 -- recent remote edit footprints kept to block clobbering a partner's edit on Ctrl+Z
+local c_nMaxFlexiChannels = 16
+local c_bYieldBreadcrumbs = rawget(global, "PZ2COOP_DEV_BREADCRUMBS") == true
 -- A replayed remote action commits and messages asynchronously; local detections within this window and
 -- radius of a replayed key are the replay's own echo (CLAUDE.md rule 2).
 -- ponytail: a genuine local edit at the same spot within 5 s of a replay is absorbed too.
@@ -106,8 +112,12 @@ local s = {
   tHooked = {}, -- {t = table, sName = name, fn = original}
   tReceivers = {}, -- message type -> receiver registered by Install
   tKnown = {}, -- object -> last key this client saw (sent or applied)
-  tSeen = {}, -- every object seen this session, kept after delete so undo can bring it back
+  tSeen = {}, -- every object seen this session (for summary and native undo resurrection)
+  tLive = {}, -- currently-alive objects only (pruned on delete so ProcessSettled stays fast)
   tPre = {}, -- object -> key before the pending local edit (false: had no key)
+  tRemoteEdits = {}, -- recent remote edits {tArea, x, y, z, sName, nSeq} for undo conflict detection
+  nEditSeq = 0, -- increments on each remote edit applied
+  fnOnUndoBlocked = nil, -- optional (sReason) callback when Ctrl+Z refuses to clobber a partner's edit
   tTouched = {}, -- part IDs from commit messages since the last settle
   tRemoteTouched = {}, -- part IDs committed by a replayed remote action (never sent back)
   -- Object -> position the remote player knows it by. A replayed blueprint can land off its target, so
@@ -215,6 +225,16 @@ local PartIDOf = function(_obj)
   return tonumber(string.sub(_obj, 2))
 end
 
+local Arr = function(_t)
+  local t = _t or {}
+  local mt = api ~= nil and api.json ~= nil and api.json.GetArrayMetatable ~= nil and api.json.GetArrayMetatable() or nil
+  return mt ~= nil and setmetatable(t, mt) or t
+end
+
+local IsSafeFlexiTag = function(_s)
+  return type(_s) == "string" and #_s > 0 and #_s <= 64 and string.match(_s, "^[%w_%-%.: ]+$") ~= nil
+end
+
 local GroupKey = function(_nGroupID)
   local tWorldAPIs = api.world.GetWorldAPIs()
   local bOk, vMin, vMax = pcall(function()
@@ -237,8 +257,94 @@ local GroupKey = function(_nGroupID)
     ey = Cm(vMax:GetY() - vMin:GetY()),
     ez = Cm(vMax:GetZ() - vMin:GetZ()),
   }
-  tKey.sSig = string.format("%d,%d,%d,%d,%d,%d", tKey.x, tKey.y, tKey.z, tKey.ex, tKey.ey, tKey.ez)
+  -- Optional member count + first member orientation: lets pure-translation moves travel as tiny k = "gmove"
+  -- packets instead of deleting and re-uploading the whole blueprint.
+  pcall(function()
+    local sg = tWorldAPIs.scenery_group
+    if sg ~= nil and sg.GetGroupMembers ~= nil then
+      local tMembers = sg:GetGroupMembers(_nGroupID)
+      if type(tMembers) == "table" and #tMembers > 0 then
+        tKey.nMembers = #tMembers
+        local nEnt = tWorldAPIs.scenery_puppets:PlacementIDToEntityID(tMembers[1])
+        local tr = nEnt ~= nil and tWorldAPIs.transform:CalculateWorldTransform(nEnt) or nil
+        local vYpr = tr ~= nil and tr:GetOr():ToYawPitchRoll() or nil
+        if vYpr ~= nil then
+          tKey.gyaw = math.floor(vYpr:GetX() * 1000 + 0.5)
+          tKey.gpitch = math.floor(vYpr:GetY() * 1000 + 0.5)
+          tKey.groll = math.floor(vYpr:GetZ() * 1000 + 0.5)
+        end
+      end
+    end
+  end)
+  tKey.sSig = string.format("%d,%d,%d,%d,%d,%d|%s|%s,%s,%s", tKey.x, tKey.y, tKey.z, tKey.ex, tKey.ey, tKey.ez,
+    tostring(tKey.nMembers), tostring(tKey.gyaw), tostring(tKey.gpitch), tostring(tKey.groll))
   return tKey
+end
+
+-- Reads flexicolour channels for a single placement part as a deterministic flat array {tag, r, g, b, ...}
+-- (0..1000 milliscale), matching components.ui.modularscenery.modularsceneryinfo_flexicolor.lua:40.
+local ReadPartFlexiColours = function(_tWorldAPIs, _nPartID)
+  local tOut = nil
+  pcall(function()
+    local sc, fc = _tWorldAPIs.scenery, _tWorldAPIs.scenery_flexicolour
+    if sc == nil or sc.CreateBuildingPartSet == nil or fc == nil or fc.GetFlexiColourForPartSet == nil then
+      return
+    end
+    local partSet = sc:CreateBuildingPartSet()
+    if partSet == nil then
+      return
+    end
+    partSet:Add(_nPartID)
+    local tData = fc:GetFlexiColourForPartSet(partSet)
+    if type(tData) ~= "table" then
+      return
+    end
+    local tTags = {}
+    for sTag in pairs(tData) do
+      if IsSafeFlexiTag(sTag) then
+        table.insert(tTags, sTag)
+      end
+    end
+    if #tTags == 0 then
+      return
+    end
+    table.sort(tTags)
+    local tFlat = Arr()
+    local nAdded = 0
+    for _, sTag in ipairs(tTags) do
+      if nAdded >= c_nMaxFlexiChannels then
+        break
+      end
+      local tUses = tData[sTag]
+      local tFirst = type(tUses) == "table" and (tUses[1] or select(2, next(tUses))) or nil
+      local vCol = type(tFirst) == "table" and tFirst.vColour or nil
+      if vCol ~= nil then
+        local r, g, b = vCol:GetX(), vCol:GetY(), vCol:GetZ()
+        if IsFinite(r) and IsFinite(g) and IsFinite(b) then
+          table.insert(tFlat, sTag)
+          table.insert(tFlat, math.max(0, math.min(1000, math.floor(r * 1000 + 0.5))))
+          table.insert(tFlat, math.max(0, math.min(1000, math.floor(g * 1000 + 0.5))))
+          table.insert(tFlat, math.max(0, math.min(1000, math.floor(b * 1000 + 0.5))))
+          nAdded = nAdded + 1
+        end
+      end
+    end
+    if nAdded > 0 then
+      tOut = tFlat
+    end
+  end)
+  return tOut
+end
+
+local FlexiSig = function(_fc)
+  if type(_fc) ~= "table" or #_fc == 0 then
+    return ""
+  end
+  local t = {}
+  for i = 1, #_fc do
+    t[i] = tostring(_fc[i])
+  end
+  return table.concat(t, ",")
 end
 
 -- A loose part: resource name, world position and orientation of its entity (orientation as yaw/pitch/
@@ -284,8 +390,8 @@ local PartKey = function(_nPartID)
   local tKey = {x = Cm(x), y = Cm(y), z = Cm(z), ex = 0, ey = 0, ez = 0, sName = tostring(sName),
     yaw = nYaw, pitch = nPitch, roll = nRoll, sc = nScale}
   -- Customisation the info popup edits (BLD-06), also part of the key so an edit re-sends the part: the custom
-  -- texture of screens/boards (CustomMediaHelper.GetSelectedTexture) and the text/font of signs
-  -- (ModularSceneryInfo_SignText).
+  -- texture of screens/boards (CustomMediaHelper.GetSelectedTexture), the text/font of signs
+  -- (ModularSceneryInfo_SignText), and flexicolours (scenery_flexicolour:GetFlexiColourForPartSet).
   pcall(function()
     local cust = tWorldAPIs.scenery_customisables
     if cust:CustomTextureActive(_nPartID) then
@@ -302,8 +408,9 @@ local PartKey = function(_nPartID)
       tKey.sf = type(sFont) == "string" and sFont or nil
     end
   end)
-  tKey.sSig = string.format("%s,%d,%d,%d,%d,%d,%d,%d|%s|%s|%s|%s", tKey.sName, tKey.x, tKey.y, tKey.z, nYaw, nPitch, nRoll,
-    nScale, tostring(tKey.ts), tostring(tKey.tn), tostring(tKey.st), tostring(tKey.sf))
+  tKey.fc = ReadPartFlexiColours(tWorldAPIs, _nPartID)
+  tKey.sSig = string.format("%s,%d,%d,%d,%d,%d,%d,%d|%s|%s|%s|%s|%s", tKey.sName, tKey.x, tKey.y, tKey.z, nYaw, nPitch, nRoll,
+    nScale, tostring(tKey.ts), tostring(tKey.tn), tostring(tKey.st), tostring(tKey.sf), FlexiSig(tKey.fc))
   return tKey
 end
 
@@ -366,7 +473,13 @@ end
 local NotePrePart = function(_nPartID)
   local obj = ObjOfPart(_nPartID)
   if obj ~= nil and s.tPre[obj] == nil then
-    s.tPre[obj] = KeyOf(obj) or false
+    local tKey = KeyOf(obj)
+    s.tPre[obj] = tKey or false
+    -- Lazy pre-edit/pre-delete snapshot: captures pre-existing save buildings and received partner buildings
+    -- before destruction so Ctrl+Z can restore them, without wasting disk I/O on every received building.
+    if tKey ~= nil and not IsPart(obj) and s.tGroupFile[obj] == nil and s.bSending and BuildSync.SnapshotGroup ~= nil then
+      pcall(BuildSync.SnapshotGroup, obj)
+    end
   end
 end
 
@@ -505,7 +618,21 @@ end
 -- The engine runs ONE change-list preview at a time: vanilla editors assert "Mode entered while undo is
 -- previewing another change" and wait on api.undo.IsBusy (editors.scenery.submodebase.lua:94-98). A remote
 -- commit started while the player held a scenery ghost (a live preview) crashed the game (diag.log
--- 2026-11-12 09:02), so remote jobs only start, and only preview, while the undo system is free.
+-- 2026-11-12 09:02), and a remote commit started while the active editor has a pending RequestUndoOperation
+-- (HasRequestedChange() == true, before PreviewChangeList is reached) also crashes the engine (2026-12-03
+-- build_queue bq_own). So remote jobs only start, and only preview, while both undo and the editor are free.
+local GetEditMode -- defined below (part edits through the active editor)
+local IsEditorChangeActive = function()
+  local mode = GetEditMode ~= nil and GetEditMode() or nil
+  if mode ~= nil and type(mode.HasRequestedChange) == "function" then
+    local bReqOk, bReq = pcall(mode.HasRequestedChange, mode)
+    if bReqOk and bReq == true then
+      return true
+    end
+  end
+  return false
+end
+
 local IsUndoFree = function()
   local undo = s.rawUndo
   local bOk, bPreviewing = pcall(undo.IsPreviewingChangeList)
@@ -527,8 +654,8 @@ end
 -- previewed objects; the commit check then re-polls until the preview has caught up.
 local Yielding_Commit = function(_hierarchy, _fnAdjust)
   local undo = s.rawUndo
-  if not IsUndoFree() then
-    -- The player started a preview while this job was preparing: drop this attempt, run it again later.
+  if not IsUndoFree() or IsEditorChangeActive() then
+    -- The player started a preview or editor RequestUndoOperation while this job was preparing: retry later.
     s.bRetry = true
     return nil
   end
@@ -618,18 +745,132 @@ local ForgetRemote = function(_sWhat, _tKey)
 end
 
 -- ---- outgoing ------------------------------------------------------------------------------------
-local NextClipFile = function(_sPrefix)
-  s.nClip = s.nClip % c_nClipSlots + 1
-  return (_sPrefix or "clip_") .. s.nClip .. ".bin"
+local IsFilePinned = function(_sFile)
+  if _sFile == nil then
+    return false
+  end
+  for _, tStack in ipairs({s.tUndo, s.tRedo}) do
+    for _, tEntry in ipairs(tStack) do
+      if tEntry.tBefore ~= nil and tEntry.tBefore.sFile == _sFile then
+        return true
+      end
+      if tEntry.tAfter ~= nil and tEntry.tAfter.sFile == _sFile then
+        return true
+      end
+      if type(tEntry.tPinnedFiles) == "table" then
+        for _, sPin in ipairs(tEntry.tPinnedFiles) do
+          if sPin == _sFile then
+            return true
+          end
+        end
+      end
+      if type(tEntry.ops) == "table" then
+        for _, op in ipairs(tEntry.ops) do
+          if op.sFile == _sFile then
+            return true
+          end
+        end
+      end
+    end
+  end
+  for _, op in ipairs(s.tPendingOps) do
+    if op.sFile == _sFile then
+      return true
+    end
+  end
+  for _, sKnownFile in pairs(s.tGroupFile) do
+    if sKnownFile == _sFile then
+      return true
+    end
+  end
+  return false
 end
 
--- ponytail: a part is sent as name + transform + scale + custom texture / sign text; custom colours are not
--- carried yet, and a texture from the player's own image folder shows only if the friend has the same file.
+local NextClipFile = function(_sPrefix)
+  local sPrefix = _sPrefix or "clip_"
+  for _ = 1, c_nClipSlots do
+    s.nClip = s.nClip % c_nClipSlots + 1
+    local sCand = sPrefix .. s.nClip .. ".bin"
+    if not IsFilePinned(sCand) then
+      return sCand
+    end
+  end
+  s.nClip = s.nClip % c_nClipSlots + 1
+  return sPrefix .. s.nClip .. ".bin"
+end
+
+-- Single source of truth for loose-part placement payloads (live sync, batches, and own-undo).
+local PackPartPacket = function(_tKey, _nMv)
+  return {
+    x = _tKey.x, y = _tKey.y, z = _tKey.z, k = "p", n = _tKey.sName,
+    yaw = _tKey.yaw, pitch = _tKey.pitch, roll = _tKey.roll,
+    sc = _tKey.sc ~= nil and _tKey.sc ~= 1000 and _tKey.sc or nil,
+    mv = _nMv,
+    ts = _tKey.ts, tn = _tKey.tn, st = _tKey.st, sf = _tKey.sf, fc = _tKey.fc,
+  }
+end
+
 local SendPlacePart = function(_obj, _tKey, _nMv)
   Count("sent part")
-  Bridge.SendPacket(c_nPlaceObject, nil, {x = _tKey.x, y = _tKey.y, z = _tKey.z, k = "p", n = _tKey.sName,
-    yaw = _tKey.yaw, pitch = _tKey.pitch, roll = _tKey.roll, sc = _tKey.sc ~= 1000 and _tKey.sc or nil, mv = _nMv,
-    ts = _tKey.ts, tn = _tKey.tn, st = _tKey.st, sf = _tKey.sf})
+  Bridge.SendPacket(c_nPlaceObject, nil, PackPartPacket(_tKey, _nMv))
+end
+
+local PackDeletePartItem = function(_obj, _tKey, _nMv)
+  local tNet = s.tNetKey[_obj]
+  local tPos = tNet or _tKey
+  return {h = PartIDOf(_obj) or 0, x = tPos.x, y = tPos.y, z = tPos.z,
+    r = c_nSearchRadiusMm, mv = _nMv, p = tNet and 1 or nil, k = "p", n = _tKey.sName}
+end
+
+local SendPartBatch = function(_nPacketType, _tItems)
+  for nStart = 1, #_tItems, c_nPartBatchMax do
+    local nEnd = math.min(#_tItems, nStart + c_nPartBatchMax - 1)
+    local tChunk = Arr()
+    local x0, x1, y0, y1, z0, z1
+    for i = nStart, nEnd do
+      local tItem = _tItems[i]
+      table.insert(tChunk, tItem)
+      x0, x1 = math.min(x0 or tItem.x, tItem.x), math.max(x1 or tItem.x, tItem.x)
+      y0, y1 = math.min(y0 or tItem.y, tItem.y), math.max(y1 or tItem.y, tItem.y)
+      z0, z1 = math.min(z0 or tItem.z, tItem.z), math.max(z1 or tItem.z, tItem.z)
+    end
+    Count(_nPacketType == c_nPlaceObject and "sent part batch" or "sent part delete batch")
+    Bridge.SendPacket(_nPacketType, nil, {
+      k = "pb", parts = tChunk,
+      x = math.floor((x0 + x1) / 2 + 0.5), y = math.floor((y0 + y1) / 2 + 0.5), z = math.floor((z0 + z1) / 2 + 0.5),
+      ex = math.max(50, x1 - x0), ez = math.max(50, z1 - z0), r = c_nSearchRadiusMm,
+    })
+  end
+end
+
+local SendGroupMove = function(_obj, _tBefore, _tNow, _nMv)
+  local tNet = s.tNetKey[_obj]
+  local tFrom = tNet or _tBefore
+  Count("sent group move")
+  Bridge.SendPacket(c_nPlaceObject, nil, {
+    k = "gmove", h = _obj,
+    x = tFrom.x, y = tFrom.y, z = tFrom.z,
+    nx = _tNow.x, ny = _tNow.y, nz = _tNow.z,
+    ex = _tNow.ex, ez = _tNow.ez, r = c_nSearchRadiusMm, mv = _nMv,
+  })
+end
+
+local IsPureGroupMove = function(_tBefore, _tNow)
+  if _tBefore == nil or _tNow == nil then
+    return false
+  end
+  if _tBefore.nMembers == nil or _tNow.nMembers == nil or _tBefore.nMembers <= 0 or _tBefore.nMembers ~= _tNow.nMembers then
+    return false
+  end
+  if _tBefore.gyaw ~= _tNow.gyaw or _tBefore.gpitch ~= _tNow.gpitch or _tBefore.groll ~= _tNow.groll then
+    return false
+  end
+  if math.abs(_tBefore.ex - _tNow.ex) > c_nDriftToleranceCm or
+      math.abs(_tBefore.ey - _tNow.ey) > c_nDriftToleranceCm or
+      math.abs(_tBefore.ez - _tNow.ez) > c_nDriftToleranceCm then
+    return false
+  end
+  return _tBefore.x ~= _tNow.x or _tBefore.y ~= _tNow.y or _tBefore.z ~= _tNow.z
 end
 
 -- _bNoSend: only save the file (own undo), e.g. a group that came with a premade blueprint sent whole.
@@ -711,7 +952,8 @@ local NoteGone = function(_tPos, _sName)
 end
 
 -- _nMv: the delete and the place of one move share it.
-local Emit = function(_sWhat, _obj, _tKey, _bSending, _nMv)
+-- _tBatch (optional): {places = {...}, deletes = {...}} for batching >= c_nPartBatchMin loose parts.
+local Emit = function(_sWhat, _obj, _tKey, _bSending, _nMv, _tBatch)
   local tRemote = IsRemoteEcho(_sWhat, _tKey)
   if tRemote ~= nil then
     -- A replayed remote action: never sent back; a placed object keeps the position the peer knows it by.
@@ -747,18 +989,27 @@ local Emit = function(_sWhat, _obj, _tKey, _bSending, _nMv)
   if not _bSending then
     return false
   end
-  local op = {sKind = IsPart(_obj) and "part" or "group", sWhat = _sWhat, tKey = _tKey,
-    sFile = (not IsPart(_obj)) and s.tGroupFile[_obj] or nil, mv = _nMv, b = Bridge.GetBase()}
+  local bPart = IsPart(_obj)
+  local op = {sKind = bPart and "part" or "group", sWhat = _sWhat, tKey = _tKey,
+    sFile = (not bPart) and s.tGroupFile[_obj] or nil, mv = _nMv, b = Bridge.GetBase()}
   table.insert(s.tPendingOps, op)
   if _sWhat == "delete" then
     NoteGone(s.tNetKey[_obj] or _tKey, _tKey.sName)
-    SendDelete(_tKey, _obj, _nMv)
+    if bPart and _tBatch ~= nil and _nMv == nil then
+      table.insert(_tBatch.deletes, {obj = _obj, tKey = _tKey, tItem = PackDeletePartItem(_obj, _tKey, nil)})
+    else
+      SendDelete(_tKey, _obj, _nMv)
+    end
     s.tNetKey[_obj] = nil
   else
     -- Placed or moved here: this client's own position is now the shared one.
     s.tNetKey[_obj] = nil
-    if IsPart(_obj) then
-      SendPlacePart(_obj, _tKey, _nMv)
+    if bPart then
+      if _tBatch ~= nil and _nMv == nil then
+        table.insert(_tBatch.places, {obj = _obj, tKey = _tKey, tItem = PackPartPacket(_tKey, nil)})
+      else
+        SendPlacePart(_obj, _tKey, _nMv)
+      end
     else
       table.insert(s.tJobs, {fn = function() Job_SendPlace(_obj, _tKey, op) end})
     end
@@ -826,6 +1077,72 @@ local TakeOwnTouched = function()
   return bOwn
 end
 
+local IsPurePlaceTool = function(_sTool)
+  if type(_sTool) ~= "string" then
+    return false
+  end
+  local sLow = string.lower(_sTool)
+  if string.find(sLow, "delete", 1, true) or string.find(sLow, "demolish", 1, true) or
+      string.find(sLow, "select", 1, true) or string.find(sLow, "move", 1, true) then
+    return false
+  end
+  return string.find(sLow, "placement", 1, true) ~= nil or string.find(sLow, "brush", 1, true) ~= nil
+end
+
+local UnionArea = function(_a, _b)
+  if _a == nil then
+    return _b
+  end
+  if _b == nil then
+    return _a
+  end
+  return {
+    x0 = math.min(_a.x0, _b.x0), x1 = math.max(_a.x1, _b.x1),
+    z0 = math.min(_a.z0, _b.z0), z1 = math.max(_a.z1, _b.z1),
+  }
+end
+
+local AreaOfOp = function(_op)
+  if _op.sKind == "gmove" then
+    local nHalf = math.max(50, math.max(_op.tTo.ex or 0, _op.tTo.ez or 0) / 2)
+    return UnionArea(AreaAround(_op.tFrom.x, _op.tFrom.z, nHalf), AreaAround(_op.tTo.x, _op.tTo.z, nHalf))
+  end
+  local k = _op.tKey
+  if k == nil then
+    return nil
+  end
+  local nHalf = _op.sKind == "group" and math.max(50, math.max(k.ex or 0, k.ez or 0) / 2) or 50
+  return AreaAround(k.x, k.z, nHalf)
+end
+
+local EntryAreaFromOps = function(_tOps)
+  local tArea = nil
+  for _, op in ipairs(_tOps) do
+    tArea = UnionArea(tArea, AreaOfOp(op))
+  end
+  return tArea
+end
+
+-- Records a remote edit footprint so local Ctrl+Z refuses to overwrite/delete what a partner edited since.
+-- Only records edits that came from another player (nSender / s.nRxSender present, or _bForce).
+local NoteRemoteEdit = function(_tArea, _x, _y, _z, _sName, _bForce)
+  if not _bForce and s.nRxSender == nil then
+    return
+  end
+  s.nEditSeq = s.nEditSeq + 1
+  local tArea = _tArea
+  if tArea == nil and IsNum(_x) and IsNum(_z) then
+    tArea = AreaAround(_x, _z, 50)
+  end
+  if tArea == nil then
+    return
+  end
+  table.insert(s.tRemoteEdits, {tArea = tArea, x = _x, y = _y, z = _z, sName = _sName, nSeq = s.nEditSeq})
+  if #s.tRemoteEdits > c_nMaxRemoteEdits then
+    table.remove(s.tRemoteEdits, 1)
+  end
+end
+
 -- _bLocal: a local commit or undo/redo settled (false: only a replayed remote action did).
 local ProcessSettled = function(_bSending, _bLocal)
   if s.fnSettleListener ~= nil then
@@ -840,6 +1157,7 @@ local ProcessSettled = function(_bSending, _bLocal)
       local tKey = KeyOf(obj)
       s.tKnown[obj] = tKey
       s.tSeen[obj] = true
+      s.tLive[obj] = tKey ~= nil or nil
       s.tNetKey[obj] = s.tPendingNetKey
       if s.tPendingNetKey ~= nil and s.tPendingNetKey.bPremade then
         -- A premade lands on the sender's exact transform: each group sits where the sender's does.
@@ -851,8 +1169,7 @@ local ProcessSettled = function(_bSending, _bLocal)
         sOff = string.format(", landed %d cm from target", s.nLastLandedCm)
       end
       Bridge.Log("build sync: " .. Label(obj, tKey) .. " came from the remote player, not sent back" .. sOff)
-      -- The open-editor route has no drift check: an aquarium landed 154 cm off (autotest 2026-11-27). The
-      -- offset is fixed per blueprint, so delete it and re-place once with the offset subtracted.
+      -- Fallback if a remote group on the editor route still landed off its target (> c_nDriftToleranceCm).
       local tPend = s.tPendingNetKey
       if not IsPart(obj) and tKey ~= nil and tPend ~= nil and tPend.sFile ~= nil and not tPend.bCorrected and
           DistCm(tKey, tPend.x, tPend.y, tPend.z) > c_nDriftToleranceCm then
@@ -869,10 +1186,6 @@ local ProcessSettled = function(_bSending, _bLocal)
         end, true, true,
           AreaAround(tFix.x, tFix.z, math.max(tKey.ex, tKey.ez) / 2), true)
         QueueRemote(function() Job_ApplyDelete(tDel, true) end, false, true, AreaAround(tDel.x, tDel.z, tDel.r / 10), true)
-      end
-      -- Keep the partner's building as a blueprint too, so deleting it here can be undone.
-      if not IsPart(obj) and tKey ~= nil then
-        table.insert(s.tJobs, {fn = function() BuildSync.SnapshotGroup(obj) end})
       end
     end
   end
@@ -906,11 +1219,16 @@ local ProcessSettled = function(_bSending, _bLocal)
       tObjs[obj] = true
     end
   end
-  -- Undo/redo and the retail delete tool bypass the hierarchy hooks (diag.log 2026-11-12: deletes settled
-  -- with pre-image groups=0), so every object this client knows is re-checked on every settle.
-  -- ponytail: only objects seen this session; objects loaded from the save are caught once tracked.
-  for obj in pairs(s.tSeen) do
-    tObjs[obj] = true
+  -- Pure placement commits already list every touched part; skip scanning unrelated live objects (O(1) per click).
+  -- Deletes and native undo/redo may bypass hierarchy hooks, so scan s.tLive (or s.tSeen on native undo).
+  if bUndoSettle then
+    for obj in pairs(s.tSeen) do
+      tObjs[obj] = true
+    end
+  elseif not (#tTouched > 0 and nPre == 0 and IsPurePlaceTool(s.sTool)) then
+    for obj in pairs(s.tLive) do
+      tObjs[obj] = true
+    end
   end
   -- One line per settled edit, so "nothing detected" and "nothing happened" look different in diag.log.
   if s.nSettleLogs < c_nSettleLogLimit then
@@ -924,6 +1242,7 @@ local ProcessSettled = function(_bSending, _bLocal)
       " tool=" .. s.sTool)
   end
   local bChanged = false
+  local tBatch = {places = {}, deletes = {}}
   for i = #s.tMoved, 1, -1 do
     if s.nClock - s.tMoved[i].nTime > c_nMovedWindow then
       table.remove(s.tMoved, i)
@@ -946,18 +1265,72 @@ local ProcessSettled = function(_bSending, _bLocal)
         s.nMove = (s.nMove or 0) + 1
         nMv = s.nMove
       end
-      if tBefore ~= nil then
-        bChanged = Emit("delete", obj, tBefore, _bSending, nMv) or bChanged
-      end
-      if tNow ~= nil then
-        bChanged = Emit("place", obj, tNow, _bSending, nMv) or bChanged
+      -- Pure translation of an already-synced building group: send tiny transform delta instead of delete + blueprint.
+      if _bSending and not IsPart(obj) and tBefore ~= nil and tNow ~= nil and s.tGroupFile[obj] ~= nil and
+          IsPureGroupMove(tBefore, tNow) and IsRemoteEcho("place", tNow) == nil and
+          not InPremade(tNow.x, tNow.z, tNow.x, tNow.z) then
+        Bridge.Log("build sync: local group move " .. Label(obj, tNow) .. " from " .. tBefore.x .. "," .. tBefore.y ..
+          "," .. tBefore.z .. " to " .. tNow.x .. "," .. tNow.y .. "," .. tNow.z .. " [tool " .. s.sTool .. "]")
+        ForgetRemote("delete", tNow)
+        ForgetRemote("place", tBefore)
+        local tFrom = s.tNetKey[obj] or tBefore
+        table.insert(s.tPendingOps, {sKind = "gmove", sWhat = "move",
+          tFrom = {x = tFrom.x, y = tFrom.y, z = tFrom.z, ex = tBefore.ex, ey = tBefore.ey, ez = tBefore.ez},
+          tTo = {x = tNow.x, y = tNow.y, z = tNow.z, ex = tNow.ex, ey = tNow.ey, ez = tNow.ez}, mv = nMv})
+        SendGroupMove(obj, tBefore, tNow, nMv)
+        s.tNetKey[obj] = nil
+        bChanged = true
+      else
+        if tBefore ~= nil then
+          bChanged = Emit("delete", obj, tBefore, _bSending, nMv, tBatch) or bChanged
+        end
+        if tNow ~= nil then
+          bChanged = Emit("place", obj, tNow, _bSending, nMv, tBatch) or bChanged
+        end
       end
     end
     s.tKnown[obj] = tNow
     s.tSeen[obj] = true
+    s.tLive[obj] = tNow ~= nil or nil
+  end
+local BatchFitsSpan = function(_tRecs)
+  if #_tRecs < c_nPartBatchMin then
+    return false
+  end
+  local x0, x1, z0, z1
+  for _, tRec in ipairs(_tRecs) do
+    local p = tRec.tItem
+    x0, x1 = math.min(x0 or p.x, p.x), math.max(x1 or p.x, p.x)
+    z0, z1 = math.min(z0 or p.z, p.z), math.max(z1 or p.z, p.z)
+  end
+  return (x1 - x0) <= c_nPartBatchMaxSpanCm and (z1 - z0) <= c_nPartBatchMaxSpanCm
+end
+
+  if BatchFitsSpan(tBatch.deletes) then
+    local tItems = {}
+    for _, tRec in ipairs(tBatch.deletes) do
+      table.insert(tItems, tRec.tItem)
+    end
+    SendPartBatch(c_nDeleteSpatial, tItems)
+  else
+    for _, tRec in ipairs(tBatch.deletes) do
+      Count("sent part delete")
+      Bridge.SendPacket(c_nDeleteSpatial, nil, tRec.tItem)
+    end
+  end
+  if BatchFitsSpan(tBatch.places) then
+    local tItems = {}
+    for _, tRec in ipairs(tBatch.places) do
+      table.insert(tItems, tRec.tItem)
+    end
+    SendPartBatch(c_nPlaceObject, tItems)
+  else
+    for _, tRec in ipairs(tBatch.places) do
+      SendPlacePart(tRec.obj, tRec.tKey, nil)
+    end
   end
   if #s.tPendingOps > 0 then
-    table.insert(s.tUndo, {ops = s.tPendingOps})
+    table.insert(s.tUndo, {ops = s.tPendingOps, nRemoteSeq = s.nEditSeq, tArea = EntryAreaFromOps(s.tPendingOps)})
     if #s.tUndo > c_nJournalLimit then
       table.remove(s.tUndo, 1)
     end
@@ -970,12 +1343,14 @@ local ProcessSettled = function(_bSending, _bLocal)
 end
 
 -- ---- incoming ------------------------------------------------------------------------------------
--- A native crash kills the game before queued log lines are flushed, so each risky engine call is preceded
--- by a log line that is flushed and given a frame to reach the DLL.
+-- A native crash kills the game before queued log lines are flushed, so crash-bisection builds can set
+-- PZ2COOP_DEV_BREADCRUMBS = true to force a flush + frame yield before each step. Release builds skip the stall.
 local Breadcrumb = function(_sStep)
   Bridge.Log("build sync apply: " .. _sStep)
-  Bridge.Flush(true)
-  YieldOpen()
+  if c_bYieldBreadcrumbs then
+    Bridge.Flush(true)
+    YieldOpen()
+  end
 end
 
 -- Drift fix: the sender's key is the AABB centre of its groups, but SetCompositeOriginToOBBCentre places
@@ -1101,6 +1476,44 @@ end
 
 local Yielding_ApplyChange -- defined after Yielding_ModeOperation
 
+-- Pre-commit OBB-to-AABB shift: measures the moveObject's 8 control-point corners right after SetTransform so
+-- even the editor route (which has no post-preview MakeDriftAdjust) lands on target without a double-place flash.
+local PreShiftControlBox = function(_moveObject, _tData)
+  if _moveObject == nil or _moveObject.GetControlPoint == nil then
+    return
+  end
+  local nMinX, nMinY, nMinZ, nMaxX, nMaxY, nMaxZ
+  for _, cx in ipairs({-1, 1}) do
+    for _, cy in ipairs({-1, 1}) do
+      for _, cz in ipairs({-1, 1}) do
+        local bOk, v = pcall(function()
+          return _moveObject:GetControlPoint(Vector3:new(cx, cy, cz))
+        end)
+        if bOk and v ~= nil then
+          local vx, vy, vz = v:GetX(), v:GetY(), v:GetZ()
+          if IsFinite(vx) and IsFinite(vy) and IsFinite(vz) then
+            local x, y, z = Cm(vx), Cm(vy), Cm(vz)
+            nMinX, nMinY, nMinZ = math.min(nMinX or x, x), math.min(nMinY or y, y), math.min(nMinZ or z, z)
+            nMaxX, nMaxY, nMaxZ = math.max(nMaxX or x, x), math.max(nMaxY or y, y), math.max(nMaxZ or z, z)
+          end
+        end
+      end
+    end
+  end
+  if nMinX == nil then
+    return
+  end
+  local dx = _tData.x - (nMinX + nMaxX) / 2
+  local dy = _tData.y - (nMinY + nMaxY) / 2
+  local dz = _tData.z - (nMinZ + nMaxZ) / 2
+  local nOff = math.sqrt(dx * dx + dy * dy + dz * dz)
+  if nOff > c_nDriftToleranceCm and nOff < c_nMaxExtentCm then
+    local vPos = Vector3:new((_tData.x + dx) / 100, (_tData.y + dy) / 100, (_tData.z + dz) / 100)
+    _moveObject:SetTransform(TransformQ.Identity:WithPos(vPos), {})
+    Bridge.Log(string.format("build sync: pre-shifted composite %d cm before commit", Cm(nOff / 100)))
+  end
+end
+
 Job_ApplyPlace = function(_sFile, _tData)
   NoteRemote(_tData.x, _tData.y, _tData.z, "place")
   local bCommitted, bViaEditor = Yielding_ApplyChange("group", _tData, function(hierarchy)
@@ -1224,7 +1637,7 @@ end
 -- ---- part edits through the active editor --------------------------------------------------------
 -- editMode:RequestUndoOperation(fn, bCheckpoint, fnPostWait) (editors.shared.baseeditmode.lua:155) runs fn(clh)
 -- inside the current editor's own coroutine, creating, previewing and committing the change list there.
-local GetEditMode = function()
+GetEditMode = function()
   local bOk, mode = pcall(function()
     local BaseEditMode = require("Editors.Shared.BaseEditMode")
     return api.world.GetWorldAPIs().ModeHelperComponent:GetCurrentMode(BaseEditMode.GetModeHelperEntity())
@@ -1291,7 +1704,7 @@ local Yielding_ModeOperation = function(_sWhat, _tData, _fnChange)
   local nStart = s.nClock
   local bLoggedWait = false
   local bGuarded = Bridge.IsApplying()
-  local sNote = c_tNoteKinds[_sWhat] or "other"
+  local sNote = c_tNoteKinds[_sWhat] or (string.sub(tostring(_sWhat), 1, 5) == "part " and "place" or "other")
   while true do
     local mode = IdleEditMode()
     if mode ~= nil then
@@ -1335,7 +1748,22 @@ local Yielding_ModeOperation = function(_sWhat, _tData, _fnChange)
         local bEmptyOk, EmptyEditMode = pcall(require, "Editors.Shared.EmptyEditMode")
         if bEmptyOk and type(EmptyEditMode) == "table" and mode.Run == EmptyEditMode.Run then
           Bridge.Log("build sync: " .. _sWhat .. " runs in the idle EmptyEditMode (player is not in an editor)")
-          mode:PerformRequestedChange()
+          local bPerfOk, sPerfErr = pcall(mode.PerformRequestedChange, mode)
+          if not bPerfOk then
+            Bridge.Log("build sync: EmptyEditMode PerformRequestedChange skipped during transition: " .. tostring(sPerfErr))
+            if tState.bAppliedGuard then
+              tState.bAppliedGuard = false
+              Bridge.EndApply()
+            end
+            if tState.bTutSuspended then
+              tState.bTutSuspended = false
+              RestoreTutorialRestriction(true)
+            end
+            if bGuarded and not Bridge.IsApplying() then
+              Bridge.BeginApply()
+            end
+            return nil -- retry on next tick once the new editor mode has settled
+          end
         end
         local nIdleAfterRun, nGoneFrames = 0, 0
         while not tState.bDone and s.nClock - nQueued < c_nModeOpTimeout do
@@ -1369,7 +1797,7 @@ local Yielding_ModeOperation = function(_sWhat, _tData, _fnChange)
           tState.bTutSuspended = false
           RestoreTutorialRestriction(true)
         end
-        if bGuarded then
+        if bGuarded and not Bridge.IsApplying() then
           Bridge.BeginApply() -- the change ended the guard; the rest of the job runs under it
         end
         s.nRemoteGraceUntil = s.nClock + c_nRemoteGrace
@@ -1442,8 +1870,8 @@ local IsProvidedTextureName = function(_s)
   if type(_s) ~= "string" or #_s > 256 or string.find(_s, "..", 1, true) ~= nil then
     return false
   end
-  local sFile, sSet = string.match(_s, "^%[CustomTexture:TEX=|([^|/\\]+)|:DIR=|/run/ProvidedCustomTextures/([^|/\\]+)/|%]$")
-  return sFile ~= nil and sSet ~= nil
+  local sFile, sSet = string.match(_s, "^%[CustomTexture:TEX=|([^|/\\]+)|:DIR=|/run/ProvidedCustomTextures/([^|\\]+)/|%]$")
+  return sFile ~= nil and sSet ~= nil and string.match(sSet, "^[%w_%-%./]+$") ~= nil and string.sub(sSet, 1, 1) ~= "/"
 end
 
 -- True when the packet carries a texture this client will put on (see IsProvidedTextureName).
@@ -1487,6 +1915,38 @@ local ApplyPartCustom = function(_moveObject, _tData)
       Bridge.Log("build sync: sign font not set: " .. tostring(sError))
     end
   end
+  -- Flexicolours (editors.shared.materialflexicolourutils.lua:92: SetColour(tag, bIsPattern, Vector3)).
+  if type(_tData.fc) == "table" and _moveObject.SetColour ~= nil then
+    local nApplied = 0
+    for i = 1, #_tData.fc - 3, 4 do
+      if nApplied >= c_nMaxFlexiChannels then
+        break
+      end
+      local sTag = _tData.fc[i]
+      local r, g, b = _tData.fc[i + 1], _tData.fc[i + 2], _tData.fc[i + 3]
+      if IsSafeFlexiTag(sTag) and IsNum(r) and IsNum(g) and IsNum(b) then
+        local vCol = Vector3:new(math.max(0, math.min(1000, r)) / 1000,
+          math.max(0, math.min(1000, g)) / 1000, math.max(0, math.min(1000, b)) / 1000)
+        local bOk, sError = pcall(function() _moveObject:SetColour(sTag, false, vCol) end)
+        if not bOk then
+          Bridge.Log("build sync: flexicolour " .. sTag .. " not set: " .. tostring(sError))
+        end
+        nApplied = nApplied + 1
+      end
+    end
+  end
+end
+
+local BuildOnePartInClh = function(_clh, _tData)
+  local moveObject = SceneryEditHelper.Yielding_CreateNewPart_Scenery(_clh, _tData.n)
+  local vYpr = Vector3:new((_tData.yaw or 0) / 1000, (_tData.pitch or 0) / 1000, (_tData.roll or 0) / 1000)
+  local vPos = Vector3:new(_tData.x / 100, _tData.y / 100, _tData.z / 100)
+  moveObject:SetTransform(TransformQ.FromOrPos(Quaternion.FromYawPitchRoll(vYpr), vPos), {})
+  -- Scale in thousandths (BLD-01); SetScale(n, {}) as editors.scenery.brushplacement.lua:1023 does.
+  if type(_tData.sc) == "number" and IsFinite(_tData.sc) and _tData.sc ~= 1000 then
+    moveObject:SetScale(math.max(10, math.min(_tData.sc, 100000)) / 1000, {})
+  end
+  ApplyPartCustom(moveObject, _tData)
 end
 
 -- A part is re-created by name, as the asset showroom spawns scenery
@@ -1494,15 +1954,7 @@ end
 local FindNear -- defined below (remote deletes); also finds the part just placed for its texture edit
 local Job_ApplyPlacePart = function(_tData)
   local bDone = Yielding_ModeOperation("part " .. tostring(_tData.n), _tData, function(clh)
-    local moveObject = SceneryEditHelper.Yielding_CreateNewPart_Scenery(clh, _tData.n)
-    local vYpr = Vector3:new((_tData.yaw or 0) / 1000, (_tData.pitch or 0) / 1000, (_tData.roll or 0) / 1000)
-    local vPos = Vector3:new(_tData.x / 100, _tData.y / 100, _tData.z / 100)
-    moveObject:SetTransform(TransformQ.FromOrPos(Quaternion.FromYawPitchRoll(vYpr), vPos), {})
-    -- Scale in thousandths (BLD-01); SetScale(n, {}) as editors.scenery.brushplacement.lua:1023 does.
-    if type(_tData.sc) == "number" and IsFinite(_tData.sc) and _tData.sc ~= 1000 then
-      moveObject:SetScale(math.max(10, math.min(_tData.sc, 100000)) / 1000, {})
-    end
-    ApplyPartCustom(moveObject, _tData)
+    BuildOnePartInClh(clh, _tData)
   end)
   if bDone == nil then
     s.bRetry = true
@@ -1520,6 +1972,59 @@ local Job_ApplyPlacePart = function(_tData)
   Yielding_ModeOperation("part texture", _tData, function(clh)
     ApplyPartTexture(SceneryEditHelper.Yielding_EditExistingPart_Scenery(clh, PartIDOf(obj)), _tData)
   end)
+end
+
+-- Places a batch of loose parts in one editor RequestUndoOperation; falls back 1-by-1 if refused (Task 5.2).
+local Job_ApplyPlacePartBatch = function(_tParts, _bReplay)
+  local tTodo = {}
+  for _, tP in ipairs(_tParts) do
+    if type(tP) == "table" and type(tP.n) == "string" and IsNum(tP.x) and IsNum(tP.y) and IsNum(tP.z) then
+      if not (_bReplay and IsAlreadyThere({bReplay = true}, tP)) then
+        table.insert(tTodo, tP)
+      end
+    end
+  end
+  if #tTodo == 0 then
+    return
+  end
+  if #tTodo == 1 then
+    Job_ApplyPlacePart(tTodo[1])
+    return
+  end
+  local tFirst = tTodo[1]
+  local bDone = Yielding_ModeOperation("part batch (" .. #tTodo .. ")", tFirst, function(clh)
+    for _, tP in ipairs(tTodo) do
+      NoteRemote(tP.x, tP.y, tP.z, "place", tP.n)
+      BuildOnePartInClh(clh, tP)
+    end
+  end)
+  if bDone == nil then
+    s.bRetry = true
+    return
+  end
+  if not bDone then
+    Bridge.Log("build sync: part batch (" .. #tTodo .. ") refused, falling back 1-by-1")
+    for i = #tTodo, 1, -1 do
+      local tP = tTodo[i]
+      QueueRemote(function()
+        if not IsAlreadyThere({bReplay = true}, tP) then
+          Job_ApplyPlacePart(tP)
+        end
+      end, false, true, DeleteArea(tP), true, true)
+    end
+    return
+  end
+  for _, tP in ipairs(tTodo) do
+    NoteRemote(tP.x, tP.y, tP.z, "place", tP.n)
+    if WantsTexture(tP) then
+      local obj = FindNear({k = "p", n = tP.n, x = tP.x, y = tP.y, z = tP.z, r = c_nSearchRadiusMm})
+      if obj ~= nil then
+        Yielding_ModeOperation("part texture", tP, function(clh)
+          ApplyPartTexture(SceneryEditHelper.Yielding_EditExistingPart_Scenery(clh, PartIDOf(obj)), tP)
+        end)
+      end
+    end
+  end
 end
 
 -- Discovers pre-existing scenery parts or building groups near (_xCm, _yCm, _zCm) via spatial:SphereQuery
@@ -1733,6 +2238,7 @@ Job_ApplyDelete = function(_tData, _bMayMiss)
       NoteGone(_tData, _tData.n)
       s.tKnown[obj] = nil
       s.tSeen[obj] = nil
+      s.tLive[obj] = nil
       s.tNetKey[obj] = nil
     elseif bDone == nil then
       s.bRetry = true
@@ -1762,12 +2268,153 @@ Job_ApplyDelete = function(_tData, _bMayMiss)
   NoteGone(_tData)
   s.tKnown[obj] = nil
   s.tSeen[obj] = nil
+  s.tLive[obj] = nil
   s.tNetKey[obj] = nil
   if bViaEditor then
     return -- the editor route already counted and logged it
   end
   Count("applied group delete")
   Bridge.Log("build sync: remote delete applied to " .. Label(obj))
+end
+
+-- Deletes a batch of loose parts in one editor RequestUndoOperation; falls back 1-by-1 if refused (Task 5.2).
+local Job_ApplyDeletePartBatch = function(_tParts, _bReplay)
+  local tTargets = {}
+  local tMisses = {}
+  for _, tP in ipairs(_tParts) do
+    if type(tP) == "table" and IsNum(tP.x) and IsNum(tP.y) and IsNum(tP.z) then
+      NoteRemote(tP.x, tP.y, tP.z, "delete", tP.n)
+      local obj = FindNear(tP)
+      if obj == nil then
+        local alt = FindDrifted(tP)
+        if alt ~= "gone" and alt ~= nil then
+          obj = alt
+        elseif alt == nil and not (_bReplay or IsRetry()) then
+          table.insert(tMisses, tP)
+        end
+      end
+      if obj ~= nil and IsPart(obj) then
+        table.insert(tTargets, {obj = obj, tData = tP})
+      end
+    end
+  end
+  if #tTargets == 0 then
+    if #tMisses > 0 then
+      s.tFail = {sWhy = "removal", bFinal = true}
+    else
+      Count("already gone")
+    end
+    return
+  end
+  if #tTargets == 1 then
+    Job_ApplyDelete(tTargets[1].tData, _bReplay)
+    return
+  end
+  local tWorldAPIs = api.world.GetWorldAPIs()
+  local bDone = Yielding_ModeOperation("part delete batch (" .. #tTargets .. ")", tTargets[1].tData, function(clh)
+    local composite = clh:CreateCompositeObject({})
+    for _, tT in ipairs(tTargets) do
+      SceneryEditHelper.NonYielding_AddPartToDestroyIntoCompositeObject(clh, composite, PartIDOf(tT.obj))
+    end
+    SceneryEditHelper.Yielding_DestroyCompositeContents(tWorldAPIs, clh, composite)
+  end)
+  if bDone == nil then
+    s.bRetry = true
+    return
+  end
+  if bDone then
+    for _, tT in ipairs(tTargets) do
+      NoteGone(tT.tData, tT.tData.n)
+      s.tKnown[tT.obj] = nil
+      s.tSeen[tT.obj] = nil
+      s.tLive[tT.obj] = nil
+      s.tNetKey[tT.obj] = nil
+    end
+    if #tMisses > 0 then
+      s.tFail = {sWhy = "removal", bFinal = true}
+    end
+  else
+    Bridge.Log("build sync: part delete batch (" .. #tTargets .. ") refused, falling back 1-by-1")
+    for i = #tTargets, 1, -1 do
+      local tP = tTargets[i].tData
+      QueueRemote(function() Job_ApplyDelete(tP, _bReplay) end, false, true, DeleteArea(tP), true, true)
+    end
+  end
+end
+
+-- Transform-only translation move for an existing building group (vanilla MultiFeatureMoveMode recipe:
+-- CreateBuildingPartSet + Yielding_AddSelectionToCompositeObject + SetTransform). Avoids deleting and
+-- re-uploading a multi-hundred-piece blueprint when a group is simply moved.
+local Job_ApplyGroupMove = function(_tData)
+  if not (IsNum(_tData.x) and IsNum(_tData.y) and IsNum(_tData.z) and
+      IsNum(_tData.nx) and IsNum(_tData.ny) and IsNum(_tData.nz)) then
+    return
+  end
+  NoteRemote(_tData.x, _tData.y, _tData.z, "delete")
+  NoteRemote(_tData.nx, _tData.ny, _tData.nz, "place")
+  local obj = FindNear({h = _tData.h, x = _tData.x, y = _tData.y, z = _tData.z, r = _tData.r or c_nSearchRadiusMm})
+  if obj == nil or IsPart(obj) then
+    -- Already at destination (e.g., replay after join)?
+    local atDest = FindNear({h = _tData.h, x = _tData.nx, y = _tData.ny, z = _tData.nz, r = c_nSameSpotMm})
+    if atDest ~= nil and not IsPart(atDest) then
+      Count("already there")
+      return
+    end
+    Bridge.Log("build sync: remote group move found no group near " .. _tData.x .. "," .. _tData.y .. "," .. _tData.z)
+    s.tFail = {sWhy = "moved building"}
+    return
+  end
+  local tWorldAPIs = api.world.GetWorldAPIs()
+  local tCurKey = KeyOf(obj)
+  if tCurKey == nil then
+    s.tFail = {sWhy = "moved building"}
+    return
+  end
+  local dx, dy, dz = (_tData.nx - tCurKey.x) / 100, (_tData.ny - tCurKey.y) / 100, (_tData.nz - tCurKey.z) / 100
+  local tTarget = {x = _tData.nx, y = _tData.ny, z = _tData.nz, ex = _tData.ex, ez = _tData.ez}
+  Breadcrumb("move group " .. Label(obj, tCurKey))
+  local bCommitted, bViaEditor = Yielding_ApplyChange("group move", tTarget, function(hierarchy)
+    PrepareBuildHierarchy(hierarchy)
+    local sc = tWorldAPIs.scenery
+    if sc == nil or sc.CreateBuildingPartSet == nil or SceneryEditHelper.Yielding_AddSelectionToCompositeObject == nil then
+      return false
+    end
+    local partSet = sc:CreateBuildingPartSet()
+    partSet:Add(obj)
+    local composite = hierarchy:CreateCompositeObject({})
+    SceneryEditHelper.Yielding_AddSelectionToCompositeObject(hierarchy, composite, partSet)
+    composite:SetCompositeOriginToOBBCentre()
+    local bGotPos, vCur = pcall(function() return composite:GetPosition() end)
+    local vNext = (bGotPos and vCur ~= nil)
+      and Vector3:new(vCur:GetX() + dx, vCur:GetY() + dy, vCur:GetZ() + dz)
+      or Vector3:new(_tData.nx / 100, _tData.ny / 100, _tData.nz / 100)
+    composite:SetTransform(TransformQ.Identity:WithPos(vNext), {})
+    s.tPendingNetKey = {x = _tData.nx, y = _tData.ny, z = _tData.nz}
+    local fnDrift = MakeDriftAdjust(composite, tTarget)
+    return true, function()
+      fnDrift()
+      VanillaPlacementCommitStep(hierarchy, composite)
+    end, composite
+  end)
+  if bCommitted ~= nil and not bViaEditor then
+    ClearTerrainPreview()
+  end
+  if bCommitted == nil then
+    return
+  elseif bCommitted then
+    local tAfter = KeyOf(obj)
+    s.tKnown[obj] = tAfter
+    s.tSeen[obj] = true
+    s.tLive[obj] = tAfter ~= nil or nil
+    s.tNetKey[obj] = {x = _tData.nx, y = _tData.ny, z = _tData.nz}
+    if not bViaEditor then
+      Count("applied group move")
+      Bridge.Log("build sync: remote group move applied to " .. Label(obj, tAfter))
+    end
+  else
+    s.tFail = {sWhy = "moved building"}
+    Bridge.Log("build sync: remote group move refused for " .. Label(obj, tCurKey))
+  end
 end
 
 -- The engine has ONE loaded-blueprint slot (IsLoadedBlueprintReadyForEditing takes no argument) and the
@@ -1909,7 +2556,7 @@ local FinishRemote = function(_tJob)
     if _tJob.nRetries == 1 then
       Bridge.Log("build sync: undo system or editor taken, remote action will retry")
     end
-    _tJob.nNotBefore = _tJob.nRetries > 1 and s.nClock + c_nRetryDelay or nil
+    _tJob.nNotBefore = s.nClock + (_tJob.nRetries > 1 and c_nRetryDelay or 0.25)
     table.insert(s.tJobs, 1, _tJob)
   elseif s.tFail ~= nil then
     _tJob.nFails = (_tJob.nFails or 0) + 1
@@ -1981,13 +2628,28 @@ BuildSync.SnapshotGroup = function(_obj)
   end
 end
 
--- Performs one op ("place" or "delete" of a part or group at its key) here AND on the partner's side: the
+-- Performs one op ("place", "delete", or "move" of a part or group) here AND on the partner's side: the
 -- packet is what a live edit would send, the local job is the same apply a received packet runs (so the
 -- result is never sent back and never journaled).
 local PerformOp = function(_op, _sWhat)
+  if _op.sKind == "gmove" then
+    local bReverse = _sWhat == "unmove"
+    local tA = bReverse and _op.tTo or _op.tFrom
+    local tB = bReverse and _op.tFrom or _op.tTo
+    local tData = {
+      k = "gmove", h = 0,
+      x = tA.x, y = tA.y, z = tA.z,
+      nx = tB.x, ny = tB.y, nz = tB.z,
+      ex = tB.ex, ez = tB.ez, r = c_nSearchRadiusMm, mv = _op.mv,
+    }
+    Bridge.SendPacket(c_nPlaceObject, nil, tData)
+    QueueRemote(function() Job_ApplyGroupMove(tData) end, false, true,
+      UnionArea(PlaceArea(tA), PlaceArea(tB)))
+    return true
+  end
   local k = _op.tKey
   if _op.sKind == "part" then
-    local tData = {x = k.x, y = k.y, z = k.z, k = "p", n = k.sName, yaw = k.yaw, pitch = k.pitch, roll = k.roll}
+    local tData = PackPartPacket(k, _op.mv)
     if _sWhat == "place" then
       Bridge.SendPacket(c_nPlaceObject, nil, tData)
       QueueRemote(function()
@@ -2006,7 +2668,7 @@ local PerformOp = function(_op, _sWhat)
     if _op.sFile == nil then
       return false
     end
-    local tData = {x = k.x, y = k.y, z = k.z, ex = k.ex, ez = k.ez}
+    local tData = {x = k.x, y = k.y, z = k.z, ex = k.ex, ez = k.ez, mv = _op.mv}
     Bridge.SendPacket(c_nPlaceObject, _op.sFile, tData)
     local sPath = Bridge.GetPrefix() .. _op.sFile
     QueueRemote(function()
@@ -2015,14 +2677,27 @@ local PerformOp = function(_op, _sWhat)
       end
     end, true, true, PlaceArea(tData))
   else
-    local tData = {h = 0, x = k.x, y = k.y, z = k.z, r = c_nSearchRadiusMm}
+    local tData = {h = 0, x = k.x, y = k.y, z = k.z, r = c_nSearchRadiusMm, mv = _op.mv}
     Bridge.SendPacket(c_nDeleteSpatial, nil, tData)
     QueueRemote(function() Job_ApplyDelete(tData, true) end, false, true, DeleteArea(tData))
   end
   return true
 end
 
-local Opposite = {place = "delete", delete = "place"}
+local Opposite = {place = "delete", delete = "place", move = "unmove", unmove = "move"}
+
+-- Returns true if another player edited an overlapping object/area since _tEntry was recorded.
+local WasEditedRemotely = function(_tEntry)
+  if _tEntry == nil or _tEntry.nRemoteSeq == nil or _tEntry.tArea == nil then
+    return false
+  end
+  for _, tEd in ipairs(s.tRemoteEdits) do
+    if tEd.nSeq > _tEntry.nRemoteSeq and tEd.tArea ~= nil and AreasTouch(_tEntry.tArea, tEd.tArea) then
+      return true
+    end
+  end
+  return false
+end
 
 -- Undo replays the inverse ops newest-first; redo replays the ops in order.
 local ReplayEntry = function(_tEntry, _bUndo)
@@ -2055,11 +2730,21 @@ BuildSync.HandleUndoRedo = function(_bUndo)
     Bridge.Log("undo: nothing to " .. sWhat)
     return true
   end
-  -- Path edits journaled with their before/after area (RegionSync) replay from those, past any partner build.
+  if WasEditedRemotely(tEntry) then
+    Count("undo blocked")
+    local sMsg = "Cannot " .. sWhat .. ": another player edited this area since"
+    Bridge.Log("undo: " .. sMsg)
+    if s.fnOnUndoBlocked ~= nil then
+      pcall(s.fnOnUndoBlocked, sMsg)
+    end
+    return true
+  end
+  -- Region edits journaled with a replay function (paths, fences, water, terrain) replay past any partner build.
   if tEntry.fnReplay ~= nil then
+    tEntry.nRemoteSeq = s.nEditSeq
     table.insert(tTo, tEntry)
     Count(sWhat)
-    Bridge.Log("undo: " .. sWhat .. " " .. tEntry.sRegion .. " edit from its saved area")
+    Bridge.Log("undo: " .. sWhat .. " " .. tEntry.sRegion .. " edit from its saved state")
     tEntry.fnReplay(_bUndo)
     return true
   end
@@ -2067,16 +2752,17 @@ BuildSync.HandleUndoRedo = function(_bUndo)
     local fnCan = _bUndo and s.rawUndo.CanUndo or s.rawUndo.CanRedo
     local bOk, bCan = pcall(fnCan)
     if bOk and bCan then
+      tEntry.nRemoteSeq = s.nEditSeq
       table.insert(tTo, tEntry)
       s.nJournalMuteUntil = s.nClock + 3
       Bridge.Log("undo: " .. sWhat .. " " .. tEntry.sRegion .. " edit with the game's undo")
       return false
     end
-    Bridge.Log("undo: cannot " .. sWhat .. " that " .. tEntry.sRegion .. " edit (the partner built since; only " ..
-      "buildings and single pieces can be undone past that)")
+    Bridge.Log("undo: cannot " .. sWhat .. " that " .. tEntry.sRegion .. " edit (the partner built since)")
     return true
   end
   local nDone, nSkipped = ReplayEntry(tEntry, _bUndo)
+  tEntry.nRemoteSeq = s.nEditSeq
   table.insert(tTo, tEntry)
   Count(sWhat)
   Bridge.Log("undo: " .. sWhat .. " of " .. #tEntry.ops .. " change(s): " .. nDone .. " done" ..
@@ -2084,13 +2770,15 @@ BuildSync.HandleUndoRedo = function(_bUndo)
   return true
 end
 
--- RegionSync journals path/fence edits so Ctrl+Z order stays right. _tEntry (optional) carries fnReplay(bUndo).
+-- Journals non-object edits (path/fence/water/terrain) so Ctrl+Z order stays right. _tEntry (optional) carries
+-- fnReplay(bUndo), tArea (cm AABB for partner-conflict check), and tPinnedFiles (optional blueprint filenames).
 BuildSync.JournalRegion = function(_sKind, _tEntry)
   if s.nClock < s.nJournalMuteUntil then
     return
   end
   local tEntry = _tEntry or {}
   tEntry.sRegion = _sKind
+  tEntry.nRemoteSeq = s.nEditSeq
   table.insert(s.tUndo, tEntry)
   if #s.tUndo > c_nJournalLimit then
     table.remove(s.tUndo, 1)
@@ -2137,34 +2825,79 @@ local HookUndoKeys = function()
 end
 
 BuildSync.OnPacket = function(_tMsg)
+  local bFromPeer = _tMsg.nSender ~= nil or s.nRxSender ~= nil
   if _tMsg.nType == c_nPlaceObject and _tMsg.tData and _tMsg.tData.k == "bp" then
     local tData = _tMsg.tData
-    QueueRemote(function() Job_ApplyPremade(tData) end, true, true, PlaceArea(tData))
+    local tArea = PlaceArea(tData)
+    NoteRemoteEdit(tArea, tData.x, tData.y, tData.z, nil, bFromPeer)
+    QueueRemote(function() Job_ApplyPremade(tData) end, true, true, tArea)
+    return true
+  end
+  if _tMsg.nType == c_nPlaceObject and _tMsg.tData and _tMsg.tData.k == "gmove" then
+    local tData = _tMsg.tData
+    local tArea = UnionArea(PlaceArea(tData), PlaceArea({x = tData.nx, z = tData.nz, ex = tData.ex, ez = tData.ez}))
+    NoteRemoteEdit(tArea, tData.x, tData.y, tData.z, nil, bFromPeer)
+    NoteRemoteEdit(tArea, tData.nx, tData.ny, tData.nz, nil, bFromPeer)
+    QueueRemote(function() Job_ApplyGroupMove(tData) end, false, true, tArea)
+    return true
+  end
+  if _tMsg.nType == c_nPlaceObject and _tMsg.tData and _tMsg.tData.k == "pb" and type(_tMsg.tData.parts) == "table" then
+    local tData = _tMsg.tData
+    local bReplay = _tMsg.bReplay == true
+    local tArea = PlaceArea(tData)
+    NoteRemoteEdit(tArea, tData.x, tData.y, tData.z, nil, bFromPeer)
+    QueueRemote(function() Job_ApplyPlacePartBatch(tData.parts, bReplay) end, false, true, tArea, false, true)
     return true
   end
   if _tMsg.nType == c_nPlaceObject and _tMsg.tData and _tMsg.tData.k == "p" and type(_tMsg.tData.n) == "string" then
     local tData = _tMsg.tData
+    local tArea = DeleteArea(tData)
+    NoteRemoteEdit(tArea, tData.x, tData.y, tData.z, tData.n, bFromPeer)
     QueueRemote(function()
       if not IsAlreadyThere(_tMsg, tData) then
         Job_ApplyPlacePart(tData)
       end
-    end, false, true, DeleteArea(tData), false, true)
+    end, false, true, tArea, false, true)
+    local tQueued = s.tJobs[#s.tJobs]
+    if tQueued ~= nil then
+      tQueued.sPartBatchOp = "place"
+      tQueued.tPartData = tData
+      tQueued.bPartReplay = _tMsg.bReplay == true
+    end
     return true
   end
   if _tMsg.nType == c_nPlaceObject and _tMsg.sFile ~= nil then
     local sFile, tData = _tMsg.sFile, _tMsg.tData
     local fnMine = ClaimFile(sFile)
+    local tArea = PlaceArea(tData)
+    NoteRemoteEdit(tArea, tData.x, tData.y, tData.z, nil, bFromPeer)
     QueueRemote(function()
       if fnMine() and not IsAlreadyThere(_tMsg, tData) then
         Job_ApplyPlace(sFile, tData)
       end
-    end, true, true, PlaceArea(tData))
+    end, true, true, tArea)
+    return true
+  end
+  if _tMsg.nType == c_nDeleteSpatial and _tMsg.tData and _tMsg.tData.k == "pb" and type(_tMsg.tData.parts) == "table" then
+    local tData = _tMsg.tData
+    local bReplay = _tMsg.bReplay == true
+    local tArea = PlaceArea(tData)
+    NoteRemoteEdit(tArea, tData.x, tData.y, tData.z, nil, bFromPeer)
+    QueueRemote(function() Job_ApplyDeletePartBatch(tData.parts, bReplay) end, false, true, tArea, false, true)
     return true
   end
   if _tMsg.nType == c_nDeleteSpatial then
     local tData = _tMsg.tData
     local bReplay = _tMsg.bReplay == true
-    QueueRemote(function() Job_ApplyDelete(tData, bReplay) end, false, true, DeleteArea(tData), false, tData.k == "p")
+    local tArea = DeleteArea(tData)
+    NoteRemoteEdit(tArea, tData.x, tData.y, tData.z, tData.k == "p" and tData.n or nil, bFromPeer)
+    QueueRemote(function() Job_ApplyDelete(tData, bReplay) end, false, true, tArea, false, tData.k == "p")
+    local tQueued = s.tJobs[#s.tJobs]
+    if tQueued ~= nil and tData.k == "p" then
+      tQueued.sPartBatchOp = "delete"
+      tQueued.tPartData = tData
+      tQueued.bPartReplay = bReplay
+    end
     return true
   end
   return false
@@ -2247,10 +2980,13 @@ end
 BuildSync.ResetSnapshot = function()
   s.tKnown = {}
   s.tSeen = {}
+  s.tLive = {}
   s.tPre = {}
   s.tTouched = {}
   s.tRemoteTouched = {}
   s.tRemoteAreas = {}
+  s.tRemoteEdits = {}
+  s.nEditSeq = 0
   s.tMoved = {}
   s.tGone = {}
   s.tPremadeBox = nil
@@ -2581,6 +3317,12 @@ end
 BuildSync.SetExternalBusyCheck = function(_fn)
   s.fnExternalBusy = _fn
 end
+BuildSync.NoteRemoteEdit = NoteRemoteEdit
+BuildSync.IsFilePinned = IsFilePinned
+BuildSync.SetUndoBlockedListener = function(_fn)
+  s.fnOnUndoBlocked = _fn
+end
+BuildSync.PackPartPacket = PackPartPacket
 
 -- RegionSync / WaterSync: changes now belong to a premade blueprint that travels (or arrived) whole.
 -- RegionSync: a changed box (Vector3 min/max) holding a spot where a remote part or group was applied in the
@@ -2747,6 +3489,56 @@ BuildSync.Update = function(_nDeltaTime, _bSending)
     local nNext = NextRunnableJob()
     if nNext ~= nil then
       local tJob = table.remove(s.tJobs, nNext)
+      -- Coalesce consecutive non-conflicting single-part place/delete jobs into one editor operation (Task 5.2).
+      if tJob.sPartBatchOp ~= nil and tJob.tPartData ~= nil then
+        local sOp = tJob.sPartBatchOp
+        local tParts = {tJob.tPartData}
+        local bAnyReplay = tJob.bPartReplay == true
+        local tBatchArea = tJob.tArea
+        local tSkippedAreas = {}
+        local k = nNext
+        while k <= #s.tJobs and #tParts < c_nPartBatchMax do
+          local tCand = s.tJobs[k]
+          local bDelayed = tCand.nNotBefore ~= nil and s.nClock < tCand.nNotBefore
+          local bBlocked = false
+          if tCand.tArea ~= nil then
+            for _, tSkip in ipairs(tSkippedAreas) do
+              if AreasTouch(tCand.tArea, tSkip) then
+                bBlocked = true
+                break
+              end
+            end
+          end
+          local tCandArea = UnionArea(tBatchArea, tCand.tArea)
+          local bNearby = tCandArea == nil or
+            ((tCandArea.x1 - tCandArea.x0) <= c_nPartBatchMaxSpanCm and (tCandArea.z1 - tCandArea.z0) <= c_nPartBatchMaxSpanCm)
+          if not bDelayed and not bBlocked and bNearby and tCand.sPartBatchOp == sOp and tCand.tPartData ~= nil and
+              tCand.bPartReplay == bAnyReplay then
+            table.remove(s.tJobs, k)
+            table.insert(tParts, tCand.tPartData)
+            tBatchArea = tCandArea
+          else
+            if tCand.tArea == nil then
+              break
+            end
+            table.insert(tSkippedAreas, tCand.tArea)
+            k = k + 1
+          end
+        end
+        if #tParts >= 2 then
+          tJob.tArea = tBatchArea
+          tJob.fn = function()
+            s.bRetry = false
+            s.tFail = nil
+            if sOp == "place" then
+              Job_ApplyPlacePartBatch(tParts, bAnyReplay)
+            else
+              Job_ApplyDeletePartBatch(tParts, bAnyReplay)
+            end
+            FinishRemote(tJob)
+          end
+        end
+      end
       s.worker = coroutine.create(tJob.fn)
       s.nJobStart = s.nClock
       s.tWorkerJob = tJob

@@ -46,6 +46,8 @@ local c_nMaxBrushSizeM = 200.0
 local c_nMinBrushSizeM = 0.1
 local c_nMaxIntensity = 5.0
 local c_nLogLimit = 300
+local c_nUndoStepM = 2.0
+local c_nUndoMaxCells = 400 -- cap pre-stroke ground samples so huge brushes stay fast
 
 local c_tAllowedOps = {
   pushpull = true,
@@ -88,6 +90,9 @@ local s = {
   bRemoteJobQueued = false,
   tActiveMode = nil, -- active TerrainEditMode instance
   tActiveStampMode = nil, -- active TerrainShapeStampMode or TerrainHeightStampMode instance
+  tStrokePre = nil, -- cell key "ix,iz" -> {ix, iz, h} sampled right before the stroke mutates voxel terrain
+  nStrokeCells = 0,
+  tStrokeArea = nil, -- {x0, x1, z0, z1} cm
 }
 
 local Log = function(_s)
@@ -194,6 +199,143 @@ local FlushPending = function()
   })
 end
 
+local TerrainY = function(_x, _z)
+  local bOk, y = pcall(function()
+    local tWorld = api.world.GetWorldAPIs()
+    if tWorld.CameraModeManager == nil or tWorld.voxelterrain == nil then
+      return nil
+    end
+    local nTerrainId = tWorld.CameraModeManager:GetVoxelTerrainID()
+    local nDist = tWorld.voxelterrain:RayCast(nTerrainId, Vector3:new(_x, 400, _z), Vector3:new(0, -1, 0), 800)
+    return type(nDist) == "number" and 400 - nDist or nil
+  end)
+  return bOk and y or nil
+end
+
+-- Samples un-visited 2 m cells under a terrain brush BEFORE the engine mutates voxel terrain.
+local SampleBrushPre = function(_tDab)
+  if _tDab == nil or not (IsFinite(_tDab.x) and IsFinite(_tDab.z) and IsFinite(_tDab.sz)) then
+    return
+  end
+  local rCm = math.max(100, math.min(math.abs(_tDab.sz), 4000))
+  local x0, x1 = _tDab.x - rCm, _tDab.x + rCm
+  local z0, z1 = _tDab.z - rCm, _tDab.z + rCm
+  if s.tStrokeArea == nil then
+    s.tStrokeArea = {x0 = x0, x1 = x1, z0 = z0, z1 = z1}
+  else
+    s.tStrokeArea.x0 = math.min(s.tStrokeArea.x0, x0)
+    s.tStrokeArea.x1 = math.max(s.tStrokeArea.x1, x1)
+    s.tStrokeArea.z0 = math.min(s.tStrokeArea.z0, z0)
+    s.tStrokeArea.z1 = math.max(s.tStrokeArea.z1, z1)
+  end
+  if s.nStrokeCells >= c_nUndoMaxCells then
+    return
+  end
+  s.tStrokePre = s.tStrokePre or {}
+  local cx, cz, rM = _tDab.x / 100, _tDab.z / 100, rCm / 100
+  local ix0 = math.floor((cx - rM) / c_nUndoStepM)
+  local ix1 = math.ceil((cx + rM) / c_nUndoStepM)
+  local iz0 = math.floor((cz - rM) / c_nUndoStepM)
+  local iz1 = math.ceil((cz + rM) / c_nUndoStepM)
+  for ix = ix0, ix1 do
+    for iz = iz0, iz1 do
+      if s.nStrokeCells >= c_nUndoMaxCells then
+        return
+      end
+      local sKey = ix .. "," .. iz
+      if s.tStrokePre[sKey] == nil then
+        local wx, wz = ix * c_nUndoStepM, iz * c_nUndoStepM
+        local h = TerrainY(wx, wz)
+        if h ~= nil then
+          s.tStrokePre[sKey] = {ix = ix, iz = iz, h = h}
+          s.nStrokeCells = s.nStrokeCells + 1
+        end
+      end
+    end
+  end
+end
+
+local BuildFlattenDabsFromGrid = function(_tGrid)
+  local tDabs = {}
+  local nSzCm = Cm(c_nUndoStepM * 1.5)
+  for _, c in pairs(_tGrid) do
+    local wx, wz = c.ix * c_nUndoStepM, c.iz * c_nUndoStepM
+    local hWant = c.h
+    if IsFinite(hWant) then
+      local cX0, cX1 = _tGrid[(c.ix - 1) .. "," .. c.iz], _tGrid[(c.ix + 1) .. "," .. c.iz]
+      local cZ0, cZ1 = _tGrid[c.ix .. "," .. (c.iz - 1)], _tGrid[c.ix .. "," .. (c.iz + 1)]
+      local dx = ((cX1 and cX1.h or hWant) - (cX0 and cX0.h or hWant)) / (2 * c_nUndoStepM)
+      local dz = ((cZ1 and cZ1.h or hWant) - (cZ0 and cZ0.h or hWant)) / (2 * c_nUndoStepM)
+      local nLen = math.sqrt(dx * dx + 1 + dz * dz)
+      table.insert(tDabs, {
+        op = "flatten", x = Cm(wx), y = Cm(hWant), z = Cm(wz), sz = nSzCm, int = 1000,
+        dx = math.floor(-dx / nLen * 1000 + 0.5), dy = math.floor(1 / nLen * 1000 + 0.5),
+        dz = math.floor(-dz / nLen * 1000 + 0.5), ox0 = Cm(wx), oy0 = Cm(hWant), oz0 = Cm(wz),
+      })
+    end
+  end
+  return tDabs
+end
+
+local ReplayTerrainGrid = function(_tEntry, _bUndo)
+  local tGrid = _bUndo and _tEntry.tBefore or _tEntry.tAfter
+  local tDabs = BuildFlattenDabsFromGrid(tGrid)
+  if #tDabs == 0 then
+    return
+  end
+  local tMt = api.json and api.json.GetArrayMetatable and api.json.GetArrayMetatable() or nil
+  for i = 1, #tDabs, c_nMaxDabsPerPacket do
+    local tChunk = {}
+    for j = i, math.min(#tDabs, i + c_nMaxDabsPerPacket - 1) do
+      table.insert(tChunk, tDabs[j])
+    end
+    if tMt ~= nil then
+      setmetatable(tChunk, tMt)
+    end
+    Bridge.SendPacket(c_nTerrainPacket, nil, {k = "terrain", dabs = tChunk})
+  end
+  BuildSync.QueueRemote(function()
+    TerrainSync.Yielding_ApplyDabs(tDabs)
+  end, false, false, _tEntry.tArea)
+end
+
+local FinalizeTerrainStroke = function()
+  if s.tStrokeArea == nil then
+    return
+  end
+  local tPre, tArea = s.tStrokePre, s.tStrokeArea
+  s.tStrokePre = nil
+  s.nStrokeCells = 0
+  s.tStrokeArea = nil
+  if BuildSync.JournalRegion == nil then
+    return
+  end
+  local tAfter = nil
+  if tPre ~= nil then
+    local nChanged = 0
+    tAfter = {}
+    for sKey, c in pairs(tPre) do
+      local hNow = TerrainY(c.ix * c_nUndoStepM, c.iz * c_nUndoStepM)
+      if hNow ~= nil then
+        tAfter[sKey] = {ix = c.ix, iz = c.iz, h = hNow}
+        if math.abs(hNow - c.h) >= 0.02 then
+          nChanged = nChanged + 1
+        end
+      end
+    end
+    if nChanged == 0 then
+      tAfter = nil
+    end
+  end
+  local tEntry = {tArea = tArea}
+  if tPre ~= nil and tAfter ~= nil then
+    tEntry.tBefore = tPre
+    tEntry.tAfter = tAfter
+    tEntry.fnReplay = function(_bUndo) ReplayTerrainGrid(tEntry, _bUndo) end
+  end
+  BuildSync.JournalRegion("terrain", tEntry)
+end
+
 local RecordDab = function(_mode, _tDab)
   if not s.bSending or Bridge.IsApplying() then
     return
@@ -201,6 +343,7 @@ local RecordDab = function(_mode, _tDab)
   if _mode == nil or not _mode.bMouseHeld then
     return
   end
+  SampleBrushPre(_tDab)
   if #s.tPendingDabs == 0 then
     s.tDabBase = Bridge.GetBase()
   end
@@ -459,6 +602,7 @@ local InstallTerrainHook = function()
         rawset(TerrainEditMode, "__PZ2CoopOriginalTransitionOut", fnOrigOut)
         TerrainEditMode.TransitionOut = function(self, ...)
           FlushPending()
+          FinalizeTerrainStroke()
           if s.tActiveMode == self then
             s.tActiveMode = nil
           end
@@ -528,6 +672,12 @@ local InstallTerrainHook = function()
               pitch = Milli(pitch),
               roll = Milli(roll),
             })
+            if BuildSync.JournalRegion ~= nil then
+              local nHalf = math.max(Cm(sx), Cm(sz)) / 2
+              BuildSync.JournalRegion("terrain", {
+                tArea = {x0 = Cm(x) - nHalf, x1 = Cm(x) + nHalf, z0 = Cm(z) - nHalf, z1 = Cm(z) + nHalf},
+              })
+            end
           end
         end
         return fnPlaced(self, ...)
@@ -587,6 +737,11 @@ local InstallTerrainHook = function()
               pitch = Milli(pitch),
               roll = Milli(roll),
             })
+            if BuildSync.JournalRegion ~= nil then
+              BuildSync.JournalRegion("terrain", {
+                tArea = {x0 = Cm(x) - 5000, x1 = Cm(x) + 5000, z0 = Cm(z) - 5000, z1 = Cm(z) + 5000},
+              })
+            end
           end
         end
         return fnPlaced(self, ...)
@@ -1064,6 +1219,9 @@ TerrainSync.Install = function()
   s.tRemoteQueue = {}
   s.bRemoteJobQueued = false
   s.nFlushTimer = 0
+  s.tStrokePre = nil
+  s.nStrokeCells = 0
+  s.tStrokeArea = nil
   InstallTerrainHook()
   if BuildSync.SetExternalBusyCheck ~= nil then
     BuildSync.SetExternalBusyCheck(IsLocalTerrainBusy)
@@ -1074,6 +1232,7 @@ end
 
 TerrainSync.Uninstall = function()
   FlushPending()
+  FinalizeTerrainStroke()
   if BuildSync.SetExternalBusyCheck ~= nil then
     BuildSync.SetExternalBusyCheck(nil)
   end
@@ -1083,6 +1242,9 @@ TerrainSync.Uninstall = function()
   s.bRemoteJobQueued = false
   s.tActiveMode = nil
   s.tActiveStampMode = nil
+  s.tStrokePre = nil
+  s.nStrokeCells = 0
+  s.tStrokeArea = nil
 end
 
 TerrainSync.ResetSnapshot = function()
@@ -1090,6 +1252,9 @@ TerrainSync.ResetSnapshot = function()
   s.tRemoteQueue = {}
   s.bRemoteJobQueued = false
   s.nFlushTimer = 0
+  s.tStrokePre = nil
+  s.nStrokeCells = 0
+  s.tStrokeArea = nil
 end
 
 TerrainSync.IsIdle = function()
@@ -1103,12 +1268,15 @@ TerrainSync.Update = function(_nDt, _bSending)
   s.nClock = s.nClock + _nDt
   s.bSending = _bSending
   InstallTerrainHook()
+  local bReleased = s.tActiveMode == nil or not s.tActiveMode.bMouseHeld
   if #s.tPendingDabs > 0 then
     s.nFlushTimer = s.nFlushTimer + _nDt
-    local bReleased = s.tActiveMode == nil or not s.tActiveMode.bMouseHeld
     if bReleased or s.nFlushTimer >= c_nFlushInterval then
       FlushPending()
     end
+  end
+  if bReleased and s.tStrokeArea ~= nil then
+    FinalizeTerrainStroke()
   end
   PumpRemoteQueue()
 end
@@ -1123,6 +1291,10 @@ TerrainSync.OnPacket = function(_tMsg)
       Log("terrain stamp without position dropped")
       return true
     end
+    if BuildSync.NoteRemoteEdit ~= nil then
+      local tArea = TerrainSync.PacketArea(d) or {x0 = d.x - 5000, x1 = d.x + 5000, z0 = d.z - 5000, z1 = d.z + 5000}
+      BuildSync.NoteRemoteEdit(tArea, d.x, d.y, d.z, nil, _tMsg.nSender ~= nil)
+    end
     if #s.tRemoteQueue < c_nMaxRemoteQueueDabs then
       table.insert(s.tRemoteQueue, {stamp = d, nSender = _tMsg.nSender, nQ = d.q})
     else
@@ -1134,6 +1306,12 @@ TerrainSync.OnPacket = function(_tMsg)
   if type(d.dabs) ~= "table" or #d.dabs == 0 then
     Log("empty terrain stroke dropped")
     return true
+  end
+  if BuildSync.NoteRemoteEdit ~= nil then
+    local tArea = TerrainSync.PacketArea(d)
+    if tArea ~= nil then
+      BuildSync.NoteRemoteEdit(tArea, nil, nil, nil, nil, _tMsg.nSender ~= nil)
+    end
   end
   local nOxCm = IsFinite(d.ox) and d.ox or 0
   for i = 1, math.min(#d.dabs, c_nMaxReceiveDabs) do

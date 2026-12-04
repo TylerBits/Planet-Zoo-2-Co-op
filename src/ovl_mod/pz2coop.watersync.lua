@@ -527,6 +527,46 @@ local Job_ApplyRemoveLake = function(_tData)
 end
 
 -- ---- detection & diff ------------------------------------------------------------------------------------
+local WaterArea = function(_t)
+  if _t == nil or not (IsFinite(_t.x) and IsFinite(_t.z)) then
+    return nil
+  end
+  return BuildSync.AreaAround ~= nil and BuildSync.AreaAround(_t.x, _t.z, 300) or
+    {x0 = _t.x - 300, x1 = _t.x + 300, z0 = _t.z - 300, z1 = _t.z + 300}
+end
+
+local BuildAddPacket = function(_tSnap)
+  return {
+    k = "water",
+    op = "add",
+    x = _tSnap.x,
+    y = _tSnap.y,
+    z = _tSnap.z,
+    aq = _tSnap.aq,
+    prefab = _tSnap.prefab,
+    surf = _tSnap.surf,
+    under = _tSnap.under,
+    clean = _tSnap.clean,
+    temp = _tSnap.temp,
+    col = _tSnap.col,
+    part = _tSnap.part,
+  }
+end
+
+-- Own undo/redo replay for water: runs both locally and over the network so Ctrl+Z survives partner builds.
+local ReplayWater = function(_tSnap, _bAdd)
+  local tArea = WaterArea(_tSnap)
+  if _bAdd then
+    local tPkt = BuildAddPacket(_tSnap)
+    Bridge.SendPacket(c_nRegionPacket, nil, tPkt)
+    BuildSync.QueueRemote(function() Job_ApplyAddLake(tPkt) end, false, false, tArea)
+  else
+    local tPkt = {k = "water", op = "remove", x = _tSnap.x, y = _tSnap.y, z = _tSnap.z}
+    Bridge.SendPacket(c_nRegionPacket, nil, tPkt)
+    BuildSync.QueueRemote(function() Job_ApplyRemoveLake(tPkt) end, false, false, tArea)
+  end
+end
+
 local ProcessDiff = function()
   local tLakes, gameterrain = ListLakes()
   if tLakes == nil then
@@ -548,6 +588,13 @@ local ProcessDiff = function()
         Bridge.SendPacket(c_nRegionPacket, nil, {
           k = "water", op = "remove", x = tOld.x, y = tOld.y, z = tOld.z,
         })
+        if BuildSync.JournalRegion ~= nil then
+          local tSnapCopy = tOld
+          BuildSync.JournalRegion("water", {
+            tArea = WaterArea(tSnapCopy),
+            fnReplay = function(_bUndo) ReplayWater(tSnapCopy, _bUndo) end,
+          })
+        end
       end
     end
   end
@@ -565,21 +612,14 @@ local ProcessDiff = function()
           BuildSync.Count("sent water add")
           Log(string.format("local water add lake %s (%s) at (%.1f,%.1f,%.1f)", tostring(nLakeID),
             tSnap.surf, tSnap.x / 100, tSnap.y / 100, tSnap.z / 100))
-          Bridge.SendPacket(c_nRegionPacket, nil, {
-            k = "water",
-            op = "add",
-            x = tSnap.x,
-            y = tSnap.y,
-            z = tSnap.z,
-            aq = tSnap.aq,
-            prefab = tSnap.prefab,
-            surf = tSnap.surf,
-            under = tSnap.under,
-            clean = tSnap.clean,
-            temp = tSnap.temp,
-            col = tSnap.col,
-            part = tSnap.part,
-          })
+          Bridge.SendPacket(c_nRegionPacket, nil, BuildAddPacket(tSnap))
+          if BuildSync.JournalRegion ~= nil then
+            local tSnapCopy = tSnap
+            BuildSync.JournalRegion("water", {
+              tArea = WaterArea(tSnapCopy),
+              fnReplay = function(_bUndo) ReplayWater(tSnapCopy, not _bUndo) end,
+            })
+          end
         end
       end
     end
@@ -912,10 +952,14 @@ WaterSync.OnPacket = function(_tMsg)
     Log("water packet without position dropped")
     return true
   end
+  local tArea = WaterArea(d)
+  if BuildSync.NoteRemoteEdit ~= nil then
+    BuildSync.NoteRemoteEdit(tArea, d.x, d.y, d.z, nil, _tMsg.nSender ~= nil)
+  end
   if d.op == "add" then
-    BuildSync.QueueRemote(function() Job_ApplyAddLake(d) end, false)
+    BuildSync.QueueRemote(function() Job_ApplyAddLake(d) end, false, false, tArea)
   elseif d.op == "remove" then
-    BuildSync.QueueRemote(function() Job_ApplyRemoveLake(d) end, false)
+    BuildSync.QueueRemote(function() Job_ApplyRemoveLake(d) end, false, false, tArea)
   else
     Log("unknown water op " .. tostring(d.op))
   end

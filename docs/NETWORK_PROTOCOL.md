@@ -64,7 +64,7 @@ struct PacketHeader {
 
 ```
 
-### Lobby, relay and roles (`src/proxy_dll/peer_hub.hpp`) `[IMPLEMENTED]` (offline-tested; release lobbies hold 2, `build_dll.py --players` makes test builds)
+### Lobby, relay and roles (`src/proxy_dll/peer_hub.hpp`) `[IMPLEMENTED]` (default: 16 players = 4 builders incl. host + up to 12 guests; `build_dll.py --players --builders`)
 - Every guest is connected to the host only. The host stamps `sender` from the connection, checks the sender's role, and
   forwards to the other guests. `0x01` is never forwarded. Host-only types: `0x02 0x03 0x04 0x05 0x11 0x31`.
 - `PLAYER_LIST` (`0x04`, host -> guest): `{self, list = [{slot, role = "host" | "builder" | "viewer", id, name}]}`.
@@ -76,8 +76,9 @@ struct PacketHeader {
   or banned guest's connection is closed with reason 1001 / 1002, which its game shows. A banned Steam ID is refused before
   it is accepted; Steam has no way to remove someone from the lobby itself, so a modified client could keep a lobby slot.
 - A guest more than 64 MB behind on edits is disconnected; a park save does not count.
-- The game's Lua keeps remote players by slot (presence, emotes / props / seats / gates, vehicle seats). Release builds stay at
-  2 players (`PZ2COOP_LOBBY_PLAYERS`) until a 4-PC session has passed.
+- The game's Lua keeps remote players by slot `0..15` (presence, emotes / props / seats / gates, vehicle seats). Default
+  builds support 16 players (`PZ2COOP_LOBBY_PLAYERS=16`) with up to 3 remote builders (`PZ2COOP_MAX_BUILDERS=3`, 4 builders
+  total including host, plus up to 12 guests/viewers). `status` emits both `max_players` and `max_builders`.
 
 ## 4. Core Payload Schemas
 
@@ -129,6 +130,7 @@ Sent by `src/ovl_mod/pz2coop.vehicles.lua` at 20 Hz while the local player occup
 Vehicle: `{k = "vpose", x, y, z, yaw, pitch, roll, spd, steer}`. Non-driving peers validate finite bounds, ignore if
 they are currently driving, and smoothly interpolate the vehicle's world transform while locking seated passenger avatars
 to their calibrated seat anchors.
+Also carries live partner build-intent from `pz2coop.presence.lua` while in build mode (`{k = "bintent", bt = "build"|"bp"|"path"|"fence"|"terrain"|"demolish", bx, by, bz}` or `{k = "bintent"}` to clear); viewers are blocked by `version.dll`.
 
 ### Staff & animal mirror `0x30 k="roster"` / `0x31 k="mobs"` (host -> guest) `[IMPLEMENTED]` (solo-verified)
 `src/ovl_mod/pz2coop.mobsync.lua`. A host ignores both.
@@ -137,8 +139,9 @@ to their calibrated seat anchors.
   gender, age (0 juvenile), hx, hy, hz (habitat anchor, cm)]`. `handle` is an opaque label; the guest binds it by key, else to the
   nearest unmatched animal / staff member of that species / type (rule 3). Only a complete roster without bad rows may create
   missing ones (after 8 s) or remove extra ones (after 20 s and 4 rosters).
-- Poses (Channel 1, every 0.1 s, at most 24 rows): `{k = "mobs", a = rows}`, row = `[handle, x, y, z (cm), forward xyz, up xyz (x1000),
-  inside a staff building (0/1)]`; unchanged rows are re-sent every 2 s.
+- Poses (Channel 1, every 0.1 s, at most 24 rows, distance-tiered around guest cameras): `{k = "mobs", a = rows}`; animal row =
+  `[handle, x, y, z (cm), forward xyz, up xyz (x1000), 0]`, compact staff row = `[handle, x, y, z (cm), yaw (mrad), inside a staff
+  building (0/1)]` (guest accepts both 6- and 11-element rows); unchanged rows are re-sent every 2 s. Not echo-guarded on the host.
 - A staff fire (`0x30 k = "staff", op = "fire"`) carries `h` = that handle.
 - Park visitors (`pz2coop.visitorsync.lua`, solo-verified; host -> guest, a host ignores both):
   - Roster (Channel 0, about every 5 s): `{k = "crowd", n = serial, p = part, c = parts (max 8), t = visitors in the park, x, z, r =
@@ -157,6 +160,10 @@ Building-group deletes put the sender's **group part ID** in `h` as a lookup hin
 save, so loaded IDs usually match. The receiver only deletes that group if its position lies within `r` of the
 sent position (or of the shared position it recorded when it placed the copy); position stays authoritative
 (CLAUDE.md rule 3).
+Loose-part & group-move extensions (`0x20`/`0x21`, `pz2coop.buildsync.lua`):
+- `k = "p"`: single loose part with optional `sc` (scale x1000), `ts`/`tn` (provided custom texture), `st`/`sf` (sign text/font), and `fc` (flat flexicolour array `[tag, r, g, b, ...]`, 0..1000).
+- `k = "pb"`: batched loose parts (`parts = [...]`, up to 16 per packet, bounding box `x, y, z, ex, ez`) applied in one editor `RequestUndoOperation` with 1-by-1 fallback on refusal.
+- `k = "gmove"` (`0x20` only): transform-only translation move for an existing building group (`{h, x, y, z, nx, ny, nz, ex, ez, r, mv}`), avoiding blueprint delete+re-upload when part count and orientation are unchanged.
 
 ### `ACTION_PATH_STAMP` 0x22 — area replace for paths and fences `[IMPLEMENTED]`, fences 2-PC untested (Channel 0 — JSON + optional blueprint)
 `{k = "path" | "fence", x0,y0,z0,x1,y1,z1 = changed area (cm)}` plus

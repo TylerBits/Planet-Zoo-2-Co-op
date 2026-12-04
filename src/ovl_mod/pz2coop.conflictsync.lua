@@ -70,6 +70,9 @@ local EntryOf = function(_nType, _d)
     return {sKind = "ground", bPath = _d.k == "path", bFence = _d.k == "fence",
       tArea = {x0 = _d.x0, x1 = _d.x1, z0 = _d.z0, z1 = _d.z1},
       y0 = IsNum(_d.y0) and _d.y0 or nil, y1 = IsNum(_d.y1) and _d.y1 or nil}
+  elseif _nType == c_nRegion and _d.k == "water" and IsNum(_d.x) and IsNum(_d.z) then
+    return {sKind = "water", tArea = BuildSync.AreaAround(_d.x, _d.z, 300),
+      y0 = IsNum(_d.y) and _d.y or nil, y1 = IsNum(_d.y) and _d.y or nil}
   elseif _nType == c_nTerrain and _d.k == "terrain" then
     local tArea, y = TerrainSync.PacketArea(_d)
     if tArea == nil and IsNum(_d.x) and IsNum(_d.z) then
@@ -77,19 +80,31 @@ local EntryOf = function(_nType, _d)
       y = _d.y
     end
     return tArea ~= nil and {sKind = "ground", tArea = tArea, y0 = IsNum(y) and y or nil, y1 = IsNum(y) and y or nil} or nil
+  elseif _nType == c_nPlaceObject and _d.k == "gmove" and IsNum(_d.x) and IsNum(_d.y) and IsNum(_d.z) then
+    return {sKind = "move", mv = _d.mv, sName = _d.n, tFrom = {x = _d.x, y = _d.y, z = _d.z},
+      tTo = IsNum(_d.nx) and {x = _d.nx, y = _d.ny, z = _d.nz} or nil, bGmove = true}
   elseif _nType == c_nDeleteSpatial and IsNum(_d.mv) and IsNum(_d.x) and IsNum(_d.y) and IsNum(_d.z) then
     return {sKind = "move", mv = _d.mv, sName = _d.n, tFrom = {x = _d.x, y = _d.y, z = _d.z}}
+  elseif _nType == c_nDeleteSpatial and IsNum(_d.x) and IsNum(_d.y) and IsNum(_d.z) then
+    return {sKind = "delete", sName = _d.n, tFrom = {x = _d.x, y = _d.y, z = _d.z}}
   end
   return nil
 end
 
+local SameSpot = function(_a, _b)
+  local dx, dy, dz = _a.x - _b.x, _a.y - _b.y, _a.z - _b.z
+  return dx * dx + dy * dy + dz * dz <= c_nSameObjectCm * c_nSameObjectCm
+end
+
 local Conflicts = function(_tOld, _tNew)
+  if (_tOld.sKind == "move" or _tOld.sKind == "delete") and (_tNew.sKind == "move" or _tNew.sKind == "delete") then
+    if _tOld.sKind == "delete" and _tNew.sKind == "delete" then
+      return false -- concurrent delete of the same object converges cleanly
+    end
+    return _tOld.sName == _tNew.sName and SameSpot(_tOld.tFrom, _tNew.tFrom)
+  end
   if _tOld.sKind ~= _tNew.sKind then
     return false
-  end
-  if _tNew.sKind == "move" then
-    local dx, dy, dz = _tOld.tFrom.x - _tNew.tFrom.x, _tOld.tFrom.y - _tNew.tFrom.y, _tOld.tFrom.z - _tNew.tFrom.z
-    return _tOld.sName == _tNew.sName and dx * dx + dy * dy + dz * dz <= c_nSameObjectCm * c_nSameObjectCm
   end
   return Touch(_tOld.tArea, _tNew.tArea)
 end
@@ -191,7 +206,21 @@ ConflictSync.OnEdit = function(_nSlot, _nType, _d)
     if tOld.nSlot ~= _nSlot and tOld.sId == PlayerId(tOld.nSlot) and not HasSeen(_d.b, tOld.nSlot, tOld.q) and
         Conflicts(tOld, tNew) then
       if tNew.sKind == "move" then
-        s.tLosers[_nSlot .. ":" .. tostring(_d.mv)] = true
+        if tNew.bGmove and tNew.tTo ~= nil then
+          Log("player " .. _nSlot .. "'s group move lost, reporting")
+          Report({[_nSlot] = true, [tOld.nSlot] = true}, "moved object")
+        else
+          s.tLosers[_nSlot .. ":" .. tostring(_d.mv)] = true
+        end
+      elseif tNew.sKind == "delete" then
+        Log("player " .. _nSlot .. "'s delete raced player " .. tOld.nSlot .. "'s move")
+        if tOld.mv ~= nil then
+          s.tLosers[tOld.nSlot .. ":" .. tostring(tOld.mv)] = true
+        end
+        Report({[_nSlot] = true, [tOld.nSlot] = true}, "deleted/moved object")
+      elseif tNew.sKind == "water" then
+        Log("players edited water in one area at once")
+        Report({[_nSlot] = true, [tOld.nSlot] = true}, "water")
       else
         AddHit(tOld)
       end

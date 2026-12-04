@@ -146,8 +146,8 @@ if s == nil then
     tPendingCmd = nil,        -- deferred UI commands ({cmd, arg}) executed safely on Update
     nVehicleScanTimer = 0,
     bHasVehicle = false,
-    tPrevDrivePos = nil,      -- {veh, x, y, z} previous post-step position for vehicle speed modifier
     bAppliedFreeRoam = nil,   -- last veh_free_roam state pushed to vehicle_patch.cpp
+    nAppliedSpeedPct = nil,   -- last veh_speed percentage pushed to vehicle_patch.cpp
   }
   rawset(global, "__PZ2CoopVehiclesState", s)
 end
@@ -2416,7 +2416,6 @@ Vehicles.RecallVehicle = function(_bToOutpost)
       nNewX, nNewY, nNewZ = tx, ty + 0.15, tz
       nNewYaw = WrapAngle(nYaw + math.pi * 0.5)
       if tWorld.transform ~= nil and tWorld.transform.SetTransform ~= nil then
-        s.tPrevDrivePos = nil
         tWorld.transform:SetTransform(nVeh, PoseTransform(nNewX, nNewY, nNewZ, nNewYaw, 0, 0))
         bMovedNearPlayer = true
       end
@@ -2548,105 +2547,6 @@ local AddVehiclePrompts = function()
   return true
 end
 
--- Applies the user's vehicle speed modifier (0.5x..2.5x) along the vehicle's longitudinal travel vector while
--- locally driving, guarding forward/reverse boosts with a physics SphereSweep so the car never clips walls.
-local StepVehicleSpeedMod = function(_nVehicle)
-  if s.nLocalSeat ~= 1 or _nVehicle == nil then
-    s.tPrevDrivePos = nil
-    return
-  end
-  local nPct = tonumber(Pref("veh_speed", 100)) or 100
-  local nMult = math.max(0.5, math.min(2.5, nPct / 100.0))
-  if math.abs(nMult - 1.0) < 0.001 then
-    s.tPrevDrivePos = nil
-    return
-  end
-  local tWorld = WorldAPIs()
-  local trApi = tWorld and tWorld.transform
-  if trApi == nil or trApi.CalculateWorldTransform == nil or trApi.SetTransform == nil then
-    return
-  end
-  local trVeh = trApi:CalculateWorldTransform(_nVehicle)
-  if trVeh == nil then
-    return
-  end
-  local x, y, z = ReadVec3(trVeh.GetPos and trVeh:GetPos() or (trVeh.Pos and trVeh:Pos()))
-  if x == nil then
-    return
-  end
-  local prev = s.tPrevDrivePos
-  if prev == nil or prev.veh ~= _nVehicle then
-    s.tPrevDrivePos = {veh = _nVehicle, x = x, y = y, z = z}
-    return
-  end
-  local dx, dz = x - prev.x, z - prev.z
-  local dHorizSq = dx * dx + dz * dz
-  if dHorizSq < 1e-6 or dHorizSq > 16.0 then
-    s.tPrevDrivePos = {veh = _nVehicle, x = x, y = y, z = z}
-    return
-  end
-  local fx, fy, fz = ReadVec3(trVeh.GetF and trVeh:GetF())
-  if fx == nil then
-    s.tPrevDrivePos = {veh = _nVehicle, x = x, y = y, z = z}
-    return
-  end
-  local fHoriz = math.sqrt(fx * fx + fz * fz)
-  if fHoriz < 0.05 then
-    s.tPrevDrivePos = {veh = _nVehicle, x = x, y = y, z = z}
-    return
-  end
-  local fhx, fhz = fx / fHoriz, fz / fHoriz
-  local dFwd = dx * fhx + dz * fhz
-  local dExtra = dFwd * (nMult - 1.0)
-  if math.abs(dExtra) > 0.0005 then
-    local tx = x + fhx * dExtra
-    local tz = z + fhz * dExtra
-    local ty = y + fy * dExtra
-    local bBlocked = false
-    if nMult > 1.0 and api.physics ~= nil and api.physics.SphereSweep ~= nil and
-      api.entity ~= nil and api.entity.FindEntityByName ~= nil then
-      local nPhys = api.entity.FindEntityByName("MainPhysicsWorld")
-      local p = api.physics
-      local nFlags = (p.Flag_Building or 0) + (p.Flag_Scenery or 0) + (p.Flag_Tree_trunk or 0)
-      if nPhys ~= nil and nFlags > 0 then
-        local nDir = dExtra >= 0 and 1 or -1
-        local bSwOk, tHits = pcall(p.SphereSweep, nPhys,
-          Vector3:new(x + fhx * nDir * 1.1, y + 0.9, z + fhz * nDir * 1.1),
-          Vector3:new(tx + fhx * nDir * 1.6, ty + 0.9, tz + fhz * nDir * 1.6),
-          0.85, nFlags, 4)
-        if bSwOk and type(tHits) == "table" then
-          for _, h in ipairs(tHits) do
-            local nHitId = type(h) == "table" and (h.nEntityID or h.entityID) or nil
-            if nHitId ~= _nVehicle and nHitId ~= s.nVehPhysEnt then
-              bBlocked = true
-              break
-            end
-          end
-        end
-      end
-    end
-    if not bBlocked then
-      local bCu, CameraUtils = pcall(require, "Components.Cameras.CameraUtils")
-      if bCu and type(CameraUtils) == "table" and CameraUtils.FocusRaycast ~= nil and
-        tWorld.CameraModeManager ~= nil and tWorld.CameraModeManager.GetVoxelTerrainID ~= nil then
-        local nTerr = tWorld.CameraModeManager:GetVoxelTerrainID()
-        if nTerr ~= nil then
-          local vHit = CameraUtils.FocusRaycast(tWorld, nTerr, Vector3:new(tx, y + 1.5, tz),
-            Vector3:new(0, -1, 0), true, true, true)
-          local _, hy = ReadVec3(vHit)
-          if hy ~= nil and math.abs(hy - ty) <= 0.65 then
-            ty = hy
-          end
-        end
-      end
-      local yaw, pitch, roll = ExtractTransformYPR(trVeh)
-      trApi:SetTransform(_nVehicle, PoseTransform(tx, ty, tz, yaw, pitch, roll))
-      x, y, z = tx, ty, tz
-    end
-  end
-  s.tPrevDrivePos = {veh = _nVehicle, x = x, y = y, z = z}
-end
-
 local InstallDriveModeWrap = function()
   local bOk, DriveVehicleUIMode = pcall(require, "Editors.Vehicle.DriveVehicleUIMode")
   if not bOk or type(DriveVehicleUIMode) ~= "table" or
@@ -2766,7 +2666,6 @@ local InstallDriveModeWrap = function()
     s.bLightsKeyWasDown = false
     s.bExitInFlight = false
     s.tDriveModeSelf = nil
-    s.tPrevDrivePos = nil
     local r = fnOrigOut(self, ...)
     self.nAvatar = nSavedAvatar
     return r
@@ -2814,9 +2713,6 @@ local InstallDriveModeWrap = function()
       -- Keep passenger avatar seated smoothly at vehicle's local seat transform & live-calibrate neck height.
       if s.nLocalSeat ~= nil and s.nLocalSeat ~= 1 then
         SyncOwnPassengerAvatar(self.nVehicle)
-        s.tPrevDrivePos = nil
-      else
-        StepVehicleSpeedMod(self.nVehicle)
       end
       -- Auto-open guest/safari/habitat gates when facing the entrance & enable portal pass-through.
       if Pref("veh_auto_gates", true) then
@@ -3295,6 +3191,15 @@ Vehicles.SyncFreeRoamSetting = function()
   end
 end
 
+Vehicles.SyncSpeedSetting = function()
+  local nPct = tonumber(Pref("veh_speed", 100)) or 100
+  nPct = math.max(50, math.min(250, math.floor(nPct + 0.5)))
+  s.nAppliedSpeedPct = nPct
+  if Bridge.SendCommand ~= nil then
+    Bridge.SendCommand("veh_speed", {pct = tostring(nPct)})
+  end
+end
+
 Vehicles.Install = function()
   if s.bInstalled then
     return
@@ -3310,8 +3215,10 @@ Vehicles.Install = function()
     Presence.SetVehiclePromptProvider(Vehicles.FindClosestSeatPrompt)
   end
   -- Apply car forced-boundary setting (4..25 m lookahead auto-brake & habitat keep-out)
-  -- in Sandbox/Challenge/Career parks while leaving real physical wall collisions intact.
+  -- and native CarPhysics speed multiplier in Sandbox/Challenge/Career parks while leaving
+  -- real physical wall collisions intact.
   Vehicles.SyncFreeRoamSetting()
+  Vehicles.SyncSpeedSetting()
   Log("installed")
 end
 
@@ -3319,9 +3226,10 @@ Vehicles.Uninstall = function()
   UninstallOutpostUndoWrap()
   DestroyRailColliders()
   s.bAppliedFreeRoam = nil
-  s.tPrevDrivePos = nil
+  s.nAppliedSpeedPct = nil
   if Bridge.SendCommand ~= nil then
     Bridge.SendCommand("veh_bounds", {remove = "0"})
+    Bridge.SendCommand("veh_speed", {pct = "100"})
   end
   ReleaseAutoGate()
   RestoreVehicleIgnoredCollisions(s.nVehicle)
@@ -3471,9 +3379,13 @@ Vehicles.Update = function(_nDt, _bActive)
   local nDt = type(_nDt) == "number" and _nDt > 0 and _nDt or (1 / 60)
   s.nClock = (s.nClock or 0) + nDt
 
-  -- Keep vehicle free-roam patch synchronized once prefs arrive from DLL or change at runtime.
+  -- Keep vehicle free-roam and native speed patches synchronized once prefs arrive from DLL or change at runtime.
   if s.bAppliedFreeRoam ~= Pref("veh_free_roam", true) then
     Vehicles.SyncFreeRoamSetting()
+  end
+  local nWantSpeedPct = tonumber(Pref("veh_speed", 100)) or 100
+  if s.nAppliedSpeedPct ~= nWantSpeedPct then
+    Vehicles.SyncSpeedSetting()
   end
 
   -- A guest whose park just started knows no riders, and whoever saw it ride before the load still has it seated.

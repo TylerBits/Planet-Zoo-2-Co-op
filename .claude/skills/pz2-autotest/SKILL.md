@@ -14,10 +14,12 @@ the required plan(s), and the last autotest lines in diag.log. Need a function's
 only. Edit large files with targeted Edit calls, never by rewriting them.
 
 ## 2. Offline (seconds)
-`python tools/run_all_tests.py --quiet`: one line on PASS, failing checks with output on FAIL. Pure path/box logic
-lives in `src/ovl_mod/pz2coop.regionsync_logic.lua` and is covered by `tools/test_regionsync.py` (including the
-retail snapshot replay) and the mutation check (`tools/test_assertion_quality.py`). Reproduce a bug here first when
-it can be expressed offline.
+`python tools/run_all_tests.py --quiet`: runs `lua syntax` first as a ~0.2s gate, then parallel history-ordered checks
+(slowest & recently-failed first). Use `--fast` while iterating on one module (~1s, dirty-file checks only; never
+stamps) and `-x` (`--fail-fast`) to stop on first failure; run the full suite once at the end to mint `offline_stamp.json`.
+Pure path/box logic lives in `src/ovl_mod/pz2coop.regionsync_logic.lua` and is covered by `tools/test_regionsync.py`
+(including the retail snapshot replay) and the mutation check (`tools/test_assertion_quality.py`). Reproduce a bug here
+first when it can be expressed offline.
 
 **Stop here when the change needs no game** (AGENTS.md rule 10, "Test level by change"). `agent_status.py` then shows
 `plan(s) (none, offline only)`. `run_all_tests.py` rebuilds the C++ selftest by itself when a C++ source is newer.
@@ -62,6 +64,18 @@ Run only the plans the Stop hook names for this session, once, at the end of the
 No live PASS? Say "offline only, NOT verified in game". Never loosen an assertion to get a PASS.
 
 ## Reading a FAIL
-The runner prints `FAIL` problems, `SIGNATURES:` (deduplicated error lines with counts and first line), crash
-frames, and `DIAG_SLICE: diag.log:L<a>-L<b>`. Read only that slice of
-`<game>\PZ2Coop\diag.log`. Crash dumps: `python tools/crashdump_info.py <dmp>`.
+The runner prints `FAIL` problems, `SIGNATURES:` (deduplicated error lines with counts, first line, and auto-resolved
+`src/ovl_mod/<file>.lua:<line>` when available), up to 2 capped `KNOWN_FIX_HINT:` lines from `docs/AUTOTEST_LESSONS.md`
+and `build/autotest_learned.json`, crash frames, and `DIAG_SLICE: diag.log:L<a>-L<b>`. Read `KNOWN_FIX_HINT:` and the
+resolved `file:line` first before grepping; read only the `DIAG_SLICE` of `<game>\PZ2Coop\diag.log`. Crash dumps:
+`python tools/crashdump_info.py <dmp>`.
+
+## 5. Self-improvement & optimization (zero extra turns during normal fixes)
+- Every offline and live run automatically records timing & failure telemetry (`build/offline_history.jsonl`,
+  `build/autotest_history.jsonl`) to optimize parallel check ordering and cold/warm adaptive timeouts.
+- When a previously failing plan passes after a code edit, `test_live_game.py` auto-learns `signature -> edited files`
+  locally in `build/autotest_learned.json` (no extra AI turn, no dirty git files).
+- For fast multi-plan iteration, pass `--fast-batch` to group compatible zoo types (`flat`/`baseline`/`career`, quit last).
+- Only when `agent_status.py` flags a `learn:` alert (or periodically), run `python tools/autotest_learn.py report` to
+  spot `plan_s` regressions or flaky plans, and promote proven permanent fixes with
+  `python tools/autotest_learn.py promote --sig "..." --cause "..." --fix "..."`.

@@ -47,6 +47,7 @@ local w = {
   transform = {
     HasTransform = function(_, e) return pos[e] ~= nil end,
     CalculateWorldTransform = function(_, e)
+      transformCalls = (transformCalls or 0) + 1
       local p = pos[e]
       return {ToLocal = function(_, tr) return tr end, GetPos = function() return vec(p[1], p[2], p[3]) end, GetF = function() return vec(1, 0, 0) end,
         GetU = function() return vec(0, 1, 0) end}
@@ -91,9 +92,10 @@ local stubs = {
   ["PZ2Coop.Bridge"] = {
     Log = function(t) table.insert(log, t) end, GetRole = function() return role end,
     IsPeerConnected = function() return connected end, IsLoopback = function() return false end,
-    IsApplying = function() return applying end,
+    IsApplying = function() return applying end, GetPlayers = function() return PLAYERS or {} end,
     SendPacket = function(n, _, d) table.insert(packets, {n = n, d = d}) end,
   },
+  ["PZ2Coop.Presence"] = {GetFriendPose = function(n) return POSES and POSES[n] or friend end},
   ["PZ2Coop.VisitorSync"] = {TakeRows = function() return visitorRows end, OnRows = function(v) visitorRx = v end},
   ["PZ2Coop.BuildSync"] = {Count = function() end, GetTool = function() return "Select" end},
   ["PZ2Coop.StaffSync"] = {
@@ -301,9 +303,62 @@ def main() -> int:
     h.tick(5)
     assert h.Mob.GetStats().nBound == 0 and host.eval("settings.EnableDeath") is None and not h.mirrorFlag
 
-    for rt in (host, guest):
+    # 7) compact staff rows (6 numbers), wake-from-idle nDur, distance-tiered streaming & transform budget
+    opt_h, opt_g = peer("host"), peer("client")
+    oh, og = opt_h.globals(), opt_g.globals()
+    oh.friend = opt_h.table(x=0, z=0)
+    oh.addAnimal(101, "Lion", "guid-101", 10, 0)
+    oh.addStaff(201, "Keeper", "K1", 12, 0)
+    og.addAnimal(501, "Lion", "guid-101", 10, 0)
+    og.addStaff(601, "Keeper", "K1", 12, 0)
+    rows = to_py(oh.Mob.BuildRows())
+    by_id = {r[0]: r for r in rows}
+    assert len(by_id[101]) == 11 and len(by_id[201]) == 6, by_id
+    advance(opt_h, opt_g, 1.5)
+    # Stand idle for > 2.5 s, then take one 0.16 m step: must wake immediately (nDur capped at 0.2 s, not 1.0 s)
+    advance(opt_h, opt_g, 2.6)
+    og.clearCalls()
+    oh.setPos(201, 12.16, 1, 0)
+    advance(opt_h, opt_g, 0.2)
+    assert to_py(og.lastCall("State", 5601))[2] == "InCrowd", "staff did not wake immediately after idle"
+    assert abs(opt_g.eval("pos[5601][1]") - 12.16) < 0.03, opt_g.eval("pos[5601][1]")
+
+    # Distance tiers: 15 near (<40m), 20 mid (60m), 25 far (150m) all moving; near gets more updates & far never starves
+    tier_h = peer("host")
+    th = tier_h.globals()
+    th.friend = tier_h.table(x=0, z=0)
+    for i in range(1, 16):
+        th.addAnimal(i, "Lion", f"g-{i}", 10 + i, 0)
+    for i in range(16, 36):
+        th.addAnimal(i, "Lion", f"g-{i}", 60 + (i - 16), 0)
+    for i in range(36, 61):
+        th.addAnimal(i, "Lion", f"g-{i}", 150 + (i - 36), 0)
+    th.tick(1)
+    drain(tier_h)
+    counts = {i: 0 for i in range(1, 61)}
+    max_transforms = 0
+    for step in range(25):
+        for i in range(1, 61):
+            x0 = 10 + i if i <= 15 else (60 + (i - 16) if i <= 35 else 150 + (i - 36))
+            th.setPos(1000 + i, x0, 1, (step + 1) * 0.2)
+        th.transformCalls = 0
+        th.tick(1)
+        # Skip the 1.0 s cache refresh ticks when measuring steady-state per-tick transform count
+        if (step + 1) % 10 != 0:
+            max_transforms = max(max_transforms, int(th.transformCalls))
+        for n, d in drain(tier_h):
+            if n == 0x31:
+                for r in d["a"]:
+                    counts[r[0]] += 1
+    near_avg = sum(counts[i] for i in range(1, 16)) / 15
+    mid_avg = sum(counts[i] for i in range(16, 36)) / 20
+    far_avg = sum(counts[i] for i in range(36, 61)) / 25
+    assert near_avg > mid_avg * 2 and mid_avg > far_avg and min(counts.values()) >= 1, (near_avg, mid_avg, far_avg, min(counts.values()))
+    assert max_transforms <= 30, f"transformed too many entities on a pose tick: {max_transforms}"
+
+    for rt in (host, guest, opt_h, opt_g, tier_h):
         assert not rt.globals().hasLog("error"), list(rt.globals().log.values())
-    print("ok: mob sync (bind, overlay, staff, reconcile, quiet, trust)")
+    print("ok: mob sync (bind, overlay, staff, reconcile, quiet, trust, lod)")
     return 0
 
 

@@ -202,7 +202,8 @@ Plan.Register = function(ctx)
       local tList = {}
       for _, tRow in ipairs(M.BuildRows()) do
         local nEnt = M.GetEntity(tRow[1])
-        local nVis = nEnt ~= nil and M.GetKind(tRow[1]) == 2 and tRow[11] == 0 and M.GetShown(tRow[1]) or nil
+        local bOut = (#tRow == 6 and tRow[6] == 0) or (#tRow == 11 and tRow[11] == 0)
+        local nVis = nEnt ~= nil and M.GetKind(tRow[1]) == 2 and bOut and M.GetShown(tRow[1]) or nil
         if nVis ~= nil then
           local x, y, z = Pos(nEnt)
           table.insert(tList, {h = tRow[1], nEnt = nEnt, nVis = nVis, x = x, y = y, z = z})

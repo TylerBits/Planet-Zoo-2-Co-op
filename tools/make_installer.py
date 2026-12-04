@@ -9,8 +9,10 @@ Windows "Extract All" always adds a folder named after the zip, so extracting st
 puts version.dll next to PlanetZoo2.exe. The README therefore says: extract anywhere, then copy + paste.
 No installer (.exe / .bat): players distrust them and unsigned ones trip AV / SmartScreen.
 
-  python tools/make_installer.py
+  python tools/make_installer.py          # release zip: dist/PZ2Coop.zip (default 16-player / 4-builder DLL)
+  python tools/make_installer.py --beta   # beta zip: dist/PZ2Coop-beta-<N>p.zip (2-16 players, solo test stripped)
 """
+import re
 import sys
 import zipfile
 from pathlib import Path
@@ -67,24 +69,34 @@ def crlf(text: str) -> str:
 
 
 def main() -> int:
+    beta = "--beta" in sys.argv
     if not DLL_PATH.is_file():
         sys.exit(f"build version.dll first ({DLL_PATH})")
-    cache = DLL_PATH.parents[1] / "CMakeCache.txt"
-    if "PZ2COOP_LOBBY_PLAYERS:STRING=2\n" not in cache.read_text(encoding="utf-8", errors="replace"):
-        sys.exit("[make_installer] version.dll is not a release build (rooms of 2): run python tools/build_dll.py")
-    pack = build()
-    OUT.parent.mkdir(parents=True, exist_ok=True)
+    cache_text = (DLL_PATH.parents[1] / "CMakeCache.txt").read_text(encoding="utf-8", errors="replace")
+    m_players = re.search(r"^PZ2COOP_LOBBY_PLAYERS:STRING=(\d+)$", cache_text, re.M)
+    m_builders = re.search(r"^PZ2COOP_MAX_BUILDERS:STRING=(\d+)$", cache_text, re.M)
+    players = int(m_players.group(1)) if m_players else 0
+    builders = int(m_builders.group(1)) if m_builders else 1
+    if not 2 <= players <= 16:
+        sys.exit(f"[make_installer] unexpected PZ2COOP_LOBBY_PLAYERS={players} in CMakeCache.txt")
+    if not beta and players not in (2, 16):
+        sys.exit("[make_installer] version.dll has a non-standard player cap: run python tools/build_dll.py "
+                 "(or pass --beta for a custom beta zip)")
+    out = REPO / "dist" / (f"PZ2Coop-beta-{players}p.zip" if beta else "PZ2Coop.zip")
+    pack = build(release=True)
+    out.parent.mkdir(parents=True, exist_ok=True)
     # CLAUDE.md rule 8: the filled overlay holds Frontier code; only the template + patches may ship.
     banned = [f for f in pack.rglob("*") if f.suffix.lower() in (".ppuipkg",) or f.name.lower() == "pz2coopui.ovl"]
     if banned:
         sys.exit(f"[make_installer] refusing to zip Frontier-derived files: {banned}")
-    with zipfile.ZipFile(OUT, "w", zipfile.ZIP_DEFLATED) as z:
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         z.write(DLL_PATH, "version.dll")
         for f in sorted(pack.rglob("*")):
             if f.is_file():
                 z.write(f, f"Win64/ovldata/{PACK_NAME}/{f.relative_to(pack).as_posix()}")
         z.writestr("PZ2Coop-README.txt", crlf(README))
-    print(f"[make_installer] wrote {OUT} ({OUT.stat().st_size // 1024} KB)")
+    label = f"{players} players, max {builders} remote builder(s), solo test stripped"
+    print(f"[make_installer] wrote {out} ({out.stat().st_size // 1024} KB; {label})")
     return 0
 
 

@@ -70,6 +70,31 @@ std::optional<std::uint64_t> decodeRoomCode(std::string_view code) {
     return kLobbyIdPrefix | value;
 }
 
+std::optional<std::uint64_t> parseConnectLobby(std::string_view text) {
+    constexpr std::string_view kKey = "+connect_lobby";
+    std::size_t pos = text.find(kKey);
+    if (pos == std::string_view::npos) {
+        return std::nullopt;
+    }
+    pos += kKey.size();
+    while (pos < text.size() && (text[pos] == ' ' || text[pos] == '\t' || text[pos] == '=' || text[pos] == '"')) {
+        ++pos;
+    }
+    std::size_t end = pos;
+    while (end < text.size() && text[end] >= '0' && text[end] <= '9') {
+        ++end;
+    }
+    if (end == pos) {
+        return std::nullopt;
+    }
+    std::uint64_t lobby = 0;
+    const auto [ptr, ec] = std::from_chars(text.data() + pos, text.data() + end, lobby);
+    if (ec != std::errc{} || ptr != text.data() + end || lobby == 0) {
+        return std::nullopt;
+    }
+    return lobby;
+}
+
 std::string jsonGetString(std::string_view json, std::string_view key) {
     const std::string needle = "\"" + std::string(key) + "\"";
     std::size_t p = json.find(needle);
@@ -172,8 +197,10 @@ constexpr std::int32_t kLobbyTypeFriendsOnly = 1;
 constexpr std::int32_t kLobbyTypePublic = 2;
 constexpr int kFriendFlagImmediate = 4;
 constexpr int kPersonaStateOffline = 0;
-constexpr int kCallbackLobbyEnter = 504;   // k_iSteamMatchmakingCallbacks + 4
-constexpr int kCallbackLobbyCreated = 513; // k_iSteamMatchmakingCallbacks + 13
+constexpr int kCallbackGameLobbyJoinRequested = 333;        // k_iSteamFriendsCallbacks + 33
+constexpr int kCallbackGameRichPresenceJoinRequested = 337; // k_iSteamFriendsCallbacks + 37
+constexpr int kCallbackLobbyEnter = 504;                    // k_iSteamMatchmakingCallbacks + 4
+constexpr int kCallbackLobbyCreated = 513;                  // k_iSteamMatchmakingCallbacks + 13
 constexpr std::uint32_t kChatRoomEnterSuccess = 1;
 constexpr std::int32_t kIdentityTypeSteamID = 16;
 constexpr std::int32_t kConfigCallbackConnectionStatusChanged = 201;
@@ -187,6 +214,10 @@ constexpr std::int32_t kStateProblemDetectedLocally = 5;
 constexpr int kEndReasonAppGeneric = 1000;
 constexpr int kEndReasonKicked = 1001; // application range: tells the guest why the host closed it
 constexpr int kEndReasonBanned = 1002;
+constexpr int kEndReasonHostLeft = 1003;
+constexpr int kEndReasonSessionFull = 1004;
+constexpr int kEndReasonVersionMismatch = 1005;
+constexpr int kEndReasonNotLobbyMember = 1006;
 constexpr int kVirtualPort = 0;
 
 #pragma pack(push, 1)
@@ -277,6 +308,30 @@ struct FriendGameInfo {
 static_assert(sizeof(FriendGameInfo) == 24);
 static_assert(offsetof(FriendGameInfo, lobby) == 16);
 
+#pragma pack(push, 8)
+struct GameLobbyJoinRequested {
+    std::uint64_t lobby;
+    std::uint64_t friendId;
+};
+struct GameRichPresenceJoinRequested {
+    std::uint64_t friendId;
+    char connect[256];
+};
+#pragma pack(pop)
+static_assert(sizeof(GameLobbyJoinRequested) == 16);
+static_assert(sizeof(GameRichPresenceJoinRequested) == 264);
+
+// Binary-compatible with Steamworks SDK CCallbackBase (x64 MSVC, no virtual destructor).
+class CallbackBase {
+public:
+    virtual void Run(void* pvParam) = 0;
+    virtual void Run(void* pvParam, bool bIOFailure, SteamAPICall_t hSteamAPICall) = 0;
+    virtual int GetCallbackSizeBytes() = 0;
+
+    std::uint8_t m_nCallbackFlags = 0;
+    int m_iCallback = 0;
+};
+
 // SteamNetConnectionRealTimeStatus_t: only m_nPing (offset 4) is read; the buffer is oversized so a
 // newer struct layout can never overrun it.
 struct RealTimeStatus {
@@ -327,7 +382,13 @@ struct Api {
     int (*GetFriendPersonaState)(void*, std::uint64_t) = nullptr;
     bool (*GetFriendGamePlayed)(void*, std::uint64_t, FriendGameInfo*) = nullptr;
     bool (*InviteUserToLobby)(void*, std::uint64_t, std::uint64_t) = nullptr;
+    bool (*InviteUserToGame)(void*, std::uint64_t, const char*) = nullptr;
+    bool (*SetRichPresence)(void*, const char*, const char*) = nullptr;
+    void (*ClearRichPresence)(void*) = nullptr;
     bool (*SetLobbyType)(void*, std::uint64_t, std::int32_t) = nullptr;
+    bool (*SetLobbyJoinable)(void*, std::uint64_t, bool) = nullptr;
+    bool (*SetLobbyData)(void*, std::uint64_t, const char*, const char*) = nullptr;
+    void (*RegisterCallback)(CallbackBase*, int) = nullptr;
     std::int32_t (*GetConnectionRealTimeStatus)(void*, HSteamNetConnection, RealTimeStatus*, int, void*) = nullptr;
     std::uint32_t (*GetAppID)(void*) = nullptr;
     void* user = nullptr;
@@ -388,7 +449,13 @@ bool resolve(Api& api) {
     load(api.GetFriendPersonaState, "SteamAPI_ISteamFriends_GetFriendPersonaState");
     load(api.GetFriendGamePlayed, "SteamAPI_ISteamFriends_GetFriendGamePlayed");
     load(api.InviteUserToLobby, "SteamAPI_ISteamMatchmaking_InviteUserToLobby");
+    load(api.InviteUserToGame, "SteamAPI_ISteamFriends_InviteUserToGame");
+    load(api.SetRichPresence, "SteamAPI_ISteamFriends_SetRichPresence");
+    load(api.ClearRichPresence, "SteamAPI_ISteamFriends_ClearRichPresence");
     load(api.SetLobbyType, "SteamAPI_ISteamMatchmaking_SetLobbyType");
+    load(api.SetLobbyJoinable, "SteamAPI_ISteamMatchmaking_SetLobbyJoinable");
+    load(api.SetLobbyData, "SteamAPI_ISteamMatchmaking_SetLobbyData");
+    load(api.RegisterCallback, "SteamAPI_RegisterCallback");
     load(api.GetConnectionRealTimeStatus, "SteamAPI_ISteamNetworkingSockets_GetConnectionRealTimeStatus");
     load(api.GetAppID, "SteamAPI_ISteamUtils_GetAppID");
     api.user = findOrCreateUserInterface(user, kUserVersion);
@@ -429,6 +496,65 @@ struct StatusEvent {
 };
 std::mutex g_statusMutex;
 std::vector<StatusEvent> g_statusEvents;
+std::mutex g_inviteMutex;
+std::uint64_t g_pendingInviteLobby = 0;
+
+void queueInviteLobby(std::uint64_t lobby, const char* source) {
+    if (lobby == 0) {
+        return;
+    }
+    {
+        std::lock_guard lock(g_inviteMutex);
+        g_pendingInviteLobby = lobby;
+    }
+    diagLog(std::string("steam: queued invite lobby ") + std::to_string(lobby) + " from " + source);
+}
+
+class LobbyJoinCallback final : public steam::CallbackBase {
+public:
+    void Run(void* pvParam) override {
+        if (pvParam == nullptr) {
+            return;
+        }
+        const auto* cb = static_cast<const steam::GameLobbyJoinRequested*>(pvParam);
+        queueInviteLobby(cb->lobby, "GameLobbyJoinRequested_t");
+    }
+    void Run(void* pvParam, bool, steam::SteamAPICall_t) override { Run(pvParam); }
+    int GetCallbackSizeBytes() override { return static_cast<int>(sizeof(steam::GameLobbyJoinRequested)); }
+};
+
+class RichPresenceJoinCallback final : public steam::CallbackBase {
+public:
+    void Run(void* pvParam) override {
+        if (pvParam == nullptr) {
+            return;
+        }
+        const auto* cb = static_cast<const steam::GameRichPresenceJoinRequested*>(pvParam);
+        const std::size_t len = strnlen(cb->connect, sizeof(cb->connect));
+        if (const auto lobby = parseConnectLobby(std::string_view(cb->connect, len))) {
+            queueInviteLobby(*lobby, "GameRichPresenceJoinRequested_t");
+        }
+    }
+    void Run(void* pvParam, bool, steam::SteamAPICall_t) override { Run(pvParam); }
+    int GetCallbackSizeBytes() override { return static_cast<int>(sizeof(steam::GameRichPresenceJoinRequested)); }
+};
+
+LobbyJoinCallback g_lobbyJoinCallback;
+RichPresenceJoinCallback g_richPresenceJoinCallback;
+
+void checkCommandLineInvite() {
+    const wchar_t* cmd = GetCommandLineW();
+    if (cmd == nullptr) {
+        return;
+    }
+    std::string narrow;
+    for (const wchar_t* p = cmd; *p != L'\0'; ++p) {
+        narrow.push_back(*p < 0x80 ? static_cast<char>(*p) : ' ');
+    }
+    if (const auto lobby = parseConnectLobby(narrow)) {
+        queueInviteLobby(*lobby, "command_line");
+    }
+}
 
 void onConnectionStatusChanged(steam::SteamNetConnectionStatusChangedCallback* cb) {
     const std::uint64_t remote =
@@ -521,13 +647,23 @@ using Clock = std::chrono::steady_clock;
 
 constexpr int kLobbyPlayers = PZ2COOP_LOBBY_PLAYERS;
 static_assert(kLobbyPlayers >= 2 && kLobbyPlayers <= static_cast<int>(kMaxPlayers));
+constexpr int kMaxBuilders = PZ2COOP_MAX_BUILDERS;
+static_assert(kMaxBuilders >= 0 && kMaxBuilders <= static_cast<int>(kMaxPlayers) - 1);
 
 constexpr const char* kWhyKicked = "removed by the host";
 constexpr const char* kWhyBanned = "banned by the host";
 
-// "kicked" / "banned" for a connection the host ended on purpose, else nullptr.
+// Distinct close reason for a connection ended on purpose, else nullptr.
 const char* removalOf(int endReason) {
-    return endReason == steam::kEndReasonKicked ? "kicked" : endReason == steam::kEndReasonBanned ? "banned" : nullptr;
+    switch (endReason) {
+    case steam::kEndReasonKicked: return "kicked";
+    case steam::kEndReasonBanned: return "banned";
+    case steam::kEndReasonHostLeft: return "host_left";
+    case steam::kEndReasonSessionFull: return "session_full";
+    case steam::kEndReasonVersionMismatch: return "version_mismatch";
+    case steam::kEndReasonNotLobbyMember: return "not_lobby_member";
+    default: return nullptr;
+    }
 }
 
 class Session {
@@ -535,6 +671,8 @@ public:
     Session() {
         std::ifstream in(prefsPath(), std::ios::binary);
         prefs_ = CoopPrefs::parse(std::string(std::istreambuf_iterator<char>(in), {}));
+        lobbyType_ = prefs_.defaultPrivacy == "public" ? steam::kLobbyTypePublic : steam::kLobbyTypeFriendsOnly;
+        checkCommandLineInvite();
     }
 
     [[noreturn]] void run() {
@@ -566,6 +704,12 @@ public:
                     api_.InitRelayNetworkAccess(api_.networkingUtils);
                     diagLog("steam: InitRelayNetworkAccess called");
                 }
+                if (api_.RegisterCallback && !inviteCallbacksRegistered_) {
+                    api_.RegisterCallback(&g_lobbyJoinCallback, steam::kCallbackGameLobbyJoinRequested);
+                    api_.RegisterCallback(&g_richPresenceJoinCallback, steam::kCallbackGameRichPresenceJoinRequested);
+                    inviteCallbacksRegistered_ = true;
+                    diagLog("steam: registered invite join callbacks (333, 337)");
+                }
                 emit(R"({"event":"steam_ready"})");
             }
         }
@@ -574,6 +718,15 @@ public:
             pollPendingCall();
             processStatusEvents(now);
             receive();
+            std::uint64_t inviteLobby = 0;
+            {
+                std::lock_guard invLock(g_inviteMutex);
+                inviteLobby = g_pendingInviteLobby;
+                g_pendingInviteLobby = 0;
+            }
+            if (inviteLobby != 0) {
+                emit(R"({"event":"invite_join","lobby":")" + std::to_string(inviteLobby) + "\"}");
+            }
         }
         drainOutgoing();
         if (ready_) {
@@ -628,8 +781,17 @@ private:
             emitStatus();
         } else if (cmd == "invite") {
             const auto friendId = parseU64(jsonGetString(json, "id"));
-            if (!friendId || !ready_ || role_ != Role::Host || lobby_ == 0 || !api_.InviteUserToLobby ||
-                !api_.InviteUserToLobby(api_.matchmaking, lobby_, *friendId)) {
+            if (!friendId || !ready_ || role_ != Role::Host || lobby_ == 0) {
+                emitError("invite_failed");
+                return;
+            }
+            updateRichPresence();
+            bool sent = api_.InviteUserToLobby && api_.InviteUserToLobby(api_.matchmaking, lobby_, *friendId);
+            if (!sent && api_.friends && api_.InviteUserToGame) {
+                const std::string connectStr = "+connect_lobby " + std::to_string(lobby_);
+                sent = api_.InviteUserToGame(api_.friends, *friendId, connectStr.c_str());
+            }
+            if (!sent) {
                 emitError("invite_failed");
                 return;
             }
@@ -642,7 +804,11 @@ private:
             if (slot < 0 || (cmd == "set_role" && want != "builder" && want != "viewer")) {
                 emitError("invalid_player");
             } else if (cmd == "set_role") {
-                hub_.setRole(static_cast<std::size_t>(slot), want == "viewer" ? PeerRole::Viewer : PeerRole::Builder);
+                const PeerRole targetRole = want == "viewer" ? PeerRole::Viewer : PeerRole::Builder;
+                if (!hub_.setRole(static_cast<std::size_t>(slot), targetRole, static_cast<std::size_t>(kMaxBuilders))) {
+                    emitError("invalid_player");
+                    return;
+                }
                 sendPlayerList();
                 if (prefs_.setBuilder(*id, want == "builder")) {
                     savePrefs();
@@ -679,13 +845,29 @@ private:
             }
         } else if (cmd == "prefs") {
             const CoopPrefs before = prefs_;
-            const auto set = [&](const char* key, bool& value) {
-                const std::string text = jsonGetString(json, key);
-                value = text.empty() ? value : text == "1";
-            };
-            set("streamer", prefs_.streamer);
-            set("hud_code", prefs_.hudCode);
-            if (before.streamer != prefs_.streamer || before.hudCode != prefs_.hudCode) {
+            if (jsonGetString(json, "reset") == "1") {
+                prefs_.resetSettings();
+            } else {
+                const auto set = [&](const char* key, bool& value) {
+                    const std::string text = jsonGetString(json, key);
+                    value = text.empty() ? value : text == "1";
+                };
+                set("streamer", prefs_.streamer);
+                set("hud_code", prefs_.hudCode);
+                for (const char* optKey : {"veh_speed", "veh_free_roam", "veh_auto_gates", "walk_speed",
+                                           "cam_view", "cam_shoulder", "sprint_fov", "name_tags",
+                                           "hud_ping", "notifications", "visitor_cap", "mob_sync",
+                                           "default_privacy", "default_role", "speed_control"}) {
+                    const std::string val = jsonGetString(json, optKey);
+                    if (!val.empty()) {
+                        prefs_.setOption(optKey, val);
+                    }
+                }
+            }
+            if (role_ == Role::None) {
+                lobbyType_ = prefs_.defaultPrivacy == "public" ? steam::kLobbyTypePublic : steam::kLobbyTypeFriendsOnly;
+            }
+            if (before != prefs_) {
                 savePrefs();
             } else {
                 emitPrefs();
@@ -693,6 +875,17 @@ private:
         } else if (cmd == "veh_bounds") {
             const bool remove = jsonGetString(json, "remove") == "1";
             pz2::setVehicleForcedBoundariesRemoved(remove);
+        } else if (cmd == "veh_speed") {
+            const std::string pctStr = jsonGetString(json, "pct");
+            float mult = 1.0f;
+            if (!pctStr.empty()) {
+                try {
+                    mult = static_cast<float>(std::stoi(pctStr)) / 100.0f;
+                } catch (...) {
+                    mult = 1.0f;
+                }
+            }
+            pz2::setVehicleSpeedMultiplier(mult);
         } else if (cmd == "autotest_drive") {
             pz2::setAutotestDriveThrottle(jsonGetString(json, "on") == "1");
         } else if (cmd == "host" || cmd == "join") {
@@ -809,6 +1002,7 @@ private:
     }
 
     void startHost() {
+        lobbyType_ = prefs_.defaultPrivacy == "public" ? steam::kLobbyTypePublic : steam::kLobbyTypeFriendsOnly;
         call_ = api_.CreateLobby(api_.matchmaking, lobbyType_, kLobbyPlayers);
         if (call_ == 0) {
             emitError("create_lobby_failed");
@@ -837,22 +1031,52 @@ private:
         pending_ = Pending::JoinLobby;
     }
 
+    void updateRichPresence() {
+        if (!ready_ || !api_.friends) {
+            return;
+        }
+        if (role_ == Role::Host && lobby_ != 0) {
+            const std::string connectStr = "+connect_lobby " + std::to_string(lobby_);
+            const std::string code = encodeRoomCode(lobby_);
+            const std::size_t count = hub_.count() + 1;
+            diagLog("steam: updateRichPresence host lobby=" + std::to_string(lobby_) + " count=" + std::to_string(count));
+            if (api_.SetRichPresence) {
+                api_.SetRichPresence(api_.friends, "connect", connectStr.c_str());
+                if (!code.empty()) {
+                    api_.SetRichPresence(api_.friends, "steam_player_group", code.c_str());
+                }
+                api_.SetRichPresence(api_.friends, "steam_player_group_size", std::to_string(count).c_str());
+            }
+            if (api_.SetLobbyJoinable) {
+                api_.SetLobbyJoinable(api_.matchmaking, lobby_, count < static_cast<std::size_t>(kLobbyPlayers));
+            }
+            if (api_.SetLobbyData && !code.empty()) {
+                api_.SetLobbyData(api_.matchmaking, lobby_, "pz2coop_code", code.c_str());
+            }
+            diagLog("steam: updateRichPresence done");
+        } else if (api_.ClearRichPresence) {
+            api_.ClearRichPresence(api_.friends);
+        }
+    }
+
     // _linger: flush queued reliable data first (normal leave); off when the game quits, so SteamAPI_Shutdown
     // finds nothing open to wait for.
     void leave(bool _linger = true) {
         if (!ready_) {
             return;
         }
+        const int closeReason = role_ == Role::Host ? steam::kEndReasonHostLeft : steam::kEndReasonAppGeneric;
+        const char* closeDebug = role_ == Role::Host ? "host left session" : "left session";
         for (std::size_t i = 0; i < kMaxPlayers; ++i) {
             if (const PeerHub::Peer* p = hub_.peer(i)) {
-                api_.CloseConnection(api_.sockets, p->conn, steam::kEndReasonAppGeneric, "left session", _linger);
+                api_.CloseConnection(api_.sockets, p->conn, closeReason, closeDebug, _linger);
             }
         }
         if (hostConn_ != 0 && hub_.slotOf(hostConn_) < 0) {
             api_.CloseConnection(api_.sockets, hostConn_, steam::kEndReasonAppGeneric, "left session", false);
         }
         for (const Joining& j : joining_) {
-            api_.CloseConnection(api_.sockets, j.conn, steam::kEndReasonAppGeneric, "left session", false);
+            api_.CloseConnection(api_.sockets, j.conn, closeReason, closeDebug, false);
         }
         if (listen_ != 0) {
             api_.CloseListenSocket(api_.sockets, listen_);
@@ -870,6 +1094,7 @@ private:
         joining_.clear();
         dropped_.clear();
         hub_.reset(false);
+        updateRichPresence();
     }
 
     static std::filesystem::path prefsPath() { return gameDir() / kFileBridgeDirName / L"coop_prefs.txt"; }
@@ -883,7 +1108,23 @@ private:
 
     void emitPrefs() {
         std::string json = std::string(R"({"event":"prefs","streamer":)") + (prefs_.streamer ? "true" : "false") +
-                           R"(,"hud_code":)" + (prefs_.hudCode ? "true" : "false") + R"(,"bans":[)";
+                           R"(,"hud_code":)" + (prefs_.hudCode ? "true" : "false") +
+                           R"(,"veh_speed":)" + std::to_string(prefs_.vehicleSpeedPct) +
+                           R"(,"veh_free_roam":)" + (prefs_.vehicleFreeRoam ? "true" : "false") +
+                           R"(,"veh_auto_gates":)" + (prefs_.vehicleAutoGates ? "true" : "false") +
+                           R"(,"walk_speed":)" + std::to_string(prefs_.walkSpeedPct) +
+                           R"(,"cam_view":)" + jsonQuote(prefs_.camView.c_str()) +
+                           R"(,"cam_shoulder":)" + jsonQuote(prefs_.camShoulder.c_str()) +
+                           R"(,"sprint_fov":)" + (prefs_.sprintFov ? "true" : "false") +
+                           R"(,"name_tags":)" + jsonQuote(prefs_.nameTags.c_str()) +
+                           R"(,"hud_ping":)" + jsonQuote(prefs_.hudPing.c_str()) +
+                           R"(,"notifications":)" + jsonQuote(prefs_.notifications.c_str()) +
+                           R"(,"visitor_cap":)" + std::to_string(prefs_.visitorCap) +
+                           R"(,"mob_sync":)" + (prefs_.mobSync ? "true" : "false") +
+                           R"(,"default_privacy":)" + jsonQuote(prefs_.defaultPrivacy.c_str()) +
+                           R"(,"default_role":)" + jsonQuote(prefs_.defaultRole.c_str()) +
+                           R"(,"speed_control":)" + jsonQuote(prefs_.speedControl.c_str()) +
+                           R"(,"bans":[)";
         for (std::size_t i = 0; i < prefs_.bans.size(); ++i) {
             json += std::string(i ? "," : "") + R"({"id":")" + std::to_string(prefs_.bans[i].id) + R"(","name":)" +
                     jsonQuote(prefs_.bans[i].name.c_str()) + "}";
@@ -957,7 +1198,7 @@ private:
                            R"(,"role":")" + role + R"(","connected":)" + (hub_.count() != 0 ? "true" : "false") +
                            R"(,"pending":)" + (pending_ != Pending::None ? "true" : "false") + R"(,"privacy":")" +
                            (lobbyType_ == steam::kLobbyTypePublic ? "public" : "friends") + R"(","max_players":)" +
-                           std::to_string(kLobbyPlayers);
+                           std::to_string(kLobbyPlayers) + R"(,"max_builders":)" + std::to_string(kMaxBuilders);
         if (lobby_ != 0) {
             json += R"(,"room_code":")" + encodeRoomCode(lobby_) + "\"";
         }
@@ -1030,6 +1271,7 @@ private:
                 emitError("listen_socket_failed");
                 return;
             }
+            updateRichPresence();
             emit(R"({"event":"room_code","code":")" + code + "\"}");
             return;
         }
@@ -1096,7 +1338,7 @@ private:
                     } else if (hub_.count() + joining_.size() + 1 < static_cast<std::size_t>(kLobbyPlayers)) {
                         joining_.push_back({e.conn, e.remoteSteamId, now + std::chrono::seconds(5), false});
                     } else {
-                        api_.CloseConnection(api_.sockets, e.conn, steam::kEndReasonAppGeneric, "session full", false);
+                        api_.CloseConnection(api_.sockets, e.conn, steam::kEndReasonSessionFull, "session full", false);
                     }
                 }
                 break;
@@ -1130,7 +1372,9 @@ private:
                 refuse = "not a lobby member";
             }
             if (refuse != nullptr) {
-                api_.CloseConnection(api_.sockets, j->conn, steam::kEndReasonAppGeneric, refuse, false);
+                const int endReason = std::strcmp(refuse, "not a lobby member") == 0 ? steam::kEndReasonNotLobbyMember
+                                                                                     : steam::kEndReasonAppGeneric;
+                api_.CloseConnection(api_.sockets, j->conn, endReason, refuse, false);
                 j = joining_.erase(j);
             } else {
                 ++j;
@@ -1164,18 +1408,21 @@ private:
         } else if (conn != hostConn_) {
             return;
         }
+        const bool hasBuilderSlot = role_ == Role::Host && hub_.builderCount() < static_cast<std::size_t>(kMaxBuilders);
         const int slot = hub_.addPeer(conn, steamId, static_cast<std::size_t>(kLobbyPlayers));
         if (slot < 0) {
-            api_.CloseConnection(api_.sockets, conn, steam::kEndReasonAppGeneric, "session full", false);
+            api_.CloseConnection(api_.sockets, conn, steam::kEndReasonSessionFull, "session full", false);
             return;
         }
         if (role_ == Role::Host) {
             const bool steamFriend =
                 api_.friends && api_.HasFriend && api_.HasFriend(api_.friends, steamId, steam::kFriendFlagImmediate);
-            const bool builder = prefs_.joinsAsBuilder(steamId, steamFriend);
-            hub_.setRole(static_cast<std::size_t>(slot), builder ? PeerRole::Builder : PeerRole::Viewer);
+            const bool builder = hasBuilderSlot && prefs_.joinsAsBuilder(steamId, steamFriend);
+            hub_.setRole(static_cast<std::size_t>(slot), builder ? PeerRole::Builder : PeerRole::Viewer,
+                         static_cast<std::size_t>(kMaxBuilders));
             diagLog(std::string("steam: player joins as ") + (builder ? "builder" : "guest") +
-                    (steamFriend ? " (Steam friend)" : ""));
+                    (steamFriend ? " (Steam friend)" : "") + (!hasBuilderSlot ? " (builder slot full)" : ""));
+            updateRichPresence();
         }
         hub_.sendTo(static_cast<std::size_t>(slot), PacketType::HANDSHAKE_HELLO, nullptr, 0);
         sendPlayerList();
@@ -1206,8 +1453,13 @@ private:
             hostConn_ = 0;
             leave();
             emit(R"({"event":"left"})");
-            emitError(removal != nullptr ? removal : wasPeer && !mismatch ? "connection_lost" : "connect_failed");
+            const char* err = removal != nullptr ? removal
+                              : mismatch         ? "version_mismatch"
+                              : wasPeer          ? "connection_lost"
+                                                 : "connect_failed";
+            emitError(err);
         } else {
+            updateRichPresence();
             sendPlayerList();
         }
     }
@@ -1219,9 +1471,10 @@ private:
             dropped_.pop_back();
             diagLog(std::string("steam: closing a connection: ") + why);
             versionMismatch_ = std::strcmp(why, "mod version mismatch") == 0;
-            const int reason = std::strcmp(why, kWhyKicked) == 0   ? steam::kEndReasonKicked
-                               : std::strcmp(why, kWhyBanned) == 0 ? steam::kEndReasonBanned
-                                                                   : steam::kEndReasonAppGeneric;
+            const int reason = std::strcmp(why, kWhyKicked) == 0              ? steam::kEndReasonKicked
+                               : std::strcmp(why, kWhyBanned) == 0            ? steam::kEndReasonBanned
+                               : std::strcmp(why, "mod version mismatch") == 0 ? steam::kEndReasonVersionMismatch
+                                                                              : steam::kEndReasonAppGeneric;
             api_.CloseConnection(api_.sockets, conn, reason, why, true);
             onClosed(conn, removalOf(reason));
         }
@@ -1300,6 +1553,7 @@ private:
 
     steam::Api api_;
     bool ready_ = false;
+    bool inviteCallbacksRegistered_ = false;
     Clock::time_point nextResolve_{};
     Clock::time_point nextUnreliableFlush_{};
     Clock::time_point nextTraffic_{};

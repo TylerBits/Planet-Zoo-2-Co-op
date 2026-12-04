@@ -95,6 +95,61 @@ Plan.Register = function(ctx)
       Record("jh_applied", nApplied >= 1, "edits applied after the load=" .. nApplied)
       Record("jh_no_duplicate", nApplied == 1 and nThere == 1,
         "one edit in the save + one new: applied=" .. nApplied .. " skipped=" .. nThere)
+
+      -- Step 01 live regression checks (BUG-01, BUG-04, IMP-05):
+      local UI = require("PZ2Coop.UI")
+      -- 1) Host join progress stages & disconnect reason exposure
+      Bridge.SetHostJoinStage(1, "saving", false)
+      local tSt1 = Bridge.GetActiveHostJoin()
+      Bridge.InjectMsgForTest({sKind = "event", tData = {event = "send_progress", to = 2, sent = 5, total = 10, bytes = 1048576}})
+      Bridge.Pump(0.016)
+      local tSt2 = Bridge.GetActiveHostJoin()
+      Bridge.InjectMsgForTest({sKind = "event", tData = {event = "guest_loading", slot = 1}})
+      Bridge.Pump(0.016)
+      local tSt3 = Bridge.GetActiveHostJoin()
+      Bridge.SetHostJoinStage(1, nil, false)
+      local tSt4 = Bridge.GetActiveHostJoin()
+      Bridge.SetDisconnectReason("host_left")
+      local sDisc = UI.BuildState().disconnectReason
+      Bridge.ClearDisconnectReason()
+      Record("jh_host_join_stages",
+        tSt1 ~= nil and tSt1.stage == "saving" and
+        tSt2 ~= nil and tSt2.stage == "sending" and tSt2.pct == 50 and
+        tSt3 ~= nil and tSt3.stage == "loading" and
+        tSt4 == nil and sDisc == "host_left" and UI.BuildState().disconnectReason == nil,
+        "stages=" .. tostring(tSt1 and tSt1.stage) .. "/" .. tostring(tSt2 and tSt2.stage) ..
+        "(" .. tostring(tSt2 and tSt2.pct) .. "%)/" .. tostring(tSt3 and tSt3.stage) ..
+        " disc=" .. tostring(sDisc))
+
+      -- 2) LoadFromMenu error guard when Start Screen is absent
+      Bridge.GetSession().sError = nil
+      local bLoadOk = UI.LoadFromMenu("rx_test_missing.bin")
+      Record("jh_load_from_menu_guard", bLoadOk == false and Bridge.GetSession().sError == "zoo_transfer_failed",
+        "LoadFromMenu without start screen -> ok=" .. tostring(bLoadOk) .. " err=" .. tostring(Bridge.GetSession().sError))
+
+      -- 3) waitzoo timeout fires with host_save_timeout when SAVE_BEGIN never arrives
+      Bridge.SetLoopback(false)
+      Bridge.SetGuestWorld(false)
+      Bridge.GetSession().sError = nil
+      Bridge.InjectMsgForTest({sKind = "event", tData = {event = "lobby_joined"}})
+      Bridge.InjectMsgForTest({sKind = "event", tData = {event = "peer_connected"}})
+      Bridge.Pump(0.05) -- consumes lobby_joined + peer_connected
+      Bridge.Pump(0.05) -- enters waitzoo phase
+      Bridge.Pump(50.0) -- exceeds 45 s waitzoo timeout -> host_save_timeout
+      local sWaitErr = Bridge.GetSession().sError
+      Record("jh_waitzoo_timeout", sWaitErr == "host_save_timeout",
+        "waitzoo timeout error=" .. tostring(sWaitErr))
+
+      -- 4) left event clears pending sMenuLoad so a cancelled join never triggers a late load
+      Bridge.SetHandler(nil)
+      Bridge.InjectMsgForTest({sKind = "event", tData = {event = "lobby_joined"}})
+      Bridge.InjectMsgForTest({sKind = "packet", nType = 0x03, sFile = "rx_stale_cancel.bin", tData = {}})
+      Bridge.Pump(0.016)
+      Bridge.InjectMsgForTest({sKind = "event", tData = {event = "left"}})
+      Bridge.Pump(0.016)
+      local sStale = Bridge.TakeMenuLoad()
+      Record("jh_left_clears_menuload", sStale == nil, "menuLoad after left=" .. tostring(sStale))
+
       SetStage("cleanup")
     end
   end

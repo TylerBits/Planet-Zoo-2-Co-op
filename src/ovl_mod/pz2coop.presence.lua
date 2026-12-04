@@ -4856,14 +4856,34 @@ local InstallFirstPersonInteractionWrap = function()
       end
     end)
   end
-  -- Wrap _UpdateTooltip so:
-  --   1) HabitatGate displays an [E] Open / Close Gate tooltip (vanilla only shows a tooltip for Drive!).
-  --   2) When no vanilla gate/vehicle is selected, our custom chair/bench/world-interaction tooltip from Actions
+  -- Wrap Cleanup & _UpdateTooltip so:
+  --   1) Cleanup (called when exiting WalkingCamera to free cam / Select) NEVER re-shows a custom tooltip; it always
+  --      falls through to vanilla _UpdateTooltip which calls uiHUD:HideHelperTooltip().
+  --   2) HabitatGate displays an [E] Open / Close Gate tooltip (vanilla only shows a tooltip for Drive!).
+  --   3) When no vanilla gate/vehicle is selected, our custom chair/bench/world-interaction tooltip from Actions
   --      is drawn instead of vanilla calling HideHelperTooltip() every frame and wiping it out!
+  local bInCleanup = false
+  if type(FPI.Cleanup) == "function" and rawget(FPI, "__PZ2CoopOriginalCleanup") == nil then
+    local fnOrigCleanup = FPI.Cleanup
+    rawset(FPI, "__PZ2CoopOriginalCleanup", fnOrigCleanup)
+    FPI.Cleanup = function(self, ...)
+      bInCleanup = true
+      local bOk, r = pcall(fnOrigCleanup, self, ...)
+      bInCleanup = false
+      if not bOk then
+        Log("FPI.Cleanup error: " .. tostring(r))
+        return nil
+      end
+      return r
+    end
+  end
   if type(FPI._UpdateTooltip) == "function" and rawget(FPI, "__PZ2CoopOriginalTooltip") == nil then
     local fnOrigTooltip = FPI._UpdateTooltip
     rawset(FPI, "__PZ2CoopOriginalTooltip", fnOrigTooltip)
     FPI._UpdateTooltip = function(self, ...)
+      if bInCleanup or CurrentUIMode() ~= "WalkingCamera" then
+        return fnOrigTooltip(self, ...)
+      end
       if self.tSelection ~= nil and self.tSelection.nEntityID ~= nil then
         if self.tSelection.sEntityType == "Vehicle" and self.tSelection.sCustomVehicleLabel ~= nil and
           self.uiHUD ~= nil and self.cameraAPI ~= nil and self.tSelection.vInteractionPosition ~= nil then

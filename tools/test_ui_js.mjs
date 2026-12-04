@@ -69,7 +69,9 @@ assert.doesNotMatch(pausePatch, /VehicleHUD/, 'Custom VehicleHUD must be removed
 assert.doesNotMatch(pausePatch, /pz2coopVehicleHUD/, 'pz2coopVehicleHUD binding must be removed from PauseMenuModule patch');
 assert.ok(!fs.existsSync(path.join(UI_DIR, 'VehicleHUD.js')), 'VehicleHUD.js must be deleted');
 assert.ok(!fs.existsSync(path.join(UI_DIR, 'VehicleHUD.css')), 'VehicleHUD.css must be deleted');
-assert.match(coopSrc, /vrecall/, 'CoopMenu must expose vehicle recall controls');
+assert.doesNotMatch(coopSrc, /vrecall|renderVehicleTools|Call vehicle nearby|Return to Outpost/, 'CoopMenu must not expose Research Vehicle recall buttons');
+assert.match(coopSrc, /formatModVersion\(s\.version\)/, 'CoopMenu must display the mod version');
+assert.match(joinSrc, /formatModVersion\(s\.version\)/, 'JoinFriends must display the mod version');
 assert.match(browserItemsPatch, /isPz2CoopResearchVehicleItem/, 'BrowserItemsDatabase patch must export isPz2CoopResearchVehicleItem');
 assert.match(browserItemsPatch, /MenuCategory_Facilities_Transport/, 'BrowserItemsDatabase patch must add leaf Facilities Transport tag');
 assert.match(browserItemsPatch, /tags\.slice\(\)/, 'BrowserItemsDatabase patch must copy tags defensively before pushing');
@@ -110,6 +112,7 @@ const helpersCode = [
     'const ICON = { people: "p", person: "u", error: "e" };',
     'const SLOW_SECS = 60;',
     extractFn(coopSrc, 'literal'),
+    extractFn(coopSrc, 'formatModVersion'),
     extractFn(coopSrc, 'parseCoopState'),
     extractFn(coopSrc, 'isGuestWorld'),
     extractFn(coopSrc, 'coopMenuValue'),
@@ -119,10 +122,10 @@ const helpersCode = [
     extractFn(joinSrc, 'joinPill'),
     extractFn(wheelSrc, 'parseEmoteState'),
     extractFn(wheelSrc, 'polarSegmentIndex'),
-    'return { hudRoomCode, playersOf, literal, parseCoopState, isGuestWorld, coopMenuValue, statusOf, joinPill, parseEmoteState, polarSegmentIndex };',
+    'return { hudRoomCode, playersOf, literal, formatModVersion, parseCoopState, isGuestWorld, coopMenuValue, statusOf, joinPill, parseEmoteState, polarSegmentIndex };',
 ].join('\n');
 
-const { hudRoomCode, playersOf, literal, parseCoopState, isGuestWorld, coopMenuValue, statusOf, joinPill, parseEmoteState, polarSegmentIndex } = new Function(helpersCode)();
+const { hudRoomCode, playersOf, literal, formatModVersion, parseCoopState, isGuestWorld, coopMenuValue, statusOf, joinPill, parseEmoteState, polarSegmentIndex } = new Function(helpersCode)();
 
 // 4. Test browseritemsdatabase_patch.js + browserutils_patch.js unlock logic (Sandbox vs Franchise, Outpost vs AcousticMonitor)
 const isVehFnSrc = extractFn(browserItemsPatch, 'isPz2CoopResearchVehicleItem');
@@ -156,6 +159,10 @@ assert.equal(polarSegmentIndex(-100, -100, 8).index, 7, 'NW must map to segment 
 
 assert.equal(literal('Co-op | [test]'), '[STRING_LITERAL:Value=|Co-op  test|]');
 assert.equal(literal('<b>&lt;'), '[STRING_LITERAL:Value=|blt;|]', 'player names must not become markup in dialogs');
+assert.equal(formatModVersion('0.5.0-beta.3'), 'v0.5.0-beta.3');
+assert.equal(formatModVersion('v0.5.0-beta.3'), 'v0.5.0-beta.3');
+assert.equal(formatModVersion('  '), '');
+assert.equal(formatModVersion(undefined), '');
 const streaming = { role: 'host', streamer: true, hudCode: true, code: 'PZ-abc123' };
 assert.equal(hudRoomCode(JSON.stringify(streaming)), 'PZ-abc123');
 for (const off of [{ streamer: false }, { hudCode: false }, { role: 'client' }, { code: undefined }]) {
@@ -165,6 +172,9 @@ assert.equal(hudRoomCode(undefined), '');
 assert.deepEqual(playersOf({ role: 'host', selfId: '1', self: 'A' }).map((p) => p.role), ['host']);
 assert.deepEqual(playersOf({ role: 'client', selfId: '1', partnerId: '2' }).map((p) => [p.id, p.role]), [['2', 'host'], ['1', 'viewer']]);
 assert.equal(playersOf({ role: 'host', players: [{ slot: 0 }, { slot: 1 }] }).length, 2);
+const sixteen = Array.from({ length: 16 }, (_, i) => ({ slot: i, me: i === 0, role: i === 0 ? 'host' : i <= 3 ? 'builder' : 'viewer' }));
+assert.equal(playersOf({ role: 'host', players: sixteen }).length, 16);
+assert.match(statusOf({ role: 'host', connected: true, players: sixteen }).text, /15 friends/);
 assert.match(statusOf({ role: 'client', phase: 'joined', partner: 'Al', players: [{ me: true, role: 'viewer' }] }).text, /Al's zoo as a guest/);
 assert.match(statusOf({ role: 'host', connected: true, players: [{ me: true }, {}, {}] }).text, /2 friends/);
 for (const part of ['setrole', 'kick', 'ban', 'unban', 'streamer', 'hudcode', 'DialogContainer', 'ToggleSwitch', 'StatItem']) {

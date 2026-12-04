@@ -21,12 +21,12 @@ start other agents. The caller fixes code; you diagnose.
 - Never `tools/make_installer.py`, never git commit/push, never write `build/verify_stamp.json` yourself.
 
 ## Reading logs
-- The runner already prints a failure packet on FAIL: `FAIL ...` problems, `SIGNATURES:` buckets with counts and
-  first line numbers, crash frames, and `DIAG_SLICE: diag.log:L<a>-L<b>`.
+- The runner already prints a failure packet on FAIL: `FAIL ...` problems, `SIGNATURES:` buckets with counts, first
+  line numbers, and auto-resolved `(src/ovl_mod/<file>.lua:<line>)`, up to 2 `KNOWN_FIX_HINT:` lines, crash frames, and
+  `DIAG_SLICE: diag.log:L<a>-L<b>`.
 - Read only that slice of `C:\Program Files (x86)\Steam\steamapps\common\Planet Zoo 2\PZ2Coop\diag.log`
   (Read with offset/limit, or Grep inside it). Never read the whole log; never paste raw log into your answer.
-- Map log lines to code with Grep (`region sync:`, `build sync:` prefixes) and `python tools/agent_status.py
-  --symbols <module>`; cite `src/ovl_mod/<file>.lua:<line>`.
+- Use the auto-resolved `file:line` and `KNOWN_FIX_HINT:` lines first before running extra Grep / `--symbols` calls.
 
 ## Final answer: at most 30 lines, exactly these sections
 1. `STATUS:` one of `PASS` | `FAIL` | `STALE_BUILD` | `CRASH`

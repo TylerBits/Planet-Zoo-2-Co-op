@@ -131,7 +131,7 @@ std::string_view asView(const std::vector<std::uint8_t>& v) {
 
 std::uint16_t saveRecipients(std::string_view json) {
     const auto to = jsonGetNumber(json, "to");
-    if (!to || *to < 2 || *to >= (1 << kMaxPlayers)) {
+    if (!to || *to < 2 || *to >= static_cast<double>(1u << kMaxPlayers)) {
         return 0;
     }
     const auto mask = static_cast<std::uint16_t>(*to);
@@ -475,10 +475,15 @@ void FileBridge::handleLuaLine(std::string_view line, const Deliver& deliver) {
 void FileBridge::sendSave(const Deliver& deliver, const std::string& file, std::uint16_t to) {
     std::string data;
     if (!readFile(dir_ / file, kMaxSaveFile, data)) {
-        diagLog("join: park save for the guest missing or too large");
+        diagLog("join: park save for the guest missing or too large: " + file);
+        deliver(true, std::string(R"({"cmd":"save_fail","to":)") + std::to_string(to) + "}", kToAll);
+        if (alive()) {
+            appendLine(pending_, R"({"event":"save_send_failed","to":)" + std::to_string(to) + "}");
+        }
         return;
     }
     const auto count = static_cast<std::uint32_t>(std::max<std::size_t>(1, (data.size() + kSaveChunk - 1) / kSaveChunk));
+    const std::uint32_t reportEvery = std::max<std::uint32_t>(1, count / 20);
     diagLog("join: sending park save, " + std::to_string(data.size()) + " bytes in " + std::to_string(count) + " chunks");
     for (std::uint32_t i = 0; i < count; ++i) {
         const std::size_t offset = std::size_t{i} * kSaveChunk;
@@ -489,6 +494,11 @@ void FileBridge::sendSave(const Deliver& deliver, const std::string& file, std::
         packet.insert(packet.end(), data.begin() + static_cast<std::ptrdiff_t>(offset),
                       data.begin() + static_cast<std::ptrdiff_t>(offset + len));
         deliver(false, asView(packet), to);
+        if (alive() && (i == 0 || i + 1 == count || ((i + 1) % reportEvery) == 0)) {
+            appendLine(pending_, R"({"event":"send_progress","to":)" + std::to_string(to) + R"(,"sent":)" +
+                                     std::to_string(i + 1) + R"(,"total":)" + std::to_string(count) + R"(,"bytes":)" +
+                                     std::to_string(offset + len) + "}");
+        }
     }
     deliver(false, std::string_view("\x03{}", 3), to);
 }
@@ -578,6 +588,9 @@ void FileBridge::forward(const NetMessage& msg) {
         }
         diagLog("join: park save received, " + std::to_string(saveBytes_) + " bytes");
         line = std::string("3 ") + kSaveName + " {}";
+        break;
+    case PacketType::SAVE_LOADING:
+        line = R"({"event":"guest_loading","slot":)" + std::to_string(msg.sender) + "}";
         break;
     case PacketType::HANDSHAKE_HELLO: {
         // C++ connect hello is 0 bytes ("1 - {}"); Lua sends JSON metadata (mode, scenario, diff, wild, ver).

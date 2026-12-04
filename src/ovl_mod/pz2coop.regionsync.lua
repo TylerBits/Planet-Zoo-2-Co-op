@@ -87,6 +87,8 @@ local s = {
   tAllFlags = {}, -- every small change since the last settle: nFlags -> count (detection fallback log)
   nMissLogs = 0,
   nIgnoreFenceUntil = -1, -- an open-fence rebuild runs inside the editor, outside the apply guard
+  tPathHistory = {}, -- recent local path snapshots {r, sFile, tData} (fallback when native undo was cleared)
+  tFenceHistory = {}, -- recent local fence snapshots {r, sMode, sFile, tData} for own-undo replay
 }
 
 local Log = function(_s)
@@ -191,7 +193,7 @@ end
 local c_nGroundStepM = 1.0
 local c_nGroundMemLimit = 24
 local c_nGroundTolCm = 1
-local c_nGroundPasses = 6
+local c_nGroundPasses = 7
 
 local TerrainY = function(_x, _z)
   local bOk, y = pcall(function()
@@ -263,7 +265,7 @@ local Yielding_RestoreGround = function(_r, _gBefore, _fnWant)
     for i = 0, _gBefore.nx - 1 do
       for j = 0, _gBefore.nz - 1 do
         local k = i * _gBefore.nz + j + 1
-        if _gBefore.tH[k] == false then
+        if _fnWant == nil or _gBefore.tH[k] == false then
           local x, z = _gBefore.x0 + i * c_nGroundStepM, _gBefore.z0 + j * c_nGroundStepM
           local hWant = fnWant(x, z)
           local hNow = hWant and (_fnWant ~= nil or not IsPathCovered(x, z, _r)) and TerrainY(x, z) or nil
@@ -271,7 +273,7 @@ local Yielding_RestoreGround = function(_r, _gBefore, _fnWant)
             nLeft = nLeft + 1
             nMaxOff = math.max(nMaxOff, math.abs(hNow - hWant) * 100)
           end
-          local bStuck = hNow ~= nil and tLast[k] ~= nil and math.abs(hNow - tLast[k]) * 100 < 0.5
+          local bStuck = hNow ~= nil and tLast[k] ~= nil and math.abs(hNow - tLast[k]) * 100 < 0.2
           if hNow ~= nil and math.abs(hNow - hWant) * 100 > c_nGroundTolCm and not bStuck then
             tLast[k] = hNow
             -- Plane through the remembered point, tilted like the remembered slope around it.
@@ -279,7 +281,8 @@ local Yielding_RestoreGround = function(_r, _gBefore, _fnWant)
             local hZ0, hZ1 = fnWant(x, z - c_nGroundStepM) or hWant, fnWant(x, z + c_nGroundStepM) or hWant
             local dx, dz = (hX1 - hX0) / (2 * c_nGroundStepM), (hZ1 - hZ0) / (2 * c_nGroundStepM)
             local nLen = math.sqrt(dx * dx + 1 + dz * dz)
-            table.insert(tDabs, {op = "flatten", x = Cm(x), y = Cm(hWant), z = Cm(z), sz = Cm(c_nGroundStepM * 1.5),
+            local nSzM = c_nGroundStepM * (nPass >= c_nGroundPasses - 1 and 1.0 or 1.5)
+            table.insert(tDabs, {op = "flatten", x = Cm(x), y = Cm(hWant), z = Cm(z), sz = Cm(nSzM),
               int = 1000, dx = math.floor(-dx / nLen * 1000 + 0.5), dy = math.floor(1 / nLen * 1000 + 0.5),
               dz = math.floor(-dz / nLen * 1000 + 0.5), ox0 = Cm(x), oy0 = Cm(hWant), oz0 = Cm(z)})
           end
@@ -1004,6 +1007,65 @@ end
 
 local Job_ApplyPath
 local Job_SendPath
+local Job_ApplyFence
+local Job_ApplyFencePieces
+
+local c_nRegionHistoryLimit = 32
+local AreaCm = function(_r)
+  if _r == nil then
+    return nil
+  end
+  return {x0 = Cm(_r.x0), x1 = Cm(_r.x1), z0 = Cm(_r.z0), z1 = Cm(_r.z1)}
+end
+
+local ForgetHistory = function(_tHist, _r)
+  if _r == nil then
+    return
+  end
+  for i = #_tHist, 1, -1 do
+    if _tHist[i].r ~= nil and Logic.Overlaps(_tHist[i].r, _r) then
+      table.remove(_tHist, i)
+    end
+  end
+end
+
+local RememberHistory = function(_tHist, _r, _tEntry)
+  _tEntry.r = _r
+  table.insert(_tHist, _tEntry)
+  if #_tHist > c_nRegionHistoryLimit then
+    table.remove(_tHist, 1)
+  end
+end
+
+local FindPrevHistory = function(_tHist, _r)
+  for i = #_tHist, 1, -1 do
+    local t = _tHist[i]
+    if t.r ~= nil and Logic.Overlaps(t.r, _r) then
+      return t
+    end
+  end
+  return nil
+end
+
+local ReplayFencePieces = function(_tEntry, _bUndo)
+  local tState = _bUndo and _tEntry.tBefore or _tEntry.tAfter
+  local tArea = _tEntry.tArea
+  Bridge.SendPacket(c_nRegionPacket, nil, tState)
+  BuildSync.QueueRemote(function() Job_ApplyFencePieces(tState) end, false, c_bLiveFences, tArea)
+end
+
+local ReplayFenceBlueprint = function(_tEntry, _bUndo)
+  local tState = _bUndo and _tEntry.tBefore or _tEntry.tAfter
+  local tArea = _tEntry.tArea
+  if tState.sMode == "pieces" then
+    Bridge.SendPacket(c_nRegionPacket, nil, tState.tData)
+    BuildSync.QueueRemote(function() Job_ApplyFencePieces(tState.tData) end, false, c_bLiveFences, tArea)
+    return
+  end
+  local sPath = tState.sFile and (Bridge.GetPrefix() .. tState.sFile) or nil
+  Bridge.SendPacket(c_nRegionPacket, tState.sFile, tState.tData)
+  BuildSync.QueueRemote(function() Job_ApplyFence(sPath, tState.tData) end, sPath ~= nil, false, tArea)
+end
 
 local CountChunks = function(_r)
   local _, tChunks = QueryPathChunks(_r)
@@ -1023,6 +1085,11 @@ end
 -- partner built (a remote apply clears the game's undo history; the engine has no undo-free commit).
 local ReplayPath = function(_tEntry, _bUndo)
   local tState = _bUndo and _tEntry.tBefore or _tEntry.tAfter
+  local rState = Logic.RegionFromData(tState.tData)
+  if rState ~= nil then
+    ForgetHistory(s.tPathHistory, rState)
+    RememberHistory(s.tPathHistory, rState, {sFile = tState.sFile, tData = tState.tData})
+  end
   -- Saved names are bare (path_N.bin); loading needs the engine path, like a received file.
   local sPath = tState.sFile and (Bridge.GetPrefix() .. tState.sFile) or nil
   BuildSync.QueueRemote(function() Job_ApplyPath(sPath, tState.tData) end, sPath ~= nil, true)
@@ -1102,16 +1169,33 @@ Job_SendPath = function(_r, _bReplay, _nTry, _b, _bRepair)
   BuildSync.Count("sent path region")
   if not _bReplay then
     local rArea = Logic.RegionFromData(tData)
-    -- The newest undo step would be that object, not this path.
-    local tBefore = not bObject and Yielding_CaptureBefore(rArea, sFile, tData) or nil
-    local tEntry = nil
+    -- Prefer native capture when free; if a partner build cleared native history or the player is mid-drag,
+    -- fall back to the cached previous state of this area so Ctrl+Z still survives partner builds.
+    local tBefore = nil
+    if not bObject then
+      tBefore = Yielding_CaptureBefore(rArea, sFile, tData)
+      if tBefore == nil then
+        local tPrev = FindPrevHistory(s.tPathHistory, rArea)
+        if tPrev ~= nil then
+          tBefore = {sFile = tPrev.sFile, tData = tPrev.tData}
+        elseif not BuildSync.CanNativeStep(true) then
+          tBefore = {sFile = nil, tData = RegionFields({k = "path", n = 0}, rArea)}
+        end
+      end
+    end
+    local tEntry = {tArea = AreaCm(rArea)}
     if tBefore ~= nil then
       -- Both states cover both areas: undo removes the edit's chunks, redo removes the restored ones.
       local rBoth = BoxUnion(rArea, Logic.RegionFromData(tBefore.tData))
-      tEntry = {tBefore = {sFile = tBefore.sFile, tData = WithArea(tBefore.tData, rBoth)},
-        tAfter = {sFile = sFile, tData = WithArea(tData, rBoth)}}
+      tEntry = {
+        tBefore = {sFile = tBefore.sFile, tData = WithArea(tBefore.tData, rBoth)},
+        tAfter = {sFile = sFile, tData = WithArea(tData, rBoth)},
+        tArea = AreaCm(rBoth),
+        tPinnedFiles = {tBefore.sFile, sFile},
+      }
       tEntry.fnReplay = function(_bUndo) ReplayPath(tEntry, _bUndo) end
     end
+    RememberHistory(s.tPathHistory, rArea, {sFile = sFile, tData = tData})
     BuildSync.JournalRegion("path", tEntry)
   end
   Log("local path change " .. RegionText(_r) .. ": " .. tData.n .. " chunks" ..
@@ -1246,7 +1330,15 @@ SendFencePieces = function(_r, _tPosts, _tPanels, _tGates, _b, _bRepair)
   tData.n = #tData.posts + #tData.panels
   BuildSync.Count("sent fence pieces")
   if not _bRepair then
-    BuildSync.JournalRegion("fence")
+    local tPrev = FindPrevHistory(s.tFenceHistory, r)
+    local rBoth = tPrev ~= nil and BoxUnion(r, tPrev.r) or r
+    local tBefore = tPrev ~= nil and tPrev.sMode == "pieces" and WithArea(tPrev.tData, rBoth) or
+      RegionFields({k = "fence", mode = "pieces", posts = Arr(), panels = Arr(), n = 0}, rBoth)
+    local tAfter = WithArea(tData, rBoth)
+    local tEntry = {tBefore = tBefore, tAfter = tAfter, tArea = AreaCm(rBoth)}
+    tEntry.fnReplay = function(_bUndo) ReplayFencePieces(tEntry, _bUndo) end
+    RememberHistory(s.tFenceHistory, r, {sMode = "pieces", tData = tData})
+    BuildSync.JournalRegion("fence", tEntry)
   end
   tData.b = _b
   tData.rp = _bRepair and 1 or nil
@@ -1354,7 +1446,16 @@ Job_SendFence = function(_r, _nTry, _b, _bRepair)
   end
   BuildSync.Count("sent fence region")
   if not _bRepair then
-    BuildSync.JournalRegion("fence")
+    local tPrev = FindPrevHistory(s.tFenceHistory, r)
+    local rBoth = tPrev ~= nil and BoxUnion(r, tPrev.r) or r
+    local tBefore = tPrev ~= nil
+      and {sMode = tPrev.sMode, sFile = tPrev.sFile, tData = WithArea(tPrev.tData, rBoth)}
+      or {sMode = "habitat", sFile = nil, tData = RegionFields({k = "fence", n = 0}, rBoth)}
+    local tAfter = {sMode = "habitat", sFile = sFile, tData = WithArea(tData, rBoth)}
+    local tEntry = {tBefore = tBefore, tAfter = tAfter, tArea = AreaCm(rBoth), tPinnedFiles = {tBefore.sFile, sFile}}
+    tEntry.fnReplay = function(_bUndo) ReplayFenceBlueprint(tEntry, _bUndo) end
+    RememberHistory(s.tFenceHistory, r, {sMode = "habitat", sFile = sFile, tData = tData})
+    BuildSync.JournalRegion("fence", tEntry)
   end
   tData.b = _b
   tData.rp = _bRepair and 1 or nil
@@ -1417,11 +1518,14 @@ end
 Job_ApplyPath = function(_sFile, _tData)
   local tWorldAPIs = api.world.GetWorldAPIs()
   local r = Shift(RegionFromData(_tData), (_tData.ox or 0) / 100)
+  ForgetHistory(s.tPathHistory, r)
   BuildSync.Breadcrumb("apply path region " .. RegionText(r) .. ": query own chunks")
   local ms, tOldChunks = QueryPathChunks(r, r)
   local tOld = RawSet(r, s.tFlags.path)
   local gBefore = SampleGround(r)
-  RememberGround(gBefore)
+  if (_tData.n or 0) > 0 then
+    RememberGround(gBefore)
+  end
   -- Shape the ground first: once the path is down, a dab cannot lift ground up into it (BLD-07, the same
   -- 174 cells stayed up to 10 cm low through every pass, live 2026-11-30). The pass after the place fixes cuts.
   Yielding_ConformGround(r, _tData)
@@ -1518,7 +1622,7 @@ end
 -- Replaces fences in the area: when a habitat-boundary blueprint is attached, puts BOTH the demolish of old
 -- fences AND the new blueprint placement in ONE atomic change list when possible (or safely falls back to
 -- two-step with rollback protection) so a refused glass/aquarium wall edit NEVER deletes the player's walls!
-local Job_ApplyFence = function(_sFile, _tData)
+Job_ApplyFence = function(_sFile, _tData)
   local tWorldAPIs = api.world.GetWorldAPIs()
   local api_hb = tWorldAPIs.habitatboundary
   local r = Shift(RegionFromData(_tData), (_tData.ox or 0) / 100)
@@ -1752,7 +1856,7 @@ local EnsurePanelDirs = function(_tPanelData)
   end
 end
 
-local Job_ApplyFencePieces = function(_tData)
+Job_ApplyFencePieces = function(_tData)
   local tWorldAPIs = api.world.GetWorldAPIs()
   local api_hb = tWorldAPIs.habitatboundary
   local nDx = (_tData.ox or 0) / 100
@@ -1941,6 +2045,8 @@ RegionSync.ResetTransient = function()
   s.tAcc = {}
   s.tIgnore = {}
   s.tDoubt = {}
+  s.tPathHistory = {}
+  s.tFenceHistory = {}
   s.bSettled = false
   s.tAllFlags = {}
   s.tSeenFlags = {}
@@ -2067,6 +2173,9 @@ RegionSync.OnPacket = function(_tMsg)
     tArea = {x0 = tData.x0 + nDx, x1 = tData.x1 + nDx, z0 = tData.z0, z1 = tData.z1}
   end
   local fnMine = BuildSync.ClaimFile(sFile)
+  if BuildSync.NoteRemoteEdit ~= nil and tArea ~= nil then
+    BuildSync.NoteRemoteEdit(tArea, tData.cx, tData.cy, tData.cz, nil, _tMsg.nSender ~= nil)
+  end
   if tData.k == "ground" then
     if tArea ~= nil and type(tData.y0) == "number" and type(tData.y1) == "number" then
       BuildSync.QueueRemote(function() Job_ApplyGround(tData) end, false, false, tArea)
@@ -2228,6 +2337,8 @@ RegionSync.Install = function()
   s.tAcc = {}
   s.tIgnore = {}
   s.tDoubt = {}
+  s.tPathHistory = {}
+  s.tFenceHistory = {}
   s.bSettled = false
   s.nStartedAt = s.nClock
   s.fnReceiver = function(_tMessages)

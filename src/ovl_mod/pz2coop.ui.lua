@@ -229,6 +229,11 @@ local ApplySetting = function(_sArg)
       if Vehicles ~= nil and Vehicles.SyncFreeRoamSetting ~= nil then
         Vehicles.SyncFreeRoamSetting()
       end
+    elseif sKey == "veh_speed" then
+      local Vehicles = GetVehicles()
+      if Vehicles ~= nil and Vehicles.SyncSpeedSetting ~= nil then
+        Vehicles.SyncSpeedSetting()
+      end
     end
   end
 end
@@ -384,6 +389,9 @@ local c_tCommands = {
     local Vehicles = GetVehicles()
     if Vehicles ~= nil and Vehicles.SyncFreeRoamSetting ~= nil then
       Vehicles.SyncFreeRoamSetting()
+    end
+    if Vehicles ~= nil and Vehicles.SyncSpeedSetting ~= nil then
+      Vehicles.SyncSpeedSetting()
     end
   end,
   copy = function()
@@ -644,6 +652,7 @@ local BuildState = function()
   return {
     players = BuildPlayers(Presence),
     maxPlayers = tSession.nMaxPlayers,
+    maxBuilders = tSession.nMaxBuilders,
     hostMissing = sRole == "host" and Bridge.GetHostMissing ~= nil and HostMissingText() or nil,
     hostJoin = sRole == "host" and Bridge.GetActiveHostJoin ~= nil and Bridge.GetActiveHostJoin() or nil,
     disconnectReason = tSession.sDisconnectReason,
@@ -675,6 +684,7 @@ local BuildState = function()
     partner = tSession.sPartner,
     ping = tSession.nPing,
     error = tSession.sError,
+    version = Bridge.GetModVersion and Bridge.GetModVersion() or nil,
     versionMismatch = Bridge.GetVersionMismatch and Bridge.GetVersionMismatch() or nil,
     friendsAvailable = tSession.bFriendsAvailable,
     friends = tFriends,

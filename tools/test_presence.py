@@ -1649,6 +1649,16 @@ do
   for _, t in ipairs(labels.data) do tNames[t.sLabel] = t.vPos:GetX() end
   assert(#labels.data == 3 and math.abs(tNames["[STRING_LITERAL:Value=|Bea|]"] - 200) < 0.5 and
     math.abs(tNames["[STRING_LITERAL:Value=|Cem|]"] - 300) < 0.5, "one named label per player")
+  -- Live partner build-intent (0x13 k = "bintent"): appends tool label and places partner build ring
+  assert(Presence.OnPacket({nType = 0x13, nSender = 2, tData = {k = "bintent", bt = "path", bx = 215, by = 1, bz = 12}}) == true)
+  Presence.Update(0.1, true)
+  local bSawPathLabel = false
+  for _, t in ipairs(labels.data) do
+    if t.sLabel == "[STRING_LITERAL:Value=|Bea [Path]|]" then bSawPathLabel = true end
+  end
+  assert(bSawPathLabel, "partner build-intent label [Path] missing")
+  assert(Presence.OnPacket({nType = 0x13, nSender = 2, tData = {k = "bintent"}}) == true)
+  Presence.Update(0.1, true)
   Presence.SetFriendSeatOverride({x = 250, y = 0, z = 0, yaw = 0}, 2)
   for _ = 1, 5 do
     for _, n in ipairs({0, 2, 3}) do Pose(n, 100 * n) end

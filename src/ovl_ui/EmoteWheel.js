@@ -33,8 +33,11 @@ export function literal(text) {
     return `[STRING_LITERAL:Value=|${String(text ?? '').replace(/[|\[\]]/g, '')}|]`;
 }
 
+// Feature flag: held props page is temporarily disabled in the build (code kept intact to revisit later).
+export const PROPS_ENABLED = false;
+
 // 3 pages x 8 wedges matching Planet Zoo 2's vanilla radial colour tabs and 40x40 white silhouette icon set.
-export const EMOTE_PAGES = [
+export const ALL_EMOTE_PAGES = [
     {
         id: 1,
         tabMod: 'radialTab-tools',
@@ -84,6 +87,10 @@ export const EMOTE_PAGES = [
         ],
     },
 ];
+
+export const EMOTE_PAGES = PROPS_ENABLED
+    ? ALL_EMOTE_PAGES
+    : ALL_EMOTE_PAGES.filter((p) => p.id !== 3);
 
 export function parseEmoteState(json) {
     try {

@@ -108,7 +108,10 @@ constexpr bool isHostOnly(PacketType t) {
 }
 
 // Player actions: dropped on the way out while g_IsApplyingRemoteAction is set.
-constexpr bool isEchoGuarded(PacketType t) { return static_cast<std::uint8_t>(t) >= 0x20; }
+// Host-only unreliable pose streams (0x31) never echo back from a guest, so keep streaming while applying guest edits.
+constexpr bool isEchoGuarded(PacketType t) {
+    return static_cast<std::uint8_t>(t) >= 0x20 && !(isHostOnly(t) && isUnreliable(t));
+}
 
 // 0 = variable-size payload.
 constexpr std::uint32_t fixedPayloadSize(PacketType t) {
@@ -128,6 +131,8 @@ inline constexpr std::uint64_t kLobbyIdPrefix = 0x0186000000000000ULL;
 std::string encodeRoomCode(std::uint64_t lobbyId);
 // Accepts "abc123" or "PZ-abc123". Case-sensitive (Base62).
 std::optional<std::uint64_t> decodeRoomCode(std::string_view code);
+// Extracts the Steam lobby ID from a "+connect_lobby <id>" command line or Rich Presence connect string.
+std::optional<std::uint64_t> parseConnectLobby(std::string_view text);
 
 // Minimal extractor for "key":"value" string fields in the small control JSON the UI sends.
 // ponytail: no escape handling or nesting; swap in a real JSON parser if commands grow complex.

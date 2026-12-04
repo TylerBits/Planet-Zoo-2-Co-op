@@ -21,7 +21,7 @@
 
 namespace pz2 {
 
-inline constexpr std::size_t kMaxPlayers = 10; // host included
+inline constexpr std::size_t kMaxPlayers = 16; // host included (e.g. 4 builders + 12 guests; fits uint16_t slot mask)
 
 enum class PeerRole : std::uint8_t { Builder, Viewer };
 
@@ -98,9 +98,41 @@ public:
 
     const Peer* peer(std::size_t slot) const { return slot < kMaxPlayers ? peers_[slot].get() : nullptr; }
 
-    bool setRole(std::size_t slot, PeerRole role) {
+    std::size_t builderCount() const {
+        std::size_t n = 0;
+        for (std::size_t i = 1; host_ && i < kMaxPlayers; ++i) {
+            if (peers_[i] && peers_[i]->role == PeerRole::Builder) {
+                ++n;
+            }
+        }
+        return n;
+    }
+
+    // Sets a remote guest's role. When promoting to Builder past maxBuilders, demotes the lowest-slot
+    // existing builder so the host can hand off a single builder slot in one click (0 = no remote builders).
+    bool setRole(std::size_t slot, PeerRole role, std::size_t maxBuilders = kMaxPlayers - 1) {
         if (!host_ || slot == 0 || slot >= kMaxPlayers || !peers_[slot]) {
             return false;
+        }
+        if (role == PeerRole::Builder) {
+            if (maxBuilders == 0) {
+                return false;
+            }
+            if (peers_[slot]->role != PeerRole::Builder) {
+                while (builderCount() >= maxBuilders) {
+                    std::size_t demote = kMaxPlayers;
+                    for (std::size_t i = 1; i < kMaxPlayers; ++i) {
+                        if (i != slot && peers_[i] && peers_[i]->role == PeerRole::Builder) {
+                            demote = i;
+                            break;
+                        }
+                    }
+                    if (demote == kMaxPlayers) {
+                        break;
+                    }
+                    peers_[demote]->role = PeerRole::Viewer;
+                }
+            }
         }
         peers_[slot]->role = role;
         return true;
@@ -256,6 +288,9 @@ public:
         }
         if (type == PacketType::SAVE_LOADING) {
             from.echo -= host_ && from.echo != 0 ? 1 : 0;
+            if (host_) {
+                cb_.deliver(type, static_cast<std::uint8_t>(sender), body, bodySize);
+            }
             return;
         }
         // The hello describes one game to its direct partner (zoo mode, version), so it is never passed on.
@@ -347,6 +382,11 @@ private:
             const Frame& frame = p.backlog.front();
             const SendResult result = cb_.send(p.conn, frame->data(), static_cast<std::uint32_t>(frame->size()), true);
             if (result == SendResult::Full) {
+                return;
+            }
+            if (result == SendResult::Failed) {
+                // Never silently drop a save chunk or reliable frame: abort cleanly so the peer does not hang.
+                dropPeer(p, "reliable send failed");
                 return;
             }
             PacketHeader header{};

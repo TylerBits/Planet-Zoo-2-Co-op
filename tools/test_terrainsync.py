@@ -228,6 +228,26 @@ tick(10)
 assert(count("CreateTerrainShapeStamp") == 1 and count("CommitPreview") == 1,
   "remote shape stamp did not apply:\n" .. dump())
 assert(math.abs(lastCall("StampSetTransform").args[1] - 90.0) < 0.01, "shape stamp ox shift wrong")
+
+-- 6) Terrain brush stroke undo: pre-stroke RayCast heights are captured and replayed as flatten dabs on Ctrl+Z
+local nGroundHeight = 2.0
+tWorldAPIs.CameraModeManager = {GetVoxelTerrainID = function() return 1 end}
+tWorldAPIs.voxelterrain = {
+  RayCast = function(_, _, _, _, _) return 400.0 - nGroundHeight end,
+}
+packets = {}
+local tBrushMode = {bMouseHeld = true, GameTerrainAPI = tWorldAPIs.gameterrain}
+TerrainEditMode.TransitionIn(tBrushMode)
+tBrushMode.GameTerrainAPI:AddPushPullWithLakeSupportToChangeList({}, false, 0, vec(10, 2, 10), 2.0, 0.5, 0)
+nGroundHeight = 6.0 -- simulate terrain raised by +4 m during stroke
+tBrushMode.bMouseHeld = false
+tick(5)
+local nPktsAfterStroke = #packets
+assert(BuildSync.HandleUndoRedo(true) == true, "terrain undo not handled")
+tick(5)
+assert(#packets > nPktsAfterStroke and packets[#packets].d.k == "terrain" and
+  packets[#packets].d.dabs[1].op == "flatten" and packets[#packets].d.dabs[1].y == 200,
+  "terrain undo did not send pre-stroke flatten dabs:\n" .. dump())
 return "ok: terrain sync"
 """
 

@@ -19,6 +19,7 @@ SOURCES = {
     "PZ2Coop.Bridge": (ROOT / "src" / "ovl_mod" / "pz2coop.bridge.lua").read_text(encoding="utf-8"),
     "PZ2Coop.Avatar": (ROOT / "src" / "ovl_mod" / "pz2coop.avatar.lua").read_text(encoding="utf-8"),
     "PZ2Coop.Presence": (ROOT / "src" / "ovl_mod" / "pz2coop.presence.lua").read_text(encoding="utf-8"),
+    "PZ2Coop.Seats": (ROOT / "src" / "ovl_mod" / "pz2coop.seats.lua").read_text(encoding="utf-8"),
     "PZ2Coop.Actions": (ROOT / "src" / "ovl_mod" / "pz2coop.actions.lua").read_text(encoding="utf-8"),
 }
 
@@ -37,6 +38,10 @@ local bMoveKeyDown = false
 local nearbySpatialHits = {}
 local partResourceNames = {}
 local entityPosMap = {}
+local childEntityMap = {} -- [rootId] = { [childName] = childId }
+local mockSelectEntities = {} -- [entityId] = "Guest" | "ModularScenery"
+local mockStaffIds = {}
+local mockTime = 1.0
 local playerPos = {10, 0, 10}
 local playerYaw = 0
 local tWorldAPIs = {
@@ -62,11 +67,25 @@ local tWorldAPIs = {
   transform = {HasTransform = function() return true end, SetTransform = function() end, SetPosition = function() end,
     CalculateWorldTransform = function(_, id)
       local p = entityPosMap[id] or {10, 0, 11, 0}
+      local yaw = p[4] or 0
+      local fx, fz = math.sin(yaw), math.cos(yaw)
+      local rx, rz = math.cos(yaw), -math.sin(yaw)
       return {
         GetPos = function() return vec(p[1], p[2], p[3]) end,
-        GetOr = function() return {ToYawPitchRoll = function() return vec(p[4] or 0, 0, 0) end} end,
+        GetF = function() return vec(fx, 0, fz) end,
+        GetOr = function() return {ToYawPitchRoll = function() return vec(yaw, 0, 0) end} end,
+        ToWorldPos = function(_, v)
+          local lx, ly, lz = v:GetX(), v:GetY(), v:GetZ()
+          return vec(p[1] + rx * lx + fx * lz, p[2] + ly, p[3] + rz * lx + fz * lz)
+        end,
       }
     end},
+  staff = {GetAllStaffEntities = function() return mockStaffIds end},
+  SelectAndEditComponent = {GetTypeOfEntity = function(self, id)
+    local Comp = require("Components.UI.SelectAndEditComponent")
+    Comp.FindParentWithComponent({tEntities = mockSelectEntities})
+    return mockSelectEntities[id]
+  end},
   CameraModeManager = {
     GetCurrentModeName = function() return "Walking" end,
     GetPosYPRZoom = function() return vec(playerPos[1], playerPos[2] + 1.55, playerPos[3]), vec(playerYaw, 0, 0), 1 end,
@@ -89,6 +108,10 @@ api = {
       return nextId
     end,
     DestroyEntity = function(id) call("Destroy", id) end,
+    FindEntityByName = function(name, parent)
+      local t = parent and childEntityMap[parent]
+      return t and t[name] or nil
+    end,
   },
   animationcontrol = {
     SetBaseAnimation = function(id, clip, rate, wait, blend, skip)
@@ -99,7 +122,7 @@ api = {
     ClearOneShotQueueAndForceStopOneShot = function(id) call("CancelOneShot", id) end,
   },
   json = {Stringify = function() return true, "{}" end, Parse = function() return true, {} end},
-  time = {GetTotalTimeUnscaled = function() return 1 end},
+  time = {GetTotalTimeUnscaled = function() return mockTime end},
 }
 local Bridge = {
   Log = function(s) table.insert(log, s) end,
@@ -118,6 +141,7 @@ local stubs = {
   ["Editors.Shared.BaseUIMode"] = {GetModeHelperEntity = function() return 1 end, SetNewMode = function() end},
   ["Editors.Shared.EditorConfig"] = {HighlightChannel_Custom = 1, Highlight_Hover = 2, SetChannelHighlightSettings = function() end},
   ["Database.GameDatabase"] = {GetButtonPromptData = function(k) return promptData[k] end},
+  ["Components.UI.SelectAndEditComponent"] = {FindParentWithComponent = function() end},
 }
 local loaded = {}
 require = function(name)
@@ -220,7 +244,20 @@ assert(Actions.PlayEmote("cheer") == true)
 assert(lastCall("QueueOneShot").args[2] == "TM$StandReactCheer")
 assert(#packets == 1 and packets[1].n == 0x12 and packets[1].d.k == "action" and packets[1].d.op == "emote" and packets[1].d.id == "cheer")
 
--- Prop attachment (atomic identity wrapper, NO AttachPoint double-transform) + balloon pop gag
+-- Default build has props disabled: verify PlayEmote/ClassifyResourceName/TriggerInteraction all block props & items
+assert(Actions.IsPropsEnabled() == false, "props must default to disabled in the build")
+assert(Actions.PlayEmote("prop_balloon") == false and ownAnim.tProp == nil, "props must be disabled by default")
+assert(Actions.ClassifyResourceName("fac_guest_gulpeesoda_machine") == nil, "vending pickup must be disabled by default")
+assert(Actions.ClassifyResourceName("fac_guest_perkypanda") == nil, "shop pickup must be disabled by default")
+assert(Actions.ClassifyResourceName("EA_Bin_01") == nil, "trash bin toss must be disabled by default")
+assert(Actions.ClassifyResourceName("FO_Tree_UmbrellaThorn_01") == nil, "umbrella trees must never grant umbrellas")
+assert(Actions.TriggerInteraction({kind = "vending", grantProp = "prop_soda", x = 10, y = 0, z = 11}) == false)
+assert(Actions.TriggerInteraction({kind = "bin", x = 11, y = 0, z = 10}) == false)
+Actions.SetWheelPage(3)
+assert(Actions.GetWheelState().page ~= 3, "wheel page 3 (Props) must be disabled by default")
+
+-- Prop attachment (atomic identity wrapper, NO AttachPoint double-transform) + balloon pop gag (tested with flag on)
+Actions.SetPropsEnabled(true)
 calls, packets = {}, {}
 assert(Actions.PlayEmote("prop_balloon") == true)
 assert(ownAnim.tProp ~= nil and ownAnim.tProp.sPrefab == "mch_novelty_balloon_giraffe" and ownAnim.tProp.nWrapperId ~= nil)
@@ -234,6 +271,7 @@ assert(ownAnim.tProp == nil, "prop not cleared")
 local bPopped = false
 for _, c in ipairs(calls) do if c.name == "Spawn" and c.args[1] == "mch_balloonpopfx_red" then bPopped = true end end
 assert(bPopped, "balloon pop VFX not spawned")
+Actions.SetPropsEnabled(false)
 
 -- 4) 2-seat bench + full 4-phase NPC sitting (walk-up -> $SitBenchIn -> $SitBenchIdle -> $SitBenchOut -> stand):
 --    Friend takes slot 0 -> plays $SitBenchIn first, then settles into $SitBenchIdle.
@@ -242,17 +280,17 @@ assert(friendAnim.sOverrideSuffix == "$SitBenchIn", "friend must play $SitBenchI
 for _ = 1, 24 do Actions.Update(0.1, true) end
 assert(friendAnim.sOverrideSuffix == "$SitBenchIdle", "friend seated idle mismatch: " .. tostring(friendAnim.sOverrideSuffix))
 
--- Local player standing 1.2 m in front of bench (10.45, 0, 11.2): StartSeat picks slot 1 beside friend,
+-- Local player standing 1.2 m in front of bench (10.45, 0, 11.2): StartSeat picks slot 2 beside friend,
 -- walks up smoothly (NEVER teleports!), plays $SitBenchIn, transitions into $SitBenchIdle01, then on WASD
 -- plays the full $SitBenchOut get-up animation before releasing!
 playerPos = {10.45, 0, 11.2}
 playerYaw = math.pi
 assert(Actions.StartSeat("bench", 10.0, 0.0, 10.0, 0) == true)
 local aState = rawget(_G, "__PZ2CoopActionsState")
-assert(aState.tActiveSeat.slot == 1, "local player should take bench slot 1 beside friend, got " .. tostring(aState.tActiveSeat.slot))
+assert(aState.tActiveSeat.slot == 2, "local player should take bench slot 2 beside friend, got " .. tostring(aState.tActiveSeat.slot))
 assert(aState.tActiveSeat.phase == "approaching", "sitting must start by walking up, not teleporting: " .. tostring(aState.tActiveSeat.phase))
 assert(math.abs(aState.tActiveSeat.z - 11.2) < 0.01, "start of approach must NOT teleport player to seat")
--- Step approach frames: avatar walks smoothly toward entry spot (z=10.44) with non-zero walk speed
+-- Step approach frames: avatar walks smoothly toward entry spot (z=10.64) with non-zero walk speed
 local bSawWalkSpeed = false
 for _ = 1, 25 do
   Actions.Update(0.05, true)
@@ -270,8 +308,9 @@ for _ = 1, 20 do Actions.Update(0.1, true) end
 assert(aState.tActiveSeat and aState.tActiveSeat.phase == "seated",
   "must reach seated phase after $SitBenchIn, got " .. tostring(aState.tActiveSeat and aState.tActiveSeat.phase))
 assert(ownAnim.sOverrideSuffix == "$SitBenchIdle01", "teen bench idle should use $SitBenchIdle01, got " .. tostring(ownAnim.sOverrideSuffix))
-assert(math.abs(aState.tActiveSeat.x - 10.45) < 0.02 and math.abs(aState.tActiveSeat.z - 10.0) < 0.02,
-  "seated avatar must settle onto slot 1 seat coordinates")
+-- TM bench sits +0.22 m forward of anchor (z=10.22) matching live vanilla NPCs so legs clear the chair front edge!
+assert(math.abs(aState.tActiveSeat.x - 10.45) < 0.02 and math.abs(aState.tActiveSeat.z - 10.22) < 0.02,
+  "seated avatar must settle onto slot 2 seat coordinates with NPC forward leg clearance, got z=" .. tostring(aState.tActiveSeat.z))
 -- Hold W (WASD) to stand up -> must play FULL $SitBenchOut get-up animation instead of cancelling/teleporting!
 Actions.Update(0.2, true) -- past 0.15 s seated debounce
 bMoveKeyDown = true
@@ -374,15 +413,18 @@ nearbySpatialHits = {881} -- child entity whose parent 880 maps to part 9901 ("W
 partResourceNames = {[9901] = "Wooden_Chair_01"}
 -- Close-range popup gating: chair 2.6 m away must NOT show Sit popup; chair behind player at 1.2 m must NOT show popup!
 entityPosMap[881] = {10, 0, 12.6, 0}
+entityPosMap[880] = entityPosMap[881]
 Actions.Reset()
 Actions.Install()
 Actions.Update(0.2, true)
 assert(aState.tHovered == nil and lastTooltip == nil, "chair 2.6 m away must NOT show Sit popup")
 entityPosMap[881] = {10, 0, 8.8, 0} -- 1.2 m directly behind camera facing +Z
+entityPosMap[880] = entityPosMap[881]
 Actions.Update(0.2, true)
 assert(aState.tHovered == nil and lastTooltip == nil, "chair behind player at 1.2 m must NOT show Sit popup")
 -- Non-seat false positive ("EA_PicnicCanopy") right in front at 1.0 m must NOT show Sit popup
 entityPosMap[881] = {10, 0, 11.0, 0}
+entityPosMap[880] = entityPosMap[881]
 partResourceNames = {[9901] = "EA_PicnicCanopy"}
 Actions.Update(0.2, true)
 assert(aState.tHovered == nil and lastTooltip == nil, "EA_PicnicCanopy must NOT trigger Sit popup")
@@ -564,8 +606,10 @@ do
   end
   local tF = aState.tFriends
   assert(tF[2].tSeat.seatX == 10 and tF[3].tSeat.seatX == 10.9, "each player keeps its own seat")
+  Actions.SetPropsEnabled(true)
   Actions.OnPacket({nType = 0x12, nSender = 2, tData = {k = "action", op = "prop", id = "prop_balloon"}})
   assert(tF[2].sProp == "prop_balloon" and tF[3].sProp == nil, "a prop belongs to its sender")
+  Actions.SetPropsEnabled(false)
   Actions.OnPacket({nType = 0x12, nSender = 2, tData = {k = "action", op = "clear"}})
   assert(tF[3].tSeat ~= nil, "one player standing up must not stand the other up")
   -- Gate open requests are counted by the game: one per player, given back by that player only.
@@ -639,6 +683,297 @@ do
   Actions.Reset()
   tr.HasTransform, tr.GetParent, tWorldAPIs.motiongraph = savedHas, savedPar, savedMG
   api.componentmanager, api.entity.IsFeatureProvidedByEntity = savedCM, savedIs
+end
+
+-- 10) Multi-seat Bench_Seat* discovery, ghost deduplication, opposite/hexagonal rotations,
+--     calibrated decorative chairs, NPC + player occupancy blocking, tiered Y separation, and mid-approach race!
+do
+  local Seats = require("PZ2Coop.Seats")
+  Actions.Reset()
+  Actions.Install()
+  mockTime = 100.0
+  nearbySpatialHits, partResourceNames, entityPosMap, childEntityMap = {}, {}, {}, {}
+  mockSelectEntities, mockStaffIds = {}, {}
+
+  -- 10a) 4-seat EA_Bench_01 (Z=+0.25 anchor + 0.22 TM clearance = Z=+0.47) + SO_Bench_01 ghost duplicate suppression
+  local nEaBench = 30001
+  partResourceNames[nEaBench] = "EA_Bench_01"
+  entityPosMap[nEaBench] = {20.0, 0.0, 20.0, 0.0}
+  childEntityMap[nEaBench] = {Bench_Seat01 = 30011, Bench_Seat02 = 30012, Bench_Seat03 = 30013, Bench_Seat04 = 30014}
+  entityPosMap[30011] = {21.10, 0.0, 20.25, 0.0}
+  entityPosMap[30012] = {20.35, 0.0, 20.25, 0.0}
+  entityPosMap[30013] = {19.63, 0.0, 20.25, 0.0}
+  entityPosMap[30014] = {18.89, 0.0, 20.25, 0.0}
+  local tEaSlots, sEaKind = Actions.DiscoverSeatsForEntity(tWorldAPIs, nEaBench, "EA_Bench_01", nEaBench, 20, 0, 20, 0)
+  assert(#tEaSlots == 4 and sEaKind == "bench", "EA_Bench_01 must discover 4 bench seats, got " .. #tEaSlots)
+  assert(math.abs(tEaSlots[1].seatZ - 20.47) < 0.01, "EA_Bench_01 slot 1 must apply +0.22 TM clearance: " .. tEaSlots[1].seatZ)
+  assert(tEaSlots[1].entryZ > tEaSlots[1].seatZ + 0.35, "bench entry must be in front of seat")
+
+  -- SO_Bench_01 has Bench_Seat01..04 plus ghost Bench_Seat_01/02 -> must return ONLY 4 seats!
+  local nSoBench = 30020
+  partResourceNames[nSoBench] = "SO_Bench_01"
+  entityPosMap[nSoBench] = {30.0, 0.0, 20.0, 0.0}
+  childEntityMap[nSoBench] = {
+    Bench_Seat01 = 30021, Bench_Seat02 = 30022, Bench_Seat03 = 30023, Bench_Seat04 = 30024,
+    Bench_Seat_01 = 30025, Bench_Seat_02 = 30026,
+  }
+  entityPosMap[30021] = {31.01, 0, 20, 0}
+  entityPosMap[30022] = {30.35, 0, 20, 0}
+  entityPosMap[30023] = {29.65, 0, 20, 0}
+  entityPosMap[30024] = {28.99, 0, 20, 0}
+  entityPosMap[30025] = {30.36, 0, 20, 0}
+  entityPosMap[30026] = {29.63, 0, 20, 0}
+  local tSoSlots = Actions.DiscoverSeatsForEntity(tWorldAPIs, nSoBench, "SO_Bench_01", nSoBench, 30, 0, 20, 0)
+  assert(#tSoSlots == 4, "SO_Bench_01 must suppress ghost Bench_Seat_01/02 duplicates, got " .. #tSoSlots)
+
+  -- 10b) Hexagonal 6-seat EA_PicnicTable: inward facing, 0.00 fwd offset, entry OUTSIDE table
+  local nHexPic = 30030
+  partResourceNames[nHexPic] = "EA_PicnicTable"
+  entityPosMap[nHexPic] = {40.0, 0.0, 20.0, 0.0}
+  childEntityMap[nHexPic] = {
+    Bench_Seat01 = 30031, Bench_Seat02 = 30032, Bench_Seat03 = 30033,
+    Bench_Seat04 = 30034, Bench_Seat05 = 30035, Bench_Seat06 = 30036,
+  }
+  entityPosMap[30031] = {38.6, 0, 20.0, math.pi / 2}
+  entityPosMap[30032] = {39.3, 0, 21.212, 2.618}
+  entityPosMap[30033] = {40.7, 0, 21.212, -2.618}
+  entityPosMap[30034] = {41.4, 0, 20.0, -math.pi / 2}
+  entityPosMap[30035] = {39.3, 0, 18.788, 0.524}
+  entityPosMap[30036] = {40.7, 0, 18.788, -0.524}
+  local tHexSlots, sHexKind = Actions.DiscoverSeatsForEntity(tWorldAPIs, nHexPic, "EA_PicnicTable", nHexPic, 40, 0, 20, 0)
+  assert(#tHexSlots == 6 and sHexKind == "picnic", "EA_PicnicTable must discover 6 picnic seats")
+  assert(math.abs(tHexSlots[1].seatX - 38.6) < 0.01 and tHexSlots[1].entryX < 38.1,
+    "hexagonal picnic slot 1 must stay at exact anchor (38.6) and enter from outside (<38.1), got " .. tHexSlots[1].entryX)
+
+  -- 10c) Decorative chairs (DeckChair & OfficeChair face -Z, Stool elevated +0.25) + Railing non-seat filter
+  local nOffice = 30040
+  partResourceNames[nOffice] = "PL_OfficeChair_01"
+  entityPosMap[nOffice] = {50.0, 0.0, 20.0, 0.0}
+  local tOffSlots, sOffKind = Actions.DiscoverSeatsForEntity(tWorldAPIs, nOffice, "PL_OfficeChair_01", nOffice, 50, 0, 20, 0)
+  assert(#tOffSlots == 1 and sOffKind == "chair", "PL_OfficeChair_01 must have 1 chair seat")
+  assert(math.abs(math.abs(tOffSlots[1].seatYaw) - math.pi) < 0.05 and tOffSlots[1].seatZ < 19.70,
+    "PL_OfficeChair_01 must face -Z with forward clearance")
+  local nStool = 30041
+  partResourceNames[nStool] = "PL_FacilityProp_Stool"
+  entityPosMap[nStool] = {52.0, 0.0, 20.0, 0.0}
+  local tStlSlots = Actions.DiscoverSeatsForEntity(tWorldAPIs, nStool, "PL_FacilityProp_Stool", nStool, 52, 0, 20, 0)
+  assert(#tStlSlots == 1 and math.abs(tStlSlots[1].seatY - 0.25) < 0.02, "PL_FacilityProp_Stool must sit elevated at +0.25 m")
+  -- AnimalTalkSeatingRailing must NEVER show a Sit hover prompt
+  local nRail = 30042
+  partResourceNames[nRail] = "FAC_Guest_AnimalTalkSeatingRailing_Stairs"
+  entityPosMap[nRail] = {55.0, 0.0, 20.0, 0.0}
+  nearbySpatialHits = {nRail}
+  playerPos = {55.0, 0.0, 20.8}
+  Actions.Update(0.2, true)
+  assert(aState.tHovered == nil, "FAC_Guest_AnimalTalkSeatingRailing_Stairs must NOT prompt Sit")
+
+  -- 10d) Occupancy blocking: single chair blocked by friend OR NPC; 4-seat bench blocked when 3 NPCs + 1 friend fill all 4!
+  -- Friend occupies PL_OfficeChair_01 -> hover hidden AND StartSeat returns false
+  nearbySpatialHits = {nOffice}
+  playerPos = {50.0, 0.0, 19.0}
+  playerYaw = 0
+  Actions.OnPacket({nType = 0x12, nSender = 1, tData = {k = "action", op = "sit", id = "chair",
+    x = math.floor(tOffSlots[1].seatX * 100 + 0.5), y = math.floor(tOffSlots[1].seatY * 100 + 0.5),
+    z = math.floor(tOffSlots[1].seatZ * 100 + 0.5), yaw = math.floor(tOffSlots[1].seatYaw * 1000 + 0.5), immediate = true}})
+  mockTime = mockTime + 1.0
+  Actions.Update(0.2, true)
+  assert(aState.tHovered == nil, "chair occupied by remote player must NOT show Sit hover prompt")
+  assert(Actions.StartSeat("chair", 50, 0, 20, 0, nOffice, "PL_OfficeChair_01", nOffice) == false,
+    "StartSeat must refuse chair occupied by remote player")
+  Actions.Reset()
+  Actions.Install()
+
+  -- Live NPC guest occupies PL_OfficeChair_01 -> hover hidden AND StartSeat returns false
+  local nNpc1 = 40001
+  mockSelectEntities = {[nNpc1] = "Guest"}
+  entityPosMap[nNpc1] = {tOffSlots[1].seatX, tOffSlots[1].seatY, tOffSlots[1].seatZ, tOffSlots[1].seatYaw}
+  mockTime = mockTime + 5.0
+  Actions.Update(0.2, true)
+  assert(aState.tHovered == nil, "chair occupied by NPC must NOT show Sit hover prompt")
+  assert(Actions.StartSeat("chair", 50, 0, 20, 0, nOffice, "PL_OfficeChair_01", nOffice) == false,
+    "StartSeat must refuse chair occupied by NPC")
+
+  -- 4-seat EA_Bench_01: 3 NPCs (2 guests + 1 staff) on seats 1..3 + 1 friend on seat 4 -> ALL 4 FULL!
+  local nNpc2, nStaff1 = 40002, 40003
+  mockSelectEntities = {[nNpc1] = "Guest", [nNpc2] = "Guest"}
+  mockStaffIds = {nStaff1}
+  entityPosMap[nNpc1] = {tEaSlots[1].seatX, 0, tEaSlots[1].seatZ, 0}
+  entityPosMap[nNpc2] = {tEaSlots[2].anchorX, 0, tEaSlots[2].anchorZ, 0} -- even at raw anchor (child/picnic)!
+  entityPosMap[nStaff1] = {tEaSlots[3].seatX, 0, tEaSlots[3].seatZ, 0}
+  Actions.OnPacket({nType = 0x12, nSender = 2, tData = {k = "action", op = "sit", id = "bench",
+    x = math.floor(tEaSlots[4].seatX * 100 + 0.5), y = 0, z = math.floor(tEaSlots[4].seatZ * 100 + 0.5), yaw = 0, immediate = true}})
+  nearbySpatialHits = {nEaBench}
+  playerPos = {20.0, 0.0, 21.3}
+  mockTime = mockTime + 5.0
+  Actions.Update(0.2, true)
+  assert(aState.tHovered == nil, "fully occupied 4-seat bench (3 NPCs + 1 friend) must NOT show Sit prompt")
+  assert(Actions.StartSeat("bench", 20, 0, 20, 0, nEaBench, "EA_Bench_01", nEaBench) == false,
+    "fully occupied 4-seat bench must refuse StartSeat")
+  -- Move staff NPC away from slot 3 -> slot 3 opens up and StartSeat picks slot 3!
+  entityPosMap[nStaff1] = {0, 0, 0, 0}
+  mockTime = mockTime + 5.0
+  Actions.Update(0.2, true)
+  assert(aState.tHovered ~= nil and aState.tHovered.tSeat ~= nil and aState.tHovered.tSeat.slot == 3,
+    "freeing slot 3 must immediately hover slot 3")
+
+  -- 10e) Mid-approach race: player starts walking up to slot 3, then NPC claims slot 3 before player arrives!
+  --      With slot 2 also freed, player must seamlessly redirect to slot 2; if all full, player cancels cleanly!
+  playerPos = {19.63, 0.0, 21.8}
+  assert(Actions.StartSeat("bench", 20, 0, 20, 0, nEaBench, "EA_Bench_01", nEaBench) == true)
+  assert(aState.tActiveSeat ~= nil and aState.tActiveSeat.phase == "approaching" and aState.tActiveSeat.slot == 3)
+  -- NPC sits on slot 3 AND slot 2 opens up while player is mid-walk!
+  entityPosMap[nStaff1] = {tEaSlots[3].seatX, 0, tEaSlots[3].seatZ, 0}
+  entityPosMap[nNpc2] = {0, 0, 0, 0}
+  for _ = 1, 35 do
+    mockTime = mockTime + 0.05
+    Actions.Update(0.05, true)
+    if aState.tActiveSeat and aState.tActiveSeat.slot == 2 then break end
+  end
+  assert(aState.tActiveSeat ~= nil and aState.tActiveSeat.slot == 2,
+    "mid-approach occupation of slot 3 must redirect player to open slot 2, got " .. tostring(aState.tActiveSeat and aState.tActiveSeat.slot))
+  -- Now occupy slot 2 too before arrival -> must cancel cleanly instead of clipping into NPC!
+  entityPosMap[nNpc2] = {tEaSlots[2].seatX, 0, tEaSlots[2].seatZ, 0}
+  for _ = 1, 40 do
+    mockTime = mockTime + 0.05
+    Actions.Update(0.05, true)
+    if aState.tActiveSeat == nil then break end
+  end
+  assert(aState.tActiveSeat == nil, "mid-approach full occupation must cancel sit cleanly without clipping")
+
+  -- 10f) Tiered bleacher vertical occupancy: NPC on row 1 (Y=0.0) must NOT block row 3 (Y=1.05) directly above/behind!
+  local tLow = {anchorX = 60, anchorY = 0.0, anchorZ = 20, seatX = 60, seatY = 0.0, seatZ = 20.2}
+  local tHigh = {anchorX = 60, anchorY = 1.05, anchorZ = 20, seatX = 60, seatY = 1.05, seatZ = 20.2}
+  local tTierNpc = {{x = 60, y = 0.0, z = 20.2}}
+  assert(Seats.IsSlotOccupied(tLow, nil, tTierNpc) == true, "row 1 must be occupied by NPC at Y=0")
+  assert(Seats.IsSlotOccupied(tHigh, nil, tTierNpc) == false, "row 4 at Y=1.05 must NOT be blocked by NPC at Y=0")
+
+  mockSelectEntities, mockStaffIds, childEntityMap, nearbySpatialHits, partResourceNames, entityPosMap = {}, {}, {}, {}, {}, {}
+  Actions.Reset()
+end
+
+-- 11) Prop holding animations, PZ2 shop/vending grabbing, and smooth trash-bin tossing (tested with flag toggled on)
+do
+  Actions.SetPropsEnabled(true)
+  local _, tProps, tInts = Actions.GetCatalog()
+  -- 11a) Every prop must have matching hand bone + mode=2 partial hold clip (including icecream on LEFT hand!)
+  assert(tProps.prop_icecream.bone == "def_l_attach_joint", "icecream prefab attaches to def_l_attach_joint")
+  assert(tProps.prop_icecream.clip == "$Partial_WalkHoldCup_ArmL", "icecream hold clip must be left-handed")
+  assert(tProps.prop_icecream.useClip == "$Partial_WalkEatIceL", "icecream use clip must be left-handed")
+  assert(tInts.vending.enter == "$StandInteractiVMInteractIn", "vending enter clip must use real Guests.ovl spelling")
+  for sId, tP in pairs(tProps) do
+    assert(type(tP.clip) == "string" and string.sub(tP.clip, 1, 9) == "$Partial_", sId .. " must have a $Partial_ hold clip")
+    if tP.bone == "def_l_attach_joint" then
+      assert(string.sub(tP.clip, -1) == "L", sId .. " left-hand prop must use L hold clip, got " .. tP.clip)
+    else
+      assert(tP.bone == "def_r_attach_joint", sId .. " must use L or R attach joint")
+      assert(string.sub(tP.clip, -1) == "R", sId .. " right-hand prop must use R hold clip, got " .. tP.clip)
+    end
+  end
+
+  -- 11b) Facility / shop / vending / bin resource classification (exact PZ2 resource names)
+  local tCases = {
+    {"fac_guest_perkypanda",                 "shop",     "prop_coffee"},
+    {"fac_guest_perkypanda_counter",         "shop",     "prop_coffee"},
+    {"fac_guest_perkypanda_machine",         "vending",  "prop_coffeecan"},
+    {"fac_guest_chiefbeef",                  "shop",     "prop_burger"},
+    {"fac_guest_chiefbeef_machine",          "vending",  "prop_burger"},
+    {"fac_guest_chiefleaf_machine",          "vending",  "prop_burger"},
+    {"fac_guest_hotdogsquad_machine",        "vending",  "prop_hotdog"},
+    {"fac_guest_berniesbakes",               "shop",     "prop_cupcake"},
+    {"fac_guest_moonjellydoughnuts_machine", "vending",  "prop_donut"},
+    {"fac_guest_toucaneat_machine",          "vending",  "prop_chicken"},
+    {"fac_guest_vivalavegan_machine",        "vending",  "prop_taco"},
+    {"fac_guest_gelatobros",                 "shop",     "prop_icecream"},
+    {"fac_guest_cosmiccowmilkshake_machine", "vending",  "prop_smoothie"},
+    {"fac_guest_slushhour",                  "shop",     "prop_slushie"},
+    {"fac_guest_pipshotsmoothie_machine",    "vending",  "prop_smoothie"},
+    {"fac_guest_gulpeesoda_machine",         "vending",  "prop_soda"},
+    {"fac_guest_sodalightful_machine",       "vending",  "prop_soda"},
+    {"fac_guest_loonyblooons",               "shop",     "prop_balloon"},
+    {"fac_guest_souvenir_balloonstand",      "shop",     "prop_balloon"},
+    {"fac_guest_informationcentre",          "shop",     "prop_umbrella"},
+    {"fac_guest_souvenir_umbrelladisplay",   "shop",     "prop_umbrella"},
+    {"fac_guest_hatsfantastic",              "shop",     "prop_bag"},
+    {"fac_guest_souvenir_counter",           "shop",     "prop_bag"},
+    {"FAC_Guest_DonationBin_Aquatic_01",     "donation", nil},
+    {"EA_Bin_01",                            "bin",      nil},
+    {"SO_Bin_01",                            "bin",      nil},
+    {"PL_FacilityBin",                       "bin",      nil},
+    {"fac_guest_chiefbeef_sign_large",       nil,        nil},
+    {"fac_guest_perkypanda_awning",          nil,        nil},
+    {"FO_Tree_UmbrellaThorn_01",             nil,        nil},
+    {"UmbrellaAcacia_01",                    nil,        nil},
+    {"EN_Bobbin",                            nil,        nil},
+  }
+  for _, c in ipairs(tCases) do
+    local k, g = Actions.ClassifyResourceName(c[1])
+    assert(k == c[2] and g == c[3],
+      string.format("ClassifyResourceName(%s) expected (%s,%s), got (%s,%s)",
+        c[1], tostring(c[2]), tostring(c[3]), tostring(k), tostring(g)))
+  end
+
+  -- 11c) Equipping umbrella queues enter + hold partial clips; walking does NOT cancel hold; detaching clears hold
+  local ownAnim = Avatar.CreateAnimState("AM", true)
+  local nOwnAv = 9001
+  local origGetOwn = Presence.GetOwnBody
+  Presence.GetOwnBody = function() return {nAvatar = nOwnAv, tAnim = ownAnim} end
+  calls, packets = {}, {}
+  assert(Actions.PlayEmote("prop_umbrella") == true)
+  local bSawEnter, bSawHold = false, false
+  for _, c in ipairs(calls) do
+    if c.name == "QueueOneShot" and c.args[2] == "AM$Partial_WalkHoldUmbrellaRIn" then bSawEnter = true end
+    if c.name == "QueueOneShot" and c.args[2] == "AM$Partial_WalkHoldUmbrellaR" then bSawHold = true end
+  end
+  assert(bSawEnter and bSawHold, "equipping umbrella must queue enter + hold partial clips")
+  assert(ownAnim.bPropHoldActive == true and ownAnim.bOneShotActive == false,
+    "prop hold must stay active without setting move-cancellable bOneShotActive")
+  -- Walking must not cancel prop hold
+  Avatar.UpdateAnimation(ownAnim, nOwnAv, 2.0, 0.05, false, "clear", false, false, 0)
+  assert(ownAnim.bPropHoldActive == true, "walking must NOT cancel active prop hold animation")
+
+  -- 11d) Vending machine interaction plays $StandInteractiVMInteractIn and grants prop smoothly at t>=0.60s
+  calls, packets = {}, {}
+  assert(Actions.TriggerInteraction({kind = "vending", grantProp = "prop_soda", x = 10, y = 0, z = 11}) == true)
+  local bSawVmClip = false
+  for _, c in ipairs(calls) do
+    if c.name == "QueueOneShot" and c.args[2] == "AM$StandInteractiVMInteractIn" then bSawVmClip = true end
+  end
+  assert(bSawVmClip, "vending interaction must play AM$StandInteractiVMInteractIn")
+  assert(Actions.GetWheelState().activeProp == "prop_umbrella", "prop should not swap on frame 0 before hand reaches slot")
+  for _ = 1, 14 do Actions.Update(0.05, true) end
+  assert(Actions.GetWheelState().activeProp == "prop_soda", "vending grab must equip prop_soda after 0.60s")
+
+  -- 11e) Smooth trash-bin toss: left-hand prop (prop_soda) plays $Partial_WalkBin*L, stays in hand during swing,
+  --      detaches cleanly at t>=0.52s without popping balloon or cancelling toss animation!
+  playerPos = {10, 0, 10}
+  playerYaw = 0
+  calls, packets = {}, {}
+  -- Bin to the right of player (+X at yaw=0) with left-hand prop -> $Partial_WalkBinRightL
+  assert(Actions.TriggerInteraction({kind = "bin", x = 11, y = 0, z = 10}) == true)
+  local bSawTossL = false
+  for _, c in ipairs(calls) do
+    if c.name == "QueueOneShot" and c.args[2] == "AM$Partial_WalkBinRightL" then bSawTossL = true end
+  end
+  assert(bSawTossL, "tossing left-hand prop to right-side bin must play AM$Partial_WalkBinRightL")
+  assert(ownAnim.bOneShotAllowMove == true, "bin toss must allow moving without cancelling toss animation")
+  assert(Actions.GetWheelState().activeProp == "prop_soda", "prop must remain in hand during initial toss swing")
+  for _ = 1, 12 do Actions.Update(0.05, true) end
+  assert(Actions.GetWheelState().activeProp == nil, "prop must detach cleanly mid-toss at t>=0.52s")
+  assert(ownAnim.tProp == nil, "avatar prop wrapper must be destroyed after toss release")
+
+  -- 11f) Tossing a balloon in trash must NOT spawn popFx!
+  assert(Actions.PlayEmote("prop_balloon") == true)
+  calls, packets = {}, {}
+  assert(Actions.TriggerInteraction({kind = "bin", x = 9, y = 0, z = 10}) == true)
+  for _ = 1, 12 do Actions.Update(0.05, true) end
+  assert(Actions.GetWheelState().activeProp == nil, "balloon must be tossed cleanly in trash")
+  for _, c in ipairs(calls) do
+    assert(not (c.name == "Spawn" and c.args[2] == "PZ2CoopBalloonPop"), "tossing balloon in trash must NOT trigger popFx")
+  end
+
+  Presence.GetOwnBody = origGetOwn
+  Actions.SetPropsEnabled(false)
+  Actions.Reset()
 end
 
 return "ok: AAA locomotion & player actions"

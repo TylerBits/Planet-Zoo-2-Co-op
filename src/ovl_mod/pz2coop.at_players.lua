@@ -374,8 +374,65 @@ Plan.Register = function(ctx)
       Record("pl_guest_relocate", pl.grSpoofBlocked and pl.grHostAllowed and pl.grDragOk and nOff >= 0 and nOff < 1.0,
         string.format("spoofBlocked=%s hostAllowed=%s dragOk=%s off=%.2fm",
           tostring(pl.grSpoofBlocked), tostring(pl.grHostAllowed), tostring(pl.grDragOk), nOff))
-      SetStage("pl_cleanup")
+      SetStage("pl_crowd_12p")
     end
+  end
+
+  -- 12-player session stress: host + 3 builders (slots 1..3) + 8 guests (slots 4..11) = 11 remote avatars at once.
+  local c_tCrowdSlots = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}
+  local CrowdXY = function(pl, n)
+    local nCol = (n - 1) % 4
+    local nRow = math.floor((n - 1) / 4)
+    return pl.x + (nCol + 1) * 3.0, pl.z + 6.0 + nRow * 3.0
+  end
+  local StepCrowd12p = function()
+    local pl = s.pl
+    if not pl.bCrowdInit then
+      pl.bCrowdInit = true
+      require("PZ2Coop.Bridge").SetStrictGuestOverride(nil)
+      local tLook = Presence().GetFriendAvatarData(0)
+      if tLook ~= nil then
+        for _, n in ipairs(c_tCrowdSlots) do
+          Presence().OnPacket({nType = 0x12, nSender = n, tData = tLook})
+        end
+      end
+    end
+    for _, n in ipairs(c_tCrowdSlots) do
+      local x, z = CrowdXY(pl, n)
+      Presence().OnPacket({nType = 0x10, nSender = n, tData = {
+        cx = x, cy = pl.y + 1.55, cz = z, px = x, py = pl.y, pz = z, yaw = 0, pitch = 0, m = 1,
+      }})
+    end
+    local nReady = 0
+    for _, n in ipairs(c_tCrowdSlots) do
+      if BodyReady(n) then
+        nReady = nReady + 1
+      end
+    end
+    if nReady < #c_tCrowdSlots and s.nStageTime < 25.0 then
+      return
+    end
+    local bOk, nDistinct, nLabels = nReady == #c_tCrowdSlots, 0, 0
+    local tSeen = {}
+    for _, n in ipairs(c_tCrowdSlots) do
+      local tB = Presence().GetFriendBody(n)
+      local x, z = BodyPos(n)
+      local wx, wz = CrowdXY(pl, n)
+      local nOff = x and math.sqrt((x - wx) ^ 2 + (z - wz) ^ 2) or -1
+      if tB ~= nil and tB.nAvatar ~= nil and not tSeen[tB.nAvatar] then
+        tSeen[tB.nAvatar] = true
+        nDistinct = nDistinct + 1
+      end
+      local tL = Presence().GetLabelPos(n)
+      if tL ~= nil and math.abs(tL.x - wx) < 0.6 then
+        nLabels = nLabels + 1
+      end
+      bOk = bOk and x ~= nil and nOff >= 0 and nOff < 0.6
+    end
+    bOk = bOk and nDistinct == #c_tCrowdSlots and nLabels == #c_tCrowdSlots
+    Record("pl_crowd_12p", bOk, string.format("ready=%d/%d distinct=%d labels=%d t=%.1fs",
+      nReady, #c_tCrowdSlots, nDistinct, nLabels, s.nStageTime))
+    SetStage("pl_cleanup")
   end
 
   local StepCleanup = function()
@@ -401,6 +458,7 @@ Plan.Register = function(ctx)
     pl_guest_strict = StepGuestStrict,
     pl_guest_entrance = StepGuestEntrance,
     pl_guest_relocate = StepGuestRelocate,
+    pl_crowd_12p = StepCrowd12p,
     pl_cleanup = StepCleanup,
   }
 end

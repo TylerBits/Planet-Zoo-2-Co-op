@@ -746,6 +746,8 @@ def main() -> int:
 
     # 3d. Emote & Held Prop (0x12 k="action") Host -> Guest + zero echo + trust boundary rejects unknown IDs
     guest.execute('local P = require("PZ2Coop.Presence"); local b = P.GetFriendBody(); if b and b.tAnim then b.tAnim.bAnimated = true end')
+    host.execute('require("PZ2Coop.Actions").SetPropsEnabled(true)')
+    guest.execute('require("PZ2Coop.Actions").SetPropsEnabled(true)')
     assert host.globals().triggerLocalEmote("cheer") is True, "host failed to play cheer emote"
     assert host.globals().triggerLocalEmote("prop_umbrella") is True, "host failed to equip umbrella prop"
     sent_h, sent_g = pump_wire(host, guest, rounds=10)
@@ -770,6 +772,8 @@ def main() -> int:
     pump_wire(host, guest, rounds=5)
     after_spawns = sum(1 for c in lua_to_py(guest.globals().calls) if c["name"] == "InstantiatePrefab")
     assert after_spawns == before_spawns, "malicious prop ID spawned a prefab!"
+    host.execute('require("PZ2Coop.Actions").SetPropsEnabled(false)')
+    guest.execute('require("PZ2Coop.Actions").SetPropsEnabled(false)')
 
     # 3e. Mod-version mismatch warning (0x01 HANDSHAKE_HELLO) -> Red notification once (deduped)
     guest.globals().deliverPacket(0x01, None, json.dumps({"mode": "Sandbox", "ver": "9.9.9-bad"}))

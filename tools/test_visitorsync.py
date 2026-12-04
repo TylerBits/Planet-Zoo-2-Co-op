@@ -43,6 +43,7 @@ local w = {
   transform = {
     HasTransform = function() return true end,
     CalculateWorldTransform = function(_, e)
+      transformCalls = (transformCalls or 0) + 1
       local p = pos[e]
       return {ToLocal = function(_, tr) return tr end, GetPos = function() return vec(p[1], p[2], p[3]) end,
         GetF = function() return vec(math.sin(p[4]), 0, math.cos(p[4])) end}
@@ -313,9 +314,57 @@ def main() -> int:
         advance(edge, eg, 6)
         assert eg.globals().V.GetEntity(1) == want, (x, want)
 
-    for rt in (host, guest, big, bg, edge, eg):
+    # 7) hot-swap on shop entry (novis), wake-from-idle nDur, time-sliced 750-visitor scan, and close-range priority
+    hs_h, hs_g = peer("host"), peer("client")
+    hs_h.globals().add(1, 2, 0, "Male_00001", "00001", 10, 0)
+    hs_g.globals().add(51, 2, 0, "Male_00001", "00001", 10, 0)
+    hs_g.globals().add(52, 2, 0, "Male_00099", "00099", 15, 0)  # extra local inside area -> starts hidden
+    advance(hs_h, hs_g, 1.5)
+    assert hs_g.globals().V.GetEntity(1) == 51 and hs_g.eval("hidden[52]") is True
+    # Local 51 walks into a shop (visual disappears): must hot-swap to 52 on the very next tick and unhide 52
+    hs_g.execute("visitors[51].novis = true")
+    hs_g.globals().tick(1)
+    assert hs_g.globals().V.GetEntity(1) == 52 and hs_g.eval("hidden[52]") is None, "failed to hot-swap on shop entry"
+    assert near(hs_g.globals().shown(52)[0], 10), hs_g.globals().shown(52)
+
+    # Wake-from-idle nDur: stand still for 2.6 s, then take one 0.2 m step -> $WalkBase immediately
+    advance(hs_h, hs_g, 2.6)
+    hs_h.globals().setPos(1, 10.2, 0, 0)
+    advance(hs_h, hs_g, 0.2)
+    assert hs_g.globals().clip(52)[0] == "AM$WalkBase", hs_g.globals().clip(52)
+    assert near(hs_g.globals().shown(52)[0], 10.2, 0.03), hs_g.globals().shown(52)
+
+    # Time-sliced crowd scan: 750 visitors must spread across 3 ticks (<= 300 scanned on tick 1) and deliver full roster
+    ts_h, ts_g = peer("host"), peer("client")
+    for i in range(1, 751):
+        # 20 close (<= 25 m), 180 outer (30..115 m), 550 outside (> 160 m)
+        x = i if i <= 20 else (30 + (i - 20) * 0.45 if i <= 200 else 160 + i)
+        ts_h.globals().add(i, 2, 0, f"Male_{i:05d}", "00001", x, 0)
+    ts_h.globals().transformCalls = 0
+    ts_h.globals().tick(1)
+    first_tick_calls = int(ts_h.globals().transformCalls)
+    assert 1 <= first_tick_calls <= 320, f"crowd scan was not time-sliced: {first_tick_calls}"
+    # Remaining scan ticks + roster delivery
+    pkts = drain(ts_h) + advance(ts_h, ts_g, 2.0)
+    rosters = [d for n, d in pkts if n == 0x30]
+    assert sum(len(d["a"]) for d in rosters) == 200, [len(d["a"]) for d in rosters]
+
+    # Close-range priority: 20 close vs 180 outer all moving -> close updates much faster while outer never starves
+    got_prio = {}
+    for k in range(20):
+        for i in range(1, 201):
+            x = i if i <= 20 else 30 + (i - 20) * 0.45
+            ts_h.globals().setPos(i, x, (k + 1) * 0.15, 0)
+        for n, d in advance(ts_h, ts_g, 0.1):
+            for r in (d["v"] if n == 0x31 else []):
+                got_prio[r[0]] = got_prio.get(r[0], 0) + 1
+    close_avg = sum(got_prio.get(i, 0) for i in range(1, 21)) / 20
+    outer_avg = sum(got_prio.get(i, 0) for i in range(21, 201)) / 180
+    assert close_avg > outer_avg * 2.5 and min(got_prio.get(i, 0) for i in range(1, 201)) >= 2, (close_avg, outer_avg)
+
+    for rt in (host, guest, big, bg, edge, eg, hs_h, hs_g, ts_h, ts_g):
         assert not rt.globals().hasLog("error"), list(rt.globals().log.values())
-    print("ok: visitor sync (bind, show, hide, cap, trust, big crowd)")
+    print("ok: visitor sync (bind, show, hide, cap, trust, big crowd, opt)")
     return 0
 
 
