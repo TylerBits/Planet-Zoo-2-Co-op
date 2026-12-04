@@ -767,7 +767,7 @@ window.STATUS={
      "state": "Live Solo / 2-PC",
      "kind": "b",
      "pct": 90,
-     "note": "IMP-04 multi-outpost, gate bounds & 2x speed; G3 park border + NPC pass-through live solo; 2-PC open",
+     "note": "IMP-04 multi-outpost, gate bounds & 2x speed; G3 park border + NPC pass-through, C5 camera + live speed sync live solo; 2-PC open",
      "done": [
       "Verified between two real Steam PCs.",
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
@@ -776,10 +776,14 @@ window.STATUS={
       "vb_npc_staff, and veh_npc_guest in vehicle_coop with a real walking visitor) and animals (vb_npc_animal.",
       "The car already passed animals before G3), live solo 2026-12-04.",
       "A guest beside a railing or other solid still stops the car.",
+      "C5 passenger cabin camera re-placed after pose smoothing in the same tick (veh_camera_follows_fast_turn drift 0.000 m at 12 m/s, r = 15 m) and the host's vehicle speed multiplier re-sent every 1 s and on change (veh_live_speed_multiplier), rotated outpost placed by the other player routes poses by vid (veh_place_rotated_outpost.",
+      "No placement bug reproduced), live solo 2026-12-04.",
+      "veh_npc_guest fails while the test zoo lists no visitors.",
       "Open 2-PC checks: VEH-01, VEH-03, VEH-04."
      ],
      "left": [
-      "IMP-04 unlimited outposts & multi-vehicle sync verified live solo (vehicle_coop PASS: veh_unlimited_outposts, veh_multi_no_crosstalk, veh_passenger_exit_tracks)."
+      "IMP-04 unlimited outposts & multi-vehicle sync verified live solo (vehicle_coop PASS: veh_unlimited_outposts, veh_multi_no_crosstalk, veh_passenger_exit_tracks).",
+      "Engine sound for the friend's car (VEH-04) stays open: vanilla Lua has no engine speed/RPM audio input."
      ],
      "full": "4-seat Research Vehicles (0x12/0x13, pz2coop.vehicles.lua)",
      "fullstate": "Live Solo / 2-PC"
