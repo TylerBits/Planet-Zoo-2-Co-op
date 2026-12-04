@@ -274,7 +274,67 @@ Plan.Register = function(ctx)
     Record("veh_lights_driver_only", bOk,
       string.format("before=%s localPassengerToggle=%s(ret=%s) friendPassengerPkt=%s friendDriverPkt=%s",
         tostring(bBefore), tostring(bAfterLocal), tostring(bResult), tostring(bAfterPassengerPkt), tostring(bAfterDriverPkt)))
-    SetStage("vc_exit")
+    SetStage("vc_camera")
+  end
+
+  -- C5: friend drives fast through a turn while we ride in the Front Passenger 1P cabin view. The camera must sit at
+  -- the same vehicle-local eye point it holds when parked (it follows the smoothed pose in the same tick, no lag).
+  local c_nCamSpeed = 12.0 -- m/s, near the buggy's 13.4 m/s top speed
+  local c_nCamTurnR = 15.0 -- metres turn radius
+  local CamLocal = function(_nVeh)
+    local x, y, z, yaw = VehPose(_nVeh)
+    local bOk, vCam = pcall(function() return api.world.GetWorldAPIs().CameraModeManager:GetCurrentBaseTransQ():GetPos() end)
+    if x == nil or not bOk or vCam == nil then
+      return nil
+    end
+    local dx, dy, dz = vCam:GetX() - x, vCam:GetY() - y, vCam:GetZ() - z
+    local fx, fz = math.sin(yaw), math.cos(yaw)
+    return dx * fx + dz * fz, dx * fz - dz * fx, dy
+  end
+  local StepCamera = function()
+    local vc = s.vc
+    local st = Vehicles().GetState()
+    local nDt = 1 / 30
+    pcall(function() nDt = api.time.GetDeltaTimeUnscaled() end)
+    if vc.tCam == nil then
+      local x, y, z, yaw = VehPose(vc.nVeh)
+      vc.tCam = {x = x, y = y, z = z, yaw = yaw, t = 0, n = 0, nMax = 0}
+      require("Editors.Shared.BaseUIMode").SetNewMode("DriveVehicle", {nVehicle = vc.nVeh, nSeat = 2, bThirdPersonCamera = false})
+      Log("vc_camera: front passenger 1P, friend drives")
+      return
+    end
+    local c = vc.tCam
+    c.t = c.t + nDt
+    if c.t < 1.5 then -- parked: mode switch settles, then measure the resting eye offset
+      FeedPose(c.x, c.y, c.z, c.yaw, 0, 0)
+      if c.t >= 1.2 then
+        local f, r, u = CamLocal(vc.nVeh)
+        if f ~= nil then
+          c.f0, c.r0, c.u0 = f, r, u
+        end
+      end
+      return
+    end
+    c.yaw = c.yaw + (c_nCamSpeed / c_nCamTurnR) * nDt
+    c.x = c.x + math.sin(c.yaw) * c_nCamSpeed * nDt
+    c.z = c.z + math.cos(c.yaw) * c_nCamSpeed * nDt
+    c.y = RaycastGroundY(c.x, c.z, c.y) + 0.25
+    FeedPose(c.x, c.y, c.z, c.yaw, c_nCamSpeed, 0.5)
+    if c.t >= 2.0 and c.f0 ~= nil then
+      local f, r, u = CamLocal(vc.nVeh)
+      if f ~= nil then
+        c.n = c.n + 1
+        c.nMax = math.max(c.nMax, math.sqrt((f - c.f0) ^ 2 + (r - c.r0) ^ 2 + (u - c.u0) ^ 2))
+      end
+    end
+    if c.t >= 4.5 then
+      local sMode = nil
+      pcall(function() sMode = api.world.GetWorldAPIs().CameraModeManager:GetCurrentModeName() end)
+      Record("veh_camera_follows_fast_turn", st.nLocalSeat == 2 and sMode == "Vehicle" and c.n >= 10 and c.nMax < 0.08,
+        string.format("seat=%s cam=%s samples=%d maxEyeDrift=%.3fm (want < 0.08) rest=(%.2f,%.2f,%.2f) at %.0f m/s r=%.0f m",
+          tostring(st.nLocalSeat), tostring(sMode), c.n, c.nMax, c.f0 or -1, c.r0 or -1, c.u0 or -1, c_nCamSpeed, c_nCamTurnR))
+      SetStage("vc_exit")
+    end
   end
 
   -- VEH-01: friend drives (fed 0x13 poses), we exit from the passenger seat; the vehicle must keep tracking the
@@ -502,6 +562,10 @@ Plan.Register = function(ctx)
         for _, n in ipairs(require("PZ2Coop.VisitorSync").ListVisitors()) do
           g.tPos0[n] = VisitorPos(n)
         end
+        if next(g.tPos0) == nil and nT >= 15.0 then -- report it instead of waiting out the runner's timeout
+          Record("veh_npc_guest", false, "no park visitors listed within 15 s")
+          SetStage("cleanup")
+        end
         return
       end
       if g.tPos1 == nil then
@@ -634,6 +698,7 @@ Plan.Register = function(ctx)
     vc_seated = StepSeated,
     vc_many = StepMany,
     vc_lights = StepLights,
+    vc_camera = StepCamera,
     vc_exit = StepExit,
     vc_multi = StepMulti,
     vc_cleanup = StepCleanup,

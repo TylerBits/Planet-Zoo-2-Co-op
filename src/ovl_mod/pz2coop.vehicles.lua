@@ -2918,6 +2918,61 @@ local InstallDriveModeWrap = function()
 end
 
 -- Wraps VehicleCamera.Advance to anchor 1P passenger camera at the seat's cabin eye position with smooth seat-swap glide.
+-- Puts the 1P cabin camera at the local seat's eye on the vehicle's current transform (per-seat offsets, seat glide).
+local PlaceCabinCamera = function(VehicleCamera, _tData, _tWorldAPIs)
+  if _tData == nil or _tData.tVehicleData == nil or _tData.tFinal == nil then
+    return
+  end
+  local nVeh = _tData.tVehicleData.nVehicle
+  local nSeat = s.nLocalSeat
+  if nVeh == nil or nSeat == nil then
+    return
+  end
+  if nSeat == 1 and s.tCamGlide == nil then
+    return -- vanilla Driver 1P camera with no active glide
+  end
+  pcall(function()
+    local trApi = _tWorldAPIs and _tWorldAPIs.transform
+    if trApi == nil or not trApi:HasTransform(nVeh) then
+      return
+    end
+    local trVeh = trApi:CalculateWorldTransform(nVeh)
+    local tOffsets = GetSeatOffsetsForVehicle(nVeh)
+    local tOff = tOffsets[nSeat]
+    if trVeh == nil or tOff == nil then
+      return
+    end
+    local lx, ly, lz = tOff.eye.x, tOff.eye.y, tOff.eye.z
+    if s.tCamGlide ~= nil then
+      local u = Clamp(s.tCamGlide.elapsed / math.max(0.01, s.tCamGlide.dur), 0, 1)
+      local w = 1 - (1 - u) * (1 - u) * (1 - u) -- cubic ease-out
+      lx = s.tCamGlide.fromX + (s.tCamGlide.toX - s.tCamGlide.fromX) * w
+      ly = s.tCamGlide.fromY + (s.tCamGlide.toY - s.tCamGlide.fromY) * w
+      lz = s.tCamGlide.fromZ + (s.tCamGlide.toZ - s.tCamGlide.fromZ) * w
+    end
+    local wx, wy, wz = LocalToWorldPoint(trVeh, lx, ly, lz)
+    if wx == nil then
+      return
+    end
+    local tFinal = _tData.tFinal
+    tFinal.baseTransQ = TransformQ.FromOrPos(trVeh:GetOr(), Vector3:new(wx, wy, wz))
+    if VehicleCamera.StabilizeBaseTransform ~= nil then
+      VehicleCamera.StabilizeBaseTransform(_tData)
+    end
+    -- Allow wide passenger sightseeing look-around (+/-115 deg) in 1P cabin view.
+    if nSeat ~= 1 and not _tData.tVehicleData.bPhoto and tFinal.vCameraYPR ~= nil then
+      local cy, cp, cr = ReadVec3(tFinal.vCameraYPR)
+      if cy ~= nil then
+        tFinal.vCameraYPR = Vector3:new(Clamp(cy, -c_nPassengerYawClamp, c_nPassengerYawClamp), cp or 0, cr or 0)
+      end
+    end
+    local CameraLogic = require("Components.Cameras.CameraLogic")
+    if CameraLogic ~= nil and CameraLogic.ApplyFinal ~= nil then
+      CameraLogic.ApplyFinal(_tData, _tWorldAPIs)
+    end
+  end)
+end
+
 local InstallVehicleCameraWrap = function()
   local bOk, VehicleCamera = pcall(require, "Components.Cameras.VehicleCamera")
   if not bOk or type(VehicleCamera) ~= "table" or rawget(VehicleCamera, "__PZ2CoopVehOrigAdvance") ~= nil then
@@ -2927,57 +2982,10 @@ local InstallVehicleCameraWrap = function()
   rawset(VehicleCamera, "__PZ2CoopVehOrigAdvance", fnOrigAdv)
   VehicleCamera.Advance = function(_tData, _tWorldAPIs, _nUnscaledDt, _nDt)
     fnOrigAdv(_tData, _tWorldAPIs, _nUnscaledDt, _nDt)
-    if _tData == nil or _tData.tVehicleData == nil or _tData.tFinal == nil then
-      return
-    end
-    local nVeh = _tData.tVehicleData.nVehicle
-    local nSeat = s.nLocalSeat
-    if nVeh == nil or nSeat == nil then
-      return
-    end
-    if nSeat == 1 and s.tCamGlide == nil then
-      return -- vanilla Driver 1P camera with no active glide
-    end
-    pcall(function()
-      local trApi = _tWorldAPIs and _tWorldAPIs.transform
-      if trApi == nil or not trApi:HasTransform(nVeh) then
-        return
-      end
-      local trVeh = trApi:CalculateWorldTransform(nVeh)
-      local tOffsets = GetSeatOffsetsForVehicle(nVeh)
-      local tOff = tOffsets[nSeat]
-      if trVeh == nil or tOff == nil then
-        return
-      end
-      local lx, ly, lz = tOff.eye.x, tOff.eye.y, tOff.eye.z
-      if s.tCamGlide ~= nil then
-        local u = Clamp(s.tCamGlide.elapsed / math.max(0.01, s.tCamGlide.dur), 0, 1)
-        local w = 1 - (1 - u) * (1 - u) * (1 - u) -- cubic ease-out
-        lx = s.tCamGlide.fromX + (s.tCamGlide.toX - s.tCamGlide.fromX) * w
-        ly = s.tCamGlide.fromY + (s.tCamGlide.toY - s.tCamGlide.fromY) * w
-        lz = s.tCamGlide.fromZ + (s.tCamGlide.toZ - s.tCamGlide.fromZ) * w
-      end
-      local wx, wy, wz = LocalToWorldPoint(trVeh, lx, ly, lz)
-      if wx == nil then
-        return
-      end
-      local tFinal = _tData.tFinal
-      tFinal.baseTransQ = TransformQ.FromOrPos(trVeh:GetOr(), Vector3:new(wx, wy, wz))
-      if VehicleCamera.StabilizeBaseTransform ~= nil then
-        VehicleCamera.StabilizeBaseTransform(_tData)
-      end
-      -- Allow wide passenger sightseeing look-around (+/-115 deg) in 1P cabin view.
-      if nSeat ~= 1 and not _tData.tVehicleData.bPhoto and tFinal.vCameraYPR ~= nil then
-        local cy, cp, cr = ReadVec3(tFinal.vCameraYPR)
-        if cy ~= nil then
-          tFinal.vCameraYPR = Vector3:new(Clamp(cy, -c_nPassengerYawClamp, c_nPassengerYawClamp), cp or 0, cr or 0)
-        end
-      end
-      local CameraLogic = require("Components.Cameras.CameraLogic")
-      if CameraLogic ~= nil and CameraLogic.ApplyFinal ~= nil then
-        CameraLogic.ApplyFinal(_tData, _tWorldAPIs)
-      end
-    end)
+    local tCam = s.tCabinCam or {}
+    tCam.VehicleCamera, tCam.tData, tCam.tWorldAPIs, tCam.nAt = VehicleCamera, _tData, _tWorldAPIs, s.nClock or 0
+    s.tCabinCam = tCam
+    PlaceCabinCamera(VehicleCamera, _tData, _tWorldAPIs)
   end
   Log("VehicleCamera wrapped (per-seat 1P cabin camera + 0.25s glide)")
 end
@@ -3336,6 +3344,7 @@ Vehicles.Uninstall = function()
   s.tEntToVid = {}
   s.tSeats = {}
   s.tDriveModeSelf = nil
+  s.tCabinCam = nil
   s.tDriverAvatarBuild = nil
   s.tDriverHiddenState = {}
   s.tLiveSitNeck = nil
@@ -3533,6 +3542,12 @@ Vehicles.Update = function(_nDt, _bActive)
       StepRemoteVehiclePose(nDt, tV)
       StepNativeHeadlights(tV.nVehicle, tV)
     end
+  end
+  -- C5: the vehicle camera ran before this tick's pose smoothing (one frame behind, ~0.2 m at 12 m/s), so a seated
+  -- passenger's cabin view is placed again on the pose just applied.
+  local tCam = s.tCabinCam
+  if tCam ~= nil and s.nLocalSeat ~= nil and s.nLocalSeat ~= 1 and s.nClock - tCam.nAt < 0.25 then
+    PlaceCabinCamera(tCam.VehicleCamera, tCam.tData, tCam.tWorldAPIs)
   end
   SyncFriendVehicleAvatar(nVeh)
   SyncActiveVehicleAliases(bSyncPose)
