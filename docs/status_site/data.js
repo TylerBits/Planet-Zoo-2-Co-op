@@ -228,7 +228,7 @@ window.STATUS={
      "state": "Live 2-PC + Offline",
      "kind": "w",
      "pct": 90,
-     "note": "Beta 0.5 2-PC: roles, auto-Builder & Kick; IMP-02 strict Guest coded (offline)",
+     "note": "Beta 0.5 2-PC: roles, auto-Builder & Kick; IMP-02 strict Guest & G6 banned list coded (offline; layout check pending)",
      "done": [
       "Verified between two real Steam PCs.",
       "Passes offline unit / E2E tests.",
@@ -236,6 +236,7 @@ window.STATUS={
      ],
      "left": [
       "IMP-02 strict Guest locks (entrance spawn, Return to Entrance, no free-cam/build) & single-click maxBuilders handoff coded (offline only, NOT verified in game).",
+      "G6 compact banned list (name + Unban, collapsed by default) coded & UI-tested offline — layout pending visual check in-game.",
       "Ban/Unban needs 2-PC check."
      ],
      "full": "Roles (Builder / Guest), Steam-friend auto-Builder, Kick / Ban / Unban",

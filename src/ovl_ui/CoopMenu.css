@@ -133,6 +133,14 @@
 .CoopMenu_row > * + * {
   margin-left: 0.8333333333rem;
 }
+/* G6 banned list: compact one-line rows under a collapse toggle */
+.CoopMenu_banRow {
+  min-height: 2rem;
+  margin-top: 0.2777777778rem;
+}
+.CoopMenu_banRow .CoopMenu_name {
+  font-size: 1rem;
+}
 .CoopMenu_rowText {
   display: flex;
   flex-direction: column;

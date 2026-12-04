@@ -423,7 +423,7 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
     _componentName = 'UI_PZ2CoopMenu';
     _radialRequestName = Symbol('UI_PZ2CoopMenu');
     _tabsFK = Symbol('CoopMenu:Tabs');
-    state = { tab: 0, joinCode: '', search: '', privacyChoice: undefined, privacyAt: 0, invitedNow: {}, copiedAt: 0, resyncedAt: {}, roleChoice: {}, prefChoice: {}, confirm: undefined };
+    state = { tab: 0, joinCode: '', search: '', privacyChoice: undefined, privacyAt: 0, invitedNow: {}, copiedAt: 0, resyncedAt: {}, roleChoice: {}, prefChoice: {}, confirm: undefined, bansOpen: false };
     componentWillMount() {
         bindDSPropsToState(this, UI_CONTEXT, this._dataHelper, 'pz2coopState');
         this._dataHelper.getAllPropertiesNow();
@@ -598,12 +598,13 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
                 { label: '[Cancel]', modifiers: 'white', focusable: false, inputName: InputName.Cancel, onSelect: this.closeConfirm },
             ] });
     }
+    // G6: collapsed by default; open shows one compact line per ban (name + Unban), backed by the DLL ban store.
     renderBans(s) {
         const bans = s.bans || [];
+        const open = this.state.bansOpen;
         return bans.length > 0 && preact.h("div", { className: 'CoopMenu_section', key: 'bans' },
-            preact.h(SectionHeader, { text: 'Banned players' }),
-            bans.map((b) => preact.h("div", { className: 'CoopMenu_row', key: b.id },
-                preact.h(CoopAvatar, { id: b.id, name: b.name, has: Boolean(s.avatars && s.avatars[b.id]) }),
+            preact.h(Button, { rootClassName: 'CoopMenu_bansToggle', icon: open ? ICON.visible : ICON.hidden, label: literal(`Banned players (${bans.length})`), modifiers: 'stretch white', onSelect: () => this.setState({ bansOpen: !open }) }),
+            open && bans.map((b) => preact.h("div", { className: 'CoopMenu_row CoopMenu_banRow', key: b.id },
                 preact.h("div", { className: 'CoopMenu_rowText' }, preact.h("div", { className: 'CoopMenu_name' }, b.name || b.id)),
                 preact.h(Button, { label: literal('Unban'), modifiers: 'autoWidth white', onSelect: () => this.send('unban', b.id) }))));
     }
