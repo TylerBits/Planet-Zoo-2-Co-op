@@ -53,6 +53,7 @@ Bridge = {
   GetHostIsWildArea = function() return hostWild end,
   SetGuestWorld = function(b) guestWorld = b == true end,
   IsGuestWorld = function() return role == "client" or guestWorld end,
+  ClearDisconnectReason = function() session.sDisconnectReason = nil end,
 }
 function setMenu(b) menuEnv = b and startEnv or nil end
 function setMenuLoad(f) menuLoad = f end
@@ -167,6 +168,34 @@ def main() -> int:
     check(g.state.code == "PZ-abc123" and g.state.hudCode, "streamer mode: code shown when chosen")
     select("pz2coop_streamer:maybe")
     check(sum(s.startswith("prefs") for s in sent()) == 2, "bad preference value refused")
+
+    # Disconnect / banned modal (JoinFriends.js shows it while state.disconnectReason is set; OK and close send
+    # dismiss_disconnect). A command name with "_" was once cut at the "_" and dropped as unknown: softlock.
+    for reason in ("banned", "connection_lost"):
+        g.session.sDisconnectReason = reason
+        UI.Update(1.0)
+        check(g.state.disconnectReason == reason, f"{reason} modal shown")
+        nLogs = len(g.logs)
+        select("pz2coop_dismiss_disconnect")
+        UI.Update(1.0)
+        newLogs = list(g.logs.values())[nLogs:]
+        check(not any("unknown co-op command" in s for s in newLogs), f"dismiss_disconnect parsed ({newLogs})")
+        check(g.session.sDisconnectReason is None, f"{reason}: ClearDisconnectReason called")
+        check(g.state.disconnectReason is None, f"{reason} modal closed")
+
+    # Every command the UI JS sends must reach a Lua handler (runs last: the commands change state).
+    import re
+    ui_js = "".join(p.read_text(encoding="utf-8") for p in (ROOT / "src" / "ovl_ui").glob("*.js"))
+    cmds = set(re.findall(r"send\('([^']+)'", ui_js)) | set(re.findall(r"pz2coop_([A-Za-z_]+)", ui_js))
+    check("dismiss_disconnect" in cmds, "JS command scan finds dismiss_disconnect")
+    unknown = []
+    for cmd in sorted(cmds):
+        UI.Update(1.0)
+        nLogs = len(g.logs)
+        select("pz2coop_" + cmd)
+        if any("unknown co-op command" in s for s in list(g.logs.values())[nLogs:]):
+            unknown.append(cmd)
+    check(not unknown, f"every UI JS command has a Lua handler (unknown: {unknown})")
 
     print("all passed" if not failures else f"{len(failures)} failed")
     return 1 if failures else 0

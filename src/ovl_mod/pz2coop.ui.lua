@@ -444,7 +444,7 @@ local OnSelect = function(_sEvent)
   end
   s.sLastEvent = _sEvent
   s.nLastEventTime = s.nClock
-  local sCmd, sArg = string.match(_sEvent, "^pz2coop_([%a]+):?(.*)$")
+  local sCmd, sArg = string.match(_sEvent, "^pz2coop_([%a_]+):?(.*)$")
   local fnCommand = sCmd and c_tCommands[sCmd]
   if fnCommand == nil then
     Bridge.Log("pause menu: unknown co-op command " .. _sEvent)

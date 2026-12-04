@@ -7,7 +7,7 @@ SHORT = [
 ("Steam P2P (SDR) & LZ4 compression","Live 2-PC","w","Monitor rare steamclient64.dll AV in 2-PC"),
 ("Clean quit without crash reporter","Live Solo","b","Unloads UI overlay, detaches bridge"),
 ("Lobby hosting, room codes, UI join","Live 2-PC","w","Room-code & UI join work; BUG-03 Steam Invite fix coded (needs 2-PC)"),
-("Host returns to main menu (NET-01)","Live 2-PC","w","Verified in Beta 0.5 2-PC; IMP-05 disconnect banner coded (offline)"),
+("Host returns to main menu (NET-01)","Live 2-PC","w","Verified in Beta 0.5 2-PC; IMP-05 disconnect banner coded (offline); P0-3 modal OK/close fixed (coop_ui live)"),
 ("Baseline save transfer & load on join","Live 2-PC / Offline","b","BUG-01 hardening & save fence coded (offline); needs 2-PC Sandbox check"),
 ("Join progress, mismatch warning, Resync Zoo","Live Solo / Offline","b","BUG-04 & IMP-05 coded (offline); G5 guest Resync button, 5 s throttle (solo verified)"),
 ("Jump to Friend / Walk Beside camera","Live 2-PC","w","Verified in Beta 0.5 2-PC (incl. Teleport)"),
