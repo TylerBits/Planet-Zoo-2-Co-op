@@ -48,7 +48,7 @@ PLAN_RULES = {
     "src/ovl_mod/pz2coop.buildsync.lua": ["mirror_place", "animal_career", "build_water", "build_queue", "join_hold"],
     "src/ovl_mod/pz2coop.bridge.lua": ["mirror_place", "build_queue", "join_hold"],
     "src/ovl_mod/pz2coop.watersync.lua": ["build_water"],
-    "src/ovl_mod/managers.pz2coopmanager.lua": ["session_ledger", "join_hold"],
+    "src/ovl_mod/managers.pz2coopmanager.lua": ["session_ledger", "join_hold", "guest_resync"],
     "src/ovl_mod/pz2coop.animalsync.lua": ["animal_staff", "animal_career", "animal_aquarium_career"],
     "src/ovl_mod/pz2coop.staffsync.lua": ["animal_staff"],
     "src/ovl_mod/pz2coop.mobsync.lua": ["mob_sync"],

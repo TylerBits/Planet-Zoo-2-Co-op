@@ -48,6 +48,7 @@ local c_tPlans = {
   build_water_career = { mod = "PZ2Coop.AT_Build_Water", entry = "bw_case",           needsMenu = false, needsHost = true,  loopback = true,  career = "CAREER_0_Career_Zoo_01_01" },
   build_queue     = { mod = "PZ2Coop.AT_Build_Queue",     entry = "bq_order",           needsMenu = false, needsHost = true,  loopback = false },
   join_hold       = { mod = "PZ2Coop.AT_Join_Hold",       entry = "jh_join",            needsMenu = false, needsHost = true,  loopback = true  },
+  guest_resync    = { mod = "PZ2Coop.AT_Guest_Resync",    entry = "gr_run",             needsMenu = false, needsHost = true,  loopback = true  },
   quit_probe      = { mod = "PZ2Coop.AT_Session_Ledger",  entry = "sl_quit",            needsMenu = false, needsHost = false, loopback = false },
   eval            = { mod = "PZ2Coop.AT_Eval",            entry = "eval_run",           needsMenu = false, needsHost = false, loopback = false },
 }

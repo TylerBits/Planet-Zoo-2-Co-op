@@ -356,6 +356,10 @@ local c_tCommands = {
       Bridge.RequestResync(_sArg ~= "" and _sArg or nil)
     end
   end,
+  -- Guest: ask the host for a fresh snapshot (the host throttles it to once per 5 s).
+  requestresync = function()
+    Bridge.RequestHostResync()
+  end,
   -- Host only (the DLL checks): players are named by Steam ID, a slot may change owner while a dialog is open.
   setrole = function(_sArg)
     local sId, sRole = string.match(_sArg or "", "^(%d+):(%a+)$")

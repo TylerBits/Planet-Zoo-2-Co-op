@@ -155,17 +155,18 @@ window.STATUS={
      "state": "Live Solo / Offline",
      "kind": "b",
      "pct": 85,
-     "note": "BUG-04 Host join progress & IMP-05 timeout/cancel coded (offline)",
+     "note": "BUG-04 & IMP-05 coded (offline); G5 guest Resync button, 5 s throttle (solo verified)",
      "done": [
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
-      "Passes offline unit / E2E tests."
+      "Passes offline unit / E2E tests.",
+      "G5 guest Resync button asks the host for the join-time snapshot (save + vehicle speed multiplier + ledger), host throttles 1 per 5 s per guest (guest_resync live solo verified)."
      ],
      "left": [
       "Confirm between two real Steam PCs.",
       "BUG-04 Host join progress (send_progress, guest_loading) & IMP-05 join timeout / Cancel / disconnect feedback coded (offline only).",
       "Mismatch & Resync need 2-PC check."
      ],
-     "full": "Join step progress, 0x01 mode/version mismatch & Host Resync Zoo",
+     "full": "Join step progress, 0x01 mode/version mismatch, Host Resync Zoo & Guest Resync my zoo",
      "fullstate": "Live Solo / Offline"
     }
    ]

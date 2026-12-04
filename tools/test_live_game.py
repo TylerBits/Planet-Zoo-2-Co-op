@@ -367,7 +367,7 @@ def run_single_plan(
         dumps_before = list_dumps()
         # A test join saves over the zoo the Sandbox plans load; it is put back after the run.
         test_zoo = coop_dir / "PZ2Coop_Baseline.bin"
-        zoo_bytes = test_zoo.read_bytes() if plan == "join_hold" and test_zoo.is_file() else None
+        zoo_bytes = test_zoo.read_bytes() if plan in ("join_hold", "guest_resync") and test_zoo.is_file() else None
         run_id = uuid.uuid4().hex
         # A reused game (warm) is hot too: earlier runs' state is still in it.
         run_hot = hot or use_warm
