@@ -642,11 +642,14 @@ window.STATUS={
      "state": "Live 2-PC + Offline",
      "kind": "w",
      "pct": 85,
-     "note": "Beta 0.5 2-PC verified; recent 0x31 upgrades offline-only",
+     "note": "Beta 0.5 2-PC verified; mob_sync live 8/8; shutdown tEnvironment fix (offline)",
      "done": [
       "Verified between two real Steam PCs.",
       "Passes offline unit / E2E tests.",
-      "Beta 0.5 2-PC verified: all NPCs & animal positions sync accurately."
+      "Beta 0.5 2-PC verified: all NPCs & animal positions sync accurately.",
+      "mob_sync live solo 8/8 PASS (2026-12-05).",
+      "Park-shutdown tEnvironment nil error on leave fixed (offline test.",
+      "Shutdown path itself only seen in 2-PC)."
      ],
      "left": [
       "Recent distance-tiered 0x31, compact staff rows & wake-cap upgrades are offline only."

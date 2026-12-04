@@ -36,7 +36,7 @@ SHORT = [
 ("Time-of-Day lighting sync (SIM-01)","Live Solo","b","No sim-clock setter; guest HUD clock can differ"),
 ("Research tier unlocks","Offline Only","s","Needs live & 2-PC verification"),
 ("Conservation Credits overwrite","Blocked / Planned","o","No engine setter exists"),
-("Staff & animal movement mirror","Live 2-PC + Offline","w","Beta 0.5 2-PC verified; recent 0x31 upgrades offline-only"),
+("Staff & animal movement mirror","Live 2-PC + Offline","w","Beta 0.5 2-PC verified; mob_sync live 8/8; shutdown tEnvironment fix (offline)"),
 ("Park visitor crowd mirror","Live 2-PC + Offline","w","Beta 0.5 2-PC verified; recent scan upgrades offline-only"),
 ("Animal add / remove / contraceptives","Live Solo / Offline","b","Crate-loop fix (ANI-02) offline-only"),
 ("Staff hire / fire sync (NPC-01)","Live Solo","b","BUG-02 hardened & verified live solo (animal_staff PASS); needs 2-PC"),

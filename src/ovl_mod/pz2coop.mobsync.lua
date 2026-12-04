@@ -498,7 +498,12 @@ local SetQuiet = function(_bOn)
       tWorld.exhibits:SetDisableMating(true)
       return
     end
-    local scenario = api.world.GetScript(api.world.GetActive()).tEnvironment:RequestInterface("Interfaces.IScenarioManager")
+    local worldScript = api.world.GetScript(api.world.GetActive())
+    local tEnv = worldScript and worldScript.tEnvironment
+    if tEnv == nil then
+      return -- park already shut down (environment Shutdown): its settings go with it
+    end
+    local scenario = tEnv:RequestInterface("Interfaces.IScenarioManager")
     local Value = function(_sName, _default)
       local bV, v = pcall(function() return scenario:GetScenarioSetting(PS.tSettings[_sName]) end)
       if bV and v ~= nil then

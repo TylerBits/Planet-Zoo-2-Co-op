@@ -303,6 +303,17 @@ def main() -> int:
     h.tick(5)
     assert h.Mob.GetStats().nBound == 0 and host.eval("settings.EnableDeath") is None and not h.mirrorFlag
 
+    # 6b) leaving while the park shuts down (environment Shutdown): the world script has no tEnvironment left
+    sh, sg = peer("host"), peer("client")
+    sh.globals().addAnimal(11, "Lion", "guid-a", 10, 10)
+    sg.globals().addAnimal(52, "Lion", "guid-a", 90, 90)
+    advance(sh, sg, 2)
+    assert sg.globals().mirrorFlag is True, "quiet guest before shutdown"
+    sg.execute("api.world.GetScript = function() return {} end")
+    sg.globals().Mob.Uninstall()
+    quiet = [t for t in to_py(sg.globals().log) if "births, deaths" in str(t)]
+    assert quiet and "error=" not in quiet[-1], quiet
+
     # 7) compact staff rows (6 numbers), wake-from-idle nDur, distance-tiered streaming & transform budget
     opt_h, opt_g = peer("host"), peer("client")
     oh, og = opt_h.globals(), opt_g.globals()
