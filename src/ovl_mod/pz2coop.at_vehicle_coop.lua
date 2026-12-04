@@ -396,50 +396,97 @@ Plan.Register = function(ctx)
     end
   end
 
+  -- Clear, flat ground around the test buggy for Research Outposts (the test zoo is busy and changes), tried in order by
+  -- vc_multi then vc_place: no solid within a 6 m radius column, corners within 1 m height, nearest first.
+  local c_tClearFlags = {"Flag_Building", "Flag_Scenery", "Flag_NonStaticScenery", "Flag_Prop", "Flag_HabitatBoundary",
+    "Flag_Tree_trunk", "Flag_Facility", "Flag_Ride", "Flag_Exhibit", "Flag_StaticEnrichment", "Flag_Enrichment",
+    "Flag_Animal", "Flag_Path"}
+  local FindClearSpots = function(_vc)
+    local Vector3 = require("Vector3")
+    local ph = api.physics
+    local nPhys = api.entity.FindEntityByName("MainPhysicsWorld")
+    local nSolid = 0
+    for _, k in ipairs(c_tClearFlags) do nSolid = nSolid | (ph[k] or 0) end
+    local tSpots = {}
+    for ix = -10, 10 do
+      for iz = -10, 10 do
+        local x, z = _vc.gx + ix * 20, _vc.gz + iz * 20
+        local d2 = (ix * ix + iz * iz)
+        if d2 >= 1 then
+          local y = RaycastGroundY(x, z, nil)
+          local bFlat = y ~= nil and math.abs(y - _vc.gy) < 5.0 -- not down in a valley or the fjord
+          for _, c in ipairs({{-6, -6}, {6, -6}, {-6, 6}, {6, 6}}) do
+            local yc = bFlat and RaycastGroundY(x + c[1], z + c[2], y) or nil
+            bFlat = bFlat and yc ~= nil and math.abs(yc - y) < 1.0
+          end
+          if bFlat then
+            local bS, tH = pcall(ph.SphereSweep, nPhys, Vector3:new(x, y + 12, z), Vector3:new(x, y + 1.0, z), 6.0, nSolid, 4)
+            if bS and (type(tH) ~= "table" or tH[1] == nil) then
+              tSpots[#tSpots + 1] = {x = x, y = y, z = z, d2 = d2}
+            end
+          end
+        end
+      end
+    end
+    table.sort(tSpots, function(a, b) return a.d2 < b.d2 end)
+    Log(string.format("outpost spots: %d clear of %d checked", #tSpots, 21 * 21 - 1))
+    return tSpots
+  end
+  -- Queues the next clear spot's outpost as the other player's placement (0x20 "p"); false once all are used.
+  local PlaceOutpost = function(_vc, _nYawMilli)
+    _vc.tClearSpots = _vc.tClearSpots or FindClearSpots(_vc)
+    _vc.nNextSpot = (_vc.nNextSpot or 0) + 1
+    local t = _vc.tClearSpots[_vc.nNextSpot]
+    if t == nil then
+      return false
+    end
+    local x, y, z = t.x, t.y, t.z
+    require("PZ2Coop.BuildSync").OnPacket({nType = 0x20, tData = {
+      k = "p", n = "FAC_Wild_ResearchOutpost", yaw = _nYawMilli, pitch = 0, roll = 0, h = 0, r = 600,
+      x = math.floor(x * 100 + 0.5), y = math.floor(y * 100 + 0.5), z = math.floor(z * 100 + 0.5),
+    }})
+    _vc.tOutpostPlace = _vc.tOutpostPlace or {}
+    if _nYawMilli == 0 then
+      table.insert(_vc.tOutpostPlace, {x, y, z})
+    end
+    Log(string.format("outpost spot %d queued at (%.1f,%.1f) yaw=%d", _vc.nNextSpot, x, z, _nYawMilli))
+    return true, x, y, z
+  end
+
   -- IMP-04: Unlimited Research Outposts (`bMultipleOutposts` C++ patch) & independent multi-vehicle sync.
   local StepMulti = function()
     local vc = s.vc
     local V = Vehicles()
-    local BuildSync = require("PZ2Coop.BuildSync")
-    local Stat = function(_sKey)
-      local tSt = BuildSync.GetStats and BuildSync.GetStats() or nil
-      return (tSt ~= nil and tSt[_sKey]) or 0
-    end
     local tM = vc.tMulti
     if tM == nil then
-      tM = {
-        sPhase = "place",
-        nAt = s.nStageTime,
-        nBefore = Stat("applied part FAC_Wild_ResearchOutpost"),
-        nFailBefore = Stat("apply failed"),
-      }
+      tM = {sPhase = "place", nAt = s.nStageTime, tKnown = {}}
+      for sVid in pairs(V.GetVehicles()) do
+        tM.tKnown[sVid] = true
+      end
       vc.tMulti = tM
-      local x1, z1 = vc.gx + 28, vc.gz + 28
-      local x2, z2 = vc.gx + 28, vc.gz + 52
-      local y1 = RaycastGroundY(x1, z1, vc.gy)
-      local y2 = RaycastGroundY(x2, z2, vc.gy)
-      BuildSync.OnPacket({nType = 0x20, tData = {
-        k = "p", n = "FAC_Wild_ResearchOutpost", yaw = 0, pitch = 0, roll = 0, h = 0, r = 600,
-        x = math.floor(x1 * 100 + 0.5), y = math.floor(y1 * 100 + 0.5), z = math.floor(z1 * 100 + 0.5),
-      }})
-      BuildSync.OnPacket({nType = 0x20, tData = {
-        k = "p", n = "FAC_Wild_ResearchOutpost", yaw = 0, pitch = 0, roll = 0, h = 0, r = 600,
-        x = math.floor(x2 * 100 + 0.5), y = math.floor(y2 * 100 + 0.5), z = math.floor(z2 * 100 + 0.5),
-      }})
-      vc.tOutpostPlace = {{x1, y1, z1}, {x2, y2, z2}}
-      Log(string.format("vc_multi: queued 2 FAC_Wild_ResearchOutpost placements at (%.1f,%.1f) and (%.1f,%.1f)",
-        x1, z1, x2, z2))
-      return
     end
-
     if tM.sPhase == "place" then
-      local nPlaced = Stat("applied part FAC_Wild_ResearchOutpost") - tM.nBefore
-      local nFailed = Stat("apply failed") - tM.nFailBefore
       local tAll = V.GetVehicles()
       local tOutpostVehs = {}
       local tWorld = api.world.GetWorldAPIs()
+      -- One outpost per free spot until two vehicles stand (a busy test zoo refuses obstructed spots).
+      local nNew = 0
+      -- Live for 2 s: a refused placement's preview buggy can hold a transform for over a second, then dies.
+      tM.tLiveSince = tM.tLiveSince or {}
       for sVid, tRec in pairs(tAll) do
-        if tRec.nVehicle ~= vc.nVeh then
+        if not tM.tKnown[sVid] and tRec.nVehicle ~= nil and tWorld.transform:HasTransform(tRec.nVehicle) == true then
+          tM.tLiveSince[sVid] = tM.tLiveSince[sVid] or s.nStageTime
+          nNew = nNew + 1
+        else
+          tM.tLiveSince[sVid] = nil
+        end
+      end
+      if nNew < 2 and s.nStageTime - (tM.nSpotAt or -99) >= 1.0 and PlaceOutpost(vc, 0) then
+        tM.nSpotAt = s.nStageTime
+        return
+      end
+      for sVid, tRec in pairs(tAll) do
+        if tM.tLiveSince[sVid] ~= nil and s.nStageTime - tM.tLiveSince[sVid] >= 2.0 then
           local bHasSp = false
           pcall(function()
             bHasSp = tWorld.vehicles ~= nil and tWorld.vehicles.GetSpawnPoint ~= nil and
@@ -448,7 +495,7 @@ Plan.Register = function(ctx)
           table.insert(tOutpostVehs, {vid = sVid, rec = tRec, hasSp = bHasSp})
         end
       end
-      if #tOutpostVehs >= 2 or (s.nStageTime - tM.nAt >= 15.0) then
+      if #tOutpostVehs >= 2 or (s.nStageTime - tM.nAt >= 60.0) then
         local bOk = #tOutpostVehs >= 2 and
           tOutpostVehs[1].vid ~= tOutpostVehs[2].vid and tOutpostVehs[1].hasSp and tOutpostVehs[2].hasSp
         Record("veh_unlimited_outposts", bOk,
@@ -529,29 +576,22 @@ Plan.Register = function(ctx)
     local vc = s.vc
     local V = Vehicles()
     local tWorld = api.world.GetWorldAPIs()
-    -- Spots around the test buggy: the next one every 3 s until a vehicle appears (the user's test zoo changes and the
-    -- editor refuses obstructed spots).
-    local tSpots = {{52, 28}, {28, 76}, {52, 52}, {76, 28}, {76, 52}, {4, 76}}
+    -- Next free spot every 1 s until a vehicle appears (the editor refuses obstructed spots).
     local p = vc.tPlace
-    if p == nil or (p.nDriveAt == nil and p.sCand == nil and s.nStageTime - p.nSpotAt >= 3.0 and p.nSpot < #tSpots) then
-      if p == nil then
-        p = {tKnown = {}, nAt = s.nStageTime, nSpot = 0, tTried = {}}
-        for sVid in pairs(V.GetVehicles()) do
-          p.tKnown[sVid] = true
-        end
-        vc.tPlace = p
+    if p == nil then
+      p = {tKnown = {}, nAt = s.nStageTime, nSpotAt = -99, tTried = {}}
+      for sVid in pairs(V.GetVehicles()) do
+        p.tKnown[sVid] = true
       end
-      p.nSpot = p.nSpot + 1
-      p.nSpotAt = s.nStageTime
-      local x, z = vc.gx + tSpots[p.nSpot][1], vc.gz + tSpots[p.nSpot][2]
-      local y = RaycastGroundY(x, z, vc.gy)
-      p.tTried[#p.tTried + 1] = {x, y, z}
-      require("PZ2Coop.BuildSync").OnPacket({nType = 0x20, tData = {
-        k = "p", n = "FAC_Wild_ResearchOutpost", yaw = 700, pitch = 0, roll = 0, h = 0, r = 600,
-        x = math.floor(x * 100 + 0.5), y = math.floor(y * 100 + 0.5), z = math.floor(z * 100 + 0.5),
-      }})
-      Log(string.format("vc_place: queued rotated FAC_Wild_ResearchOutpost at (%.1f,%.1f) spot %d", x, z, p.nSpot))
-      return
+      vc.tPlace = p
+    end
+    if p.nDriveAt == nil and p.sCand == nil and s.nStageTime - p.nSpotAt >= 1.0 then
+      local bQueued, x, y, z = PlaceOutpost(vc, 700)
+      if bQueued then
+        p.nSpotAt = s.nStageTime
+        p.tTried[#p.tTried + 1] = {x, y, z}
+        return
+      end
     end
     local tRec = p.sVid ~= nil and V.GetVehicles()[p.sVid] or nil
     if p.nDriveAt == nil then
@@ -568,7 +608,7 @@ Plan.Register = function(ctx)
       if tRec == nil or s.nStageTime - p.nLiveAt < 1.0 then
         if s.nStageTime - p.nAt >= 30.0 then
           Record("veh_place_rotated_outpost", false, string.format("no live outpost vehicle for 1 s within 30 s (%d spots tried)",
-            p.nSpot))
+            #p.tTried))
           SetStage("vc_cleanup")
         end
         return
@@ -662,8 +702,14 @@ Plan.Register = function(ctx)
       t.nDone = s.nStageTime
     end
     if t.nDone ~= nil and (Bridge.GetHostVehSpeed() == t.nOld or s.nStageTime - t.nDone >= 2.5) then
-      SetStage("vc_guest")
+      -- veh_npc_guest (vc_guest) runs in its own opt-in plan vehicle_guest_npc: it needs walking park visitors.
+      SetStage("cleanup")
     end
+  end
+
+  local StepGuestOnly = function()
+    s.vc = s.vc or {}
+    SetStage("vc_guest")
   end
 
   -- G3: we drive a fresh buggy from 8 m behind a walking park visitor along its walking direction (the crowd sim
@@ -810,6 +856,15 @@ Plan.Register = function(ctx)
           vG:GetZ(), nAlong))
       end
     end
+    if g.nExitAt ~= nil then
+      -- Destroy the buggy only after drive mode has really closed (it restores the chassis collision pairs on exit);
+      -- destroying it in the same tick as SetNewMode crashed the game (access violation) in a busy zoo.
+      if s.nStageTime - g.nExitAt >= 0.5 then
+        pcall(api.entity.DestroyEntity, g.nVeh)
+        SetStage("cleanup")
+      end
+      return
+    end
     if nT >= 4.0 then
       Bridge.SendCommand("autotest_drive", {on = "0"})
       local bLane = g.bPassed == true and (g.nLat or 99) <= 1.0
@@ -819,8 +874,7 @@ Plan.Register = function(ctx)
         string.format("visitor=%s passed=%s lat=%.2f spdIn=%.2f minSpd=%.2f push=%.2fm", tostring(g.nGuest),
           tostring(g.bPassed == true), g.nLat or -1, g.nSpd0 or -1, g.nMinSpd or -1, g.nPush or -1))
       pcall(BaseUIMode.SetNewMode, "Select")
-      pcall(api.entity.DestroyEntity, g.nVeh)
-      SetStage("cleanup")
+      g.nExitAt = s.nStageTime
     end
   end
 
@@ -837,5 +891,6 @@ Plan.Register = function(ctx)
     vc_cleanup = StepCleanup,
     vc_speed = StepSpeed,
     vc_guest = StepGuest,
+    vc_guest_only = StepGuestOnly,
   }
 end
