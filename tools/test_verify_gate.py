@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -267,6 +269,15 @@ def test_failure_packet_signatures_and_slice():
     assert len(live.failure_signatures(many)) == 12
     assert live.diag_slice(5, [30, 40], 90) == "DIAG_SLICE: diag.log:L20-L90"
     assert live.diag_slice(25, [30], 90) == "DIAG_SLICE: diag.log:L25-L90"  # never before this run's first line
+    with tempfile.TemporaryDirectory() as tmp:  # a playtest log survives the next test launch, same-second runs too
+        log = pathlib.Path(tmp) / "diag.log"
+        log.write_text("run 1")
+        first = live.archive_diag(log)
+        log.write_text("run 2")
+        os.utime(log, (first.stat().st_mtime, first.stat().st_mtime))
+        second = live.archive_diag(log)
+        assert re.fullmatch(r"diag_\d{8}_\d{6}\.log", first.name) and second.name == first.stem + "_1.log"
+        assert first.read_text() == "run 1" and second.read_text() == "run 2"
     assert live.diag_slice(25, [], 90) == "DIAG_SLICE: diag.log:L25-L90"
     assert len(live.signature("x" * 500)) == 110
 

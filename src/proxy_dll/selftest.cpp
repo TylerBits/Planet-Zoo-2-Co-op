@@ -1,5 +1,6 @@
 // Runtime checks for the pure logic in the proxy (run via `ctest` or directly).
 #include "coop_prefs.hpp"
+#include "diag_rotate.hpp"
 #include "file_bridge.hpp"
 #include "peer_hub.hpp"
 #include "ipc_bridge.hpp"
@@ -1016,6 +1017,63 @@ int main(int argc, char** argv) {
         std::vector<std::uint8_t> empty(64, 0xCC);
         check(!pz2::patchMultipleOutpostsInBuffer(empty.data(), empty.size(), true),
               "outpost patch rejects missing sig");
+    }
+
+    // diag.log rotation: the last run becomes diag.prev.log plus a timestamped archive; only the newest 10 stay.
+    {
+        namespace fs = std::filesystem;
+        const fs::path dir = fs::temp_directory_path() / "pz2coop_selftest_diag";
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+        fs::create_directories(dir, ec);
+        const auto put = [&](const char* name, const char* text) { std::ofstream(dir / name, std::ios::binary) << text; };
+        const auto read = [](const fs::path& p) {
+            std::ifstream in(p, std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        };
+        const auto archives = [&] {
+            std::vector<std::string> texts;
+            for (const auto& e : fs::directory_iterator(dir)) {
+                const std::string name = e.path().filename().string();
+                if (name.rfind("diag_", 0) == 0) {
+                    texts.push_back(read(e.path()));
+                }
+            }
+            return texts;
+        };
+        for (int i = 0; i < 12; ++i) {
+            char name[40];
+            std::snprintf(name, sizeof(name), "diag_20200101_0000%02d.log", i);
+            put(name, "old");
+        }
+        put("diag.prev.log", "older run");
+        put("diag.log", "run 1");
+        pz2::rotateDiagLog(dir);
+        check(!fs::exists(dir / "diag.log") && read(dir / "diag.prev.log") == "run 1", "diag.log moved to diag.prev.log");
+        std::vector<std::string> texts = archives();
+        check(texts.size() == pz2::kDiagArchives, "diag archives capped at 10");
+        check(!fs::exists(dir / "diag_20200101_000002.log") && fs::exists(dir / "diag_20200101_000003.log"),
+              "oldest diag archives removed first");
+        check(std::count(texts.begin(), texts.end(), "run 1") == 1, "last run archived");
+        // Two runs whose logs end in the same second both stay.
+        const auto t0 = fs::file_time_type::clock::now();
+        put("diag.log", "run 2");
+        fs::last_write_time(dir / "diag.log", t0, ec);
+        pz2::rotateDiagLog(dir);
+        put("diag.log", "run 3");
+        fs::last_write_time(dir / "diag.log", t0, ec);
+        pz2::rotateDiagLog(dir);
+        pz2::rotateDiagLog(dir); // no diag.log: nothing changes
+        texts = archives();
+        put("diag_20200101_000001.log", "archived by the test runner");
+        pz2::rotateDiagLog(dir); // no diag.log, one archive too many: pruned anyway
+        check(archives().size() == pz2::kDiagArchives && !fs::exists(dir / "diag_20200101_000001.log"),
+              "archives pruned without a diag.log");
+        check(texts.size() == pz2::kDiagArchives && std::count(texts.begin(), texts.end(), "run 2") == 1 &&
+                  std::count(texts.begin(), texts.end(), "run 3") == 1 && std::count(texts.begin(), texts.end(), "run 1") == 1,
+              "same-second runs archived side by side");
+        check(read(dir / "diag.prev.log") == "run 3", "diag.prev.log is the latest run");
+        fs::remove_all(dir, ec);
     }
 
     std::printf("selftest: %d check(s) failed\n", g_failures);
