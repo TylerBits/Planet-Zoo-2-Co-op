@@ -44,6 +44,13 @@ Plan.Register = function(ctx)
     end
   end
 
+  -- Registry vid of the test vehicle: real senders always stamp it, and vid-less packets are dropped once the park
+  -- holds more than one vehicle (IMP-04 multi-vehicle routing).
+  local TestVid = function()
+    local tMap = Vehicles().GetState().tEntToVid
+    return s.vc ~= nil and tMap ~= nil and tMap[s.vc.nVeh] or nil
+  end
+
   local VehPose = function(_nVeh)
     local tWorld = api.world.GetWorldAPIs()
     local tr = tWorld.transform:CalculateWorldTransform(_nVeh)
@@ -59,7 +66,7 @@ Plan.Register = function(ctx)
   local FeedPose = function(_x, _y, _z, _yaw, _spd, _steer)
     Vehicles().OnPacket({
       nType = c_nPosePacket,
-      tData = {k = "vpose", x = _x, y = _y, z = _z, yaw = _yaw, pitch = 0, roll = 0, spd = _spd or 0, steer = _steer or 0},
+      tData = {k = "vpose", vid = TestVid(), x = _x, y = _y, z = _z, yaw = _yaw, pitch = 0, roll = 0, spd = _spd or 0, steer = _steer or 0},
     })
   end
 
@@ -184,7 +191,7 @@ Plan.Register = function(ctx)
         yaw = 0, pitch = 0, m = 1}})
     end
     local Pose = function(_nSlot, _nDx)
-      Vehicles().OnPacket({nType = c_nPosePacket, nSender = _nSlot, tData = {k = "vpose", x = tM.x + _nDx, y = tM.y, z = tM.z,
+      Vehicles().OnPacket({nType = c_nPosePacket, nSender = _nSlot, tData = {k = "vpose", vid = TestVid(), x = tM.x + _nDx, y = tM.y, z = tM.z,
         yaw = tM.yaw, pitch = 0, roll = 0, spd = 0, steer = 0}})
     end
     if tM.sPhase == nil then
@@ -253,14 +260,14 @@ Plan.Register = function(ctx)
     local bResult = Vehicles().ToggleHeadlights()
     local bAfterLocal = st.bHeadlightsOn == true
     -- Friend is a passenger (seat 3): their toggle must be ignored.
-    Vehicles().OnPacket({nType = c_nEventPacket, tData = {k = "vehicle", op = "lights", on = not bBefore}})
+    Vehicles().OnPacket({nType = c_nEventPacket, tData = {k = "vehicle", op = "lights", vid = TestVid(), on = not bBefore}})
     local bAfterPassengerPkt = st.bHeadlightsOn == true
     -- Friend moves to the driver seat: their toggle must apply.
     SetFriendSeat(1)
-    Vehicles().OnPacket({nType = c_nEventPacket, tData = {k = "vehicle", op = "lights", on = not bBefore}})
+    Vehicles().OnPacket({nType = c_nEventPacket, tData = {k = "vehicle", op = "lights", vid = TestVid(), on = not bBefore}})
     local bAfterDriverPkt = st.bHeadlightsOn == true
     -- Restore original state through the driver path.
-    Vehicles().OnPacket({nType = c_nEventPacket, tData = {k = "vehicle", op = "lights", on = bBefore}})
+    Vehicles().OnPacket({nType = c_nEventPacket, tData = {k = "vehicle", op = "lights", vid = TestVid(), on = bBefore}})
     local bOk = bAfterLocal == bBefore and bAfterPassengerPkt == bBefore and bAfterDriverPkt == (not bBefore)
     Record("veh_lights_driver_only", bOk,
       string.format("before=%s localPassengerToggle=%s(ret=%s) friendPassengerPkt=%s friendDriverPkt=%s",
