@@ -265,6 +265,19 @@ Steam-slot API (`api.save.*`, 37 functions) incl. `RequestSave`, `RequestLoad`, 
 | `Interfaces.IParkRatingManager` (`managers.parkratingmanager.lua`, Lua) | `GetReputation()`, `GetReputationCategories()` (the live `tZooReputation` table). No setter; `_CalculateReputation` recomputes it from the local sim every 5 s. Wrapping `Managers.ParkRatingManager._CalculateReputation` and laying values over `self.tZooReputation` afterwards survives the recalculation (`sl_rep_overlay`). |
 | UI overlays (`game.gamescript.lua`) | vanilla `GameScript.OnPrepareToShutdown` calls `api.ui2.UnmapResources` -> waits `AreResourcesUnmapped` -> `UnloadOverlay` for each overlay it loaded. An overlay still loaded at exit makes the game `abort()` in its CRT exit (SIGABRT handler raises `0xFDEAD` -> crash reporter). |
 
+### 7.2 Seasons, weather, guest outfit (decompiled 2026-12-05 from build 27037565, retail unverified)
+Re-extracted after the 2026-12-03 game update (`tools/extract_all_lua.py`; 161 changed, 6 new vanilla files).
+| API | Finding |
+| :--- | :--- |
+| `park:GetTimeOfMonth()` -> `oTimeOfMonth` | sim calendar (29 callers). `oTimeOfMonth:Season()` 0..3, `:SeasonProp()` 0..1, `:SeasonDifferenceTo(o)`; `park:GetTimeOfMonthLocString(sKey, o)`, `park:CreateTimeOfMonth(...)`. `WeatherUtils.nTotalSeasons = 4`. |
+| sim-season setter | **none** in vanilla Lua (same as the sim clock, §7.1). Start season only from park settings `nInitialSeason` / `nInitialSeasonProp`. |
+| `park:GetApparentTimeOfMonth()`, `IsApparentTimeOfMonthOverridden()` | what the visuals use: `SeasonalDayNightController.Advance` (sun/moon, lighting), `WeatherVisualsController.Advance` (weather look per season) and `WeatherGameplayEffectsController` (`weather:SetWeatherData` per season, `park:SetPowerEffectiveness`, `park:SetTimePhases`) all read the apparent season. |
+| `park:OverrideApparentTimeOfMonthFromYearProp(true, nPropThroughYear)` / `park:OverrideApparentTimeOfMonth(false)` | the weather panel's season slider (`MainHUD.OnWeatherControl_SeasonsSliderChange(nValue)` -> `_UpdateApparentSeasonOverride`): `nPropThroughYear = Clamp(nValue, 0, 3.999) / 4` where `nValue = Season() + SeasonProp()`. "Reset" (`OnWeatherControl_Select("resetWeather")`) clears both the season and the time-of-day override. |
+| `tWorldAPIs.weather` reads | `HasActiveSimulation()`, `GetCurrentStateName()`, `GetTargetStateName()`, `GetCurrentStateWeight()` (state names from climate `render.weatherStates`, e.g. `clear`), `IsWeatherOverriden()` (sic), `GetCurrentWeatherTypeForUI()` (vanilla reads it only while overridden), `IsStormActive()`, `GetWaterAmbientTemperature()`. |
+| `weather:SetWeatherOverride(nType)` / `weather:ClearWeatherOverride()` | the weather panel buttons (`MainHUD._SetWeatherOverride(sType, dayType, nightType)` picks day/night by `park:IsDay()`). Types: `weather.WeatherType_HotSun, _TemperateSun, _ClearNight, _Cloudy, _CloudyNight, _Rain, _RainNight, _Snow, _SnowNight`. `events.eventactionoverrideweather` uses the same pair. |
+| natural weather | native simulation: Lua only feeds it (`SetWeatherData`, `SetWeatherDistributionData`, `SetWeatherTransitionParams`, `AddState`/`SetDefaultState`); the roll is not in Lua, so each peer picks its own weather unless overridden. |
+| guest / staff outfit | `worlds.darwinworld` OnLoad, once: `guests:SetOutfit(tClimateData.outfit or "Mild")`, `staff:SetOutfit(...)`, `animals:SetRestrictWinterCoats(...)`. `outfit` is per **climate** in `database.c0climatedata` (`"Warm"`, `"Mild"`, `"Cold"`), not per season; no Lua re-calls it on season change and no `GetOutfit` exists. Any seasonal clothing switch is native and must be probed live. |
+
 ## 8. Animals — `tWorldAPIs.animals` / `tWorldAPIs.exhibits`
 Actions seen: `animals:AttemptToSendToTradeCentre`, `animals:RemoveAnimal`, `animals:CanSellAnimal`,
 `animals:SetUsingContraceptive`, `animals:GetAnimalsOfSpecies`, `animals:GetCurrentLocationEntity`,
