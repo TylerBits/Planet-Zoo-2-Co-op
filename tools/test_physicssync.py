@@ -225,6 +225,20 @@ def test_pure_helpers():
     ok4, lease4 = M.ArbitrateLease(lease3, 3, 1, 10.85)
     assert ok4 and lease4.nOwner == 3 and lease4.nLeaseSeq == 6
 
+    # 6. ClampWalk (G4): a walk straight through a synced toy stops at its rim; a walk past it is untouched;
+    #    a walker the toy rolled onto may only move away.
+    disc = to_lua(lua, [[0.0, 0.0, 0.54]])
+    rx, rz, hit = M.ClampWalk(-4.0, 0.0, 4.0, 0.0, disc)
+    assert hit and abs(rx - (-0.54)) < 1e-6 and abs(rz) < 1e-6, f"not stopped at rim: {rx}, {rz}"
+    rx, rz, hit = M.ClampWalk(-4.0, 1.0, 4.0, 1.0, disc)
+    assert (not hit) and rx == 4.0 and rz == 1.0
+    rx, rz, hit = M.ClampWalk(-4.0, 0.3, 4.0, 0.3, disc)
+    assert hit and (rx * rx + rz * rz) >= 0.54 * 0.54 - 1e-9, f"slid into the disc: {rx}, {rz}"
+    rx, rz, hit = M.ClampWalk(0.2, 0.0, 0.1, 0.0, disc)
+    assert hit and rx == 0.2 and rz == 0.0
+    rx, rz, hit = M.ClampWalk(0.2, 0.0, 0.5, 0.0, disc)
+    assert (not hit) and rx == 0.5
+
     print("[test_physicssync] pure helpers PASS")
 
 

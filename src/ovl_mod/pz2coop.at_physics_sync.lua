@@ -5,6 +5,13 @@
 --   ps_interp   feeds quantized 0x31 poses (translation + 90-deg rotation) and verifies smooth monotonic
 --               interpolation to target without snap-back or nil errors
 --   ps_lease    verifies deterministic concurrent lease arbitration (anti-oscillation + owner pose relay)
+--   ps_hit      G4: vanilla's FirstPersonCollider (what the walking camera pushes toys with) is driven through
+--               the host ball; it must roll >= 1 m and keep its entity + handle (one instance on the host)
+--   ps_hit_one_instance  G4: a second spawner 12 m along +Z stands in for the guest's own copy of the zoo; the
+--               guest gets the pre-hit roster, then the post-hit poses. Exactly one ball may exist in the guest
+--               copy, and its physics body (pose read before the overlay) must sit at the synced pose, not at
+--               the old spot (a ghost there is the duplicate players saw)
+--   ps_guest_blocks_walk G4: a walking-camera sweep through the guest's synced ball must stop in front of it
 --   ps_release  resets guest mode cleanly
 local global = _G
 local api = global.api
@@ -19,11 +26,18 @@ local tostring = global.tostring
 local type = global.type
 local setmetatable = global.setmetatable
 local require = global.require
+local select = global.select
+local Vector3 = require("Vector3")
+local Quaternion = require("Quaternion")
+local TransformQ = require("TransformQ")
 
 local Plan = module(...)
 
 local c_nSpawnTimeout = 14.0
 local c_nInterpTimeout = 6.0
+local c_nGuestOffsetZ = 12.0 -- metres between the host ball and the stand-in guest copy
+local c_nHitTimeout = 14.0
+local c_nGuestSettle = 3.0
 
 Plan.Register = function(ctx)
   local s, Record, SetStage = ctx.s, ctx.Record, ctx.SetStage
@@ -51,6 +65,27 @@ Plan.Register = function(ctx)
 
   local Dist3 = function(x1, y1, z1, x2, y2, z2)
     return math.sqrt((x1 - x2) ^ 2 + (y1 - y2) ^ 2 + (z1 - z2) ^ 2)
+  end
+
+  -- Balls of _sPrefab in the strip |z - _nZ| < 6 (the host ball and the stand-in guest copy are 12 m apart).
+  local ListBalls = function(_sPrefab, _nZ)
+    local tOut = {}
+    local sp = World().spatial
+    local bOk, tHits = pcall(sp.CylinderQuery, sp, Vector3:new(0, -100, 0), Vector3:new(0, 500, 0), 2000, sp.Flag_Enrichment, 0, 512)
+    for _, nEnt in ipairs(bOk and type(tHits) == "table" and tHits or {}) do
+      local bName, sRaw = pcall(api.entity.GetEntityName, nEnt)
+      local bP, x, y, z = pcall(PosFwd, nEnt)
+      if bName and bP and s.ps.M.NormalizePrefabKey(sRaw) == _sPrefab and math.abs(z - _nZ) < 6 then
+        tOut[#tOut + 1] = nEnt
+      end
+    end
+    return tOut
+  end
+  local FindBall = function(_sPrefab, _nZ)
+    return ListBalls(_sPrefab, _nZ)[1]
+  end
+  local CountBalls = function(_sPrefab, _nZ)
+    return #ListBalls(_sPrefab, _nZ)
   end
 
   local Cleanup = function()
@@ -178,6 +213,11 @@ Plan.Register = function(ctx)
 
       -- Step PhysicsSync.Update right before measuring so we observe the rendered pose after overlay.
       ps.M.Update(0.016)
+      -- Follow the handle, not the entity ID: once the pose settles the guest re-seats its body (G4).
+      local mBound = ps.M.GetStateForTest().tClientObjs[ps.nHandle]
+      if mBound ~= nil and mBound.nEnt ~= nil then
+        ps.nEnt = mBound.nEnt
+      end
       local cx, cy, cz, cfx, _, cfz = PosFwd(ps.nEnt)
       local nDistToTarget = Dist3(cx, cy, cz, ps.tTarget[1], ps.tTarget[2], ps.tTarget[3])
       if ps.nStep >= 4 then
@@ -248,6 +288,175 @@ Plan.Register = function(ctx)
 
       Record("ps_lease", bOwner1 and bNoOsc and bRelayed,
         string.format("owner1=%s noOsc=%s relayed=%s", tostring(bOwner1), tostring(bNoOsc), tostring(bRelayed)))
+      SetStage("ps_hit")
+    end,
+
+    ps_hit = function()
+      local ps = s.ps
+      local tWorld = World()
+      local h = ps.hit
+      if h == nil then
+        ps.M.SetTestGuest(false)
+        ps.M.BuildRoster()
+        local nHandle = nil
+        for nH, o in pairs(ps.M.GetStateForTest().tHostObjs) do
+          if o.nEnt == ps.nEnt then
+            nHandle = nH
+          end
+        end
+        if nHandle == nil then
+          Fail("ps_hit", "host ball entity " .. tostring(ps.nEnt) .. " no longer tracked")
+          return
+        end
+        -- The stand-in guest copy: a second spawner, placed like ps_spawn's, c_nGuestOffsetZ further along +Z.
+        local nGy = require("PZ2Coop.AT_Helpers").RaycastGroundY(ps.nAx, ps.nAz + c_nGuestOffsetZ, ps.nAy + 20)
+        require("PZ2Coop.BuildSync").OnPacket({
+          nType = 0x20,
+          tData = {
+            k = "p",
+            n = "EN_Large_Ball_Spawner",
+            x = math.floor(ps.nAx * 100 + 0.5),
+            y = math.floor(nGy * 100 + 0.5),
+            z = math.floor((ps.nAz + c_nGuestOffsetZ) * 100 + 0.5),
+            yaw = 0,
+          },
+        })
+        ps.hit = {nHandle = nHandle}
+        return
+      end
+      if h.nT0 == nil then
+        -- ps_interp's overlay stays on the root transform until the solver writes it again: read the start pose
+        -- only after 0.6 s of physics ticks.
+        if s.nStageTime < 0.6 then
+          return
+        end
+        h.x0, h.y0, h.z0 = PosFwd(ps.nEnt)
+        h.nT0 = s.nStageTime
+        local tr = TransformQ.FromOrPos(Quaternion.FromYawPitchRoll(Vector3:new(0, 0, 0)), Vector3:new(h.x0 - 2.5, h.y0 + 0.4, h.z0))
+        h.nPusher = api.entity.InstantiatePrefab("FirstPersonCollider", "PZ2CoopTestPusher",
+          api.entity.CreateRequestCompletionToken(), tr)
+        return
+      end
+
+      -- Drive the kinematic capsule through the ball at walking pace (3 m/s for 2 s), then let the ball settle.
+      local t = s.nStageTime - h.nT0
+      if h.nPusher ~= nil then
+        if t <= 2.2 then
+          local x = h.x0 - 2.5 + math.min(t, 2.0) * 3.0
+          pcall(tWorld.transform.SetTransform, tWorld.transform, h.nPusher,
+            TransformQ.FromOrPos(Quaternion.FromYawPitchRoll(Vector3:new(0, 0, 0)), Vector3:new(x, h.y0 + 0.4, h.z0)))
+        else
+          pcall(api.entity.DestroyEntity, h.nPusher)
+          h.nPusher = nil
+        end
+        return
+      end
+      local cx, cy, cz = PosFwd(ps.nEnt)
+      if h.tLast == nil or s.nStageTime - h.tLast[4] >= 0.5 then
+        local bSettled = h.tLast ~= nil and Dist3(cx, cy, cz, h.tLast[1], h.tLast[2], h.tLast[3]) < 0.02
+        h.tLast = {cx, cy, cz, s.nStageTime}
+        h.nGuestBall = h.nGuestBall or FindBall(ps.sPrefab, ps.nAz + c_nGuestOffsetZ)
+        if bSettled and h.nGuestBall ~= nil then
+          ps.M.BuildRoster()
+          local tSt = ps.M.GetStateForTest()
+          local nInZone, nSameHandle = 0, false
+          for nH, o in pairs(tSt.tHostObjs) do
+            local bW, x, y, z = pcall(PosFwd, o.nEnt)
+            if bW and o.sPrefab == ps.sPrefab and math.abs(z - ps.nAz) < 6 then
+              nInZone = nInZone + 1
+              nSameHandle = nSameHandle or (nH == h.nHandle and o.nEnt == ps.nEnt)
+            end
+          end
+          local nMoved = Dist3(cx, cy, cz, h.x0, h.y0, h.z0)
+          local bOk = nMoved >= 1.0 and nInZone == 1 and nSameHandle
+          Record("ps_hit", bOk, string.format("moved=%.2fm (want>=1) hostBalls=%d (want 1) sameHandle=%s guestCopy=%s",
+            nMoved, nInZone, tostring(nSameHandle), tostring(h.nGuestBall)))
+          if not bOk then
+            Cleanup()
+            SetStage("cleanup")
+            return
+          end
+          h.tHostNow = {cx, cy, cz}
+          SetStage("ps_hit_one_instance")
+          return
+        end
+      end
+      if t >= c_nHitTimeout then
+        Fail("ps_hit", string.format("ball did not settle / guest copy missing after %.1fs (guestCopy=%s)", t,
+          tostring(h.nGuestBall)))
+      end
+    end,
+
+    ps_hit_one_instance = function()
+      local ps = s.ps
+      local h = ps.hit
+      local MobSync = require("PZ2Coop.MobSync")
+      if h.bGuest == nil then
+        h.bGuest = true
+        ps.M.SetTestGuest(true)
+        ps.M.ResetSnapshot()
+        -- The roster the guest got before the hit (host coordinates mapped into the stand-in guest copy).
+        local tRow = Arr({h.nHandle, ps.sPrefab, math.floor(h.x0 * 100 + 0.5), math.floor(h.y0 * 100 + 0.5),
+          math.floor((h.z0 + c_nGuestOffsetZ) * 100 + 0.5), 0, 0})
+        ps.M.OnPacket({sKind = "packet", nType = 0x30, tData = Wire({k = "phys_roster", n = 900001, p = 1, c = 1, a = Arr({tRow})})})
+        local m = ps.M.GetStateForTest().tClientObjs[h.nHandle]
+        if m == nil or m.nEnt ~= h.nGuestBall then
+          Record("ps_hit_one_instance", false, "guest copy not bound: bound=" .. tostring(m and m.nEnt) ..
+            " guestCopy=" .. tostring(h.nGuestBall))
+          SetStage("ps_guest_blocks_walk")
+          return
+        end
+        h.nRowAt = -1
+        h.nT1 = s.nStageTime
+      end
+
+      -- Host streams the post-hit pose at 10 Hz (0x31 field p), as MobSync does.
+      if s.nStageTime - h.nRowAt >= 0.1 then
+        h.nRowAt = s.nStageTime
+        local hx, hy, hz, hfx, hfy, hfz = PosFwd(ps.nEnt)
+        local tr = World().transform:CalculateWorldTransform(ps.nEnt)
+        local u = tr:GetU()
+        local tQ = ps.M.QuantizePose(hx, hy, hz + c_nGuestOffsetZ, hfx, hfy, hfz, u:GetX(), u:GetY(), u:GetZ())
+        local tRow = Arr({h.nHandle, tQ[1], tQ[2], tQ[3], tQ[4], tQ[5], tQ[6], tQ[7], tQ[8], tQ[9], 0, 0})
+        MobSync.OnPacket({sKind = "packet", nType = 0x31, tData = Wire({k = "mobs", a = Arr(), p = Arr({tRow})})})
+        h.tTarget = {hx, hy, hz + c_nGuestOffsetZ}
+      end
+      if s.nStageTime - h.nT1 < c_nGuestSettle then
+        return
+      end
+
+      local m = ps.M.GetStateForTest().tClientObjs[h.nHandle]
+      local nBalls = CountBalls(ps.sPrefab, ps.nAz + c_nGuestOffsetZ)
+      local tSim = m and m.tPrevSim or nil
+      local nGhost = tSim and Dist3(tSim[1], tSim[2], tSim[3], h.tTarget[1], h.tTarget[2], h.tTarget[3]) or -1
+      local bAlive = m ~= nil and m.nEnt ~= nil and select(2, pcall(World().transform.HasTransform, World().transform, m.nEnt)) == true
+      local bOk = nBalls == 1 and bAlive and nGhost >= 0 and nGhost <= 0.35
+      Record("ps_hit_one_instance", bOk,
+        string.format("guestBalls=%d (want 1) bodyToSynced=%.2fm (want<=0.35) bound=%s alive=%s",
+          nBalls, nGhost, tostring(m and m.nEnt), tostring(bAlive)))
+      SetStage("ps_guest_blocks_walk")
+    end,
+
+    ps_guest_blocks_walk = function()
+      local ps = s.ps
+      local h = ps.hit
+      local m = ps.M.GetStateForTest().tClientObjs[h.nHandle]
+      if m == nil or m.tTo == nil then
+        Record("ps_guest_blocks_walk", false, "no synced guest ball (bound=" .. tostring(m and m.nEnt) .. ")")
+        SetStage("ps_release")
+        return
+      end
+      local WalkingCamera = require("Components.Cameras.WalkingCamera")
+      local tx, ty, tz = m.tTo[1], m.tTo[2], m.tTo[3]
+      local nGy = require("PZ2Coop.AT_Helpers").RaycastGroundY(tx, tz, ty + 5)
+      local vA = Vector3:new(tx - 4, nGy + 1.55, tz)
+      local vB = Vector3:new(tx + 4, nGy + 1.55, tz)
+      local r = WalkingCamera.SweepAndSlide(api.entity.FindEntityByName("MainPhysicsWorld"), vA, vB,
+        WalkingCamera.GetCollisionFlags(true), 0.15, 4)
+      local nWalked = r:GetX() - vA:GetX()
+      local bOk = nWalked >= 2.0 and nWalked <= 3.7
+      Record("ps_guest_blocks_walk", bOk, string.format("walked=%.2fm toward ball 4.00m ahead (want 2.00..3.70) ball=(%.2f,%.2f,%.2f)",
+        nWalked, tx, ty, tz))
       SetStage("ps_release")
     end,
 
