@@ -26,7 +26,7 @@ first when it can be expressed offline.
 
 ## Zoo choice
 Empty zoo needed: flat Sandbox zoo (add the plan to `FLAT_PLANS`), never a Career zoo (user rule). Content needed:
-the user's test zoo `PZ2Coop_Baseline.bin` (default). Career saves: only for `*_career` plans.
+the user's test zoo `PZ2Coop_TestZoo.bin` (default; never `PZ2Coop_Baseline.bin`, the join snapshot overwrites that one). Career saves: only for `*_career` plans.
 
 ## Fixtures
 `mirror_place` needs `<game>\PZ2Coop\test_path.bin` (a path blueprint) and `test_aquarium.bin`. Make the path

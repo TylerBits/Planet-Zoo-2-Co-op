@@ -43,7 +43,7 @@ TIMING_RE = re.compile(r"AUTOTEST_TIMING (.*)$")
 SIGNATURE_RE = re.compile(r"(error|fail|warn|crash|exception|timed out|dropped|refused)", re.IGNORECASE)
 FAST_BOOT_ARGS = ["-nointro", "-skipScenarioIntro", "-disablehelppopup", "-skipComms"]
 CASE_PLANS = ("mirror_place", "build_water", "build_water_career", "avatar_ui")  # plans whose module honours ,case.<name>
-# Plans that load the game's flat Sandbox zoo, not PZ2Coop_Baseline.bin (the user's own, changing zoo).
+# Plans that load the game's flat Sandbox zoo, not PZ2Coop_TestZoo.bin (the user's own, changing zoo).
 FLAT_PLANS = ("mirror_place", "build_water", "players", "coop_ui", "seats", "physics_sync", "vehicle_bounds")
 QUIT_PLANS = ("session_ledger", "quit_probe")  # plans that end with api.game.Quit: the exit itself is checked
 HOT_LOGIC_MAX = 14 * 1024  # leaves room for the wrapper inside the 16 KB eval bridge
@@ -365,9 +365,6 @@ def run_single_plan(
             kill_game()
             time.sleep(1.5)
         dumps_before = list_dumps()
-        # A test join saves over the zoo the Sandbox plans load; it is put back after the run.
-        test_zoo = coop_dir / "PZ2Coop_Baseline.bin"
-        zoo_bytes = test_zoo.read_bytes() if plan in ("join_hold", "guest_resync") and test_zoo.is_file() else None
         run_id = uuid.uuid4().hex
         # A reused game (warm) is hot too: earlier runs' state is still in it.
         run_hot = hot or use_warm
@@ -546,8 +543,6 @@ def run_single_plan(
             (coop_dir / "autotest_eval.lua").unlink(missing_ok=True)
             if not keep_open:
                 kill_game()
-            if zoo_bytes is not None:
-                test_zoo.write_bytes(zoo_bytes)
 
         elapsed = time.monotonic() - t0
         time.sleep(0.5)

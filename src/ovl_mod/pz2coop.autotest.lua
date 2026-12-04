@@ -17,7 +17,9 @@ local Bridge = require("PZ2Coop.Bridge")
 
 local Autotest = module(...)
 
-local c_sTestZoo = "/run/PZ2Coop/PZ2Coop_Baseline.bin"
+-- The user's test zoo (visitors, paths). Its own file: the host's join snapshot saves PZ2Coop_Baseline.bin, which once
+-- overwrote the test zoo with whatever park a flat-zoo plan had open.
+local c_sTestZoo = "/run/PZ2Coop/PZ2Coop_TestZoo.bin"
 local c_sFlatZoo = "/run/Zoos/Sandbox/Flat/Sandbox_Zoo_01_BL_Rural.bin"
 
 local c_tPlans = {
@@ -33,6 +35,8 @@ local c_tPlans = {
   host_stress     = { mod = "PZ2Coop.AT_Host_Stress",     entry = "hs_cycle",           needsMenu = false, needsHost = true,  loopback = false },
   vehicle_bounds  = { mod = "PZ2Coop.AT_Vehicle_Bounds",  entry = "vb_setup",           needsMenu = false, needsHost = false, loopback = false },
   vehicle_coop    = { mod = "PZ2Coop.AT_Vehicle_Coop",    entry = "vc_setup",           needsMenu = false, needsHost = true,  loopback = true  },
+  -- Opt-in (not in verify_gate PLAN_RULES): the G3 guest pass-through needs a test zoo with walking visitors.
+  vehicle_guest_npc = { mod = "PZ2Coop.AT_Vehicle_Coop", entry = "vc_guest_only",     needsMenu = false, needsHost = true,  loopback = true  },
   avatar_ui       = { mod = "PZ2Coop.AT_Avatar_UI",       entry = "au_walk",            needsMenu = false, needsHost = true,  loopback = true  },
   seats           = { mod = "PZ2Coop.AT_Seats",           entry = "st_place",           needsMenu = false, needsHost = false, loopback = true  },
   players         = { mod = "PZ2Coop.AT_Players",         entry = "pl_start",           needsMenu = false, needsHost = true,  loopback = true  },
@@ -206,7 +210,11 @@ local StepMenu = function()
         local bOkLoad, sLoadErr = false, nil
         if not s.bFlat then
           bOkLoad, sLoadErr = pls:RequestLoadParkFromFile(c_sTestZoo)
+          if not bOkLoad then
+            Log("test zoo " .. c_sTestZoo .. " refused (" .. tostring(sLoadErr) .. "): loading the flat zoo instead")
+          end
         end
+        s.sZoo = bOkLoad and "test zoo" or "flat zoo"
         if not bOkLoad then
           return pls:RequestLoadParkFromFile(c_sFlatZoo)
         end
@@ -231,7 +239,7 @@ local StepWaitPark = function()
   if Bridge.IsSyncedPark() then
     local bHasWorld, tWorld = pcall(function() return api.world.GetWorldAPIs() end)
     if bHasWorld and tWorld ~= nil then
-      Record("park_load", true, "synced Sandbox park loaded")
+      Record("park_load", true, "synced Sandbox park loaded (" .. tostring(s.sZoo or "already open") .. ")")
       EnterPark()
     end
   elseif s.nStageTime >= (s.tPlan.career ~= nil and 150.0 or 60.0) then
