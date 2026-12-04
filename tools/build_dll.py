@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Build version.dll (src/proxy_dll) and run its selftest, on any Windows PC.
 
-  python tools/build_dll.py               release cap: 2 players per room
-  python tools/build_dll.py --players 4   test build (2-10); make_installer.py refuses to pack it
+  python tools/build_dll.py               default: 16 players per room (4 builders incl. host + up to 12 guests)
+  python tools/build_dll.py --players 4 --builders 3   custom cap (players 2-16, remote builders 0-15)
 
 Uses the project's own CMake in tools/cmake/ (not in Git). The first run downloads the official portable
 CMake zip from Kitware's GitHub releases and checks it against a pinned SHA-256, so every PC (and every
@@ -75,17 +75,24 @@ def main() -> int:
         print("[build_dll] build/proxy_dll was set up by another CMake; reconfiguring")
         (BUILD / "CMakeCache.txt").unlink()
         shutil.rmtree(BUILD / "CMakeFiles", ignore_errors=True)
-    players = 2
+    players = 16
     if "--players" in sys.argv:
         at = sys.argv.index("--players") + 1
-        if at >= len(sys.argv) or not sys.argv[at].isdigit() or not 2 <= int(sys.argv[at]) <= 10:
-            sys.exit("[build_dll] --players needs a number from 2 to 10")
+        if at >= len(sys.argv) or not sys.argv[at].isdigit() or not 2 <= int(sys.argv[at]) <= 16:
+            sys.exit("[build_dll] --players needs a number from 2 to 16")
         players = int(sys.argv[at])
+    builders = min(3, players - 1)
+    if "--builders" in sys.argv:
+        at = sys.argv.index("--builders") + 1
+        if at >= len(sys.argv) or not sys.argv[at].isdigit() or not 0 <= int(sys.argv[at]) <= 15:
+            sys.exit("[build_dll] --builders needs a number from 0 to 15")
+        builders = int(sys.argv[at])
     arch = [] if (BUILD / "CMakeCache.txt").is_file() else ["-A", "x64"]
-    run([cmake, "-S", SRC, "-B", BUILD, *arch, f"-DPZ2COOP_LOBBY_PLAYERS={players}"])
+    run([cmake, "-S", SRC, "-B", BUILD, *arch, f"-DPZ2COOP_LOBBY_PLAYERS={players}",
+         f"-DPZ2COOP_MAX_BUILDERS={builders}"])
     run([cmake, "--build", BUILD, "--config", "Release"])
     run([BUILD / "Release" / "pz2coop_selftest.exe"])
-    print(f"[build_dll] ok: {BUILD / 'Release' / 'version.dll'} ({players} players per room)")
+    print(f"[build_dll] ok: {BUILD / 'Release' / 'version.dll'} ({players} players per room, max {builders} remote builder(s))")
     return 0
 
 

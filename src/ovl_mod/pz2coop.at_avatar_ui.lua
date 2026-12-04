@@ -22,9 +22,10 @@ Plan.Register = function(ctx)
   s.au = nil -- per-run state (Register runs once per Autotest.Start)
   -- --case <name>: run only that group of stages, then clean up.
   local c_tCaseStart = {door = "au_door", fac_door = "au_fac_door", vine = "au_vine", hat = "au_hat_inject",
-    label = "au_label_setup"}
+    label = "au_label_setup", label_mux = "au_label_mux", hover_exit = "au_hover_exit", props = "au_props"}
   local c_tStageCase = {au_door = "door", au_fac_door = "fac_door", au_vine = "vine", au_hat_inject = "hat",
-    au_hat_check = "hat", au_label_setup = "label", au_label_seated = "label"}
+    au_hat_check = "hat", au_label_setup = "label", au_label_seated = "label", au_label_mux = "label_mux",
+    au_hover_exit = "hover_exit", au_props = "props"}
   local SetStage = function(_sStage)
     local sCase = c_tStageCase[_sStage]
     if s.sCase ~= nil and sCase ~= nil then
@@ -582,7 +583,412 @@ Plan.Register = function(ctx)
       Record("ava_label_follows_avatar", bOk, string.format(
         "driver rig: still n=%d maxHoriz=%.2fm | moving 5m/s n=%d maxHoriz=%.2fm | last %s",
         au.nStillN or 0, au.nStill or -1, au.nMovingN or 0, au.nMoving or -1, tostring(au.nMovingS or au.nStillS)))
-      SetStage("au_cleanup")
+      SetStage("au_label_mux")
+    end
+  end
+
+  -- BUG-06: mock vanilla WidgetType_WidgetLabel entries (as paths/barriers push) while Presence.Update runs
+  -- in both name_tags="always" and name_tags="onfoot" (in Select mode). Vanilla slots 1..V must stay intact
+  -- without raw ClearBillboardWidgetData wiping them, while co-op slots append at V+1..V+C.
+  local StepLabelMux = function()
+    s.au = s.au or {}
+    local m = s.au.mux
+    local Bridge = require("PZ2Coop.Bridge")
+    local tPrefs = Bridge.GetPrefs and Bridge.GetPrefs() or {}
+    if m == nil then
+      if s.au.nVeh ~= nil then
+        SetFriendSeat(nil)
+      end
+      pcall(require("Editors.Shared.BaseUIMode").SetNewMode, "Select")
+      local worldScript = api.world.GetScript(api.world.GetActive())
+      local manager = worldScript.tEnvironment:RequireInterface("Interfaces.IUIBillboardWidgetsManager")
+      local nType = api.world.GetWorldAPIs().billboardwidgets.WidgetType_WidgetLabel
+      local V = require("Vector3")
+      local vCam = api.world.GetWorldAPIs().CameraModeManager:GetPosYPRZoom()
+      local tMock = {
+        {sLabel = "[STRING_LITERAL:Value=|12.5m|]", vPos = V:new(vCam:GetX() + 2, vCam:GetY(), vCam:GetZ()), nOpacity = 0.8},
+        {sLabel = "[STRING_LITERAL:Value=|45deg|]", vPos = V:new(vCam:GetX() + 4, vCam:GetY(), vCam:GetZ()), nOpacity = 0.8},
+      }
+      m = {
+        sPhase = "wait_select",
+        t = s.nStageTime,
+        sOrigMode = tPrefs.name_tags,
+        manager = manager,
+        nType = nType,
+        tMock = tMock,
+        nClearsDuringAlways = 0,
+        nClearsDuringOnfoot = 0,
+        nClearsAfterVanillaClear = 0,
+        bAlwaysOk = true,
+        bOnfootOk = true,
+      }
+      s.au.mux = m
+      return
+    end
+    if m.sPhase == "wait_select" then
+      if s.nStageTime - m.t < 0.5 then
+        return
+      end
+      tPrefs.name_tags = "always"
+      local mux = m.manager.__pz2CoopLabelMux
+      if mux ~= nil and m.fnSavedOrigClear == nil then
+        m.fnSavedOrigClear = mux.fnOrigClear
+        mux.fnOrigClear = function(self, _nt, _bRec)
+          if m.sPhase == "always" then
+            m.nClearsDuringAlways = m.nClearsDuringAlways + 1
+          elseif m.sPhase == "onfoot" then
+            m.nClearsDuringOnfoot = m.nClearsDuringOnfoot + 1
+          elseif m.sPhase == "cleared" then
+            m.nClearsAfterVanillaClear = m.nClearsAfterVanillaClear + 1
+          end
+          return m.fnSavedOrigClear(self, _nt, _bRec)
+        end
+      end
+      for i, tItem in ipairs(m.tMock) do
+        m.manager:SetBillboardWidgetUIInfo(m.nType, i, tItem)
+      end
+      m.manager:SetBillboardWidgetData(m.nType, m.tMock)
+      m.sPhase, m.t = "always", s.nStageTime
+      return
+    end
+    if m.sPhase == "always" then
+      local st = Presence().GetLabelMuxState()
+      local w = m.manager.tActiveWidgetObjects and m.manager.tActiveWidgetObjects[m.nType]
+      if st == nil or st.nVanilla ~= 2 or st.nLastV ~= 2 or (w ~= nil and (w.nLabelCount or 0) < 2) then
+        m.bAlwaysOk = false
+      end
+      if s.nStageTime - m.t >= 0.6 then
+        m.stAlways = st
+        m.nLabelCountAlways = w and w.nLabelCount or -1
+        tPrefs.name_tags = "onfoot"
+        m.sPhase, m.t = "onfoot", s.nStageTime
+      end
+      return
+    end
+    if m.sPhase == "onfoot" then
+      if s.nStageTime - m.t >= 0.2 then
+        local st = Presence().GetLabelMuxState()
+        local w = m.manager.tActiveWidgetObjects and m.manager.tActiveWidgetObjects[m.nType]
+        if st == nil or st.nVanilla ~= 2 or st.nLastV ~= 2 or st.nCoop ~= 0 or not st.bActive or
+          (w ~= nil and (w.nLabelCount or 0) < 2) then
+          m.bOnfootOk = false
+        end
+        if s.nStageTime - m.t >= 0.6 then
+          m.stOnfoot = st
+          m.nLabelCountOnfoot = w and w.nLabelCount or -1
+          m.sPhase = "cleared"
+          m.manager:ClearBillboardWidgetData(m.nType, true)
+          local stAfter = Presence().GetLabelMuxState()
+          local mux = m.manager.__pz2CoopLabelMux
+          if mux ~= nil and m.fnSavedOrigClear ~= nil then
+            mux.fnOrigClear = m.fnSavedOrigClear
+          end
+          tPrefs.name_tags = m.sOrigMode
+          local bOk = m.bAlwaysOk and m.bOnfootOk and m.nClearsDuringAlways == 0 and m.nClearsDuringOnfoot == 0 and
+            m.nClearsAfterVanillaClear == 1 and stAfter ~= nil and stAfter.nVanilla == 0 and stAfter.nCoop == 0 and
+            not stAfter.bActive
+          Record("widget_label_mux_no_flicker", bOk, string.format(
+            "always(ok=%s V=%s C=%s clears=%d nLbl=%d) onfoot(ok=%s V=%s C=%s clears=%d nLbl=%d) afterClear(V=%s C=%s active=%s clears=%d)",
+            tostring(m.bAlwaysOk), tostring(m.stAlways and m.stAlways.nLastV), tostring(m.stAlways and m.stAlways.nLastC),
+            m.nClearsDuringAlways, m.nLabelCountAlways or -1,
+            tostring(m.bOnfootOk), tostring(m.stOnfoot and m.stOnfoot.nLastV), tostring(m.stOnfoot and m.stOnfoot.nLastC),
+            m.nClearsDuringOnfoot, m.nLabelCountOnfoot or -1,
+            tostring(stAfter and stAfter.nVanilla), tostring(stAfter and stAfter.nCoop),
+            tostring(stAfter and stAfter.bActive), m.nClearsAfterVanillaClear))
+          SetStage("au_hover_exit")
+        end
+      end
+    end
+  end
+
+  -- Hover tooltip cleanup on WalkingCamera -> Select (free cam) exit: standing at a door in third-person explore
+  -- shows the [E] Open/Close Door helper tooltip; exiting to Select must hide it and must never re-show it during
+  -- TransitionOut / FirstPersonInteraction.Cleanup or afterward.
+  local StepHoverExit = function()
+    s.au = s.au or {}
+    local h = s.au.hoverExit
+    local CurMode = function()
+      local bOk, sM = pcall(function()
+        local BaseUIMode = require("Editors.Shared.BaseUIMode")
+        return api.world.GetWorldAPIs().ModeHelperComponent:GetCurrentModeName(BaseUIMode.GetModeHelperEntity())
+      end)
+      return bOk and sM or "?"
+    end
+    local RestoreHud = function(_h)
+      if _h ~= nil and _h.hud ~= nil then
+        if _h.fnOrigShow ~= nil then
+          _h.hud.ShowHelperTooltip = _h.fnOrigShow
+          _h.fnOrigShow = nil
+        end
+        if _h.fnOrigHide ~= nil then
+          _h.hud.HideHelperTooltip = _h.fnOrigHide
+          _h.fnOrigHide = nil
+        end
+      end
+    end
+    if h == nil then
+      local tw = api.world.GetWorldAPIs()
+      local vCam = tw.CameraModeManager:GetPosYPRZoom()
+      if CurMode() ~= "WalkingCamera" then
+        if not s.au.bHoverWalkReq then
+          s.au.bHoverWalkReq = true
+          pcall(require("Editors.Shared.BaseUIMode").SetNewMode, "WalkingCamera", {vStartingPos = vCam})
+        end
+        return
+      end
+      pcall(function() Presence().SetThirdPerson(true) end)
+      local tOwn = Presence().GetOwnBody()
+      local bx = tOwn and tOwn.x or vCam:GetX()
+      local by = tOwn and tOwn.y or vCam:GetY()
+      local bz = tOwn and tOwn.z or vCam:GetZ()
+      local nCam = tw.camera:GetMainCameraID()
+      local vF = tw.transform:CalculateWorldTransform(nCam):GetF()
+      local fx, fz = vF:GetX(), vF:GetZ()
+      local nLen = math.sqrt(fx * fx + fz * fz)
+      if nLen > 0.01 then fx, fz = fx / nLen, fz / nLen else fx, fz = 0, 1 end
+      -- Place a door 0.9m in front of the player's body so Actions' proximity scanner hovers it.
+      local x, z = bx + fx * 0.9, bz + fz * 0.9
+      local y = RaycastGroundY(x, z, by + 1.0)
+      local worldScript = api.world.GetScript(api.world.GetActive())
+      local mainHUD = worldScript and worldScript.GetHUD and worldScript:GetHUD()
+      local hud = mainHUD and (mainHUD.HideHelperTooltip ~= nil and mainHUD or mainHUD.gamefaceUIHUD) or nil
+      h = {
+        x = x, y = y, z = z, hud = hud, sPhase = "wait_show", t = s.nStageTime,
+        bSawShow = false, bExitRequested = false, nShowsAfterExit = 0, nHidesAfterExit = 0,
+        sLastEvent = "none", tTrace = {},
+      }
+      if hud ~= nil and hud.ShowHelperTooltip ~= nil and hud.HideHelperTooltip ~= nil then
+        h.fnOrigShow = hud.ShowHelperTooltip
+        h.fnOrigHide = hud.HideHelperTooltip
+        hud.ShowHelperTooltip = function(self, _tData, ...)
+          local sVal = type(_tData) == "table" and tostring(_tData.value or "") or ""
+          h.sLastEvent = "show"
+          if not h.bExitRequested then
+            if string.find(sVal, "Door", 1, true) ~= nil then
+              h.bSawShow = true
+            end
+          else
+            if CurMode() ~= "WalkingCamera" then
+              h.nShowsAfterExit = h.nShowsAfterExit + 1
+            end
+            if #h.tTrace < 12 then
+              table.insert(h.tTrace, "show(" .. CurMode() .. "," .. sVal .. ")")
+            end
+          end
+          return h.fnOrigShow(self, _tData, ...)
+        end
+        hud.HideHelperTooltip = function(self, ...)
+          h.sLastEvent = "hide"
+          if h.bExitRequested then
+            h.nHidesAfterExit = h.nHidesAfterExit + 1
+            if #h.tTrace < 12 then
+              table.insert(h.tTrace, "hide(" .. CurMode() .. ")")
+            end
+          end
+          return h.fnOrigHide(self, ...)
+        end
+      end
+      s.au.hoverExit = h
+      require("PZ2Coop.BuildSync").OnPacket({nType = 0x20, tData = {k = "p", n = c_sDoorPart,
+        x = math.floor(x * 100 + 0.5), y = math.floor(y * 100 + 0.5), z = math.floor(z * 100 + 0.5), yaw = 0}})
+      return
+    end
+    if h.sPhase == "wait_show" then
+      if h.bSawShow then
+        h.bExitRequested = true
+        h.sPhase, h.t = "wait_exit", s.nStageTime
+        pcall(require("Editors.Shared.BaseUIMode").SetNewMode, "Select")
+        return
+      end
+      if s.nStageTime - h.t >= 10.0 then
+        RestoreHud(h)
+        RemoveDoor(h)
+        Record("hover_tooltip_cleared_on_exit", false, "door hover tooltip never appeared in WalkingCamera (mode=" ..
+          CurMode() .. ")")
+        SetStage("au_cleanup")
+      end
+      return
+    end
+    if h.sPhase == "wait_exit" and s.nStageTime - h.t >= 0.8 then
+      RestoreHud(h)
+      RemoveDoor(h)
+      local sMode = CurMode()
+      local bOk = h.bSawShow and sMode == "Select" and h.nShowsAfterExit == 0 and h.sLastEvent == "hide"
+      Record("hover_tooltip_cleared_on_exit", bOk, string.format(
+        "mode=%s sawShow=%s showsAfter=%d hidesAfter=%d last=%s trace=%s",
+        sMode, tostring(h.bSawShow), h.nShowsAfterExit, h.nHidesAfterExit, h.sLastEvent,
+        table.concat(h.tTrace, ",")))
+      SetStage("au_props")
+    end
+  end
+
+  local StepProps = function()
+    s.au = s.au or {}
+    local p = s.au.props
+    local tWorld = api.world.GetWorldAPIs()
+    local trApi = tWorld and tWorld.transform
+    local baked = tWorld and tWorld.bakedanimation
+    local ac = api.animationcontrol
+    local Actions = require("PZ2Coop.Actions")
+    local RelPos = function(_nId, _nAv)
+      if _nId == nil or _nAv == nil or trApi == nil then return nil end
+      local trA = trApi:CalculateWorldTransform(_nAv)
+      local trB = trApi:CalculateWorldTransform(_nId)
+      if trA == nil or trB == nil then return nil end
+      local pa, pb = trA:GetPos(), trB:GetPos()
+      return {x = pb:GetX() - pa:GetX(), y = pb:GetY() - pa:GetY(), z = pb:GetZ() - pa:GetZ()}
+    end
+    local Dist3 = function(_a, _b)
+      if _a == nil or _b == nil then return 0 end
+      local dx, dy, dz = _a.x - _b.x, _a.y - _b.y, _a.z - _b.z
+      return math.sqrt(dx * dx + dy * dy + dz * dz)
+    end
+    local CleanProps = function(_p)
+      if _p == nil then return end
+      if _p.pts ~= nil then
+        for _, id in pairs(_p.pts) do pcall(api.entity.DestroyEntity, id) end
+        _p.pts = nil
+      end
+      pcall(Actions.PlayEmote, "prop_clear")
+    end
+    local c_tCheckProps = {
+      {id = "prop_umbrella", bone = "def_r_attach_joint"},
+      {id = "prop_coffee",   bone = "def_l_attach_joint"},
+      {id = "prop_burger",   bone = "def_r_attach_joint"},
+      {id = "prop_icecream", bone = "def_l_attach_joint"},
+      {id = "prop_slushie",  bone = "def_l_attach_joint"},
+      {id = "prop_balloon",  bone = "def_l_attach_joint"},
+      {id = "prop_bag",      bone = "def_r_attach_joint"},
+    }
+    if p == nil then
+      if Actions.IsPropsEnabled ~= nil and not Actions.IsPropsEnabled() then
+        local bEquipBlocked = Actions.PlayEmote("prop_umbrella") == false and Actions.GetWheelState().activeProp == nil
+        local kVm = Actions.ClassifyResourceName("fac_guest_gulpeesoda_machine")
+        local kShop = Actions.ClassifyResourceName("fac_guest_perkypanda")
+        local kBin = Actions.ClassifyResourceName("EA_Bin_01")
+        local kTree = Actions.ClassifyResourceName("FO_Tree_UmbrellaThorn_01")
+        local bAllOff = bEquipBlocked and kVm == nil and kShop == nil and kBin == nil and kTree == nil
+        Record("prop_disabled_clean", bAllOff, string.format(
+          "equipBlocked=%s vm=%s shop=%s bin=%s tree=%s",
+          tostring(bEquipBlocked), tostring(kVm), tostring(kShop), tostring(kBin), tostring(kTree)))
+        SetStage("au_cleanup")
+        return
+      end
+      p = {sPhase = "wait_body", t = s.nStageTime, idx = 1, results = {}, okCount = 0}
+      s.au.props = p
+      -- Re-enter WalkingCamera if an earlier stage (e.g. au_hover_exit) switched back to Select mode.
+      pcall(function()
+        local BaseUIMode = require("Editors.Shared.BaseUIMode")
+        local sMode = tWorld and tWorld.ModeHelperComponent and
+          tWorld.ModeHelperComponent:GetCurrentModeName(BaseUIMode.GetModeHelperEntity())
+        if sMode ~= "WalkingCamera" and tWorld and tWorld.CameraModeManager ~= nil then
+          local vCam = tWorld.CameraModeManager:GetPosYPRZoom()
+          BaseUIMode.SetNewMode("WalkingCamera", {vStartingPos = vCam})
+        end
+      end)
+      return
+    end
+    local tBody = Presence().GetOwnBody()
+    if p.sPhase == "wait_body" then
+      if tBody ~= nil and tBody.nAvatar ~= nil and tBody.tAnim ~= nil and tBody.tAnim.bAnimated then
+        p.nAv = tBody.nAvatar
+        p.sG = tBody.tAnim.sGroup or "AM"
+        p.pts = {}
+        local tok = api.entity.CreateRequestCompletionToken()
+        for _, b in ipairs({"def_l_attach_joint", "def_r_attach_joint"}) do
+          local ok, id = pcall(api.entity.InstantiatePrefab, "AttachPoint", "PZ2PropProbe_" .. b, tok, nil, p.nAv, true, {AttachBone = b})
+          if ok and id then p.pts[b] = id end
+        end
+        p.sPhase = "baseline"
+        p.t = s.nStageTime
+      elseif s.nStageTime - p.t >= 8.0 then
+        Record("prop_hold_all", false, "own avatar not ready")
+        SetStage("au_cleanup")
+      end
+      return
+    end
+    if baked and baked.RequestAllBonesForCalculate then
+      pcall(baked.RequestAllBonesForCalculate, baked, p.nAv)
+    end
+    if p.sPhase == "baseline" then
+      if s.nStageTime - p.t >= 0.45 then
+        p.baseL = RelPos(p.pts.def_l_attach_joint, p.nAv)
+        p.baseR = RelPos(p.pts.def_r_attach_joint, p.nAv)
+        Actions.PlayEmote(c_tCheckProps[1].id)
+        p.idx = 1
+        p.sPhase = "check_prop"
+        p.t = s.nStageTime
+      end
+    elseif p.sPhase == "check_prop" then
+      if s.nStageTime - p.t >= 0.45 then
+        local spec = c_tCheckProps[p.idx]
+        local cur = RelPos(p.pts[spec.bone], p.nAv)
+        local base = (spec.bone == "def_l_attach_joint") and p.baseL or p.baseR
+        local d3 = Dist3(cur, base)
+        local bPlaying = false
+        pcall(function() bPlaying = ac.IsOneShotPlayingNow(p.nAv) == true end)
+        local bPropOk = bPlaying and d3 >= 0.04 and tBody ~= nil and tBody.tAnim ~= nil and tBody.tAnim.tProp ~= nil
+        if bPropOk then p.okCount = p.okCount + 1 end
+        table.insert(p.results, string.format("%s(play=%s,d=%.2f)", spec.id, tostring(bPlaying), d3))
+        p.idx = p.idx + 1
+        if p.idx <= #c_tCheckProps then
+          Actions.PlayEmote(c_tCheckProps[p.idx].id)
+          p.t = s.nStageTime
+        else
+          Record("prop_hold_all", p.okCount == #c_tCheckProps,
+            string.format("%d/%d g=%s %s", p.okCount, #c_tCheckProps, p.sG, table.concat(p.results, " ")))
+          -- Next: test vending machine grab (fac_guest_gulpeesoda_machine -> prop_soda)
+          Actions.PlayEmote("prop_clear")
+          local sKind, sGrant = Actions.ClassifyResourceName("fac_guest_gulpeesoda_machine")
+          p.vmKind, p.vmGrant = sKind, sGrant
+          local avPos = trApi:CalculateWorldTransform(p.nAv):GetPos()
+          p.vmTrig = Actions.TriggerInteraction({kind = sKind, grantProp = sGrant, x = avPos:GetX(), y = avPos:GetY(), z = avPos:GetZ() + 1.0})
+          p.sPhase = "check_vm_grab"
+          p.t = s.nStageTime
+        end
+      end
+    elseif p.sPhase == "check_vm_grab" then
+      local dt = s.nStageTime - p.t
+      if dt >= 0.15 and p.vmAnimChecked == nil then
+        p.vmAnimChecked = true
+        pcall(function() p.vmAnimPlaying = ac.IsOneShotPlayingNow(p.nAv) == true end)
+      end
+      if dt >= 0.85 then
+        local st = Actions.GetWheelState()
+        local bVmOk = p.vmKind == "vending" and p.vmGrant == "prop_soda" and p.vmTrig == true and
+          p.vmAnimPlaying == true and st.activeProp == "prop_soda" and
+          tBody ~= nil and tBody.tAnim ~= nil and tBody.tAnim.tProp ~= nil
+        Record("prop_vending_grab", bVmOk, string.format(
+          "kind=%s grant=%s trig=%s anim=%s active=%s attached=%s",
+          tostring(p.vmKind), tostring(p.vmGrant), tostring(p.vmTrig), tostring(p.vmAnimPlaying),
+          tostring(st.activeProp), tostring(tBody and tBody.tAnim and tBody.tAnim.tProp ~= nil)))
+        -- Next: test smooth trash-bin toss of the held prop_soda
+        local sBinKind = Actions.ClassifyResourceName("EA_Bin_01")
+        local avPos = trApi:CalculateWorldTransform(p.nAv):GetPos()
+        p.binKind = sBinKind
+        p.binTrig = Actions.TriggerInteraction({kind = sBinKind, x = avPos:GetX() + 0.8, y = avPos:GetY(), z = avPos:GetZ()})
+        p.sPhase = "check_bin_toss"
+        p.t = s.nStageTime
+      end
+    elseif p.sPhase == "check_bin_toss" then
+      local dt = s.nStageTime - p.t
+      if dt >= 0.15 and p.binMidChecked == nil then
+        p.binMidChecked = true
+        pcall(function() p.binAnimPlaying = ac.IsOneShotPlayingNow(p.nAv) == true end)
+        p.binHeldMidSwing = Actions.GetWheelState().activeProp
+      end
+      if dt >= 0.75 then
+        local stAfter = Actions.GetWheelState()
+        local bDetached = stAfter.activeProp == nil and (tBody == nil or tBody.tAnim == nil or tBody.tAnim.tProp == nil)
+        local bBinOk = p.binKind == "bin" and p.binTrig == true and p.binAnimPlaying == true and
+          p.binHeldMidSwing == "prop_soda" and bDetached
+        Record("prop_trash_toss", bBinOk, string.format(
+          "kind=%s trig=%s anim=%s midHeld=%s afterProp=%s detached=%s",
+          tostring(p.binKind), tostring(p.binTrig), tostring(p.binAnimPlaying),
+          tostring(p.binHeldMidSwing), tostring(stAfter.activeProp), tostring(bDetached)))
+        CleanProps(p)
+        SetStage("au_cleanup")
+      end
     end
   end
 
@@ -613,6 +1019,9 @@ Plan.Register = function(ctx)
     au_hat_check = StepHatCheck,
     au_label_setup = StepLabelSetup,
     au_label_seated = StepLabelSeated,
+    au_label_mux = StepLabelMux,
+    au_hover_exit = StepHoverExit,
+    au_props = StepProps,
     au_cleanup = StepCleanup,
   }
 end

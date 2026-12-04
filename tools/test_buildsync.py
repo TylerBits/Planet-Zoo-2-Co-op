@@ -375,6 +375,94 @@ BPM.Shutdown(mode)
 for _ = 1, 40 do BuildSync.Update(0.1, true) end
 assert(loaded == "/run/PZ2Coop/rx_7.bin" and #destroyed == nGone + 2 and destroyed[#destroyed] == 904,
   "waiting place or its delete not applied after the tool closed")
+-- PerformOp preserves scale, sign text/font, custom texture and flexicolours on own-undo/redo
+local flexiSet = {}
+tWorldAPIs.scenery.GetPartScaleData = function(_, id)
+  return id == 910 and {nScale = 1.75} or {nScale = 1.0}
+end
+tWorldAPIs.scenery.IsSignPart = function(_, id) return id == 910 end
+tWorldAPIs.scenery_signage = {
+  GetTextOnSign = function(_, id) return id == 910 and "Zoo Entrance" or nil end,
+  GetFontOnSign = function(_, id) return id == 910 and "BoldSans" or nil end,
+  SetTextOnSign = function() end,
+  SetFontOnSign = function() end,
+}
+tWorldAPIs.scenery.CreateBuildingPartSet = function()
+  local ids = {}
+  return {Add = function(_, id) table.insert(ids, id) end, _ids = ids}
+end
+tWorldAPIs.scenery_flexicolour = {
+  GetFlexiColourForPartSet = function(_, ps)
+    if ps._ids[1] == 910 then
+      return {Metal = {{vColour = vec(0.5, 0.25, 0.75)}}}
+    end
+    return {}
+  end,
+}
+local origCreateScenery = require("Editors.Scenery.SceneryEditHelper").Yielding_CreateNewPart_Scenery
+require("Editors.Scenery.SceneryEditHelper").Yielding_CreateNewPart_Scenery = function(clh, name)
+  local mo = origCreateScenery(clh, name)
+  mo.SetScale = function(_, sc) mo.scale = sc end
+  mo.SetColour = function(_, tag, isPat, v)
+    local col = v or isPat
+    flexiSet[tag] = {col:GetX(), col:GetY(), col:GetZ()}
+  end
+  return mo
+end
+for _ = 1, 15 do BuildSync.Update(0.1, true) end
+parts[910] = {name = "Sign_Custom_01", pos = vec(20, 2, 20)}
+receivers.MsgType_PlacementPartCommittedMessage({{nPlacementPartID = 910}})
+BuildSync.Update(0.1, true)
+local p910 = packets[#packets].d
+assert(p910.sc == 1750 and p910.st == "Zoo Entrance" and p910.sf == "BoldSans" and
+  type(p910.fc) == "table" and p910.fc[1] == "Metal" and p910.fc[2] == 500,
+  "part place missing scale/sign/flexicolour")
+local nPUndo = #packets
+assert(BuildSync.HandleUndoRedo(true) == true) -- undo place -> delete
+assert(BuildSync.HandleUndoRedo(false) == true) -- redo place -> must preserve sc/st/sf/fc
+local pRedo = packets[nPUndo + 2].d
+assert(pRedo.sc == 1750 and pRedo.st == "Zoo Entrance" and pRedo.sf == "BoldSans" and
+  type(pRedo.fc) == "table" and pRedo.fc[1] == "Metal" and pRedo.fc[2] == 500,
+  "own-redo dropped scale/sign/flexicolour")
+for _ = 1, 20 do BuildSync.Update(0.1, true) end
+assert(flexiSet.Metal ~= nil and math.abs(flexiSet.Metal[1] - 0.5) < 0.01, "flexicolour SetColour not applied on redo")
+-- Partner-edit staleness check blocks Ctrl+Z when a remote peer edited the same area since
+local blockedMsg = nil
+BuildSync.SetUndoBlockedListener(function(msg) blockedMsg = msg end)
+parts[911] = {name = "Rock_UndoGuard", pos = vec(30, 2, 30)}
+receivers.MsgType_PlacementPartCommittedMessage({{nPlacementPartID = 911}})
+BuildSync.Update(0.1, true)
+BuildSync.OnPacket({nType = 0x20, nSender = 1, tData = {k = "p", n = "Rock_Partner", x = 3010, y = 200, z = 3010, yaw = 0, pitch = 0, roll = 0}})
+local nBeforeBlock = #packets
+assert(BuildSync.HandleUndoRedo(true) == true)
+assert(#packets == nBeforeBlock and blockedMsg ~= nil, "undo did not block after partner edited the same area")
+-- Batched loose-part send (>= 4 parts in one settle emits 1 k = "pb" packet) & single-editor-op receiver apply
+for _ = 1, 20 do BuildSync.Update(0.1, true) end
+local nBatchPkt0 = #packets
+local tBatchMsgs = {}
+for i = 1, 5 do
+  parts[920 + i] = {name = "Bush_Batch", pos = vec(200 + i * 2, 2, 200)}
+  table.insert(tBatchMsgs, {nPlacementPartID = 920 + i})
+end
+receivers.MsgType_PlacementPartCommittedMessage(tBatchMsgs)
+BuildSync.Update(0.1, true)
+assert(#packets == nBatchPkt0 + 1 and packets[#packets].d.k == "pb" and #packets[#packets].d.parts == 5,
+  "5-part settle did not batch into one k=pb packet")
+local nRunsBefore = editorRuns
+BuildSync.OnPacket({nType = 0x20, tData = packets[#packets].d})
+for _ = 1, 20 do BuildSync.Update(0.1, true) end
+assert(editorRuns == nRunsBefore + 1, "5-part batch should execute in 1 editor op, ran " .. tostring(editorRuns - nRunsBefore))
+-- Receiver queue coalescing: 3 queued single-part place packets run in 1 editor op
+for _ = 1, 15 do BuildSync.Update(0.1, true) end
+nRunsBefore = editorRuns
+for i = 1, 3 do
+  BuildSync.OnPacket({nType = 0x20, tData = {k = "p", n = "Lamp_Coal", x = 40000 + i * 200, y = 200, z = 40000, yaw = 0, pitch = 0, roll = 0}})
+end
+for _ = 1, 15 do BuildSync.Update(0.1, true) end
+assert(editorRuns == nRunsBefore + 1, "3 coalesced single-part packets should run in 1 editor op, ran " .. tostring(editorRuns - nRunsBefore))
+-- Undo blueprint file pinning: a pinned clip file is skipped by NextClipFile
+BuildSync.JournalRegion("path", {tPinnedFiles = {"clip_1.bin", "clip_2.bin"}})
+assert(BuildSync.IsFilePinned("clip_1.bin") == true and BuildSync.IsFilePinned("clip_99.bin") == false, "file pinning check failed")
 assert(not has("job failed"), "a job failed:\n" .. table.concat(log, "\n"))
 return "ok: " .. BuildSync.Summary()
 """

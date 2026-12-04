@@ -32,6 +32,10 @@ local Seats = require("PZ2Coop.Seats")
 
 local Actions = module(...)
 
+-- Feature flag: held props, facility/vending item pickup, and trash-bin tossing are temporarily disabled in the build
+-- (code kept intact so we can revisit and polish them later).
+local c_bPropsEnabled = false
+
 local c_nActionPacket = 0x12
 local c_nScanInterval = 0.15 -- proximity scanner
 local c_nScanRadiusM = 3.4 -- spatial query radius covering standard props + wide gates
@@ -54,14 +58,14 @@ local c_tInteractionRange = {
   talkseating = 1.85,
   picnic      = 1.65,
   restaurant  = 1.65,
-  bin        = 1.50,
+  bin        = 1.75,
   atm        = 1.60,
-  vending    = 1.60,
+  vending    = 1.95,
   donation   = 1.55,
   photoboard = 1.65,
   education  = 1.65,
   restroom   = 1.60,
-  shop       = 1.95,
+  shop       = 3.20,
   dome       = 1.95,
   door       = 2.05,
   gate       = 2.45,
@@ -105,15 +109,34 @@ local c_tEmotes = {
   sick       = {page = 2, label = "Sick / Gag",    clip = "$StandVomit",            walkClip = nil,                 loop = false},
 }
 
--- Strict local whitelist: Carried Props (Page 3) — prefabs verified in Main_SmallResources.ovl.
+-- Strict local whitelist: Carried Props (Page 3 wheel + authentic facility/vending items).
+-- Prefabs, attach bones (def_l_attach_joint / def_r_attach_joint), and mode=2 partial clips verified in
+-- Content0/Characters/Main_SmallResources.ovl and Content0/Characters/Guests/Guests.ovl across AM/AF/TM/TF.
 local c_tProps = {
-  prop_umbrella = {label = "Umbrella",      prefab = "umbrella_blue",                  bone = "def_r_attach_joint", clip = "$Partial_WalkHoldUmbrellaR", kind = "umbrella"},
-  prop_coffee   = {label = "Coffee",        prefab = "fad_coffeecup",                  bone = "def_l_attach_joint", clip = "$Partial_WalkHoldCup_ArmL",  kind = "cup"},
-  prop_burger   = {label = "Burger",        prefab = "fad_burger",                     bone = "def_r_attach_joint", clip = "$Partial_WalkHoldFood_ArmR", kind = "food"},
-  prop_icecream = {label = "Ice Cream",     prefab = "fad_icecream",                   bone = "def_r_attach_joint", clip = "$Partial_WalkEatIceR",       kind = "ice"},
-  prop_slushie  = {label = "Slushie",       prefab = "fad_slushiecup_blue",            bone = "def_l_attach_joint", clip = "$Partial_WalkDrinkStrawL",   kind = "straw"},
-  prop_balloon  = {label = "Animal Balloon",prefab = "mch_novelty_balloon_giraffe",    bone = "def_l_attach_joint", clip = "$Partial_WalkHoldItemL",     kind = "balloon", popFx = "mch_balloonpopfx_red"},
-  prop_bag      = {label = "Shopping Bag",  prefab = "shoppingbag",                    bone = "def_r_attach_joint", clip = "$Partial_WalkWithBagR",      kind = "bag"},
+  prop_umbrella  = {label = "Umbrella",       prefab = "umbrella_blue",               bone = "def_r_attach_joint", clip = "$Partial_WalkHoldUmbrellaR", enterClip = "$Partial_WalkHoldUmbrellaRIn", exitClip = "$Partial_WalkHoldUmbrellaROut", kind = "umbrella"},
+  prop_coffee    = {label = "Coffee",         prefab = "fad_coffeecup",               bone = "def_l_attach_joint", clip = "$Partial_WalkHoldCup_ArmL",  useClip = "$Partial_WalkDrinkCupL",   kind = "cup"},
+  prop_burger    = {label = "Burger",         prefab = "fad_burger",                  bone = "def_r_attach_joint", clip = "$Partial_WalkHoldFood_ArmR", useClip = "$Partial_WalkEatFoodR",    kind = "food"},
+  prop_icecream  = {label = "Ice Cream",      prefab = "fad_icecream",                bone = "def_l_attach_joint", clip = "$Partial_WalkHoldCup_ArmL",  useClip = "$Partial_WalkEatIceL",     kind = "ice"},
+  prop_slushie   = {label = "Slushie",        prefab = "fad_slushiecup_blue",         bone = "def_l_attach_joint", clip = "$Partial_WalkHoldCup_ArmL",  useClip = "$Partial_WalkDrinkStrawL", kind = "straw"},
+  prop_balloon   = {label = "Animal Balloon", prefab = "mch_novelty_balloon_giraffe", bone = "def_l_attach_joint", clip = "$Partial_WalkHoldItemL",     kind = "balloon", popFx = "mch_balloonpopfx_red"},
+  prop_bag       = {label = "Shopping Bag",   prefab = "shoppingbag",                 bone = "def_r_attach_joint", clip = "$Partial_WalkWithBagR",      kind = "bag"},
+  -- Additional authentic facility / vending machine props (syncable over 0x12 action packets)
+  prop_hotdog    = {label = "Hotdog",         prefab = "fad_hotdog",                  bone = "def_r_attach_joint", clip = "$Partial_WalkHoldFood_ArmR", useClip = "$Partial_WalkEatFoodR",    kind = "food"},
+  prop_donut     = {label = "Donut",          prefab = "fad_donut",                   bone = "def_r_attach_joint", clip = "$Partial_WalkHoldFood_ArmR", useClip = "$Partial_WalkEatFoodR",    kind = "food"},
+  prop_cupcake   = {label = "Cupcake",        prefab = "fad_cupcakes_01",             bone = "def_r_attach_joint", clip = "$Partial_WalkHoldFood_ArmR", useClip = "$Partial_WalkEatFoodR",    kind = "food"},
+  prop_chicken   = {label = "Fried Chicken",  prefab = "fad_chicken",                 bone = "def_r_attach_joint", clip = "$Partial_WalkHoldFood_ArmR", useClip = "$Partial_WalkEatFoodR",    kind = "food"},
+  prop_taco      = {label = "Taco",           prefab = "fad_taco",                    bone = "def_r_attach_joint", clip = "$Partial_WalkHoldFood_ArmR", useClip = "$Partial_WalkEatFoodR",    kind = "food"},
+  prop_soda      = {label = "Soda",           prefab = "fad_soda_blue",               bone = "def_l_attach_joint", clip = "$Partial_WalkHoldCup_ArmL",  useClip = "$Partial_WalkDrinkStrawL", kind = "straw"},
+  prop_smoothie  = {label = "Smoothie",       prefab = "fad_smoothie",                bone = "def_l_attach_joint", clip = "$Partial_WalkHoldCup_ArmL",  useClip = "$Partial_WalkDrinkStrawL", kind = "straw"},
+  prop_coffeecan = {label = "Iced Coffee",    prefab = "fad_coffeecan",               bone = "def_l_attach_joint", clip = "$Partial_WalkHoldCup_ArmL",  useClip = "$Partial_WalkDrinkCupL",   kind = "cup"},
+}
+
+-- Whitelisted partial bin-toss clips (1.10s, 71 upper-body/arm bones, verified in Guests.ovl across AM/AF/TM/TF).
+local c_tBinTossClips = {
+  ["$Partial_WalkBinLeftL"]  = true,
+  ["$Partial_WalkBinRightL"] = true,
+  ["$Partial_WalkBinLeftR"]  = true,
+  ["$Partial_WalkBinRightR"] = true,
 }
 
 -- Strict local whitelist: World Interactions (Pillar B & C).
@@ -125,10 +148,10 @@ local c_tInteractions = {
   restaurant  = {label = "Dine",          enter = "$PicnicSitInNoFood",   idle = "$PicnicSitNoFood",  exit = "$PicnicSitOut",       seat = true,  eyeHeight = 1.15},
   photoboard = {label = "Pose at Board", enter = "$StandInteractEducationStationPhotoBoard_Shark01", loop = false},
   education  = {label = "Read Info",     enter = "$StandLearn",          loop = false},
-  shop       = {label = "Buy Item",      enter = "$StandInteractKioskNormalIn", loop = false, grantProp = "prop_coffee"},
-  vending    = {label = "Use Vending",   enter = "$StandInteractVMInteractIn",  loop = false, grantProp = "prop_slushie"},
+  shop       = {label = "Buy Item",      enter = "$StandInteractKioskNormalIn",  loop = false, grantProp = "prop_coffee",  dur = 1.95, grantAt = 0.65},
+  vending    = {label = "Use Vending",   enter = "$StandInteractiVMInteractIn",  loop = false, grantProp = "prop_slushie", dur = 1.30, grantAt = 0.60},
   atm        = {label = "Use ATM",       enter = "$StandInteractATMNormalIn",   loop = false},
-  bin        = {label = "Toss Item",     enter = "$Partial_WalkBinRightR",      loop = false, clearProp = true},
+  bin        = {label = "Toss Item",     enter = "$Partial_WalkBinRightR",      loop = false, clearProp = true, dur = 1.10, clearAt = 0.52},
   restroom   = {label = "Wash Hands",    enter = "$WashHands",                  loop = false},
   donation   = {label = "Donate",        enter = "$StandThrowItem",             loop = false},
   aquarium   = {label = "Watch Aquarium",enter = "$StandReactAquarium01",       idleWatch = true},
@@ -139,6 +162,61 @@ local c_tInteractions = {
   door       = {label = "Open Door",     enter = "$StandInteractKioskNormalIn", loop = false, door = true},
   gate       = {label = "Open Gate",     enter = "$StandInteractKioskNormalIn", loop = false, door = true},
   wide_gate  = {label = "Open Gate",     enter = "$StandInteractKioskNormalIn", loop = false, door = true},
+}
+
+-- Decorative shop/facility sub-parts and foliage/trees that must never trigger Grab/Use prompts.
+local c_tNonShopTokens = {
+  "_sign", "_awning", "_wall_prop", "_roof_prop", "_screen", "_decal", "_wall_",
+  "canopy", "fascia", "_architecture", "_shelf", "_island", "_fitting",
+  "tree", "thorn", "acacia", "pine", "foliage", "plant", "bush", "palm", "fern", "shrub",
+}
+
+-- Non-trash tokens that contain "bin" as a substring and must never trigger Toss Item.
+local c_tNonBinTokens = {
+  "donation", "bobbin", "rubbing", "cabin", "turbine", "combin", "binturong", "binbag",
+}
+
+-- Specific Planet Zoo 2 shop brands & vending machines (verified from Content0/Environment/Scenery/Facilities/Facilities_Guest/Shops/).
+-- If the resource name also contains "_machine" or "vending", ClassifyResourceName resolves kind="vending"; otherwise kind="shop".
+local c_tShopBrandMatchers = {
+  {pat = "perkypanda",          shopProp = "prop_coffee",   vmProp = "prop_coffeecan"},
+  {pat = "chiefbeef",           shopProp = "prop_burger",   vmProp = "prop_burger"},
+  {pat = "chiefleaf",           shopProp = "prop_burger",   vmProp = "prop_burger"},
+  {pat = "hotdogsquad",         shopProp = "prop_hotdog",   vmProp = "prop_hotdog"},
+  {pat = "berniesbakes",        shopProp = "prop_cupcake",  vmProp = "prop_cupcake"},
+  {pat = "moonjellydoughnuts",  shopProp = "prop_donut",    vmProp = "prop_donut"},
+  {pat = "toucaneat",           shopProp = "prop_chicken",  vmProp = "prop_chicken"},
+  {pat = "vivalavegan",         shopProp = "prop_taco",     vmProp = "prop_taco"},
+  {pat = "gelatobros",          shopProp = "prop_icecream", vmProp = "prop_icecream"},
+  {pat = "cosmiccowmilkshake",  shopProp = "prop_smoothie", vmProp = "prop_smoothie"},
+  {pat = "slushhour",           shopProp = "prop_slushie",  vmProp = "prop_slushie"},
+  {pat = "pipshotsmoothie",     shopProp = "prop_smoothie", vmProp = "prop_smoothie"},
+  {pat = "gulpeesoda",          shopProp = "prop_soda",     vmProp = "prop_soda"},
+  {pat = "sodalightful",        shopProp = "prop_soda",     vmProp = "prop_soda"},
+  {pat = "loonyblooons",        shopProp = "prop_balloon",  vmProp = "prop_balloon"},
+  {pat = "balloonstand",        shopProp = "prop_balloon",  vmProp = "prop_balloon"},
+  {pat = "informationcentre",   shopProp = "prop_umbrella", vmProp = "prop_umbrella"},
+  {pat = "umbrelladisplay",     shopProp = "prop_umbrella", vmProp = "prop_umbrella"},
+  {pat = "hatsfantastic",       shopProp = "prop_bag",      vmProp = "prop_bag"},
+  {pat = "natureskeepers",      shopProp = "prop_bag",      vmProp = "prop_bag"},
+  {pat = "trunkoftrinkets",     shopProp = "prop_bag",      vmProp = "prop_bag"},
+  {pat = "souvenir_counter",    shopProp = "prop_bag",      vmProp = "prop_bag"},
+  {pat = "shirtstand",          shopProp = "prop_bag",      vmProp = "prop_bag"},
+  -- Generic keyword fallbacks (checked before generic "shop"/"kiosk"/"vending"!)
+  {pat = "coffee",              shopProp = "prop_coffee",   vmProp = "prop_coffeecan"},
+  {pat = "burger",              shopProp = "prop_burger",   vmProp = "prop_burger"},
+  {pat = "hotdog",              shopProp = "prop_hotdog",   vmProp = "prop_hotdog"},
+  {pat = "donut",               shopProp = "prop_donut",    vmProp = "prop_donut"},
+  {pat = "doughnut",            shopProp = "prop_donut",    vmProp = "prop_donut"},
+  {pat = "icecream",            shopProp = "prop_icecream", vmProp = "prop_icecream"},
+  {pat = "gelato",              shopProp = "prop_icecream", vmProp = "prop_icecream"},
+  {pat = "slush",               shopProp = "prop_slushie",  vmProp = "prop_slushie"},
+  {pat = "smoothie",            shopProp = "prop_smoothie", vmProp = "prop_smoothie"},
+  {pat = "soda",                shopProp = "prop_soda",     vmProp = "prop_soda"},
+  {pat = "balloon",             shopProp = "prop_balloon",  vmProp = "prop_balloon"},
+  {pat = "souvenirshop_umbrella", shopProp = "prop_umbrella", vmProp = "prop_umbrella"},
+  {pat = "gift",                shopProp = "prop_bag",      vmProp = "prop_bag"},
+  {pat = "souvenir",            shopProp = "prop_bag",      vmProp = "prop_bag"},
 }
 
 -- Resource-name pattern matchers for placed park scenery / facilities (lowercase substring match).
@@ -158,25 +236,19 @@ local c_tObjectMatchers = {
   {pat = "photoboard",   kind = "photoboard"},
   {pat = "photo_board",  kind = "photoboard"},
   {pat = "education",    kind = "education"},
-  {pat = "vending",      kind = "vending"},
   {pat = "atm",          kind = "atm"},
+  {pat = "donation",     kind = "donation"},
   {pat = "bin",          kind = "bin"},
   {pat = "trash",        kind = "bin"},
+  {pat = "litter",       kind = "bin"},
   {pat = "toilet",       kind = "restroom"},
   {pat = "restroom",     kind = "restroom"},
-  {pat = "donation",     kind = "donation"},
   {pat = "viewingdome",  kind = "dome"},
   {pat = "viewing_dome", kind = "dome"},
   {pat = "dome",         kind = "dome"},
+  {pat = "vending",      kind = "vending"},
   {pat = "shop",         kind = "shop"},
   {pat = "kiosk",        kind = "shop"},
-  {pat = "coffee",       kind = "shop", grantProp = "prop_coffee"},
-  {pat = "burger",       kind = "shop", grantProp = "prop_burger"},
-  {pat = "icecream",     kind = "shop", grantProp = "prop_icecream"},
-  {pat = "gelato",       kind = "shop", grantProp = "prop_icecream"},
-  {pat = "balloon",      kind = "shop", grantProp = "prop_balloon"},
-  {pat = "umbrella",     kind = "shop", grantProp = "prop_umbrella"},
-  {pat = "gift",         kind = "shop", grantProp = "prop_bag"},
 }
 
 -- Viewing-zone matchers: only trigger smoothly after the player stands idle beside an exhibit/aquarium/aviary.
@@ -199,6 +271,7 @@ if s == nil then
     nWheelBlockUntil = 0,
     sActiveProp = nil,
     bAutoUmbrella = false,
+    tPendingPropAction = nil, -- {op="grab"|"toss", nTimer, nTriggerAt, sPropId}
     sActiveLoopEmote = nil,
     sExhibitIdleKind = nil,
     nExhibitIdleTimer = 0,
@@ -345,12 +418,22 @@ local GetFriend = function(_nSlot)
 end
 
 -- ---- own avatar actions --------------------------------------------------------------------------
-local ApplyOwnProp = function(_sPropId, _bManual, _bNoSend)
+local AttachPropWithClip = function(_tAnim, _nAvatar, _tP)
+  if _tAnim == nil or _nAvatar == nil or _tP == nil then
+    return false
+  end
+  return Avatar.AttachProp(_tAnim, _nAvatar, _tP.prefab, _tP.bone, _tP.clip, _tP.enterClip, _tP.exitClip, _tP.useClip)
+end
+
+local ApplyOwnProp = function(_sPropId, _bManual, _bNoSend, _bSuppressPopFx, _bKeepOneShot)
+  if not c_bPropsEnabled then
+    return false
+  end
   local tBody = Presence.GetOwnBody()
   if _sPropId == nil or _sPropId == "prop_clear" then
-    -- Balloon pop gag when clearing an equipped balloon!
+    -- Balloon pop gag when clearing an equipped balloon manually (suppressed when tossing cleanly in a trash bin).
     local tOld = s.sActiveProp and c_tProps[s.sActiveProp]
-    if tOld ~= nil and tOld.popFx ~= nil and tBody ~= nil and tBody.nAvatar ~= nil then
+    if not _bSuppressPopFx and tOld ~= nil and tOld.popFx ~= nil and tBody ~= nil and tBody.nAvatar ~= nil then
       pcall(function()
         local tok = api.entity.CreateRequestCompletionToken()
         local nFx = api.entity.InstantiatePrefab(tOld.popFx, "PZ2CoopBalloonPop", tok, nil, tBody.nAvatar, true, nil)
@@ -363,13 +446,13 @@ local ApplyOwnProp = function(_sPropId, _bManual, _bNoSend)
     s.bAutoUmbrella = false
     s.bWheelDirty = true
     if tBody ~= nil and tBody.tAnim ~= nil then
-      Avatar.DetachProp(tBody.tAnim)
+      Avatar.DetachProp(tBody.tAnim, tBody.nAvatar, _bKeepOneShot == true)
       if s.tActiveSeat == nil and s.sActiveLoopEmote == nil then
         Avatar.ClearBaseOverride(tBody.tAnim, tBody.nAvatar)
       end
     end
     if not _bNoSend then
-      SendAction({op = "prop", id = "prop_clear"})
+      SendAction({op = "prop", id = "prop_clear", toss = _bSuppressPopFx == true or nil})
     end
     return true
   end
@@ -381,12 +464,47 @@ local ApplyOwnProp = function(_sPropId, _bManual, _bNoSend)
   s.bAutoUmbrella = not _bManual
   s.bWheelDirty = true
   if tBody ~= nil and tBody.tAnim ~= nil and tBody.nAvatar ~= nil then
-    Avatar.AttachProp(tBody.tAnim, tBody.nAvatar, tP.prefab, tP.bone)
+    AttachPropWithClip(tBody.tAnim, tBody.nAvatar, tP)
   end
   if not _bNoSend then
     SendAction({op = "prop", id = _sPropId})
   end
   return true
+end
+
+local PickBinTossClip = function(_sPropId, _tTarget)
+  local tP = _sPropId and c_tProps[_sPropId]
+  local bLeftHand = tP ~= nil and tP.bone == "def_l_attach_joint"
+  local bBinOnLeft = false
+  if type(_tTarget) == "table" and type(_tTarget.x) == "number" and type(_tTarget.z) == "number" then
+    local px, _, pz, nYaw = CurrentPlayerPose()
+    if px ~= nil and pz ~= nil then
+      local nY = nYaw or 0
+      local rx, rz = math.cos(nY), -math.sin(nY)
+      local nSideDot = (_tTarget.x - px) * rx + (_tTarget.z - pz) * rz
+      bBinOnLeft = nSideDot < 0
+    end
+  end
+  if bBinOnLeft then
+    return bLeftHand and "$Partial_WalkBinLeftL" or "$Partial_WalkBinLeftR"
+  end
+  return bLeftHand and "$Partial_WalkBinRightL" or "$Partial_WalkBinRightR"
+end
+
+local StepPendingPropAction = function(_nDt)
+  local tAct = s.tPendingPropAction
+  if tAct == nil then
+    return
+  end
+  tAct.nTimer = (tAct.nTimer or 0) + (type(_nDt) == "number" and _nDt > 0 and _nDt or (1 / 60))
+  if tAct.nTimer >= (tAct.nTriggerAt or 0) then
+    s.tPendingPropAction = nil
+    if tAct.op == "toss" then
+      ApplyOwnProp("prop_clear", true, false, true, true)
+    elseif tAct.op == "grab" and tAct.sPropId ~= nil then
+      ApplyOwnProp(tAct.sPropId, true, false)
+    end
+  end
 end
 
 local CancelSeatImmediate = function(_bNoSend)
@@ -766,6 +884,10 @@ end
 
 Actions.PlayEmote = function(_sId)
   if _sId == "prop_clear" or c_tProps[_sId] ~= nil then
+    if not c_bPropsEnabled then
+      return false
+    end
+    s.tPendingPropAction = nil
     return ApplyOwnProp(_sId, true, false)
   end
   local tE = c_tEmotes[_sId]
@@ -936,14 +1058,35 @@ Actions.TriggerInteraction = function(_tTarget)
       })
     end)
   end
-  if tInt.clearProp then
-    ApplyOwnProp("prop_clear", true, false)
-  elseif _tTarget.grantProp or tInt.grantProp then
-    ApplyOwnProp(_tTarget.grantProp or tInt.grantProp, true, false)
-  end
   local tBody = Presence.GetOwnBody()
+  if tInt.clearProp then
+    if not c_bPropsEnabled or s.sActiveProp == nil then
+      return false
+    end
+    local sTossClip = PickBinTossClip(s.sActiveProp, _tTarget)
+    s.tPendingPropAction = {op = "toss", nTimer = 0, nTriggerAt = tInt.clearAt or 0.52, sPropId = s.sActiveProp, sClip = sTossClip}
+    if tBody ~= nil and tBody.tAnim ~= nil and tBody.nAvatar ~= nil then
+      Avatar.PlayOneShot(tBody.tAnim, tBody.nAvatar, sTossClip, tInt.dur or 1.10, true)
+    end
+    SendAction({op = "interact", id = _tTarget.kind, clip = sTossClip})
+    Log("tossing " .. tostring(s.sActiveProp) .. " into bin (" .. sTossClip .. ")")
+    return true
+  end
+  local sGrant = _tTarget.grantProp or tInt.grantProp
+  if sGrant ~= nil and c_tProps[sGrant] ~= nil then
+    if not c_bPropsEnabled then
+      return false
+    end
+    s.tPendingPropAction = {op = "grab", nTimer = 0, nTriggerAt = tInt.grantAt or 0.60, sPropId = sGrant}
+    if tBody ~= nil and tBody.tAnim ~= nil and tBody.nAvatar ~= nil and tInt.enter ~= nil then
+      Avatar.PlayOneShot(tBody.tAnim, tBody.nAvatar, tInt.enter, tInt.dur or 1.60, false)
+    end
+    SendAction({op = "interact", id = _tTarget.kind})
+    Log("grabbing " .. sGrant .. " from " .. _tTarget.kind)
+    return true
+  end
   if tBody ~= nil and tBody.tAnim ~= nil and tBody.nAvatar ~= nil and tInt.enter ~= nil then
-    Avatar.PlayOneShot(tBody.tAnim, tBody.nAvatar, tInt.enter)
+    Avatar.PlayOneShot(tBody.tAnim, tBody.nAvatar, tInt.enter, tInt.dur)
   end
   SendAction({op = "interact", id = _tTarget.kind})
   Log("triggered world interaction " .. _tTarget.kind)
@@ -951,6 +1094,24 @@ Actions.TriggerInteraction = function(_tTarget)
 end
 
 -- ---- proximity scanner & native world tooltip (Pillar B) -----------------------------------------
+local GetTooltipHUD = function(_uiHUD)
+  if _uiHUD ~= nil and _uiHUD.ShowHelperTooltip ~= nil and _uiHUD.HideHelperTooltip ~= nil then
+    return _uiHUD
+  end
+  local worldScript = api.world.GetScript(api.world.GetActive())
+  local mainHUD = worldScript and worldScript.GetHUD and worldScript:GetHUD()
+  if mainHUD == nil then
+    return nil
+  end
+  if mainHUD.HideHelperTooltip ~= nil then
+    return mainHUD
+  end
+  if mainHUD.gamefaceUIHUD ~= nil and mainHUD.gamefaceUIHUD.HideHelperTooltip ~= nil then
+    return mainHUD.gamefaceUIHUD
+  end
+  return nil
+end
+
 ClearHoverVisuals = function()
   if s.nHighlightId ~= nil then
     pcall(function()
@@ -962,8 +1123,7 @@ ClearHoverVisuals = function()
   if s.bTooltipShown then
     s.bTooltipShown = false
     pcall(function()
-      local worldScript = api.world.GetScript(api.world.GetActive())
-      local hud = worldScript and worldScript.GetHUD and worldScript:GetHUD()
+      local hud = GetTooltipHUD(nil)
       if hud ~= nil and hud.HideHelperTooltip ~= nil then
         hud:HideHelperTooltip()
       end
@@ -971,25 +1131,69 @@ ClearHoverVisuals = function()
   end
 end
 
+local HasAnyToken = function(_sLow, _tTokens)
+  for _, sTok in ipairs(_tTokens) do
+    if string.find(_sLow, sTok, 1, true) ~= nil then
+      return true
+    end
+  end
+  return false
+end
+
 ClassifyResourceName = function(_sResName)
   if type(_sResName) ~= "string" or _sResName == "" then
     return nil, nil
   end
   local sLow = string.lower(_sResName)
+  -- 1. Check specific Planet Zoo 2 shop brands & vending machines before generic matchers (only when props are enabled).
+  if c_bPropsEnabled and not HasAnyToken(sLow, c_tNonShopTokens) then
+    local bIsMachine = string.find(sLow, "_machine", 1, true) ~= nil or string.find(sLow, "vending", 1, true) ~= nil
+    for _, tBrand in ipairs(c_tShopBrandMatchers) do
+      if string.find(sLow, tBrand.pat, 1, true) ~= nil then
+        if bIsMachine then
+          return "vending", tBrand.vmProp
+        end
+        return "shop", tBrand.shopProp
+      end
+    end
+  end
+  -- 2. Standard world object matchers (seats, ATMs, donation bins, trash bins, restrooms, domes, generic shops/vending).
   for _, tM in ipairs(c_tObjectMatchers) do
     if string.find(sLow, tM.pat, 1, true) ~= nil then
+      if not c_bPropsEnabled and (tM.kind == "shop" or tM.kind == "vending" or tM.kind == "bin") then
+        return nil, nil
+      end
       local tInt = c_tInteractions[tM.kind]
-      if tInt ~= nil and tInt.seat then
-        for _, sBad in ipairs(c_tNonSeatTokens) do
-          if string.find(sLow, sBad, 1, true) ~= nil then
-            return nil, nil
-          end
-        end
+      if tInt ~= nil and tInt.seat and HasAnyToken(sLow, c_tNonSeatTokens) then
+        return nil, nil
+      end
+      if tM.kind == "bin" and HasAnyToken(sLow, c_tNonBinTokens) then
+        return nil, nil
+      end
+      if (tM.kind == "shop" or tM.kind == "vending") and HasAnyToken(sLow, c_tNonShopTokens) then
+        return nil, nil
       end
       return tM.kind, tM.grantProp
     end
   end
   return nil, nil
+end
+
+Actions.ClassifyResourceName = ClassifyResourceName
+
+Actions.IsPropsEnabled = function()
+  return c_bPropsEnabled == true
+end
+
+Actions.SetPropsEnabled = function(_bEnabled)
+  c_bPropsEnabled = (_bEnabled == true)
+  if not c_bPropsEnabled then
+    s.tPendingPropAction = nil
+    if s.nWheelPage > 2 then
+      s.nWheelPage = 1
+      s.bWheelDirty = true
+    end
+  end
 end
 
 -- Resolves a spatial hit EntityID to its placement resource name (converting EntityID -> PlacementPartID via
@@ -1891,6 +2095,13 @@ local ScanNearbyInteraction = function()
                 else
                   sLabel = bIsOpen and "Close Door" or "Open Door"
                 end
+              elseif sKind == "bin" and s.sActiveProp ~= nil and c_tProps[s.sActiveProp] ~= nil then
+                sLabel = "Toss " .. c_tProps[s.sActiveProp].label
+              elseif (sKind == "shop" or sKind == "vending") then
+                local tGP = c_tProps[sGrant or tInt.grantProp]
+                if tGP ~= nil then
+                  sLabel = (sKind == "vending" and "Get " or "Grab ") .. tGP.label
+                end
               end
               tBest = {
                 kind = sKind,
@@ -1998,6 +2209,9 @@ end
 -- Called both from UpdateHoverTooltip and from our wrapped FirstPersonInteraction._UpdateTooltip so vanilla
 -- never erases our [E] Sit / world-interaction tooltip on the next frame.
 local RenderHoverTooltip = function(_uiHUD)
+  if CurrentUIMode() ~= "WalkingCamera" then
+    return false
+  end
   local tTarget = s.tHovered
   if s.tActiveSeat ~= nil then
     if s.tActiveSeat.phase == "seated" then
@@ -2014,11 +2228,7 @@ local RenderHoverTooltip = function(_uiHUD)
   local bShown = false
   pcall(function()
     local tWorld = WorldAPIs()
-    local hud = _uiHUD
-    if hud == nil then
-      local worldScript = api.world.GetScript(api.world.GetActive())
-      hud = worldScript and worldScript.GetHUD and worldScript:GetHUD()
-    end
+    local hud = GetTooltipHUD(_uiHUD)
     if hud == nil or hud.ShowHelperTooltip == nil or tWorld.camera == nil then
       return
     end
@@ -2105,7 +2315,8 @@ end
 
 Actions.SetWheelPage = function(_nPage)
   local nP = tonumber(_nPage)
-  if nP ~= nil and nP >= 1 and nP <= 3 then
+  local nMaxPage = c_bPropsEnabled and 3 or 2
+  if nP ~= nil and nP >= 1 and nP <= nMaxPage then
     s.nWheelPage = math.floor(nP)
     s.bWheelDirty = true
   end
@@ -2161,17 +2372,19 @@ local ApplyFriendAction = function(_tData, _nSlot)
   local tFriend = GetFriend(_nSlot)
   local sOp = _tData.op
   if sOp == "prop" then
+    if not c_bPropsEnabled then
+      return
+    end
     local sId = _tData.id
     if sId == "prop_clear" then
       tFriend.sProp = nil
       if tBody ~= nil and tBody.tAnim ~= nil then
-        Avatar.DetachProp(tBody.tAnim)
+        Avatar.DetachProp(tBody.tAnim, tBody.nAvatar, _tData.toss == true)
       end
     elseif c_tProps[sId] ~= nil then
       tFriend.sProp = sId
       if tBody ~= nil and tBody.tAnim ~= nil and tBody.nAvatar ~= nil then
-        local tP = c_tProps[sId]
-        Avatar.AttachProp(tBody.tAnim, tBody.nAvatar, tP.prefab, tP.bone)
+        AttachPropWithClip(tBody.tAnim, tBody.nAvatar, c_tProps[sId])
       end
     end
   elseif sOp == "emote" then
@@ -2220,9 +2433,16 @@ local ApplyFriendAction = function(_tData, _nSlot)
       end
     end
   elseif sOp == "interact" then
+    if not c_bPropsEnabled and (_tData.id == "shop" or _tData.id == "vending" or _tData.id == "bin") then
+      return
+    end
     local tInt = c_tInteractions[_tData.id]
-    if tInt ~= nil and tInt.enter ~= nil and tBody ~= nil and tBody.tAnim ~= nil and tBody.nAvatar ~= nil then
-      Avatar.PlayOneShot(tBody.tAnim, tBody.nAvatar, tInt.enter)
+    if tInt ~= nil and tBody ~= nil and tBody.tAnim ~= nil and tBody.nAvatar ~= nil then
+      if _tData.id == "bin" and type(_tData.clip) == "string" and c_tBinTossClips[_tData.clip] then
+        Avatar.PlayOneShot(tBody.tAnim, tBody.nAvatar, _tData.clip, tInt.dur or 1.10, true)
+      elseif tInt.enter ~= nil then
+        Avatar.PlayOneShot(tBody.tAnim, tBody.nAvatar, tInt.enter, tInt.dur, _tData.id == "bin")
+      end
     end
   elseif sOp == "exhibit_idle" then
     local tInt = c_tInteractions[_tData.id]
@@ -2387,7 +2607,7 @@ end
 
 -- Late-join sync: whenever Presence sends our 0x12 avatar on peer connect, also transmit persistent prop/seat.
 local SyncPersistentState = function()
-  if s.sActiveProp ~= nil then
+  if c_bPropsEnabled and s.sActiveProp ~= nil then
     SendAction({op = "prop", id = s.sActiveProp})
   end
   if s.tActiveSeat ~= nil and (s.tActiveSeat.phase == "seated" or s.tActiveSeat.phase == "entering") then
@@ -2463,6 +2683,7 @@ Actions.Reset = function()
   s.nWheelBlockUntil = 0
   s.sActiveProp = nil
   s.bAutoUmbrella = false
+  s.tPendingPropAction = nil
   s.sActiveLoopEmote = nil
   s.sExhibitIdleKind = nil
   s.nExhibitIdleTimer = 0
@@ -2506,6 +2727,8 @@ Actions.Update = function(_nDt, _bActive)
     if not bVehiclePass and s.bWheelOpen then
       Actions.SetWheelOpen(false)
     end
+    s.tHovered = nil
+    s.tPendingPropAction = nil
     ClearHoverVisuals()
     s.nExhibitIdleTimer = 0
     ClearExhibitIdle(false)
@@ -2514,11 +2737,13 @@ Actions.Update = function(_nDt, _bActive)
     end
     -- Allow passengers in seats 2..4 to open the Emote Wheel (B / L3) and equip held props while riding!
     if bVehiclePass then
-      local tOwnPass = Presence.GetOwnBody()
-      if tOwnPass ~= nil and tOwnPass.tAnim ~= nil and tOwnPass.nAvatar ~= nil and s.sActiveProp ~= nil and tOwnPass.tAnim.tProp == nil then
-        local tP = c_tProps[s.sActiveProp]
-        if tP ~= nil then
-          Avatar.AttachProp(tOwnPass.tAnim, tOwnPass.nAvatar, tP.prefab, tP.bone)
+      if c_bPropsEnabled then
+        local tOwnPass = Presence.GetOwnBody()
+        if tOwnPass ~= nil and tOwnPass.tAnim ~= nil and tOwnPass.nAvatar ~= nil and s.sActiveProp ~= nil and tOwnPass.tAnim.tProp == nil then
+          local tP = c_tProps[s.sActiveProp]
+          if tP ~= nil then
+            AttachPropWithClip(tOwnPass.tAnim, tOwnPass.nAvatar, tP)
+          end
         end
       end
       local inpPass = WorldAPIs().InputManager
@@ -2536,18 +2761,23 @@ Actions.Update = function(_nDt, _bActive)
 
   -- Re-attach held props once avatar entity finishes spawning asynchronously.
   local tOwn = Presence.GetOwnBody()
-  if tOwn ~= nil and tOwn.tAnim ~= nil and tOwn.nAvatar ~= nil and s.sActiveProp ~= nil and tOwn.tAnim.tProp == nil then
-    local tP = c_tProps[s.sActiveProp]
-    if tP ~= nil then
-      Avatar.AttachProp(tOwn.tAnim, tOwn.nAvatar, tP.prefab, tP.bone)
+  if c_bPropsEnabled then
+    if tOwn ~= nil and tOwn.tAnim ~= nil and tOwn.nAvatar ~= nil and s.sActiveProp ~= nil and tOwn.tAnim.tProp == nil then
+      local tP = c_tProps[s.sActiveProp]
+      if tP ~= nil then
+        AttachPropWithClip(tOwn.tAnim, tOwn.nAvatar, tP)
+      end
     end
-  end
-  for nSlot, tFriend in pairs(s.tFriends) do
-    local tP = tFriend.sProp ~= nil and c_tProps[tFriend.sProp] or nil
-    local tFriendBody = tP ~= nil and Presence.GetFriendBody(nSlot) or nil
-    if tFriendBody ~= nil and tFriendBody.tAnim ~= nil and tFriendBody.nAvatar ~= nil and tFriendBody.tAnim.tProp == nil then
-      Avatar.AttachProp(tFriendBody.tAnim, tFriendBody.nAvatar, tP.prefab, tP.bone)
+    for nSlot, tFriend in pairs(s.tFriends) do
+      local tP = tFriend.sProp ~= nil and c_tProps[tFriend.sProp] or nil
+      local tFriendBody = tP ~= nil and Presence.GetFriendBody(nSlot) or nil
+      if tFriendBody ~= nil and tFriendBody.tAnim ~= nil and tFriendBody.nAvatar ~= nil and tFriendBody.tAnim.tProp == nil then
+        AttachPropWithClip(tFriendBody.tAnim, tFriendBody.nAvatar, tP)
+      end
     end
+
+    -- Advance timed prop grab (shop/vending) and smooth trash-bin toss release.
+    StepPendingPropAction(_nDt)
   end
 
   -- Input checks (keys MUST exist in components.input.keyinput.lua tButtons):

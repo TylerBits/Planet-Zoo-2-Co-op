@@ -1,8 +1,48 @@
 /* PZ2-Coop co-op screen (UIGameface/css/project/components/PZ2Coop/CoopMenu.css).
    Layout only: panel, buttons, scroll bar and fonts come from the game's own components and variables. */
 .SpecialModal_root.CoopMenu_root {
-  width: 44rem;
-  height: 50rem;
+  width: 48rem;
+  height: 52rem;
+}
+/* Header: title + subtitle on the left with comfortable vertical spacing, Session/Settings tabs anchored on the right. */
+.CoopMenu_root .SpecialModal_headerContent.tabbedHeader {
+  flex-direction: row;
+  align-items: flex-end;
+  justify-content: space-between;
+  min-height: 5.5555555556rem;
+  padding: 1.1111111111rem 3.8888888889rem 0rem 1.6666666667rem;
+}
+.CoopMenu_root .SpecialModal_headerText.tabbedHeader {
+  padding-left: 0rem;
+  padding-bottom: 0.9444444444rem;
+  justify-content: flex-end;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.CoopMenu_root .SpecialModal_headerText.tabbedHeader > div + div {
+  margin-top: 0.2777777778rem;
+}
+.CoopMenu_tabs {
+  flex: 0 0 auto;
+  margin-left: 1.1111111111rem;
+  align-self: flex-end;
+}
+/* settings tab: native Planet Zoo 2 InnerPanel groups + aligned ListItems */
+.CoopMenu_settings {
+  display: flex;
+  flex-direction: column;
+}
+.CoopMenu_settings > * + * {
+  margin-top: 0.8333333333rem;
+}
+.CoopMenu_settingsGroup {
+  flex: 0 0 auto;
+}
+.CoopMenu_settingsGroup .InnerPanel_header {
+  padding-bottom: 0.2222222222rem;
+}
+.CoopMenu_settingsGroup .CoopMenu_header {
+  margin-top: 0rem;
 }
 /* One scroll area (vanilla ScrollPane: mouse wheel + scroll bar), footer stays visible below it. */
 .CoopMenu_scroll {
@@ -14,7 +54,7 @@
 .CoopMenu_body {
   display: flex;
   flex-direction: column;
-  padding: 1.1111111111rem 1.6666666667rem 1.1111111111rem;
+  padding: 1.3888888889rem 1.3888888889rem 1.3888888889rem 1.6666666667rem;
   color: var(--brown);
   font-family: StandardFont, StandardFont_fallback1, StandardFont_fallback2, StandardFont_fallback3, StandardFont_fallback4, StandardFont_fallback5, StandardFont_fallback6, StandardFont_fallback7;
 }
@@ -23,23 +63,17 @@
   padding: 0.8333333333rem 1.6666666667rem 1.1111111111rem;
   border-top: 0.0555555556rem solid var(--whiteBrown20);
 }
+.CoopMenu_footerRight {
+  display: flex;
+  flex-direction: row;
+  justify-content: flex-end;
+}
 
-/* status: the game's InnerPanel, green while connected */
+/* status: native InnerPanel look with a green live indicator dot */
 .CoopMenu_status,
 .CoopMenu_notice {
   flex: 0 0 auto;
   margin-bottom: 0.8333333333rem;
-}
-.CoopMenu_status.live .InnerPanel_bg {
-  filter: var(--positive-filter);
-  opacity: 1;
-}
-.CoopMenu_status.live {
-  color: var(--white);
-}
-.CoopMenu_notice.error .InnerPanel_bg {
-  filter: var(--negative-filter);
-  opacity: 1;
 }
 .CoopMenu_statusIcon {
   flex: 0 0 auto;
@@ -47,8 +81,12 @@
   height: 1.7777777778rem;
   filter: var(--brown-filter);
 }
-.CoopMenu_status.live .CoopMenu_statusIcon {
-  filter: var(--white-filter);
+.CoopMenu_statusDot {
+  flex: 0 0 auto;
+  width: 0.6666666667rem;
+  height: 0.6666666667rem;
+  border-radius: 50%;
+  background-color: var(--positive);
 }
 .CoopMenu_statusText {
   flex: 1 1 auto;
@@ -101,6 +139,12 @@
   flex: 1 1 auto;
   min-width: 0;
 }
+.CoopMenu_nameRow {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  min-width: 0;
+}
 .CoopMenu_name {
   font-size: 1.2222222222rem;
   font-weight: bold;
@@ -108,19 +152,53 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.CoopMenu_you {
+  flex: 0 0 auto;
+  margin-left: 0.3333333333rem;
+  font-size: 0.8888888889rem;
+  opacity: 0.75;
+}
+.CoopMenu_badge {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  flex: 0 0 auto;
+  margin-left: 0.4444444444rem;
+  padding: 0.1111111111rem 0.5rem;
+  border-radius: 0.6666666667rem;
+  font-size: 0.7777777778rem;
+  font-weight: bold;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.CoopMenu_badge--host {
+  background-color: var(--greenDark);
+  color: var(--white);
+}
+.CoopMenu_badge--builder {
+  background-color: var(--positive);
+  color: var(--white);
+}
+.CoopMenu_badge--guest {
+  background-color: var(--whiteBrown20);
+  color: var(--brown);
+}
+.CoopMenu_badgeIcon {
+  flex: 0 0 auto;
+  width: 0.8333333333rem;
+  height: 0.8333333333rem;
+  margin-right: 0.2777777778rem;
+  filter: var(--white-filter);
+}
+.CoopMenu_badge--guest .CoopMenu_badgeIcon {
+  filter: var(--brown-filter);
+}
 .CoopMenu_detail {
   display: flex;
   flex-direction: row;
   align-items: center;
   font-size: 0.9444444444rem;
   opacity: 0.8;
-}
-.CoopMenu_roleIcon {
-  flex: 0 0 auto;
-  width: 1.1111111111rem;
-  height: 1.1111111111rem;
-  margin-right: 0.3888888889rem;
-  filter: var(--brown-filter);
 }
 .CoopMenu_dot {
   width: 0.5555555556rem;
@@ -191,7 +269,7 @@
   margin-left: 0.5555555556rem;
 }
 
-/* streamer mode: room code on the HUD */
+/* streamer mode: room code & optional ping on the HUD */
 .CoopHud_root {
   position: absolute;
   top: 1.1111111111rem;
@@ -201,4 +279,7 @@
   flex-direction: row;
   justify-content: center;
   pointer-events: none;
+}
+.CoopHud_root > * + * {
+  margin-left: 0.5555555556rem;
 }

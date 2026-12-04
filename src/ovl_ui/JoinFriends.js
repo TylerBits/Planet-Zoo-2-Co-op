@@ -23,9 +23,10 @@ import { ProjectModuleFocusPriority } from '/js/project/utils/ProjectModuleFocus
 import { SpecialModal } from '/js/project/components/SpecialModal.js';
 import { ImageButton } from '/js/project/components/ImageButton.js';
 import { Button } from '/js/project/components/Button.js';
+import { DialogContainer } from '/js/project/components/Dialog.js';
 import { InputField } from '/js/project/components/InputField.js';
 import { LoadingSpinner } from '/js/project/components/LoadingSpinner.js';
-import { literal, parseCoopState, statusOf, ERRORS, CoopAvatar, StatusPanel, Notice, SectionHeader, Empty } from '/js/project/modules/PZ2Coop/CoopMenu.js';
+import { literal, formatModVersion, parseCoopState, statusOf, ERRORS, CoopAvatar, StatusPanel, Notice, SectionHeader, Empty } from '/js/project/modules/PZ2Coop/CoopMenu.js';
 loadCSS('project/components/PZ2Coop/JoinFriends');
 
 const ICON = {
@@ -33,6 +34,7 @@ const ICON = {
     arrow: 'img/icons/Icon_Arrow_Right.svg',
     refresh: 'img/icons/Icon_CircleWithArrows.svg',
     back: 'img/icons/Icon_Back.svg',
+    warning: 'img/icons/IconWarning.svg',
 };
 const REFRESH_MS = 1500;
 
@@ -65,7 +67,9 @@ export class JoinFriendsCard extends preact.Component {
     render(props, state) {
         // Nothing published yet = the mod's Lua side isn't running: show the card, but disabled.
         const known = typeof state.pz2coopState === 'string' && state.pz2coopState !== '';
+        const s = known ? parseCoopState(state.pz2coopState) : {};
         const pill = known ? joinPill(state.pz2coopState) : { text: 'Offline', live: false };
+        const disconnectText = s.disconnectReason ? (ERRORS[s.disconnectReason] ?? `Disconnected from co-op (${s.disconnectReason}).`) : null;
         return preact.h("div", { className: classNames('JoinFriends_card', { fill: props.fill }) },
             preact.h(ImageButton, { rootClassName: 'HomeButtons_button', showLabelCuts: true, modifiers: 'secondary leftAlign joinFriends HomeButtons autoHeightLabel mediumLabel', labelIcon: ICON.people, label: literal('Join Friends'), disabled: !known, onSelect: this.open, imageChildren: [
                     preact.h("div", { className: 'JoinFriends_glyph', key: 'glyph' },
@@ -75,10 +79,27 @@ export class JoinFriendsCard extends preact.Component {
                         preact.h("span", { className: 'JoinFriends_pillDot' }),
                         pill.text)
                 ] }),
+            disconnectText && !state.open &&
+                preact.h(DialogContainer, {
+                    controlContextName: 'UI_PZ2CoopDisconnectNotice',
+                    focusModulePriority: ProjectModuleFocusPriority.GameDialog,
+                    focusBarrier: Focus.Barrier.Input_Hover_Spatial,
+                    header: literal('Co-op Disconnected'),
+                    headerIcon: ICON.warning,
+                    primaryLabel: literal(disconnectText),
+                    onMouseDownBackground: this.dismissDisconnect,
+                    onClose: this.dismissDisconnect,
+                    items: [
+                        { label: literal('OK'), modifiers: 'white', focusable: false, inputName: InputName.Select, onSelect: this.dismissDisconnect },
+                    ],
+                }),
             state.open &&
                 preact.h(Layer, { darkenBackground: true, onMouseDownBackground: this.close },
                     preact.h(JoinFriendsModal, { focusableIfEmpty: true, focusBarrier: Focus.Barrier.Input_Hover_Spatial, focusModulePriority: ProjectModuleFocusPriority.SaveLoadMenu, coopState: state.pz2coopState, onClose: this.close })));
     }
+    dismissDisconnect = () => {
+        send('dismiss_disconnect');
+    };
     open = () => {
         this.setState({ open: true });
     };
@@ -118,30 +139,34 @@ export const JoinFriendsModal = Focusable.decorate(class JoinFriendsModal extend
         const joining = s.role === 'client' || s.busy === true;
         const status = joining ? statusOf(s) : null;
         const refreshing = Date.now() - state.refreshedAt < REFRESH_MS;
-        return (preact.h(SpecialModal, { rootClassName: classNames('JoinFriends_modal', props.rootClassName), headerIcon: ICON.people, header: literal('Join Friends'), subHeader: literal("Join a friend's zoo and build together"), onClose: props.onClose },
+        const ver = formatModVersion(s.version);
+        const subHeader = ver ? `Join a friend's zoo · ${ver}` : "Join a friend's zoo";
+        return (preact.h(SpecialModal, { rootClassName: classNames('JoinFriends_modal', props.rootClassName), headerIcon: ICON.people, header: literal('Join Friends'), subHeader: literal(subHeader), onClose: props.onClose },
             preact.h(ScrollPane, { rootClassName: 'CoopMenu_scroll', contentClassName: 'CoopMenu_body', scrollBarPolicy: Policy.OnDemand, hasGlobalInput: true },
                 status &&
                     preact.h(StatusPanel, { status, live: s.role === 'client' && s.phase === 'joined' },
                         preact.h(Button, { label: literal('Cancel'), modifiers: 'autoWidth white', onSelect: () => send('leave') })),
                 status && status.slow &&
-                    preact.h(Notice, { text: "This is taking longer than usual. If nothing changes, press Cancel, join again, and send both players' diag.log (PZ2Coop folder in the Planet Zoo 2 game folder)." }),
+                    preact.h(Notice, { text: 'Taking longer than usual. Press Cancel and try joining again.' }),
                 s.versionMismatch &&
-                    preact.h(Notice, { error: true, text: `Mod version mismatch (${s.versionMismatch}). Both players should install the same PZ2Coop.zip.` }),
+                    preact.h(Notice, { error: true, text: `Mod version mismatch (${s.versionMismatch}). Both players need the same version.` }),
                 s.error &&
                     preact.h(Notice, { error: true, text: ERRORS[s.error] ?? `Something went wrong (${s.error}).` }),
+                !s.error && s.disconnectReason &&
+                    preact.h(Notice, { error: true, text: ERRORS[s.disconnectReason] ?? `Disconnected from co-op (${s.disconnectReason}).` }),
                 this.renderFriends(s, joining),
                 preact.h(SectionHeader, { text: 'Join with a room code' }),
                 preact.h("div", { className: 'CoopMenu_row' },
                     preact.h(InputField, { rootClassName: 'CoopMenu_codeInput', promptText: literal('PZ-xxxxxx'), text: state.joinCode, maxInputLength: 12, oskTitle: 'Room code', defaultFocus: true, onChange: (e) => this.setState({ joinCode: e.text }), onCommit: (e) => this.joinWithCode(e.text) }),
                     preact.h(Button, { label: literal('Join'), modifiers: 'autoWidth', disabled: !s.canJoin || joining || state.joinCode.trim() === '', onSelect: () => this.joinWithCode(state.joinCode) })),
-                preact.h("div", { className: 'CoopMenu_hint' }, 'Ask your friend for the code shown in their Co-op menu.')),
+                preact.h("div", { className: 'CoopMenu_hint' }, 'Enter the code from the host.')),
             preact.h("div", { className: classNames('CoopMenu_footer', 'JoinFriends_footer') },
                 preact.h(Button, { icon: ICON.refresh, label: literal(refreshing ? 'Refreshing...' : 'Refresh'), modifiers: 'autoWidth white', disabled: refreshing, onSelect: this.refresh }),
                 preact.h(Button, { icon: ICON.back, label: literal('Back'), modifiers: 'stretch center', onSelect: props.onClose }))));
     }
     renderFriends(s, joining) {
         if (s.friendsAvailable !== true) {
-            return preact.h(Empty, { text: 'You are currently offline', subText: "Your Steam friends list can't be read right now. Check that Steam is online, then press Refresh. You can still join with a room code." });
+            return preact.h(Empty, { text: 'Steam friends offline', subText: 'Check Steam and press Refresh, or join with a room code.' });
         }
         const friends = this.filtered(s.friends || []);
         const hosting = friends.filter((f) => f.lobby);
@@ -151,11 +176,11 @@ export const JoinFriendsModal = Focusable.decorate(class JoinFriendsModal extend
             preact.h(SectionHeader, { text: 'Friends hosting a zoo' }),
             total > 6 &&
                 preact.h(InputField, { rootClassName: 'CoopMenu_search', isSearch: true, hasClearOption: true, promptText: literal('Search friends'), text: this.state.search, onChange: (e) => this.setState({ search: e.text }), onClear: () => this.setState({ search: '' }) }),
-            hosting.map((f) => this.friendRow(f, s, 'Hosting a co-op zoo', this.joinAction(f, s, joining))),
+            hosting.map((f) => this.friendRow(f, s, 'Hosting', this.joinAction(f, s, joining))),
             hosting.length === 0 &&
-                preact.h(Empty, { text: 'No friends are currently hosting a zoo', subText: 'Ask a friend to open a Sandbox, Challenge, or Scenario zoo, press Esc, Co-op, Host Co-op, then press Refresh.' }),
+                preact.h(Empty, { text: 'No friends hosting', subText: 'Ask a friend to host from their Co-op menu, then press Refresh.' }),
             playing.length > 0 && preact.h(SectionHeader, { text: 'Playing, not hosting' }),
-            playing.map((f) => this.friendRow(f, s, 'Playing Planet Zoo 2', null)));
+            playing.map((f) => this.friendRow(f, s, 'In game', null)));
     }
     friendRow(f, s, detail, action) {
         return preact.h("div", { className: classNames('CoopMenu_row', { JoinFriends_muted: !f.lobby }), key: f.id },

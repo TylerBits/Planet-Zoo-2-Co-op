@@ -240,13 +240,33 @@ Plan.Register = function(ctx)
       fnPrepare = function(c, nPid)
         local cust = api.world.GetWorldAPIs().scenery_customisables
         local nEntity = api.world.GetWorldAPIs().scenery_puppets:PlacementIDToEntityID(nPid)
-        local tNames = cust:GetProvidedCustomTextures(cust:GetProvidedCustomTextureCategory(nEntity)) or {}
-        for _, sName in pairs(tNames) do
-          if type(sName) == "string" and string.find(sName, ".webm", -6, true) == nil then
-            c.sWant = sName
-            break
+        pcall(cust.RefreshCustomTextureFolders, cust)
+        local nCat = cust:GetProvidedCustomTextureCategory(nEntity)
+        local tNames = cust:GetProvidedCustomTextures(nCat) or {}
+        if next(tNames) == nil then
+          for nTry = 0, 12 do
+            local bOk, tTry = pcall(cust.GetProvidedCustomTextures, cust, nTry)
+            if bOk and type(tTry) == "table" and next(tTry) ~= nil then
+              tNames = tTry
+              break
+            end
           end
         end
+        for _, sName in pairs(tNames) do
+          if type(sName) == "string" then
+            if string.find(sName, ".webm", -6, true) == nil then
+              c.sWant = sName
+              break
+            elseif c.sWant == nil then
+              c.sWant = sName
+            end
+          end
+        end
+        if c.sWant == nil then
+          c.sWant = "[CustomTexture:TEX=|Example_Medium_Wide.png|:DIR=|/run/ProvidedCustomTextures/ExampleMedia/BaseWide/|]"
+        end
+        Log("bw: screen texture prepare nEntity=" .. tostring(nEntity) .. " nCat=" .. tostring(nCat) ..
+          " want=" .. tostring(c.sWant))
         c.nSource = cust.TextureSource_Provided
       end,
       fnEdit = function(mo, c)

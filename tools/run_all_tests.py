@@ -16,6 +16,8 @@ Runs every offline verification check in one command with zero human interventio
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
+import os
 import pathlib
 import re
 import shutil
@@ -25,6 +27,39 @@ import time
 import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+import autotest_learn  # noqa: E402
+import verify_gate  # noqa: E402
+
+# Map dirty file substrings -> offline check labels for --fast incremental iteration.
+FAST_CHECK_MAP: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("proxy_dll/", ("cpp selftest", "ui overlay (DLL vs Py)")),
+    ("ovl_ui/", ("ui overlay (DLL vs Py)", "ui JS headless")),
+    ("bridge", ("bridge ring", "two-peer E2E wire")),
+    ("buildsync", ("buildsync", "two-peer E2E wire")),
+    ("regionsync", ("regionsync", "mutation smoke check")),
+    ("presence", ("presence + avatar 0x12",)),
+    ("avatar", ("presence + avatar 0x12",)),
+    ("menujoin", ("menujoin",)),
+    ("saveguard", ("saveguard",)),
+    ("watersync", ("watersync",)),
+    ("terrainsync", ("terrainsync",)),
+    ("staffsync", ("staffsync",)),
+    ("animalsync", ("animalsync",)),
+    ("mobsync", ("mobsync",)),
+    ("visitorsync", ("visitorsync",)),
+    ("physicssync", ("physicssync",)),
+    ("researchsync", ("researchsync",)),
+    ("careersync", ("careersync",)),
+    ("actions", ("AAA locomotion & actions",)),
+    ("vehicles", ("4-seat vehicles",)),
+    ("seats", ("4-seat vehicles",)),
+    ("notifications", ("notifications",)),
+    ("verify_gate", ("verify gate + live stamp",)),
+    ("test_live_game", ("verify gate + live stamp",)),
+    ("autotest_learn", ("autotest learning",)),
+    ("pdb_symbols", ("crash dump symbols",)),
+)
 
 
 LUA_BUILTINS = ("next", "pairs", "ipairs", "pcall", "xpcall", "tostring", "tonumber", "type", "select", "error", "assert",
@@ -87,10 +122,51 @@ def selftest_command(exe: pathlib.Path, py: str) -> list[str] | None:
     return [str(exe)]
 
 
+def _run_one(label: str, action: object, quiet: bool) -> tuple[str, bool, str, float]:
+    t0 = time.monotonic()
+    try:
+        ok, msg = action() if callable(action) else run_cmd(action, full=quiet)
+    except Exception as exc:
+        ok, msg = False, str(exc)
+    return label, ok, msg, time.monotonic() - t0
+
+
+def _dirty_repo_files() -> list[str]:
+    try:
+        out = subprocess.run(["git", "status", "--short"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return []
+    files: list[str] = []
+    for row in out.splitlines():
+        if len(row) > 3:
+            files.append(row[3:].strip().strip('"').replace("\\", "/"))
+    return files
+
+
+def select_fast_labels(all_labels: list[str], dirty_files: list[str]) -> list[str]:
+    """Select only the offline checks relevant to currently dirty files (always includes lua syntax)."""
+    chosen: set[str] = {"lua syntax"}
+    for f in dirty_files:
+        low = f.lower()
+        for needle, labels in FAST_CHECK_MAP:
+            if needle.lower() in low:
+                chosen.update(labels)
+    if len(chosen) == 1 and dirty_files:
+        # Unknown/cross-cutting file changed -> fall back to all checks
+        return list(all_labels)
+    return [lbl for lbl in all_labels if lbl in chosen]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Offline test & invariant runner")
     parser.add_argument("--quiet", action="store_true", help="only failures plus one summary line")
-    quiet = parser.parse_args().quiet
+    parser.add_argument("--fast", action="store_true", help="only run checks mapped to dirty files (never stamps)")
+    parser.add_argument("--fail-fast", "-x", action="store_true", help="abort as soon as any check fails")
+    parser.add_argument("--serial", action="store_true", help="run checks sequentially instead of in parallel")
+    parser.add_argument("--workers", type=int, default=min(6, os.cpu_count() or 4), help="parallel worker count")
+    args = parser.parse_args()
+    quiet = args.quiet
+    workers = 1 if args.serial else max(1, args.workers)
     t0 = time.monotonic()
     py = sys.executable
     selftest = ROOT / "build" / "proxy_dll" / "Release" / "pz2coop_selftest.exe"
@@ -121,39 +197,99 @@ def main() -> int:
         ("four-peer E2E wire", [py, "tools/test_four_peer_e2e.py"]),
         ("ui JS headless", [shutil.which("node"), "tools/test_ui_js.mjs"] if shutil.which("node") else None),
         ("verify gate + live stamp", [py, "tools/test_verify_gate.py"]),
+        ("autotest learning", [py, "tools/test_autotest_learn.py"]),
         ("mutation smoke check", [py, "tools/test_assertion_quality.py"]),
         ("crash dump symbols", [py, "tools/test_pdb_symbols.py"]),
         ("release invariants", check_invariants),
     ]
 
+    if args.fast:
+        wanted = set(select_fast_labels([lbl for lbl, _ in checks], _dirty_repo_files()))
+        checks = [(lbl, act) for lbl, act in checks if lbl in wanted]
+
+    action_by_label = dict(checks)
+    results_by_label: dict[str, tuple[bool, str, float]] = {}
     failures = ran = 0
-    for label, action in checks:
-        if action is None:
-            if not quiet:
-                print(f"SKIP {label:24s} (tool/binary not available)")
-            continue
+    aborted = False
+
+    def record_result(label: str, ok: bool, msg: str, sec: float) -> None:
+        nonlocal failures, ran
         ran += 1
-        try:
-            ok, msg = action() if callable(action) else run_cmd(action, full=quiet)
-        except Exception as exc:
-            ok, msg = False, str(exc)
+        results_by_label[label] = (ok, msg, sec)
         status = "PASS" if ok else "FAIL"
         if not ok or not quiet:
-            print(f"{status} {label:24s} {msg}")
+            print(f"{status} {label:24s} ({sec:.2f}s) {msg}")
         if not ok:
             failures += 1
 
+    # Stage 1: fast serial gates (lua syntax ~0.2s; cpp selftest if it needs a DLL rebuild before ui overlay reads it)
+    serial_first = ["lua syntax"]
+    cpp_act = action_by_label.get("cpp selftest")
+    if isinstance(cpp_act, list) and any("build_dll.py" in str(x) for x in cpp_act):
+        serial_first.append("cpp selftest")
+
+    for lbl in serial_first:
+        if lbl not in action_by_label:
+            continue
+        act = action_by_label[lbl]
+        if act is None:
+            if not quiet:
+                print(f"SKIP {lbl:24s} (tool/binary not available)")
+            continue
+        _, ok, msg, sec = _run_one(lbl, act, quiet)
+        record_result(lbl, ok, msg, sec)
+        if not ok and (args.fail_fast or lbl == "lua syntax"):
+            aborted = True
+            break
+
+    # Stage 2: remaining checks, ordered by history (recently failed first, then slowest median first)
+    if not aborted:
+        remaining_labels = [lbl for lbl, _ in checks if lbl not in serial_first]
+        ordered = autotest_learn.order_offline_checks(ROOT, remaining_labels)
+        runnable: list[tuple[str, object]] = []
+        for lbl in ordered:
+            act = action_by_label[lbl]
+            if act is None:
+                if not quiet:
+                    print(f"SKIP {lbl:24s} (tool/binary not available)")
+                continue
+            runnable.append((lbl, act))
+
+        if workers == 1 or len(runnable) <= 1:
+            for lbl, act in runnable:
+                _, ok, msg, sec = _run_one(lbl, act, quiet)
+                record_result(lbl, ok, msg, sec)
+                if not ok and args.fail_fast:
+                    break
+        else:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+                futs = {pool.submit(_run_one, lbl, act, quiet): lbl for lbl, act in runnable}
+                for fut in concurrent.futures.as_completed(futs):
+                    lbl, ok, msg, sec = fut.result()
+                    record_result(lbl, ok, msg, sec)
+                    if not ok and args.fail_fast:
+                        for other in futs:
+                            other.cancel()
+                        break
+
     elapsed = time.monotonic() - t0
-    if failures == 0:
-        sys.path.insert(0, str(ROOT / "tools"))
-        import verify_gate  # noqa: E402 - only after ALL PASSED
+    autotest_learn.record_offline_run(
+        ROOT,
+        wall_s=elapsed,
+        checks=[{"label": lbl, "ok": ok, "sec": sec} for lbl, (ok, _, sec) in results_by_label.items()],
+        parallel_workers=workers,
+        fast_mode=args.fast,
+    )
+
+    if failures == 0 and not args.fast:
         cpp_dirty = any(r.startswith("src/proxy_dll/") for r in verify_gate.dirty_production_files(ROOT))
         if selftest.is_file() or not cpp_dirty:  # changed C++ without a selftest run is not proven
             verify_gate.write_offline_stamp(ROOT)
+    mode_tag = " [fast, not stamped]" if args.fast else ""
     if quiet:
-        print(f"PASS: {ran}/{ran}" if failures == 0 else f"FAIL: {failures}/{ran}")
+        print(f"PASS: {ran}/{ran}{mode_tag}" if failures == 0 else f"FAIL: {failures}/{ran}{mode_tag}")
     else:
-        print(f"\n{'ALL PASSED' if failures == 0 else f'{failures} FAILED'} in {elapsed:.1f}s")
+        print(f"\n{'ALL PASSED' if failures == 0 else f'{failures} FAILED'}{mode_tag} in {elapsed:.1f}s (workers={workers})")
     return 1 if failures else 0
 
 

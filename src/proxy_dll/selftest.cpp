@@ -276,6 +276,77 @@ int main(int argc, char** argv) {
         host.hub->setRole(3, pz2::PeerRole::Builder);
         clear();
 
+        // 16-player lobby (host + 3 remote builders = 4 builders + 12 guests): verifies full capacity,
+        // builder cap swap at maxBuilders=3, guest edit blocking, and high-slot (slot 15) save masks.
+        {
+            std::vector<Node> remotes(15);
+            Node bigHost;
+            bigHost.hub = std::make_unique<pz2::PeerHub>(pz2::PeerHub::Callbacks{
+                [&](pz2::PeerHub::Conn c, const std::uint8_t* d, std::uint32_t size, bool) {
+                    remotes[c - 200].hub->receive(1, d, size);
+                    return pz2::SendResult::Ok;
+                },
+                [&](T t, std::uint8_t sender, const std::uint8_t* body, std::uint32_t size) {
+                    bigHost.got.push_back({t, sender, std::string(reinterpret_cast<const char*>(body), size)});
+                },
+                [&](pz2::PeerHub::Conn c, const char* why) { bigHost.dropped.push_back({c, why}); },
+            });
+            bigHost.hub->reset(true);
+            for (std::size_t i = 0; i < 15; ++i) {
+                remotes[i].hub = std::make_unique<pz2::PeerHub>(pz2::PeerHub::Callbacks{
+                    [&, i](pz2::PeerHub::Conn, const std::uint8_t* d, std::uint32_t size, bool) {
+                        bigHost.hub->receive(200 + static_cast<std::uint32_t>(i), d, size);
+                        return pz2::SendResult::Ok;
+                    },
+                    [&, i](T t, std::uint8_t sender, const std::uint8_t* body, std::uint32_t size) {
+                        remotes[i].got.push_back({t, sender, std::string(reinterpret_cast<const char*>(body), size)});
+                    },
+                    [&, i](pz2::PeerHub::Conn c, const char* why) { remotes[i].dropped.push_back({c, why}); },
+                });
+                remotes[i].hub->reset(false);
+                check(bigHost.hub->addPeer(200 + static_cast<std::uint32_t>(i), 2000 + i, 16) == static_cast<int>(i) + 1,
+                      "16p: remote peer gets slot 1..15");
+                check(remotes[i].hub->addPeer(1, 2999) == 0, "16p: remote sees host in slot 0");
+                // First 3 remote peers (slots 1..3) are builders; slots 4..15 (12 players) are guests/viewers.
+                const auto role = i < 3 ? pz2::PeerRole::Builder : pz2::PeerRole::Viewer;
+                check(bigHost.hub->setRole(i + 1, role, 3), "16p: assign 3 builders + 12 guests");
+            }
+            check(bigHost.hub->addPeer(299, 2999, 16) == -1, "16p: 17th player rejected as full");
+            check(bigHost.hub->count() == 15 && bigHost.hub->builderCount() == 3, "16p: 15 remotes, 3 remote builders");
+
+            // All 3 remote builders place objects; host + all 14 other remotes (including all 12 guests) receive them.
+            for (std::size_t b = 0; b < 3; ++b) {
+                remotes[b].hub->sendLocal(bytes(T::ACTION_PLACE_OBJECT, R"({"b":)" + std::to_string(b + 1) + "}"));
+            }
+            check(bigHost.got.size() == 3, "16p: host received all 3 builder edits");
+            check(remotes[14].got.size() == 3 && remotes[14].got[2].sender == 3,
+                  "16p: slot 15 guest received all 3 builder edits");
+            check(remotes[0].got.size() == 2, "16p: builder 1 received the other 2 builders' edits");
+
+            // Slot 15 guest tries to build (refused) and sends avatar presence (relayed to everyone).
+            bigHost.got.clear();
+            for (auto& r : remotes) r.got.clear();
+            remotes[14].hub->sendLocal(bytes(T::ACTION_PLACE_OBJECT, "{}"));
+            check(bigHost.got.empty() && remotes[0].got.empty(), "16p: slot 15 guest cannot build");
+            remotes[14].hub->sendLocal(bytes(T::PRESENCE_AVATAR, R"({"k":"action"})"));
+            check(bigHost.got.size() == 1 && bigHost.got[0].sender == 15 && remotes[0].got.size() == 1 &&
+                      remotes[0].got[0].sender == 15,
+                  "16p: slot 15 guest presence relays to host and other peers");
+
+            // Promoting slot 15 guest with maxBuilders=3 swaps out slot 1 (lowest builder).
+            check(bigHost.hub->setRole(15, pz2::PeerRole::Builder, 3) && bigHost.hub->builderCount() == 3 &&
+                      bigHost.hub->peer(1)->role == pz2::PeerRole::Viewer &&
+                      bigHost.hub->peer(15)->role == pz2::PeerRole::Builder,
+                  "16p: promoting 4th remote builder swaps lowest-slot builder");
+
+            // Targeted save to slot 15 only (bit 15 = 32768).
+            for (auto& r : remotes) r.got.clear();
+            bigHost.hub->saveBegin(static_cast<std::uint16_t>(1u << 15));
+            bigHost.hub->sendLocal(bytes(T::SAVE_LOAD_COMMIT, "{}"), static_cast<std::uint16_t>(1u << 15));
+            check(remotes[14].got.size() == 2 && remotes[13].got.empty() && remotes[0].got.empty(),
+                  "16p: targeted save mask reaches slot 15 only");
+        }
+
         // Hello is between two games; poses of two players never hide each other; an old pose is dropped.
         guests[0].hub->sendLocal(bytes(T::HANDSHAKE_HELLO, "{}"));
         check(host.got.size() == 1 && guests[1].got.empty(), "hello is not relayed");
@@ -364,11 +435,12 @@ int main(int argc, char** argv) {
             check(saves(guests[1]) == 1, "b1: the chosen guest gets the save");
             check(saves(guests[0]) == 0 && saves(guests[2]) == 0, "b1: a save for one guest reaches nobody else");
             for (const char* bad : {R"({})", R"({"to":0})", R"({"to":1})", R"({"to":3})", R"({"to":-2})", R"({"to":2.5})",
-                                    R"({"to":1024})", R"({"to":65535})", R"({"to":1e300})", R"({"to":[2]})", R"({"to":"2"})"}) {
+                                    R"({"to":65536})", R"({"to":65535})", R"({"to":1e300})", R"({"to":[2]})", R"({"to":"2"})"}) {
                 check(pz2::saveRecipients(bad) == 0, "b1: invalid recipients refused");
             }
-            check(pz2::saveRecipients(R"({"to":2})") == 2 && pz2::saveRecipients(R"({"to":1022.0})") == 1022,
-                  "b1: valid recipients");
+            check(pz2::saveRecipients(R"({"to":2})") == 2 && pz2::saveRecipients(R"({"to":1024})") == 1024 &&
+                      pz2::saveRecipients(R"({"to":32768})") == 32768 && pz2::saveRecipients(R"({"to":65534.0})") == 65534,
+                  "b1: valid recipients (slots 1..15)");
             host.hub->saveBegin(2 | 8);
             host.hub->sendLocal(bytes(T::SAVE_LOAD_COMMIT, "{}"), 2 | 8);
             check(saves(guests[0]) == 1 && saves(guests[1]) == 1 && saves(guests[2]) == 1, "b1: one save for two guests");
@@ -883,6 +955,36 @@ int main(int argc, char** argv) {
         // Missing signature must be rejected cleanly.
         std::vector<std::uint8_t> empty(64, 0xCC);
         check(!pz2::patchVehicleBoundsInBuffer(empty.data(), empty.size(), true), "vehicle patch rejects missing sig");
+        // Updated game build with shifted rel32 displacement (+0x630) must preserve its own displacement.
+        std::vector<std::uint8_t> buf2(64, 0x90);
+        const std::uint8_t sig2[13] = {0x45, 0x38, 0x81, 0xF1, 0x00, 0x00, 0x00, 0x0F, 0x85, 0x30, 0x06, 0x00, 0x00};
+        std::memcpy(buf2.data() + 10, sig2, sizeof(sig2));
+        check(pz2::patchVehicleBoundsInBuffer(buf2.data(), buf2.size(), true), "vehicle patch applies to shifted rel32");
+        check(buf2[17] == 0x90 && buf2[18] == 0xE9 && buf2[19] == 0x30 && buf2[20] == 0x06,
+              "vehicle patch preserves shifted rel32 bytes");
+        check(pz2::patchVehicleBoundsInBuffer(buf2.data(), buf2.size(), false), "vehicle patch restores shifted rel32");
+        check(buf2[17] == 0x0F && buf2[18] == 0x85 && buf2[19] == 0x30 && buf2[20] == 0x06,
+              "vehicle patch restores shifted rel32 jne");
+    }
+
+    // Native CarPhysics drivetrain call-site AOB scanner checks.
+    {
+        std::vector<std::uint8_t> buf(96, 0x90);
+        const std::uint8_t sig[22] = {
+            0x48, 0x8D, 0x95, 0x10, 0x01, 0x00, 0x00,
+            0x44, 0x88, 0xA7, 0xB4, 0x01, 0x00, 0x00,
+            0x49, 0x8B, 0xCD,
+            0xE8, 0xCB, 0xDD, 0xFF, 0xFF,
+        };
+        std::memcpy(buf.data() + 12, sig, sizeof(sig));
+        check(pz2::findVehicleDrivetrainCallInBuffer(buf.data(), buf.size()) == 12 + 17,
+              "drivetrain call scanner finds unique call opcode");
+        std::memcpy(buf.data() + 50, sig, sizeof(sig));
+        check(pz2::findVehicleDrivetrainCallInBuffer(buf.data(), buf.size()) == static_cast<std::size_t>(-1),
+              "drivetrain call scanner rejects ambiguous sig");
+        std::vector<std::uint8_t> empty(64, 0xCC);
+        check(pz2::findVehicleDrivetrainCallInBuffer(empty.data(), empty.size()) == static_cast<std::size_t>(-1),
+              "drivetrain call scanner rejects missing sig");
     }
 
     // Multiple Research Outposts (`bMultipleOutposts`) AOB patcher checks.

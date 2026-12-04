@@ -123,8 +123,8 @@ def main() -> int:
     g.setMenuLoad("/pz2coop/rx_baseline.bin")
     UI.Update(0.016)
     calls = list(g.calls.values())
-    check(calls == ["wild=false", "mode=Sandbox", "load=/pz2coop/rx_baseline.bin"],
-          f"host zoo loads through the start screen as Sandbox ({calls})")
+    check(calls == ["wild=false", "mode=Sandbox", "scenario=nil", "load=/pz2coop/rx_baseline.bin"],
+          f"host zoo loads through the start screen as Sandbox and clears scenario ({calls})")
     check(g.isGuestWorld() is True, "menu join marks loaded host zoo as guestWorld")
 
     g.clearCalls()

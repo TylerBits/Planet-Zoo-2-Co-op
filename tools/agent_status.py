@@ -16,6 +16,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
+import autotest_learn  # noqa: E402
 import verify_gate  # noqa: E402
 
 AUTOTEST_RE = re.compile(r"AUTOTEST_(META|CHECK|TIMING|SUMMARY|DONE)")
@@ -88,7 +89,8 @@ def main() -> int:
     if args.symbols:
         print("\n".join(symbols(ROOT, args.symbols)))  # on demand: may exceed 25 lines, it replaces a file read
         return 0
-    lines = git_summary(ROOT) + stamp_summary(ROOT) + autotest_lines()
+    learn_line = autotest_learn.one_line_status(ROOT)
+    lines = git_summary(ROOT) + stamp_summary(ROOT) + ([learn_line] if learn_line else []) + autotest_lines()
     print("\n".join(lines[:MAX_LINES]))
     return 0
 

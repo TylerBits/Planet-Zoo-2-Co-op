@@ -43,6 +43,8 @@ Plan.Register = function(ctx)
     end
     Record("cu_prefs_from_dll", t.bStreamer ~= nil and t.tBans ~= nil, "streamer=" .. tostring(t.bStreamer) ..
       " hudCode=" .. tostring(t.bHudCode) .. " bans=" .. tostring(t.tBans and #t.tBans))
+    Record("cu_lobby_caps", t.nMaxPlayers == 16 and t.nMaxBuilders == 3 and Has('"maxPlayers":16') and Has('"maxBuilders":3'),
+      "maxPlayers=" .. tostring(t.nMaxPlayers) .. " maxBuilders=" .. tostring(t.nMaxBuilders))
     s.cu = {sCode = t.sCode, bStreamer = t.bStreamer, bHudCode = t.bHudCode}
     Select("hudcode:off")
     Next("cu_hidden", "streamer:on")

@@ -258,6 +258,17 @@ lakes[131] = {fill = vec(330.0, 2.0, 300.0), props = lakes[1].props}
 fireLakeUpdate()
 tick(60)
 assert(#packets == nPk + 1 and packets[#packets].d.x == 33000, "own lake beside a remote one:\n" .. dump())
+
+-- 10) Own-undo for water: adding a lake journals fnReplay so Ctrl+Z removes it & Ctrl+Y re-adds it
+local nPkUndo = #packets
+assert(BuildSync.HandleUndoRedo(true) == true, "water undo not handled")
+tick(10)
+assert(#packets == nPkUndo + 1 and packets[#packets].d.k == "water" and packets[#packets].d.op == "remove" and
+  packets[#packets].d.x == 33000, "water undo did not send remove:\n" .. dump())
+assert(BuildSync.HandleUndoRedo(false) == true, "water redo not handled")
+tick(10)
+assert(#packets == nPkUndo + 2 and packets[#packets].d.k == "water" and packets[#packets].d.op == "add" and
+  packets[#packets].d.x == 33000, "water redo did not send add:\n" .. dump())
 assert(not has("error") and not has("failed"), dump())
 return "ok: water sync"
 """

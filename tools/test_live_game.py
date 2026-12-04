@@ -30,6 +30,7 @@ import zlib
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from extract_all_lua import find_game_dir  # noqa: E402
+import autotest_learn  # noqa: E402
 import verify_gate  # noqa: E402
 
 CRASH_DIR = pathlib.Path(os.environ.get("LOCALAPPDATA", "")) / "Temp" / "Frontier Developments" / "Planet Zoo 2" / "CrashDumps"
@@ -43,7 +44,7 @@ SIGNATURE_RE = re.compile(r"(error|fail|warn|crash|exception|timed out|dropped|r
 FAST_BOOT_ARGS = ["-nointro", "-skipScenarioIntro", "-disablehelppopup", "-skipComms"]
 CASE_PLANS = ("mirror_place", "build_water", "build_water_career", "avatar_ui")  # plans whose module honours ,case.<name>
 # Plans that load the game's flat Sandbox zoo, not PZ2Coop_Baseline.bin (the user's own, changing zoo).
-FLAT_PLANS = ("mirror_place", "build_water", "players", "coop_ui", "seats", "physics_sync")
+FLAT_PLANS = ("mirror_place", "build_water", "players", "coop_ui", "seats", "physics_sync", "vehicle_bounds")
 QUIT_PLANS = ("session_ledger", "quit_probe")  # plans that end with api.game.Quit: the exit itself is checked
 HOT_LOGIC_MAX = 14 * 1024  # leaves room for the wrapper inside the 16 KB eval bridge
 HOT_LOGIC_FORBIDDEN = (r"\bapi\s*\.", r"RegisterReceiver", r"\brequire\b", r"\bundo\b", r"\bcoroutine\b")
@@ -586,21 +587,53 @@ def run_single_plan(
 
         if timing_str:
             print(f"AUTOTEST_TIMING {timing_str} wall={elapsed:.1f}s")
+        sigs = failure_signatures(diag_lines) if not all_ok else []
         if not all_ok:
-            # Failure packet: what failed, grouped error lines, crash frames, and where to read more.
+            # Failure packet: what failed, grouped error lines (+ resolved file:line), known hints, crash frames, slice.
             for p in problems:
                 print(f"FAIL {p}")
-            sigs = failure_signatures(diag_lines)
             if sigs:
                 print("SIGNATURES:")
                 for sig, n, first in sigs:
-                    print(f"  [x{n}] L{first} {sig}")
+                    loc = autotest_learn.resolve_source_location(ROOT, sig)
+                    loc_tag = f" ({loc})" if loc else ""
+                    print(f"  [x{n}] L{first} {sig}{loc_tag}")
+            hint_inputs = [s for s, _, _ in sigs] + problems
+            for hit in autotest_learn.match_signatures(ROOT, hint_inputs, plan=plan, max_hits=2):
+                print(autotest_learn.format_hint_line(hit))
             for d in new_dumps:
                 print(f"CRASH {d.name}:")
                 subprocess.run([sys.executable, str(ROOT / "tools" / "crashdump_info.py"), "--max-refs", "8", str(d)])
             last_line = diag_lines[-1][0] if diag_lines else first_line
             fail_lines = [n for n, t in diag_lines if is_problem_line(t)]
             print(diag_slice(first_line, fail_lines, last_line))
+
+        if plan != "eval":
+            boot_s, park_s, plan_s = autotest_learn.parse_timing_kv(timing_str)
+            failed_checks = [name for name, st, _ in checks if st != "PASS"]
+            mod_hash = (meta or {}).get("build_hash") or verify_gate.compute_mod_hash(ROOT)
+            autotest_learn.record_live_run(
+                ROOT,
+                plan=plan,
+                ok=all_ok,
+                wall_s=elapsed,
+                passed=passed,
+                total=len(checks),
+                boot_s=boot_s,
+                park_s=park_s,
+                plan_s=plan_s,
+                retries=attempt - 1,
+                timeout_s=timeout,
+                hot=run_hot,
+                warm=use_warm,
+                case=case,
+                failed_checks=failed_checks,
+                signatures=sigs,
+                crashes=[d.name for d in new_dumps],
+                mod_hash=mod_hash,
+            )
+            if all_ok:
+                autotest_learn.auto_learn_on_pass(ROOT, plan, mod_hash=mod_hash)
 
         stamp_note = ""
         if plan == "eval":
@@ -621,6 +654,8 @@ def main() -> int:
     parser.add_argument("--plan", default="full", help="Autotest plan name or comma-separated list (e.g. a,b)")
     parser.add_argument("--keep-open", action="store_true", help="Do not close PlanetZoo2.exe when finished")
     parser.add_argument("--warm", action="store_true", help="Reuse an already-running park if PlanetZoo2.exe is open")
+    parser.add_argument("--fast-batch", action="store_true",
+                        help="Group multi-plan batches by zoo type (flat/baseline/career, quit last) for warm reuse")
     parser.add_argument("--auto", action="store_true", help="Auto-build changed DLL/OVL, install, run offline tests, then live test")
     parser.add_argument("--build-dll", action="store_true", help="Rebuild version.dll before installing/running")
     parser.add_argument("--install", action="store_true", help="Run build_ovl_mod.py --install before running")
@@ -670,10 +705,15 @@ def main() -> int:
             sys.exit("case name: letters, digits and _ only")
         if any(p not in CASE_PLANS and p != "eval" for p in plans):
             sys.exit(f"--case is supported by: {', '.join(CASE_PLANS)}")
+    if args.fast_batch and len(plans) > 1 and "eval" not in plans:
+        reordered = autotest_learn.order_plans(plans, FLAT_PLANS, QUIT_PLANS)
+        if reordered != plans:
+            print(f"[live_test] --fast-batch grouped plans by zoo: {','.join(reordered)}")
+            plans = reordered
     if not 0 <= args.lag_ms <= 5000:
         sys.exit("--lag-ms: 0..5000")
     # A whole plan under simulated latency is a diagnosis run, never stamp proof.
-    hot = bool(args.warm or args.case or args.hot_logic or args.lag_ms)
+    hot = bool(args.warm or args.case or args.hot_logic or args.fast_batch or args.lag_ms)
 
     game = find_game_dir()
     if game is None:
@@ -689,7 +729,8 @@ def main() -> int:
         for idx, plan in enumerate(plans):
             is_last = idx == len(plans) - 1
             # build_water: + ~70 s of G1 persistence cases (350 ms lag, 10 s hold each).
-            plan_timeout = args.timeout or {"mirror_place": 420, "build_water": 360}.get(plan, 180)
+            default_to = {"mirror_place": 420, "build_water": 360}.get(plan, 180)
+            plan_timeout = args.timeout or autotest_learn.suggest_timeout(ROOT, plan, default_to, warm=warm)
             ok, left_open = run_single_plan(
                 game=game,
                 plan=plan,
@@ -707,8 +748,11 @@ def main() -> int:
             if not ok:
                 all_plans_ok = False
                 break
-            # the next plan may need the other zoo: then it must start cold
-            warm = left_open and (is_last or (plan in FLAT_PLANS) == (plans[idx + 1] in FLAT_PLANS))
+            # the next plan may need a different zoo bucket (flat / baseline / career): then it must start cold
+            warm = left_open and (
+                is_last
+                or autotest_learn.zoo_bucket(plan, FLAT_PLANS) == autotest_learn.zoo_bucket(plans[idx + 1], FLAT_PLANS)
+            )
     finally:
         if not args.keep_open:
             kill_game()

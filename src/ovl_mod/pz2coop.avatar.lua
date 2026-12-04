@@ -215,7 +215,10 @@ Avatar.CreateAnimState = function(_sGroup, _bAnimated, _tMeta, _sInitialClipSuff
     nNextFidget = c_nIdlePoseDelay,
     nFidgetIdx = 1,
     bOneShotActive = false,
+    bOneShotAllowMove = false,
+    nOneShotStartedAt = 0,
     nOneShotUntil = 0,
+    bPropHoldActive = false,
     nWalkTimer = 0,
     nWalkVariantIdx = 1,
     nLastPivotAt = -10.0,
@@ -324,7 +327,7 @@ local ApplyPlaybackRate = function(_nAvatarID, _nRate)
   return bOk
 end
 
-Avatar.PlayOneShot = function(_tAnim, _nAvatarID, _sClipSuffix)
+Avatar.PlayOneShot = function(_tAnim, _nAvatarID, _sClipSuffix, _nDuration, _bAllowWhileMoving)
   if _tAnim == nil or not _tAnim.bAnimated or _nAvatarID == nil or type(_sClipSuffix) ~= "string" then
     return false
   end
@@ -332,11 +335,24 @@ Avatar.PlayOneShot = function(_tAnim, _nAvatarID, _sClipSuffix)
   if ac == nil or ac.QueueOneShotAnimation == nil then
     return false
   end
+  -- Clear any looping prop-hold partial clip so the real one-shot starts immediately without waiting in the queue.
+  if _tAnim.bPropHoldActive then
+    _tAnim.bPropHoldActive = false
+    if ac.ClearOneShotQueueAndForceStopOneShot ~= nil then
+      pcall(ac.ClearOneShotQueueAndForceStopOneShot, _nAvatarID)
+    elseif ac.ForceStopOneShot ~= nil then
+      pcall(ac.ForceStopOneShot, _nAvatarID)
+    end
+  end
   local sClip = _tAnim.sGroup .. _sClipSuffix
   local bOk = pcall(ac.QueueOneShotAnimation, _nAvatarID, sClip)
   if bOk then
+    local nNow = _tAnim.nClock or 0
+    local nDur = (type(_nDuration) == "number" and _nDuration > 0) and _nDuration or 2.5
     _tAnim.bOneShotActive = true
-    _tAnim.nOneShotUntil = (_tAnim.nClock or 0) + 2.5
+    _tAnim.bOneShotAllowMove = (_bAllowWhileMoving == true)
+    _tAnim.nOneShotStartedAt = nNow
+    _tAnim.nOneShotUntil = nNow + nDur
   end
   return bOk
 end
@@ -346,7 +362,10 @@ Avatar.CancelOneShot = function(_tAnim, _nAvatarID)
     return
   end
   _tAnim.bOneShotActive = false
+  _tAnim.bOneShotAllowMove = false
+  _tAnim.nOneShotStartedAt = 0
   _tAnim.nOneShotUntil = 0
+  _tAnim.bPropHoldActive = false
   local ac = api.animationcontrol
   if ac == nil then
     return
@@ -719,12 +738,67 @@ Avatar.ComputeFirstPersonStrafeGoal = function(_nCamRelMoveAngle, _nSpeed, _bEna
   return Clamp(nRel, -c_nFpStrafeTurnMax, c_nFpStrafeTurnMax), false
 end
 
+-- Keeps the mode=2 partial arm-holding clip continuously queued behind the running BaseAnimation (stand/walk/jog/run)
+-- so the held prop's arm stays in the exact vanilla pose with zero-frame gaps while legs and head-look work normally.
+local StepPropHoldAnimation = function(_tAnim, _nAvatarID)
+  if _tAnim == nil or not _tAnim.bAnimated or _nAvatarID == nil then
+    return
+  end
+  local tP = _tAnim.tProp
+  local ac = api.animationcontrol
+  if ac == nil or ac.QueueOneShotAnimation == nil then
+    return
+  end
+  if tP == nil or type(tP.sHoldClip) ~= "string" or tP.sHoldClip == "" then
+    return
+  end
+  -- Pause partial arm hold while seated/overridden, swimming, or playing a real one-shot (emote, shop/VM grab, bin toss).
+  if _tAnim.sOverrideSuffix ~= nil or _tAnim.sState == "swim" or _tAnim.bOneShotActive then
+    if _tAnim.bPropHoldActive and not _tAnim.bOneShotActive then
+      _tAnim.bPropHoldActive = false
+      if ac.ClearOneShotQueueAndForceStopOneShot ~= nil then
+        pcall(ac.ClearOneShotQueueAndForceStopOneShot, _nAvatarID)
+      elseif ac.ForceStopOneShot ~= nil then
+        pcall(ac.ForceStopOneShot, _nAvatarID)
+      end
+    end
+    return
+  end
+  if tP.bNeedEnter and type(tP.sEnterClip) == "string" and tP.sEnterClip ~= "" then
+    tP.bNeedEnter = false
+    pcall(ac.QueueOneShotAnimation, _nAvatarID, _tAnim.sGroup .. tP.sEnterClip)
+    pcall(ac.QueueOneShotAnimation, _nAvatarID, _tAnim.sGroup .. tP.sHoldClip)
+    _tAnim.bPropHoldActive = true
+    return
+  end
+  local bNeedQueue = not _tAnim.bPropHoldActive
+  if not bNeedQueue and ac.IsOneShotQueued ~= nil and ac.IsOneShotPlayingNow ~= nil then
+    local bOkP, bPlaying = pcall(ac.IsOneShotPlayingNow, _nAvatarID)
+    local bOkQ, bQueued = pcall(ac.IsOneShotQueued, _nAvatarID)
+    if (not (bOkP and bPlaying)) or (not (bOkQ and bQueued)) then
+      bNeedQueue = true
+    end
+  end
+  if bNeedQueue then
+    local sClip = tP.sHoldClip
+    local nNow = _tAnim.nClock or 0
+    if type(tP.sUseClip) == "string" and tP.sUseClip ~= "" and _tAnim.sState ~= "run" and
+      tP.nNextUseAt ~= nil and nNow >= tP.nNextUseAt then
+      sClip = tP.sUseClip
+      tP.nNextUseAt = nNow + 14.0
+    end
+    if pcall(ac.QueueOneShotAnimation, _nAvatarID, _tAnim.sGroup .. sClip) then
+      _tAnim.bPropHoldActive = true
+    end
+  end
+end
+
 -- Attaches a whitelisted prop prefab (from Main_SmallResources.ovl) onto the avatar's hand bone.
 -- Vanilla prop prefabs (umbrella_blue, fad_coffeecup, fad_burger, shoppingbag, mch_novelty_balloon_giraffe, ...)
 -- already include their own BoneTransform with AnimEntity = "../.." (grandparent = avatar with ModelSkeleton).
 -- Spawning a plain identity Transform wrapper with the prop as its child matches the exact vanilla hierarchy in
 -- one atomic InstantiatePrefab call with zero double-transform offset (never wrap in AttachPoint!).
-Avatar.DetachProp = function(_tAnim)
+Avatar.DetachProp = function(_tAnim, _nAvatarID, _bKeepOneShot)
   if _tAnim == nil or _tAnim.tProp == nil then
     return
   end
@@ -733,17 +807,38 @@ Avatar.DetachProp = function(_tAnim)
   if tP.nWrapperId ~= nil then
     pcall(api.entity.DestroyEntity, tP.nWrapperId)
   end
+  local nAv = _nAvatarID or tP.nAvatarID
+  if not _bKeepOneShot and _tAnim.bAnimated and nAv ~= nil then
+    local bWasHold = _tAnim.bPropHoldActive == true
+    _tAnim.bPropHoldActive = false
+    if bWasHold and not _tAnim.bOneShotActive then
+      local ac = api.animationcontrol
+      if ac ~= nil then
+        if ac.ClearOneShotQueueAndForceStopOneShot ~= nil then
+          pcall(ac.ClearOneShotQueueAndForceStopOneShot, nAv)
+        elseif ac.ForceStopOneShot ~= nil then
+          pcall(ac.ForceStopOneShot, nAv)
+        end
+      end
+      if type(tP.sExitClip) == "string" and tP.sExitClip ~= "" and _tAnim.sOverrideSuffix == nil and _tAnim.sState ~= "swim" then
+        Avatar.PlayOneShot(_tAnim, nAv, tP.sExitClip, 0.45, true)
+      end
+    end
+  elseif not _bKeepOneShot then
+    _tAnim.bPropHoldActive = false
+  end
 end
 
-Avatar.AttachProp = function(_tAnim, _nAvatarID, _sPrefab, _sBoneName)
+Avatar.AttachProp = function(_tAnim, _nAvatarID, _sPrefab, _sBoneName, _sHoldClip, _sEnterClip, _sExitClip, _sUseClip)
   if _tAnim == nil or _nAvatarID == nil or type(_sPrefab) ~= "string" or _sPrefab == "" then
     return false
   end
   local sBone = (_sBoneName == "def_l_attach_joint") and "def_l_attach_joint" or "def_r_attach_joint"
-  if _tAnim.tProp ~= nil and _tAnim.tProp.sPrefab == _sPrefab and _tAnim.tProp.sBone == sBone then
+  if _tAnim.tProp ~= nil and _tAnim.tProp.sPrefab == _sPrefab and _tAnim.tProp.sBone == sBone and
+    _tAnim.tProp.sHoldClip == _sHoldClip then
     return true
   end
-  Avatar.DetachProp(_tAnim)
+  Avatar.DetachProp(_tAnim, _nAvatarID, _tAnim.bOneShotActive == true)
   local bOk, nWrapperId = pcall(function()
     local tok = api.entity.CreateRequestCompletionToken()
     local tWrapper = {
@@ -760,7 +855,19 @@ Avatar.AttachProp = function(_tAnim, _nAvatarID, _sPrefab, _sBoneName)
     return nId
   end)
   if bOk and nWrapperId ~= nil then
-    _tAnim.tProp = {nWrapperId = nWrapperId, sPrefab = _sPrefab, sBone = sBone}
+    _tAnim.tProp = {
+      nWrapperId = nWrapperId,
+      nAvatarID = _nAvatarID,
+      sPrefab = _sPrefab,
+      sBone = sBone,
+      sHoldClip = _sHoldClip,
+      sEnterClip = _sEnterClip,
+      sExitClip = _sExitClip,
+      sUseClip = _sUseClip,
+      bNeedEnter = (type(_sEnterClip) == "string" and _sEnterClip ~= ""),
+      nNextUseAt = (_tAnim.nClock or 0) + 12.0,
+    }
+    StepPropHoldAnimation(_tAnim, _nAvatarID)
     return true
   end
   return false
@@ -859,15 +966,30 @@ Avatar.UpdateAnimation = function(_tAnim, _nAvatarID, _nSpeed, _nDt, _bInWater, 
     _tAnim.nSmoothSpeed = 0
   end
 
-  -- Auto-expire one-shot flag once clip completes so standing still after a gate/fidget never pins head-look off.
-  if _tAnim.bOneShotActive and _tAnim.nOneShotUntil ~= nil and _tAnim.nOneShotUntil > 0 and
-    _tAnim.nClock >= _tAnim.nOneShotUntil then
-    _tAnim.bOneShotActive = false
-    _tAnim.nOneShotUntil = 0
+  -- Auto-expire one-shot flag once clip completes so standing still after a gate/fidget never pins head-look off
+  -- and any held prop's partial arm animation resumes immediately.
+  if _tAnim.bOneShotActive then
+    local bExpired = _tAnim.nOneShotUntil ~= nil and _tAnim.nOneShotUntil > 0 and _tAnim.nClock >= _tAnim.nOneShotUntil
+    if not bExpired and _tAnim.nClock >= (_tAnim.nOneShotStartedAt or 0) + 0.15 then
+      local ac = api.animationcontrol
+      if ac ~= nil and ac.IsOneShotPlayingNow ~= nil then
+        local bOkP, bPlaying = pcall(ac.IsOneShotPlayingNow, _nAvatarID)
+        if bOkP and bPlaying == false then
+          bExpired = true
+        end
+      end
+    end
+    if bExpired then
+      _tAnim.bOneShotActive = false
+      _tAnim.bOneShotAllowMove = false
+      _tAnim.nOneShotStartedAt = 0
+      _tAnim.nOneShotUntil = 0
+    end
   end
 
   -- Instant move-cancel for stationary one-shot fidgets/emotes when the character starts moving.
-  if _tAnim.bOneShotActive and (_tAnim.nSmoothSpeed >= c_nWalkEnter or nRawSpeed >= c_nWalkEnter) and _tAnim.sOverrideSuffix == nil then
+  if _tAnim.bOneShotActive and not _tAnim.bOneShotAllowMove and
+    (_tAnim.nSmoothSpeed >= c_nWalkEnter or nRawSpeed >= c_nWalkEnter) and _tAnim.sOverrideSuffix == nil then
     Avatar.CancelOneShot(_tAnim, _nAvatarID)
   end
 
@@ -884,7 +1006,7 @@ Avatar.UpdateAnimation = function(_tAnim, _nAvatarID, _nSpeed, _nDt, _bInWater, 
       _tAnim.nIdleVariantIdx = (_tAnim.nIdleVariantIdx % #c_tIdleVariants) + 1
       _tAnim.nNextIdleSwap = _tAnim.nStationaryTime + c_nIdleCycleMin + ((_tAnim.nIdleVariantIdx * 2.3) % (c_nIdleCycleMax - c_nIdleCycleMin))
     end
-    if _tAnim.sWeather == "clear" and _tAnim.nStationaryTime >= _tAnim.nNextFidget then
+    if _tAnim.sWeather == "clear" and _tAnim.tProp == nil and _tAnim.nStationaryTime >= _tAnim.nNextFidget then
       local sFidget = c_tBoredFidgets[_tAnim.nFidgetIdx]
       _tAnim.nFidgetIdx = (_tAnim.nFidgetIdx % #c_tBoredFidgets) + 1
       _tAnim.nNextFidget = _tAnim.nStationaryTime + c_nFidgetMin + ((_tAnim.nFidgetIdx * 4.7) % (c_nFidgetMax - c_nFidgetMin))
@@ -926,6 +1048,8 @@ Avatar.UpdateAnimation = function(_tAnim, _nAvatarID, _nSpeed, _nDt, _bInWater, 
       _tAnim.nRate = nTargetRate
     end
   end
+
+  StepPropHoldAnimation(_tAnim, _nAvatarID)
 end
 
 -- Resets speed smoothing to idle (e.g. after a teleport or when hiding/re-showing the avatar).

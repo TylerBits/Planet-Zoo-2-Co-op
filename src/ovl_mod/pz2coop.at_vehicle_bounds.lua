@@ -227,11 +227,11 @@ local StepVBDrive = function()
     if vb.phase == 1 and s.nStageTime < 2.2 then
       return
     end
-    if (vb.phase == 4 or vb.phase == 5 or vb.phase == 6) and s.nStageTime < (vb.nPhaseReadyAt or 0) then
+    if (vb.phase == 4 or vb.phase == 5 or vb.phase == 6 or vb.phase == 7 or vb.phase == 8) and s.nStageTime < (vb.nPhaseReadyAt or 0) then
       return
     end
-    -- Spawn a fresh stationary buggy for phases 3, 4, 5 & 6 at the exact test pose.
-    if (vb.phase == 3 or vb.phase == 4 or vb.phase == 5 or vb.phase == 6) and vb.nSpawnedPhase ~= vb.phase then
+    -- Spawn a fresh stationary buggy for phases 3..8 at the exact test pose.
+    if (vb.phase >= 3 and vb.phase <= 8) and vb.nSpawnedPhase ~= vb.phase then
       if vb.nPendingVeh == nil then
         local px, pz, pyaw = vb.guestX - 5.0, vb.wallZ - 2.5, math.pi * 0.5
         if vb.phase == 4 then
@@ -242,6 +242,10 @@ local StepVBDrive = function()
         elseif vb.phase == 6 then
           -- Repro slow/wait bug: sit right in front of the open guest door for 12.0 s before driving in
           px, pz, pyaw = vb.guestX, vb.wallZ - 2.8, 0
+        elseif vb.phase == 7 or vb.phase == 8 then
+          -- Open-ground drive facing -Z (away from the habitat enclosure) in separate lanes so Phase 8
+          -- never hits Phase 7's parked buggy (Phase 7 = 100% baseline, Phase 8 = 200% boosted).
+          px, pz, pyaw = (vb.phase == 7) and (vb.gx - 4.0) or (vb.gx + 4.0), vb.gz - 2.0, math.pi
         end
         pcall(BaseUIMode.SetNewMode, "Select")
         local bOk, nV = pcall(api.entity.InstantiatePrefab, "VEH_Staff_Buggy", "AutotestBuggyP" .. tostring(vb.phase), nil,
@@ -264,7 +268,7 @@ local StepVBDrive = function()
       return
     end
     local nEnterWait = (vb.phase == 6) and 12.0 or 0.6
-    if (vb.phase == 3 or vb.phase == 4 or vb.phase == 5 or vb.phase == 6) and (s.nStageTime - (vb.nEnterAt or 0)) < nEnterWait then
+    if (vb.phase >= 3 and vb.phase <= 8) and (s.nStageTime - (vb.nEnterAt or 0)) < nEnterWait then
       return
     end
     vb.bPhaseStarted = true
@@ -272,12 +276,16 @@ local StepVBDrive = function()
     vb.nNextLog = 0
     vb.maxZ = (vb.phase == 4) and (vb.wallZ - 6.0) or ((vb.phase == 5) and (vb.wallZ - 3.2) or ((vb.phase == 6) and (vb.wallZ - 2.8) or vb.gz))
     vb.prevZ = vb.maxZ
+    vb.minZ = vb.gz - 2.0
+    vb.prevSpeedZ = vb.gz - 2.0
+    vb.nJitterBackSteps = 0
     vb.maxSpeed = 0
     vb.bCrossedWall = false
     vb.bTeleportedBack = false
     Bridge.SendCommand("veh_bounds", {remove = (vb.phase >= 2) and "1" or "0"})
+    Bridge.SendCommand("veh_speed", {pct = (vb.phase == 8) and "200" or "100"})
     Bridge.SendCommand("autotest_drive", {on = "1"})
-    Log("vb_drive: phase " .. tostring(vb.phase) .. " started (remove=" .. ((vb.phase >= 2) and "1" or "0") .. " veh=" .. tostring(vb.nVehicle) .. ")")
+    Log("vb_drive: phase " .. tostring(vb.phase) .. " started (remove=" .. ((vb.phase >= 2) and "1" or "0") .. " spd=" .. ((vb.phase == 8) and "200" or "100") .. " veh=" .. tostring(vb.nVehicle) .. ")")
     return
   end
 
@@ -297,6 +305,14 @@ local StepVBDrive = function()
     local spd = (tWorld.vehicles and tWorld.vehicles.GetVehicleSpeed and tWorld.vehicles:GetVehicleSpeed(vb.nVehicle)) or 0
     if spd > vb.maxSpeed then vb.maxSpeed = spd end
     if vz > vb.maxZ then vb.maxZ = vz end
+    if vz < (vb.minZ or vz) then vb.minZ = vz end
+    if (vb.phase == 7 or vb.phase == 8) and nElapsed > 0.5 then
+      -- Driving toward -Z: any backward jump (+Z > 0.05 m) indicates SetTransform rubberbanding/jitter.
+      if (vz - (vb.prevSpeedZ or vz)) > 0.05 then
+        vb.nJitterBackSteps = (vb.nJitterBackSteps or 0) + 1
+      end
+    end
+    vb.prevSpeedZ = vz
     if vz > vb.wallZ + 0.5 then vb.bCrossedWall = true end
     if nElapsed > 0.3 and (vb.prevZ - vz) > 5.0 then vb.bTeleportedBack = true end
     vb.prevZ = vz
@@ -349,10 +365,30 @@ local StepVBDrive = function()
       vb.phase = 6
       vb.bPhaseStarted = false
       vb.nPhaseReadyAt = s.nStageTime + 0.5
-    else
+    elseif vb.phase == 6 then
       local bPassedAfterWait = vb.maxZ > (vb.wallZ + 2.0)
       Record("vb_guest_wait_and_enter", bPassedAfterWait,
         string.format("maxZ=%.2f wallZ=%.2f maxSpd=%.2f", vb.maxZ, vb.wallZ, vb.maxSpeed))
+      vb.phase = 7
+      vb.bPhaseStarted = false
+      vb.nPhaseReadyAt = s.nStageTime + 0.5
+    elseif vb.phase == 7 then
+      vb.nBaseMaxSpd = vb.maxSpeed
+      vb.nBaseDist = (vb.gz - 2.0) - (vb.minZ or (vb.gz - 2.0))
+      vb.phase = 8
+      vb.bPhaseStarted = false
+      vb.nPhaseReadyAt = s.nStageTime + 0.5
+    else
+      local nBoostMaxSpd = vb.maxSpeed
+      local nBoostDist = (vb.gz - 2.0) - (vb.minZ or (vb.gz - 2.0))
+      local nBaseSpd = vb.nBaseMaxSpd or 0
+      local nRatio = nBaseSpd > 0.5 and (nBoostMaxSpd / nBaseSpd) or 0
+      local bFaster = nBaseSpd > 2.0 and nRatio >= 1.45 and nBoostDist > (vb.nBaseDist or 0) * 1.25
+      local bSmooth = (vb.nJitterBackSteps or 0) == 0
+      Record("vb_speed_mult_2x", bFaster and bSmooth,
+        string.format("baseSpd=%.2f boostSpd=%.2f ratio=%.2fx baseDist=%.1fm boostDist=%.1fm jitterBack=%d",
+          nBaseSpd, nBoostMaxSpd, nRatio, vb.nBaseDist or 0, nBoostDist, vb.nJitterBackSteps or 0))
+      Bridge.SendCommand("veh_speed", {pct = "100"})
       pcall(BaseUIMode.SetNewMode, "Select")
       SetStage("cleanup")
     end
