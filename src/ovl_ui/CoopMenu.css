@@ -291,3 +291,28 @@
 .CoopHud_root > * + * {
   margin-left: 0.5555555556rem;
 }
+
+.CoopHud_resync {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 0.5555555556rem 1.1111111111rem;
+  border-radius: 0.4444444444rem;
+  background-color: rgba(30, 24, 16, 0.85);
+  color: #ffffff;
+  font-size: 1.1111111111rem;
+}
+
+.CoopHud_resyncBar {
+  width: 16.6666666667rem;
+  height: 0.4444444444rem;
+  margin-top: 0.3333333333rem;
+  border-radius: 0.2222222222rem;
+  background-color: rgba(255, 255, 255, 0.25);
+}
+
+.CoopHud_resyncFill {
+  height: 100%;
+  border-radius: 0.2222222222rem;
+  background-color: #8fc742;
+}
