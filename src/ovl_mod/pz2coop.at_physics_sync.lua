@@ -13,7 +13,10 @@
 --               the old spot (a ghost there is the duplicate players saw)
 --   ps_guest_kicks_toy G4: a pusher named like the walker's FirstPersonCollider kicks the guest's re-seated ball: it
 --               rolls >= 1 m, the guest claims it and hands it back with one body at the synced spot; the host then
---               takes a peer-kicked ball back where that peer left it (re-seat on lease expiry)
+--               takes a peer-kicked ball back where that peer left it (re-seat on lease expiry). The guest runs as
+--               slot 2 (bridge players self=2): the host grants 0.3 s after the claim while stale host rows (owner 0,
+--               old spot) are still arriving; the toy must not snap back or launch, and the guest must stream
+--               phys_pose rows owned by slot 2 that the host accepts from sender 2
 --   ps_release  resets guest mode cleanly
 local global = _G
 local api = global.api
@@ -29,6 +32,7 @@ local type = global.type
 local setmetatable = global.setmetatable
 local require = global.require
 local select = global.select
+local rawget = global.rawget
 local Vector3 = require("Vector3")
 local Quaternion = require("Quaternion")
 local TransformQ = require("TransformQ")
@@ -40,6 +44,9 @@ local c_nInterpTimeout = 6.0
 local c_nGuestOffsetZ = 12.0 -- metres between the host ball and the stand-in guest copy
 local c_nHitTimeout = 14.0
 local c_nGuestSettle = 3.0
+local c_nGuestSlot = 2      -- a second guest slot: proves the self slot comes from the bridge, not a default of 1
+local c_nGrantDelay = 0.3   -- host round trip before the grant row arrives
+local c_nLaunchM = 0.5      -- per-frame body jump that counts as a Havok launch
 
 Plan.Register = function(ctx)
   local s, Record, SetStage = ctx.s, ctx.Record, ctx.SetStage
@@ -90,7 +97,24 @@ Plan.Register = function(ctx)
     return #ListBalls(_sPrefab, _nZ)
   end
 
+  -- The guest half pretends to sit in bridge slot c_nGuestSlot; always put the real slot back.
+  local SetBridgeSelf = function(_nSlot)
+    local b = rawget(global, "__PZ2CoopBridgeState")
+    local ps = s.ps
+    if b == nil or ps == nil then
+      return
+    end
+    if _nSlot ~= nil and not ps.bSelfSaved then
+      ps.bSelfSaved, ps.nSelfWas = true, b.nSelfSlot
+      b.nSelfSlot = _nSlot
+    elseif _nSlot == nil and ps.bSelfSaved then
+      ps.bSelfSaved = false
+      b.nSelfSlot = ps.nSelfWas
+    end
+  end
+
   local Cleanup = function()
+    SetBridgeSelf(nil)
     local ps = s.ps
     if ps ~= nil and ps.M ~= nil then
       ps.M.SetTestGuest(false)
@@ -434,8 +458,10 @@ Plan.Register = function(ctx)
       local bAlive = m ~= nil and m.nEnt ~= nil and select(2, pcall(World().transform.HasTransform, World().transform, m.nEnt)) == true
       local bOk = nBalls == 1 and bAlive and nGhost >= 0 and nGhost <= 0.35
       Record("ps_hit_one_instance", bOk,
-        string.format("guestBalls=%d (want 1) bodyToSynced=%.2fm (want<=0.35) bound=%s alive=%s",
-          nBalls, nGhost, tostring(m and m.nEnt), tostring(bAlive)))
+        string.format("guestBalls=%d (want 1) bodyToSynced=%.2fm (want<=0.35) bound=%s alive=%s | owner=%s bridgeSelf=%s sinceRow=%.2f sinceClaim=%.2f sinceReseat=%.2f",
+          nBalls, nGhost, tostring(m and m.nEnt), tostring(bAlive), tostring(m and m.nOwner),
+          tostring(select(2, require("PZ2Coop.Bridge").GetPlayers())), m and ps.M.GetStateForTest().nClock - (m.nAt or 0) or -1,
+          m and ps.M.GetStateForTest().nClock - (m.nLastClaimAt or -10) or -1, m and ps.M.GetStateForTest().nClock - (m.nReseatAt or -10) or -1))
       SetStage("ps_guest_kicks_toy")
     end,
 
@@ -462,6 +488,7 @@ Plan.Register = function(ctx)
           pcall(api.entity.DestroyEntity, k.nPusher)
           k.nPusher = nil
         end
+        SetBridgeSelf(nil)
         Record("ps_guest_kicks_toy", _bOk, _sWhy)
         SetStage("ps_release")
       end
@@ -482,8 +509,11 @@ Plan.Register = function(ctx)
           return
         end
         local x0, y0, z0 = PosFwd(m.nEnt)
+        SetBridgeSelf(c_nGuestSlot)
+        St().tTestOut = {}
         local tr = TransformQ.FromOrPos(Quaternion.FromYawPitchRoll(Vector3:new(0, 0, 0)), Vector3:new(x0 - 2.5, y0 + 0.4, z0))
         h.kick = {sPhase = "push", x0 = x0, y0 = y0, z0 = z0, nT0 = s.nStageTime, nSeq0 = St().nLocalClaimSeq,
+          nStaleAt = -1, nMaxJump = 0, nPoses = 0, nClaims = 0, tPrev = {x0, y0, z0},
           nPusher = api.entity.InstantiatePrefab("FirstPersonCollider", "FirstPersonCollider",
             api.entity.CreateRequestCompletionToken(), tr)}
         return
@@ -496,11 +526,35 @@ Plan.Register = function(ctx)
           Finish(false, "guest toy unbound during the kick")
           return
         end
-        -- The host grants the claim: its next row names us owner (pose = the host's, which we must not apply).
-        if not k.bGranted and m.nClaimSeq ~= nil and St().nLocalClaimSeq > k.nSeq0 then
+        -- Read what the guest sent (test guest mode keeps it in tTestOut): claims, and slot-owned pose rows.
+        for _, tPkt in ipairs(St().tTestOut) do
+          if tPkt.k == "phys_claim" and tPkt.h == h.nHandle then
+            k.nClaims = k.nClaims + 1
+            k.nClaimAt = k.nClaimAt or s.nStageTime
+            k.nClaimSeq = tPkt.seq
+          elseif tPkt.k == "phys_pose" and tPkt.h == h.nHandle and type(tPkt.r) == "table" and tPkt.r[11] == c_nGuestSlot then
+            k.nPoses = k.nPoses + 1
+            k.tLastPose = tPkt.r
+          end
+        end
+        St().tTestOut = {}
+        if k.nClaimAt == nil and m.nClaimSeq ~= nil and St().nLocalClaimSeq > k.nSeq0 then
+          k.nClaimAt, k.nClaimSeq = s.nStageTime, m.nClaimSeq -- the claim the walker's kick made
+        end
+        -- A launch shows as the body jumping further in one frame than any kick moves it.
+        local px, py, pz = PosFwd(m.nEnt)
+        k.nMaxJump = math.max(k.nMaxJump, Dist3(px, py, pz, k.tPrev[1], k.tPrev[2], k.tPrev[3]))
+        k.tPrev = {px, py, pz}
+        -- The host keeps streaming its own (stale) pose at 10 Hz: owner 0 until its grant, then our slot.
+        if m.tTo ~= nil and s.nStageTime - k.nStaleAt >= 0.1 then
+          k.nStaleAt = s.nStageTime
+          SendRow(Row(h.nHandle, m.nEnt, k.x0, k.y0, k.z0, k.bGranted and c_nGuestSlot or 0, k.bGranted and k.nSeq or 0))
+        end
+        -- The host grants the claim to the sender's slot one round trip later.
+        if not k.bGranted and k.nClaimAt ~= nil and s.nStageTime - k.nClaimAt >= c_nGrantDelay then
           k.bGranted = true
-          k.nSlot, k.nSeq = m.nClaimSlot, m.nClaimSeq
-          SendRow(Row(h.nHandle, m.nEnt, m.tTo[1], m.tTo[2], m.tTo[3], k.nSlot, k.nSeq))
+          k.nSlot, k.nSeq = c_nGuestSlot, k.nClaimSeq
+          SendRow(Row(h.nHandle, m.nEnt, k.x0, k.y0, k.z0, k.nSlot, k.nSeq))
         end
         if k.sPhase == "push" then
           if t <= 2.2 then
@@ -523,6 +577,7 @@ Plan.Register = function(ctx)
           k.tLeft = {x, y, z}
           k.nOwnerDuring = m.nOwner
           SendRow(Row(h.nHandle, m.nEnt, x, y, z, 0, k.nSeq))
+          SetBridgeSelf(nil)
           k.sPhase = "back"
           k.nBackAt = s.nStageTime
         elseif t >= 14.0 then
@@ -537,15 +592,17 @@ Plan.Register = function(ctx)
         end
         local m = St().tClientObjs[h.nHandle]
         local tSim = m and m.tPrevSim or nil
-        k.sGuest = string.format("guest: moved=%.2fm (want>=1) claimed=%s ownerDuring=%s ownerBack=%s guestBalls=%d (want 1) bodyToSynced=%.2fm (want<=0.35)",
+        k.sGuest = string.format("guest slot %d: claims=%d posesStreamed=%d (want>0) maxFrameJump=%.2fm (want<%.1f) moved=%.2fm (want>=1) claimed=%s ownerDuring=%s ownerBack=%s guestBalls=%d (want 1) bodyToSynced=%.2fm (want<=0.35)",
+          c_nGuestSlot, k.nClaims, k.nPoses, k.nMaxJump, c_nLaunchM,
           Dist3(k.tLeft[1], k.tLeft[2], k.tLeft[3], k.x0, k.y0, k.z0), tostring(k.bGranted), tostring(k.nOwnerDuring),
           tostring(m and m.nOwner), CountBalls(ps.sPrefab, ps.nAz + c_nGuestOffsetZ),
           (tSim and m.tTo) and Dist3(tSim[1], tSim[2], tSim[3], m.tTo[1], m.tTo[2], m.tTo[3]) or -1)
-        k.bGuestOk = Dist3(k.tLeft[1], k.tLeft[2], k.tLeft[3], k.x0, k.y0, k.z0) >= 1.0 and k.nOwnerDuring == k.nSlot and
+        k.bGuestOk = k.nPoses > 0 and k.nMaxJump < c_nLaunchM and
+          Dist3(k.tLeft[1], k.tLeft[2], k.tLeft[3], k.x0, k.y0, k.z0) >= 1.0 and k.nOwnerDuring == c_nGuestSlot and
           m ~= nil and m.nOwner == 0 and CountBalls(ps.sPrefab, ps.nAz + c_nGuestOffsetZ) == 1 and tSim ~= nil and
           Dist3(tSim[1], tSim[2], tSim[3], m.tTo[1], m.tTo[2], m.tTo[3]) <= 0.35
 
-        -- Host half: peer 1 claims the host ball, streams it 2.5 m along -Z, then stops (lease expires).
+        -- Host half: peer slot 2 claims the host ball, streams it 2.5 m along -Z, then stops (lease expires).
         ps.M.SetTestGuest(false)
         ps.M.BuildRoster()
         local nH = nil
@@ -560,7 +617,7 @@ Plan.Register = function(ctx)
         end
         local x, y, z = PosFwd(ps.nEnt)
         k.nHostHandle, k.tRemote = nH, {x, y, z - 2.5}
-        ps.M.OnPacket({sKind = "packet", nType = 0x12, nSender = 1, tData = Wire({k = "phys_claim", h = nH, seq = 1})})
+        ps.M.OnPacket({sKind = "packet", nType = 0x12, nSender = c_nGuestSlot, tData = Wire({k = "phys_claim", h = nH, seq = 1})})
         k.sPhase = "host"
         k.nHostT0 = s.nStageTime
         k.nPoseAt = -1
@@ -572,9 +629,9 @@ Plan.Register = function(ctx)
       local o = St().tHostObjs[k.nHostHandle]
       if nHt < 0.4 and o ~= nil and s.nStageTime - k.nPoseAt >= 0.1 then
         k.nPoseAt = s.nStageTime
-        local tRow = Row(k.nHostHandle, o.nEnt, k.tRemote[1], k.tRemote[2], k.tRemote[3], 0, 0)
-        ps.M.OnPacket({sKind = "packet", nType = 0x12, nSender = 1, tData = Wire({k = "phys_pose", h = k.nHostHandle, r = tRow})})
-        k.bHostOwner1 = k.bHostOwner1 or o.nOwner == 1
+        local tRow = Row(k.nHostHandle, o.nEnt, k.tRemote[1], k.tRemote[2], k.tRemote[3], c_nGuestSlot, 0)
+        ps.M.OnPacket({sKind = "packet", nType = 0x12, nSender = c_nGuestSlot, tData = Wire({k = "phys_pose", h = k.nHostHandle, r = tRow})})
+        k.bHostOwner = k.bHostOwner or (o.nOwner == c_nGuestSlot and o.tRemoteRow ~= nil)
       end
       if nHt < 1.5 or (o ~= nil and (o.nOwner ~= 0 or o.tReseat ~= nil) and nHt < 6.0) then
         return
@@ -587,10 +644,10 @@ Plan.Register = function(ctx)
         ps.nEnt = o.nEnt
       end
       local nHostBalls = CountBalls(ps.sPrefab, ps.nAz)
-      local bHostOk = k.bHostOwner1 == true and bAlive and o.nOwner == 0 and nBody >= 0 and nBody <= 0.35 and nHostBalls == 1 and
+      local bHostOk = k.bHostOwner == true and bAlive and o.nOwner == 0 and nBody >= 0 and nBody <= 0.35 and nHostBalls == 1 and
         St().tEntToHandle[o.nEnt] == k.nHostHandle
-      Finish(k.bGuestOk and bHostOk, string.format("%s | host: owner1=%s ownerBack=%s bodyToLeft=%.2fm (want<=0.35) hostBalls=%d (want 1) handle=%s",
-        k.sGuest, tostring(k.bHostOwner1), tostring(o and o.nOwner), nBody, nHostBalls,
+      Finish(k.bGuestOk and bHostOk, string.format("%s | host: owner2+poseRx=%s ownerBack=%s bodyToLeft=%.2fm (want<=0.35) hostBalls=%d (want 1) handle=%s",
+        k.sGuest, tostring(k.bHostOwner), tostring(o and o.nOwner), nBody, nHostBalls,
         tostring(o and St().tEntToHandle[o.nEnt] == k.nHostHandle)))
     end,
 

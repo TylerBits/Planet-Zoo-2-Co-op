@@ -23,6 +23,7 @@ HARNESS = r"""
 log, packets, shownAt = {}, {}, {}
 role, connected, selfSlot = "host", true, 0
 applying, applyCount = false, 0
+nextId, destroyed = 50000, {}
 entities = {} -- id -> {name, pid, x, y, z, fx, fy, fz, ux, uy, uz, alive}
 camPos = {0, 10, 0}
 
@@ -79,6 +80,24 @@ api = {
       local e = entities[id]
       return e and e.name or nil
     end,
+    FindEntityByName = function(n)
+      for id, e in pairs(entities) do
+        if e.name == n and e.alive ~= false then return id end
+      end
+      return nil
+    end,
+    CreateRequestCompletionToken = function() return {} end,
+    HaveRequestsCompleted = function() return true end,
+    InstantiatePrefab = function(_sPrefab, sName, _tok, tr)
+      nextId = nextId + 1
+      entities[nextId] = {name = sName, pid = nil, x = tr.x, y = tr.y, z = tr.z,
+        fx = tr.q.fx, fy = tr.q.fy, fz = tr.q.fz, ux = tr.q.ux, uy = tr.q.uy, uz = tr.q.uz}
+      return nextId
+    end,
+    DestroyEntity = function(id)
+      destroyed[#destroyed + 1] = id
+      if entities[id] then entities[id].alive = false end
+    end,
   },
   json = { GetArrayMetatable = function() return {} end },
 }
@@ -96,10 +115,11 @@ local mods = {
     end,
   },
   ["PZ2Coop.Bridge"] = {
-    Diag = function(s) log[#log + 1] = s end,
+    Log = function(s) log[#log + 1] = s end,
     GetRole = function() return role end,
     IsPeerConnected = function() return connected end,
-    GetSession = function() return {nSelfSlot = selfSlot} end,
+    GetSession = function() return {sPrivacy = "friends", tPrefs = {}} end,
+    GetPlayers = function() return {}, selfSlot end,
     BeginApply = function() applying = true; applyCount = applyCount + 1 end,
     EndApply = function() applying = false end,
     IsApplying = function() return applying end,
@@ -318,8 +338,118 @@ def test_row_cap():
     print("[test_physicssync] 16-row cap PASS")
 
 
+def test_guest_slot2_claim_stream_reseat():
+    """G4 P0: a guest in slot 2 kicks a toy. It must claim, keep its kicked Havok body (no host-pose fight while the
+    claim is pending or held), stream phys_pose as slot 2 to the host, and the host's re-seat must not destroy the
+    old body while the walker's FirstPersonCollider is on it."""
+    h_lua, H = make_vm("host", 0)
+    g_lua, G = make_vm("client", 2)
+    ball = "entities[%d] = {name='_Prefab en_large_ball_Game %d', pid=nil, x=10.0, y=0.5, z=20.0, fx=0, fy=0, fz=1, ux=0, uy=1, uz=0}"
+    pusher = "entities[%d] = {name='FirstPersonCollider', pid=1, x=%f, y=0.9, z=20.0, fx=0, fy=0, fz=1, ux=0, uy=1, uz=0}"
+    h_lua.execute(ball % (1001, 1))
+    g_lua.execute(ball % (9001, 2))
+    g_lua.execute(pusher % (9500, 8.5))
+    hs, gs = H.GetStateForTest(), G.GetStateForTest()
+
+    parts = H.BuildRoster()
+    handle = parts[1].a[1][1]
+    G.OnPacket(g_lua.table(nType=0x30, tData=wire_roundtrip(g_lua, parts[1])))
+    assert gs.tClientObjs[handle].nEnt == 9001
+    G.OnRows(wire_roundtrip(g_lua, H.TakeRows()))
+    G.Update(0.05)
+    G.Update(0.3)
+
+    def guest_out(kind):
+        return [p.tData for p in to_list(g_lua.globals().packets) if p.tData.k == kind]
+
+    def stale_row(owner, seq):
+        return wire_roundtrip(g_lua, [[handle, 1000, 50, 2000, 0, 0, 1000, 0, 1000, 0, owner, seq]])
+
+    # The walker kicks the guest's ball: Havok moves it 0.2 m in one frame next to the pusher.
+    g_lua.execute("packets = {}; shownAt = {}; entities[9001].x = 10.2")
+    G.Update(0.05)
+    claims = guest_out("phys_claim")
+    assert claims, "guest never sent phys_claim for the kicked toy"
+    # A host row sent before the grant (owner 0, old spot) arrives while the claim is pending.
+    G.OnRows(stale_row(0, 0))
+    g_lua.execute("entities[9001].x = 10.4")
+    G.Update(0.05)
+    assert g_lua.globals().shownAt[9001] is None, "pending claim: host pose overwrote the kicked body (Havok pose fight)"
+
+    # Host grants the claim to the sender's slot (2) and broadcasts the new owner.
+    H.OnPacket(h_lua.table(nType=0x12, nSender=2, tData=to_lua(h_lua, {"k": "phys_claim", "h": handle, "seq": claims[-1].seq})))
+    assert hs.tHostObjs[handle].nOwner == 2
+    grant = H.TakeRows()
+    assert grant is not None and grant[1][11] == 2
+    G.OnRows(wire_roundtrip(g_lua, grant))
+    assert gs.tClientObjs[handle].nOwner == 2
+
+    g_lua.execute("packets = {}; entities[9001].x = 10.9")
+    G.Update(0.11)
+    poses = guest_out("phys_pose")
+    assert poses, "guest slot 2 holds the lease but never streamed phys_pose (SelfSlot mismatch)"
+    assert poses[-1].r[11] == 2 and poses[-1].r[2] == 1090, f"bad streamed row {to_py(poses[-1].r)}"
+    assert g_lua.globals().shownAt[9001] is None, "owned toy was overwritten by the host pose"
+
+    # Host receives the slot-2 pose and renews the lease.
+    H.OnPacket(h_lua.table(nType=0x12, nSender=2, tData=wire_roundtrip(h_lua, poses[-1])))
+    o = hs.tHostObjs[handle]
+    assert o.tRemoteRow is not None and o.tRemoteRow[2] == 1090, "host dropped the slot-2 pose"
+
+    # Lease expires with the host's walker standing on its old body: re-seat must wait until it is clear.
+    h_lua.execute(pusher % (1500, 10.0))
+    H.Update(0.6)
+    assert o.tReseat is not None, "lease expiry did not start the re-seat"
+    H.Update(0.05)
+    H.Update(0.05)
+    assert 1001 not in to_list(h_lua.globals().destroyed), "re-seat destroyed the body under the FirstPersonCollider"
+    assert o.nEnt == 1001 and o.tReseat is not None
+    h_lua.execute("entities[1500].x = 30.0")
+    H.Update(0.05)
+    assert 1001 in to_list(h_lua.globals().destroyed) and o.tReseat is None and o.nEnt != 1001
+    assert hs.tEntToHandle[o.nEnt] == handle
+    # A guest never holds slot 0: the solo test guest on a hosting bridge (self=0) still claims as a guest slot.
+    _, G0 = make_vm("client", 0)
+    ok0, slot0, _seq0 = G0.RequestLease(handle)
+    assert ok0 and slot0 == 1, f"guest on a self=0 bridge claimed as slot {slot0}"
+    glog = " | ".join(to_list(g_lua.globals().log))
+    hlog = " | ".join(to_list(h_lua.globals().log))
+    assert "claim sent h=%d slot=2" % handle in glog and "lease granted h=%d slot=2" % handle in glog, glog
+    assert "lease grant h=%d slot=2" % handle in hlog and "lease expire h=%d slot=2" % handle in hlog, hlog
+    assert "waits: walker on old body 1001" in hlog and "re-seat h=%d done 1001" % handle in hlog, hlog
+    print("[test_physicssync] guest slot 2 claim/stream/reseat PASS")
+
+
+def test_guest_reseats_creeping_toy():
+    """G4: a host ball still creeping (under 10 cm, but past the 0.5 cm deadband every row) must still get the guest's
+    body re-seated at the synced pose; a stream that never goes fully quiet used to block the re-seat forever."""
+    h_lua, H = make_vm("host", 0)
+    g_lua, G = make_vm("client", 1)
+    h_lua.execute("entities[1001] = {name='_Prefab en_large_ball_Game 1', pid=nil, x=10.0, y=0.5, z=20.0, fx=0, fy=0, fz=1, ux=0, uy=1, uz=0}")
+    g_lua.execute("entities[9001] = {name='_Prefab en_large_ball_Game 2', pid=nil, x=10.0, y=0.5, z=20.0, fx=0, fy=0, fz=1, ux=0, uy=1, uz=0}")
+    parts = H.BuildRoster()
+    handle = parts[1].a[1][1]
+    G.OnPacket(g_lua.table(nType=0x30, tData=wire_roundtrip(g_lua, parts[1])))
+    m = G.GetStateForTest().tClientObjs[handle]
+    h_lua.execute("entities[1001].x = 22.0")  # host hit it 12 m away; the guest body stays at 10.0
+    for i in range(40):  # 4 s of rows, creeping 0.8 cm per row
+        h_lua.execute("entities[1001].x = entities[1001].x + 0.008")
+        G.OnRows(wire_roundtrip(g_lua, H.TakeRows()))
+        G.Update(0.1)
+        if m.tReseat is not None or m.bReseated:
+            break
+    assert m.tReseat is not None or m.bReseated, "creeping host pose blocked the guest re-seat (ghost body stays)"
+    print("[test_physicssync] creeping toy re-seat PASS")
+
+
+def to_list(t):
+    return [t[i] for i in range(1, len(t) + 1)] if t is not None else []
+
+
 if __name__ == "__main__":
     test_pure_helpers()
     test_two_vm_sync()
     test_row_cap()
+    test_guest_slot2_claim_stream_reseat()
+    test_guest_reseats_creeping_toy()
     print("ALL PHYSICSSYNC OFFLINE TESTS PASSED")
