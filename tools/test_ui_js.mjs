@@ -230,7 +230,7 @@ const { hudRoomCode, hudResyncInfo, playersOf, literal, formatModVersion, parseC
         }
         return out;
     };
-    const hostOnly = ['veh_speed', 'walk_speed', 'visitor_cap', 'mob_sync', 'default_privacy', 'default_role', 'speed_control', 'host_hide_tags'];
+    const hostOnly = ['veh_speed', 'walk_speed', 'default_privacy', 'default_role', 'speed_control', 'host_hide_tags'];
     const asClient = keys(new Menu().renderSettings({ role: 'client' }));
     const asHost = keys(new Menu().renderSettings({ role: 'host' }));
     const asSolo = keys(new Menu().renderSettings({ role: 'none' }));
@@ -240,6 +240,21 @@ const { hudRoomCode, hudResyncInfo, playersOf, literal, formatModVersion, parseC
     }
     for (const k of ['name_tags', 'cam_view', 'hud_ping', 'notifications', 'veh_free_roam']) {
         assert.ok(asClient.includes(k), `guests keep their own setting ${k}`);
+    }
+    // Crowd limit and animal/staff sync only limit what this PC mirrors: every role keeps them, under "This PC".
+    const headers = (node, out = []) => {
+        if (node && typeof node === 'object') {
+            if (node.props && typeof node.props.headerText === 'string') out.push(node.props.headerText);
+            (node.children || []).forEach((c) => headers(c, out));
+        }
+        return out;
+    };
+    for (const role of ['client', 'host', 'none']) {
+        const tree = new Menu().renderSettings({ role });
+        for (const k of ['visitor_cap', 'mob_sync']) {
+            assert.ok(keys(tree).includes(k), `${role} keeps local performance setting ${k}`);
+        }
+        assert.ok(headers(tree).some((h) => h.includes('This PC: Performance')), `${role} sees the This PC: Performance group`);
     }
 }
 
