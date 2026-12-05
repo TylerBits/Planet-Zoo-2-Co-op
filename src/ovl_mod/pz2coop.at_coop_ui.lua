@@ -2,7 +2,10 @@
 -- Solo: hosts a real room and drives the same handler the Esc menu calls; the DLL answers for real. The second player
 -- is a made-up entry in the host's list, so an actual kick / ban of a connected guest is not covered.
 local global = _G
+local api = global.api
 local string = global.string
+local table = global.table
+local type = global.type
 local tostring = global.tostring
 local rawget = global.rawget
 local require = global.require
@@ -113,8 +116,76 @@ Plan.Register = function(ctx)
         Record("cu_ban_only_players", false, "a player who is not in the room was banned")
       end
     end
-    Select("hudcode:" .. (s.cu.bHudCode and "on" or "off"))
-    Next("cu_restore", "streamer:" .. (s.cu.bStreamer and "on" or "off"))
+    SetStage("cu_park")
+  end
+
+  -- Park open/closed (OpenSync): the host's own toggle is sent once; a builder's packet (fake slot 2) is applied without
+  -- bouncing back; a viewer's (slot 1) is refused; a strict guest's own toggle is undone and not sent.
+  local c_nParkPoll = 1.5 -- past OpenSync's 1 s poll
+  local StepPark = function()
+    local park = api.world.GetWorldAPIs().park
+    local p = s.cu.tPark
+    if p == nil then
+      p = {bOpen0 = park:IsParkOpenForGuests() == true, tSent = {}, fnSend = Bridge.SendPacket, sPhase = "cache"}
+      s.cu.tPark = p
+      Bridge.SendPacket = function(_nType, _sFile, _tData)
+        if type(_tData) == "table" and _tData.k == "parkopen" then
+          table.insert(p.tSent, tostring(_tData.o))
+        end
+        return p.fnSend(_nType, _sFile, _tData)
+      end
+      Bridge.InjectMsgForTest({sKind = "event", tData = {event = "players", self = 0, list = {
+        {slot = 0, role = "host", id = "1", name = "Host"}, {slot = 1, role = "viewer", id = c_sGhost, name = "Ghost"},
+        {slot = 2, role = "builder", id = "76561197960265730", name = "Ghost 2"}}}})
+      p.nAt = s.nStageTime
+      return
+    end
+    local nT = s.nStageTime - p.nAt
+    local bOpen = park:IsParkOpenForGuests() == true
+    if p.sPhase == "cache" then
+      if nT >= c_nParkPoll then
+        park:SetParkOpenForGuests(not p.bOpen0)
+        p.sPhase, p.nAt = "own", s.nStageTime
+      end
+    elseif p.sPhase == "own" then
+      if #p.tSent == 0 and nT < c_nParkPoll + 1.5 then
+        return
+      end
+      Record("cu_park_open_sent", #p.tSent == 1 and p.tSent[1] == tostring(not p.bOpen0),
+        "open " .. tostring(p.bOpen0) .. " -> " .. tostring(bOpen) .. " sent=[" .. table.concat(p.tSent, ",") .. "]")
+      p.nSent = #p.tSent
+      Bridge.InjectMsgForTest({sKind = "packet", nType = 0x30, nSender = 2, tData = {k = "parkopen", o = p.bOpen0}})
+      p.sPhase, p.nAt = "builder", s.nStageTime
+    elseif p.sPhase == "builder" then
+      if nT < c_nParkPoll + 1.0 then
+        return
+      end
+      Record("cu_park_open_applied", bOpen == p.bOpen0 and #p.tSent == p.nSent,
+        "builder sent open=" .. tostring(p.bOpen0) .. " now=" .. tostring(bOpen) .. " sent back=" .. (#p.tSent - p.nSent))
+      p.nSent = #p.tSent
+      Bridge.InjectMsgForTest({sKind = "packet", nType = 0x30, nSender = 1, tData = {k = "parkopen", o = not p.bOpen0}})
+      p.sPhase, p.nAt = "viewer", s.nStageTime
+    elseif p.sPhase == "viewer" then
+      if nT < c_nParkPoll + 1.0 then
+        return
+      end
+      Record("cu_park_open_viewer_refused", bOpen == p.bOpen0 and #p.tSent == p.nSent,
+        "viewer sent open=" .. tostring(not p.bOpen0) .. " now=" .. tostring(bOpen))
+      Bridge.SetStrictGuestOverride(true)
+      park:SetParkOpenForGuests(not p.bOpen0)
+      p.sPhase, p.nAt = "guest", s.nStageTime
+    elseif p.sPhase == "guest" then
+      if nT < c_nParkPoll + 1.0 then
+        return
+      end
+      Bridge.SetStrictGuestOverride(nil)
+      Bridge.SendPacket = p.fnSend
+      Record("cu_park_open_guest_readonly", bOpen == p.bOpen0 and #p.tSent == p.nSent,
+        "guest toggled to " .. tostring(not p.bOpen0) .. ", now=" .. tostring(bOpen) .. " sent=" .. (#p.tSent - p.nSent))
+      park:SetParkOpenForGuests(p.bOpen0)
+      Select("hudcode:" .. (s.cu.bHudCode and "on" or "off"))
+      Next("cu_restore", "streamer:" .. (s.cu.bStreamer and "on" or "off"))
+    end
   end
 
   local StepRestore = function()
@@ -132,6 +203,7 @@ Plan.Register = function(ctx)
     cu_shown = StepShown,
     cu_players = StepPlayers,
     cu_refused = StepRefused,
+    cu_park = StepPark,
     cu_restore = StepRestore,
   }
 end

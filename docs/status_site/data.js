@@ -632,6 +632,26 @@ window.STATUS={
      "fullstate": "Offline Only"
     },
     {
+     "feature": "Park open & spawner toggles",
+     "state": "Live Solo",
+     "kind": "b",
+     "pct": 80,
+     "note": "Host & Builders sync, Guests read-only; solo verified; needs 2-PC",
+     "done": [
+      "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
+      "Host & Builders toggle, Guests read-only (own toggle undone).",
+      "Sent on change only, spawner found by position.",
+      "The join save already keeps both states (live probe).",
+      "coop_ui cu_park_open_* + mirror_place mp_spawner_toggle PASS solo."
+     ],
+     "left": [
+      "Confirm between two real Steam PCs.",
+      "Needs 2-PC."
+     ],
+     "full": "Park open/closed & guest spawner open toggles (0x30, pz2coop.opensync.lua)",
+     "fullstate": "Live Solo"
+    },
+    {
      "feature": "Conservation Credits overwrite",
      "state": "Blocked / Planned",
      "kind": "o",

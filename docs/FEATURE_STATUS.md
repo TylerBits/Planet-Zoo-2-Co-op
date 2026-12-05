@@ -68,6 +68,7 @@ Snapshot of every feature's verification state and estimated completion percenta
 | Park Reputation overlay (`SIM-03`) | Live Solo / Offline | **80%** | Host overlay live; guest side offline-only, needs 2-PC |
 | Apparent Time-of-Day lighting sync (`SIM-01`) | Live Solo | **75%** | Lighting synced live; **no sim-clock setter**, so guest HUD clock can still differ |
 | Research tier unlocks (`0x30`, `pz2coop.researchsync.lua`) | Offline Only | **70%** | Needs live & 2-PC verification |
+| Park open/closed & guest spawner open toggles (`0x30`, `pz2coop.opensync.lua`) | Live Solo | **80%** | Host & Builders toggle, Guests read-only (own toggle undone); sent on change only, spawner found by position; the join save already keeps both states (live probe); `coop_ui` `cu_park_open_*` + `mirror_place` `mp_spawner_toggle` PASS solo; needs 2-PC |
 | Conservation Credits overwrite | Blocked / Planned | **0%** | No engine setter exists (`tWorldAPIs.money` only has `ModifyCash`) |
 
 ---

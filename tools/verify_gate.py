@@ -68,6 +68,7 @@ PLAN_RULES = {
     "src/ovl_mod/pz2coop.careersync.lua": ["animal_career"],
     "src/ovl_mod/pz2coop.researchsync.lua": ["animal_career"],
     "src/ovl_mod/pz2coop.driftsync.lua": ["guest_resync"],
+    "src/ovl_mod/pz2coop.opensync.lua": ["mirror_place", "coop_ui"],
     # Pure logic covered by pz2coop_selftest: no plan, only a current offline stamp.
     "src/proxy_dll/coop_prefs.hpp": [],
     "src/proxy_dll/lz4_codec.hpp": [],
