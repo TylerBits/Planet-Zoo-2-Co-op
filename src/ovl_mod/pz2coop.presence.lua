@@ -623,6 +623,16 @@ do
     return true
   end
 
+  -- Labels the widget really holds (vanilla ui.billboardedui.billboardedwidgetlabels nLabelCount); nil when unknown.
+  local DrawnLabels = function(_manager, _nType)
+    local t = _manager.tActiveWidgetObjects
+    if type(t) ~= "table" then
+      return nil
+    end
+    local w = t[_nType]
+    return w == nil and 0 or w.nLabelCount
+  end
+
   local ClearCoopLabels = function()
     if not s.bLabelsPushed then
       return
@@ -679,7 +689,13 @@ do
         nOpacity = 0.5}
     end
     if s.bLabelsPushed and CoopLabelsEqual(mux.tCoopData, tLabels) then
-      return
+      -- The engine can rebuild the label context without the mux (resync/world reload): an idle friend's tag then
+      -- stayed "pushed" but undrawn. Resend every slot the widget lost.
+      local nDrawn = DrawnLabels(manager, nType)
+      if nDrawn == nil or nDrawn >= mux.nLastV + mux.nLastC then
+        return
+      end
+      mux.nMaxInfo = math.min(mux.nMaxInfo, nDrawn)
     end
     mux.tCoopData = tLabels
     mux.tCoopInfo = tLabels

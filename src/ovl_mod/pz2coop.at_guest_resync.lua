@@ -8,6 +8,8 @@ local string = global.string
 local tostring = global.tostring
 local tonumber = global.tonumber
 local rawget = global.rawget
+local pcall = global.pcall
+local api = global.api
 local require = global.require
 local Bridge = require("PZ2Coop.Bridge")
 
@@ -33,6 +35,23 @@ Plan.Register = function(ctx)
   local Counts = function()
     local b = rawget(global, "__PZ2CoopBridgeState") or {}
     return b.nGuestResyncTaken or 0, b.nGuestResyncRefused or 0
+  end
+
+  -- P1-C: the friend's (loopback mirror's) name tag as the label widget draws it.
+  local Tag = function()
+    local P = require("PZ2Coop.Presence")
+    local st = P.GetLabelMuxState()
+    local nLbl = -1
+    pcall(function()
+      local m = api.world.GetScript(api.world.GetActive()).tEnvironment:RequireInterface(
+        "Interfaces.IUIBillboardWidgetsManager")
+      local w = m.tActiveWidgetObjects and m.tActiveWidgetObjects[api.world.GetWorldAPIs().billboardwidgets.WidgetType_WidgetLabel]
+      nLbl = w and w.nLabelCount or 0
+    end)
+    local bOk = P.GetLabelPos(0) ~= nil and st ~= nil and st.nLastC >= 1 and st.bActive and nLbl >= st.nLastV + st.nLastC
+    return bOk, string.format("pos=%s C=%s V=%s active=%s pushed=%s nLbl=%d", tostring(P.GetLabelPos(0) ~= nil),
+      tostring(st and st.nLastC), tostring(st and st.nLastV), tostring(st and st.bActive),
+      tostring(st and st.bLabelsPushed), nLbl)
   end
 
   local HostSpeed = function()
@@ -64,6 +83,7 @@ Plan.Register = function(ctx)
           "host=" .. gr.nHost .. " forced=" .. gr.nDrift .. " held=" .. tostring(HostSpeed()) ..
           " applied=" .. tostring(Applied()))
         gr.nTaken, gr.nRefused = Counts()
+        gr.bTagBefore, gr.sTagBefore = Tag()
         -- The button, pressed twice 0.6 s apart (past pz2coop.ui.lua's 0.3 s click debounce): the host takes the
         -- first and refuses the second (5 s throttle).
         Select("requestresync")
@@ -98,6 +118,12 @@ Plan.Register = function(ctx)
         Record("gr_snapshot_reload", false, "the zoo never came back")
         return Finish()
       end
+    elseif gr.sPhase == "rebuild" then
+      if nT >= 2.0 then
+        local bTag, sTag = Tag()
+        Record("gr_nametag_context_rebuild", gr.bCleared and bTag, "native clear=" .. tostring(gr.bCleared) .. " " .. sTag)
+        Finish()
+      end
     elseif nT >= c_nSettle then
       Record("gr_snapshot_reload", true, "zoo replaced by the host's snapshot and back up")
       Record("gr_veh_speed_reconverged", HostSpeed() == gr.nHost and Applied() == gr.nHost,
@@ -105,7 +131,16 @@ Plan.Register = function(ctx)
       local m = require("Managers.PZ2CoopManager").GetActive()
       local nLedgers = m and m.nLedgerCount or 0
       Record("gr_ledger_after_snapshot", nLedgers >= 1, "ledgers sent since the reload=" .. nLedgers)
-      Finish()
+      local bTag, sTag = Tag()
+      Record("gr_nametag_after_resync", gr.bTagBefore and bTag, "before(" .. gr.sTagBefore .. ") after(" .. sTag .. ")")
+      -- The engine rebuilds the label widget context on its own (world reload, UI reload): the native clear skips
+      -- the co-op mux, so its cache still says "pushed" while nothing is drawn. The idle friend must get its tag back.
+      local bCleared = pcall(function()
+        local mgr = api.world.GetScript(api.world.GetActive()).tEnvironment:RequireInterface(
+          "Interfaces.IUIBillboardWidgetsManager")
+        mgr.__pz2CoopLabelMux.fnOrigClear(mgr, api.world.GetWorldAPIs().billboardwidgets.WidgetType_WidgetLabel, true)
+      end)
+      gr.bCleared, gr.sPhase, gr.nAt = bCleared, "rebuild", s.nStageTime
     end
   end
 
