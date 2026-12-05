@@ -75,6 +75,8 @@ local c_nSettleM = 0.1         -- streamed pose moves under this count as settle
 local c_nReseatGap = 1.0       -- s between re-seat attempts of one object
 local c_nClaimPending = 0.6    -- s after a local claim during which host poses never overwrite the kicked body
 local c_nPusherClearM = 2.0    -- a re-seat destroys the old body only when the FirstPersonCollider is this far off
+local c_nReseatWaitMax = 3.0   -- s a loaded re-seat waits for the walker; then the new body is dropped (no double body)
+local c_nRefusedGlide = 0.35   -- s glide from the locally kicked pose back to the host pose when a claim lapses
 local c_nClaimSpeed = 1.0      -- m/s of local Havok motion near our walker that claims the toy (frame-rate independent)
 
 local s = {
@@ -503,24 +505,56 @@ end
 -- Swaps in the re-seated body once it has loaded; the old one stays drawn until then.
 -- Destroying a Havok body the kinematic FirstPersonCollider overlaps in the same tick risks a crash, so the swap
 -- waits until the walker is c_nPusherClearM away (the new body stays loaded meanwhile).
+local PusherNear = function(_tWorld, _nEnt)
+  local v = s.vPusher
+  if v == nil or _tWorld == nil then
+    return false
+  end
+  local bW, tr = pcall(_tWorld.transform.CalculateWorldTransform, _tWorld.transform, _nEnt)
+  if not bW or tr == nil then
+    return false
+  end
+  local x, y, z = VecXYZ(tr:GetPos())
+  return (x - v:GetX()) ^ 2 + (y - v:GetY()) ^ 2 + (z - v:GetZ()) ^ 2 < c_nPusherClearM * c_nPusherClearM
+end
+
+-- Pure decision for a loaded re-seat: "swap" (destroy old), "wait" or "abort" (destroy the new body, keep the old).
+-- Waiting keeps two solid bodies, so it is capped: after c_nReseatWaitMax the new body goes unless the walker is on
+-- it too (then neither body can be destroyed safely; the walker moving 2 m off either ends the wait).
+PhysicsSync.ReseatAction = function(_bOldNear, _bNewNear, _nWaited)
+  if not _bOldNear then
+    return "swap"
+  end
+  if _nWaited >= c_nReseatWaitMax and not _bNewNear then
+    return "abort"
+  end
+  return "wait"
+end
+
 local FinishReseat = function(_nHandle, _m, _tMap, _tWorld)
   local bDone, bReady = pcall(api.entity.HaveRequestsCompleted, _m.tReseat.oToken)
   if not bDone or bReady ~= true then
     return false
   end
-  local v = s.vPusher
-  if v ~= nil and _tWorld ~= nil then
-    local bW, tr = pcall(_tWorld.transform.CalculateWorldTransform, _tWorld.transform, _m.nEnt)
-    if bW and tr ~= nil then
-      local x, y, z = VecXYZ(tr:GetPos())
-      if (x - v:GetX()) ^ 2 + (y - v:GetY()) ^ 2 + (z - v:GetZ()) ^ 2 < c_nPusherClearM * c_nPusherClearM then
-        if not _m.tReseat.bWaitLogged then
-          _m.tReseat.bWaitLogged = true
-          Log(string.format("re-seat h=%s waits: walker on old body %s", tostring(_nHandle), tostring(_m.nEnt)))
-        end
-        return false
-      end
+  local tR = _m.tReseat
+  local bOldNear = PusherNear(_tWorld, _m.nEnt)
+  tR.nWaitAt = tR.nWaitAt or s.nClock
+  local sAct = PhysicsSync.ReseatAction(bOldNear, bOldNear and PusherNear(_tWorld, tR.nEnt), s.nClock - tR.nWaitAt)
+  if sAct == "wait" then
+    if not tR.bWaitLogged then
+      tR.bWaitLogged = true
+      Log(string.format("re-seat h=%s waits: walker on old body %s", tostring(_nHandle), tostring(_m.nEnt)))
     end
+    return false
+  elseif sAct == "abort" then
+    -- The old body stays authoritative where the walker holds it; the normal re-seat path retries after the gap.
+    pcall(api.entity.DestroyEntity, tR.nEnt)
+    s.tReseating[tR.nEnt] = nil
+    _m.tReseat = nil
+    _m.nReseatAt = s.nClock
+    Log(string.format("re-seat h=%s aborted after %.1fs: walker stays on %s, dropped %s", tostring(_nHandle),
+      c_nReseatWaitMax, tostring(_m.nEnt), tostring(tR.nEnt)))
+    return false
   end
   pcall(api.entity.DestroyEntity, _m.nEnt)
   Log(string.format("re-seat h=%s done %s -> %s", tostring(_nHandle), tostring(_m.nEnt), tostring(_m.tReseat.nEnt)))
@@ -999,6 +1033,7 @@ local GuestUpdate = function(_nDt, _tWorld)
           end
         end
 
+        local bHeldNow = ClaimHeld(m, nSelf)
         if m.nOwner == nSelf then
           -- We hold the active lease: stream our local Havok pose to Host at 10 Hz.
           if bSendPoseTick then
@@ -1007,7 +1042,15 @@ local GuestUpdate = function(_nDt, _tWorld)
               SendGuest({k = "phys_pose", h = nHandle, r = tRow})
             end
           end
-        elseif m.tFrom ~= nil and m.tTo ~= nil and not ClaimHeld(m, nSelf) then
+        elseif m.tFrom ~= nil and m.tTo ~= nil and not bHeldNow then
+          if m.bHeld then
+            -- A claim lapsed unanswered or refused (or the lease ended): glide from where the kick left the body
+            -- instead of snapping it to the host pose in one frame.
+            local tSim = PhysicsSync.DequantizePose(ReadEntityRow(_tWorld, nHandle, m.nEnt, 0, 0))
+            if tSim ~= nil then
+              m.tFrom, m.nAt, m.nDur = tSim, s.nClock, c_nRefusedGlide
+            end
+          end
           -- Smoothly interpolate and overlay authoritative pose.
           local nAlpha = m.nDur > 0 and ((s.nClock - m.nAt) / m.nDur) or 1
           local tCur = PhysicsSync.InterpolatePose(m.tFrom, m.tTo, nAlpha)
@@ -1018,6 +1061,7 @@ local GuestUpdate = function(_nDt, _tWorld)
               TransformQ.FromOrPos(q, Vector3:new(tCur[1], tCur[2], tCur[3])))
           end
         end
+        m.bHeld = bHeldNow
       end
     end
   end

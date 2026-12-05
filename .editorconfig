@@ -1,0 +1,4 @@
+root = true
+
+[*.lua]
+end_of_line = lf
