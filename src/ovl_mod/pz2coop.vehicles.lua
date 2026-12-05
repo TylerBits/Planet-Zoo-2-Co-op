@@ -262,6 +262,8 @@ local ShowToast = function(_sText, _sColour)
   end)
 end
 
+Vehicles.ShowToast = ShowToast
+
 -- ---- seat geometry & calibration (pure math helpers exported for offline tests) ------------------
 
 -- Computes calibrated 4-seat local offsets (driver SeatDriver, passenger $OnRideSitIdle root, door prompt, 1P eye,

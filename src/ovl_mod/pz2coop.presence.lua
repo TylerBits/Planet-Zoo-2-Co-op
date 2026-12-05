@@ -2074,6 +2074,57 @@ local IsPathDeckAt = function(_nX, _nY, _nZ)
   return bOk and bDeck == true
 end
 
+Presence.IsPathDeckAt = IsPathDeckAt
+
+-- #5: nearest walkable path-deck point to (x, y, z) within 128 m. Path volumes come from a growing cylinder (8, 32,
+-- 128 m); the closest point of each outline edge is stepped 0.75 m across that edge onto the deck (nav mesh checked),
+-- so the player never lands in a railing. nil = no path that close.
+-- ponytail: 64 hits per query; in a very dense park the true nearest volume can fall past that cap at 128 m.
+Presence.FindNearestPathPoint = function(_nX, _nY, _nZ)
+  local tWorld = WorldAPIs()
+  local sp, vol = tWorld and tWorld.spatial, tWorld and tWorld.volumes
+  if sp == nil or vol == nil or sp.CylinderQuery == nil or type(sp.Flag_Path) ~= "number" or
+    vol.GetVolumeIDFromEntityID == nil or vol.GetVolumeOutline == nil then
+    return nil
+  end
+  for _, nR in ipairs({8, 32, 128}) do
+    local bQ, tHits = pcall(sp.CylinderQuery, sp, Vector3:new(_nX, _nY - 40, _nZ), Vector3:new(_nX, _nY + 40, _nZ),
+      nR, sp.Flag_Path, 0, 64)
+    local tCand, tVols = {}, {}
+    for _, nEnt in ipairs(bQ and type(tHits) == "table" and tHits or {}) do
+      local bV, nVol = pcall(vol.GetVolumeIDFromEntityID, vol, nEnt)
+      if bV and nVol ~= nil and not tVols[nVol] then
+        tVols[nVol] = true
+        local bO, tOut = pcall(vol.GetVolumeOutline, vol, nVol)
+        for i = 1, bO and type(tOut) == "table" and #tOut or 0 do
+          local a, c = tOut[i], tOut[i % #tOut + 1]
+          if type(a) == "table" and type(c) == "table" and a.vPos ~= nil and c.vPos ~= nil then
+            local ax, ay, az = a.vPos:GetX(), a.vPos:GetY(), a.vPos:GetZ()
+            local dx, dy, dz = c.vPos:GetX() - ax, c.vPos:GetY() - ay, c.vPos:GetZ() - az
+            local nL2 = dx * dx + dz * dz
+            if nL2 > 1e-4 then
+              local u = math.max(0, math.min(1, ((_nX - ax) * dx + (_nZ - az) * dz) / nL2))
+              local px, pz, nL = ax + dx * u, az + dz * u, math.sqrt(nL2)
+              tCand[#tCand + 1] = {d = (px - _nX) ^ 2 + (pz - _nZ) ^ 2, x = px, y = ay + dy * u, z = pz,
+                nx = -dz / nL, nz = dx / nL}
+            end
+          end
+        end
+      end
+    end
+    table.sort(tCand, function(p, q) return p.d < q.d end)
+    for i = 1, math.min(#tCand, 12) do
+      local c = tCand[i]
+      for _, k in ipairs({0.75, -0.75}) do
+        if IsPathDeckAt(c.x + c.nx * k, c.y, c.z + c.nz * k) then
+          return c.x + c.nx * k, c.y, c.z + c.nz * k
+        end
+      end
+    end
+  end
+  return nil
+end
+
 -- Railing collision for the move (sx, sz)->(rx, rz) of a body whose feet are at _nFeetY: closed railing edges near the
 -- move slide it like closed door slabs.
 local ResolveRailingCollision = function(_nSx, _nSz, _nRx, _nRz, _nFeetY)
@@ -4094,6 +4145,55 @@ Presence.TeleportToPoint = function(_nX, _nY, _nZ, _nYaw)
   return bOk
 end
 
+-- #5: hold R (vanilla's vehicle "Vehicle_Respawn" key) in Explore for 0.7 s: back onto the nearest path, or to the
+-- park entrance when no path is within 128 m.
+local c_nHoldRSecs = 0.7
+
+Presence.ReturnToPath = function()
+  local cmm = WorldAPIs().CameraModeManager
+  local bOk, vCam, vYPR = pcall(cmm.GetPosYPRZoom, cmm)
+  if not bOk or vCam == nil then
+    return false
+  end
+  local nH = WalkingHeight()
+  local px, py, pz = Presence.FindNearestPathPoint(vCam:GetX(), vCam:GetY() - nH, vCam:GetZ())
+  if px == nil then
+    Log("hold R: no path within 128 m, back to the park entrance")
+    return Presence.TeleportToEntrance(), "entrance"
+  end
+  Log(string.format("hold R: back to the path at %.2f, %.2f, %.2f", px, py, pz))
+  return TeleportLocalToEyePose(Vector3:new(px, py + nH, pz), Vector3:new(vYPR ~= nil and vYPR:GetX() or 0, 0, 0)), "path"
+end
+
+Presence.StepHoldR = function(_bDown, _nDt)
+  if not _bDown then
+    s.nHoldR, s.bHoldRFired = nil, nil
+    return
+  end
+  if s.bHoldRFired then
+    return
+  end
+  if s.nHoldR == nil then
+    s.nHoldR = 0
+    pcall(function() require("PZ2Coop.Vehicles").ShowToast("Keep holding R to return to the nearest path") end)
+  end
+  s.nHoldR = s.nHoldR + _nDt
+  if s.nHoldR >= c_nHoldRSecs then
+    s.bHoldRFired = true
+    local bOk, sTo = Presence.ReturnToPath()
+    s.sHoldRResult = bOk and sTo or "failed"
+  end
+end
+
+-- Autotest: stands in for the R key.
+Presence.SimulateHoldR = function(_bDown)
+  s.bTestHoldR = _bDown == true
+end
+
+Presence.GetHoldRResult = function()
+  return s.sHoldRResult
+end
+
 Presence.EnforceStrictGuestMode = function(_bToEntrance)
   if not IsStrictGuest() then
     return false
@@ -4187,6 +4287,33 @@ local InstallStrictGuestWraps = function()
           return
         end
         return fnOrigExit(self, ...)
+      end
+    end
+    -- #5: hold R in Explore (see Presence.StepHoldR). The key is vanilla's vehicle respawn action, given its own
+    -- keyboard context while walking; ignored while a full-screen menu pauses the HUD.
+    if type(WalkingCameraUIMode.Advance) == "function" and type(WalkingCameraUIMode.TransitionOut) == "function" then
+      local fnOrigAdv, fnOrigOut = WalkingCameraUIMode.Advance, WalkingCameraUIMode.TransitionOut
+      WalkingCameraUIMode.Advance = function(self, _nDt, _nUnscaledDt, ...)
+        local r = fnOrigAdv(self, _nDt, _nUnscaledDt, ...)
+        pcall(function()
+          local inp = self.tWorldAPIs and self.tWorldAPIs.InputManager
+          if inp ~= nil and not self.bPZ2CoopHoldR then
+            self.bPZ2CoopHoldR = true
+            inp:CreateKeyboardTemporaryContext("PZ2CoopExploreHoldR", {tButtons = {Vehicle_Respawn = "Vehicle_Respawn"}}, 40)
+          end
+          local bPaused = self.mainHUD ~= nil and self.mainHUD:GetFullScreenUIPause() == true
+          local bDown = s.bTestHoldR == true or (not bPaused and inp ~= nil and inp:GetKeyDown("Vehicle_Respawn") == true)
+          Presence.StepHoldR(bDown, tonumber(_nUnscaledDt) or tonumber(_nDt) or 0)
+        end)
+        return r
+      end
+      WalkingCameraUIMode.TransitionOut = function(self, ...)
+        if self.bPZ2CoopHoldR then
+          self.bPZ2CoopHoldR = nil
+          pcall(function() self.tWorldAPIs.InputManager:RemoveKeyboardTemporaryContext("PZ2CoopExploreHoldR") end)
+        end
+        Presence.StepHoldR(false, 0)
+        return fnOrigOut(self, ...)
       end
     end
   end
