@@ -1556,6 +1556,14 @@ Bridge.Pump = function(_nDeltaTime)
           ((s.sRole == "client" and tMsg.tData.slot == s.nSelfSlot) or s.bLoopback) then
         s.nHostVehSpeed = nVspd
       end
+      -- Host room flags (name tags hidden, walk speed): the same as "hostflags", from the snapshot's first frame.
+      local nWspd = type(tMsg.tData.wspd) == "number" and math.floor(tMsg.tData.wspd + 0.5) or nil
+      if nWspd ~= nil and nWspd >= 50 and nWspd <= 250 and
+          ((s.sRole == "client" and tMsg.tData.slot == s.nSelfSlot) or s.bLoopback) then
+        s.nHostWalkSpeed = nWspd
+        s.bHostHideTags = tMsg.tData.htags == true
+        s.nBaseFlags = (s.nBaseFlags or 0) + 1
+      end
     elseif tMsg.nType == c_nPresenceAvatar and type(tMsg.tData) == "table" and tMsg.tData.k == "session" and
         tMsg.tData.op == "hostflags" then
       -- P2-2: the host's room-wide switches, re-sent every second (only the host sends them, see IsAllowedFromSender).

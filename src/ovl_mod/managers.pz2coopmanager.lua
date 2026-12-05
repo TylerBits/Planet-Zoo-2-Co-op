@@ -865,11 +865,16 @@ PZ2CoopManager._StartSaveJob = function(self)
         -- Which edits that save holds, and the host's vehicle speed multiplier (a setting, not in the save).
         local tPrefs = Bridge.GetPrefs()
         local nVspd = tonumber(tPrefs and tPrefs.veh_speed) or 100
+        -- Room flags too (also re-sent every second as "hostflags"), so the guest has them from its first frame.
+        local bTags = tPrefs ~= nil and tPrefs.host_hide_tags == true
+        local nWspd = math.max(50, math.min(250, math.floor((tonumber(tPrefs and tPrefs.walk_speed) or 100) + 0.5)))
         for nSlot in pairs(tTo) do
-          Bridge.SendPacket(c_nSessionPacket, nil, {k = "session", op = "base", slot = nSlot, b = tBase, vspd = nVspd})
+          Bridge.SendPacket(c_nSessionPacket, nil,
+            {k = "session", op = "base", slot = nSlot, b = tBase, vspd = nVspd, htags = bTags, wspd = nWspd})
         end
         if Bridge.IsLoopback() then -- solo test: the looped-back "guest" takes the multiplier as a guest would
-          Bridge.SendPacket(c_nSessionPacket, nil, {k = "session", op = "base", slot = 0, vspd = nVspd})
+          Bridge.SendPacket(c_nSessionPacket, nil,
+            {k = "session", op = "base", slot = 0, vspd = nVspd, htags = bTags, wspd = nWspd})
         end
         self.bLedgerDirty = true
         self.nSaveTo = 0 -- sent: nothing to take back
