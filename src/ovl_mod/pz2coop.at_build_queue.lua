@@ -20,7 +20,7 @@ local H = require("PZ2Coop.AT_Helpers")
 local Plan = module(...)
 
 local c_nHoldFor = 4.0 -- s the pretend blueprint tool stays open
-local c_nSettleFor = 15.0 -- s for place + delete once it closed
+local c_nSettleFor = 15.0 -- s cap for place + delete once it closed
 local c_nProbeFor = 3.0
 local c_nFloodLines, c_nFloodLineBytes = 110, 900 -- ~100 KB in one frame; the Lua -> DLL ring holds 64 KB
 local c_nBusyFor = 35.0 -- longer than the 30 s after which a remote part used to be given up
@@ -73,7 +73,10 @@ Plan.Register = function(ctx)
         bq.sPhase, bq.nAt = "settle", s.nStageTime
       end
     elseif bq.sPhase == "settle" then
-      if nT >= c_nSettleFor then
+      -- Done early once the place and the delete both applied and nothing is queued; the leftover probe below
+      -- still checks that no copy stands, so a delete that overtook its place still fails.
+      local bApplied = Stat("applied group") > bq.nPlaced and Stat("applied group delete") > bq.nDeleted
+      if (bApplied and BuildSync.IsIdle()) or nT >= c_nSettleFor then
         -- A second delete must find nothing any more.
         bq.nFailedBefore = Stat("apply failed")
         bq.nDeletedBefore = Stat("applied group delete")
