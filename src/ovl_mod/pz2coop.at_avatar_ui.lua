@@ -682,8 +682,28 @@ Plan.Register = function(ctx)
           m.manager:SetBillboardWidgetUIInfo(m.nType, i, tItem)
         end
         m.manager:SetBillboardWidgetData(m.nType, m.tMock)
-        tPrefs.name_tags = "onfoot"
-        m.sPhase, m.t = "onfoot", s.nStageTime
+        -- P2-2: the host's "hide name tags for everyone" switch (the looped-back flag stands in for the guest's).
+        tPrefs.host_hide_tags = true
+        m.sPhase, m.t = "hosthide", s.nStageTime
+      end
+      return
+    end
+    if m.sPhase == "hosthide" or m.sPhase == "hostshow" then
+      if s.nStageTime - m.t >= 1.5 then
+        local B = require("PZ2Coop.Bridge")
+        local st = Presence().GetLabelMuxState()
+        local bFlag = B.GetHostHideTags ~= nil and B.GetHostHideTags() == true
+        local sGot = string.format("C=%s flag=%s", tostring(st and st.nLastC), tostring(bFlag))
+        if m.sPhase == "hosthide" then
+          m.sHide, m.bHideOk = sGot, st ~= nil and st.nLastC == 0 and bFlag
+          tPrefs.host_hide_tags = false
+          m.sPhase, m.t = "hostshow", s.nStageTime
+        else
+          Record("label_host_hide_all", m.bHideOk and st ~= nil and st.nLastC >= 1 and not bFlag,
+            "local name_tags=always; host hide(" .. m.sHide .. ") host show(" .. sGot .. ")")
+          tPrefs.name_tags = "onfoot"
+          m.sPhase, m.t = "onfoot", s.nStageTime
+        end
       end
       return
     end

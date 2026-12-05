@@ -74,6 +74,12 @@ int main(int argc, char** argv) {
         }
         check(!back.ban(5, "late") && back.ban(8, "known"), "full ban list refuses new bans");
 
+        // P2-2: the host's "hide name tags for everyone" switch survives a save; off by default.
+        pz2::CoopPrefs tags;
+        check(!tags.hostHideTags && tags.setOption("host_hide_tags", "1") && pz2::CoopPrefs::parse(tags.serialize()).hostHideTags &&
+                  !pz2::CoopPrefs::parse(pz2::CoopPrefs().serialize()).hostHideTags,
+              "host_hide_tags round-trip");
+
         // Role on joining: guest, unless a Steam friend or made builder before (and not made a guest since).
         pz2::CoopPrefs roles;
         check(!roles.joinsAsBuilder(5, false) && roles.joinsAsBuilder(5, true), "strangers join as guests, friends as builders");

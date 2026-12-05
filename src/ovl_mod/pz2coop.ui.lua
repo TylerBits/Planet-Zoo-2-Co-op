@@ -182,6 +182,7 @@ local c_tBoolOptions = {
   veh_auto_gates = true,
   sprint_fov = true,
   mob_sync = true,
+  host_hide_tags = true,
 }
 local c_tVisitorCaps = {[0] = true, [50] = true, [100] = true, [200] = true}
 
