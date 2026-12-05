@@ -306,8 +306,10 @@ def ensure_fixtures(plan: str, coop_dir: pathlib.Path, backup_dir: pathlib.Path 
             shutil.copyfile(target, backup)
 
 
-def save_path_fixture(coop_dir: pathlib.Path, backup_dir: pathlib.Path | None = None) -> str:
-    """Newest valid path_<n>.bin (a path the player drew while hosting) -> test_path.bin + build/fixtures backup."""
+def save_path_fixture(coop_dir: pathlib.Path, backup_dir: pathlib.Path | None = None, name: str = "test_path.bin") -> str:
+    """Newest valid path_<n>.bin (a path the player drew while hosting) -> <name> + build/fixtures backup."""
+    if name not in ("test_path.bin", "test_stairs.bin"):
+        sys.exit(f"[live_test] unknown fixture name {name!r}")
     backup_dir = backup_dir or ROOT / verify_gate.FIXTURE_BACKUP_REL
     found = sorted(coop_dir.glob("path_*.bin"), key=lambda p: p.stat().st_mtime, reverse=True)
     if not found:
@@ -317,12 +319,12 @@ def save_path_fixture(coop_dir: pathlib.Path, backup_dir: pathlib.Path | None = 
         chunks = fixture_chunk_count(newest.read_bytes())
     except ValueError as exc:
         sys.exit(f"[live_test] {newest.name} is not a usable path blueprint: {exc}")
-    shutil.copyfile(newest, coop_dir / "test_path.bin")
+    shutil.copyfile(newest, coop_dir / name)
     backup_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(newest, backup_dir / "test_path.bin")
+    shutil.copyfile(newest, backup_dir / name)
     age = time.time() - newest.stat().st_mtime
-    return (f"[live_test] test_path.bin <- {newest.name} ({chunks} chunks, saved {age:.0f}s ago); "
-            f"backup {backup_dir / 'test_path.bin'}")
+    return (f"[live_test] {name} <- {newest.name} ({chunks} chunks, saved {age:.0f}s ago); "
+            f"backup {backup_dir / name}")
 
 
 def build_trigger(plan: str, run_id: str, coop_dir: pathlib.Path, stop_on_fail: bool,
@@ -678,15 +680,16 @@ def main() -> int:
     parser.add_argument("--case", default=None, help="Run only this case of the plan (hot run: never stamped)")
     parser.add_argument("--hot-logic", default=None,
                         help="Swap a pure src/ovl_mod/pz2coop.*_logic.lua into the running game, then run --plan")
-    parser.add_argument("--save-path-fixture", action="store_true",
-                        help="Newest <game>/PZ2Coop/path_*.bin -> test_path.bin + build/fixtures backup, then exit")
+    parser.add_argument("--save-path-fixture", nargs="?", const="test_path.bin", default=None,
+                        help="Newest <game>/PZ2Coop/path_*.bin -> test_path.bin (or test_stairs.bin) + "
+                             "build/fixtures backup, then exit")
     args = parser.parse_args()
 
     if args.save_path_fixture:
         game = find_game_dir()
         if game is None:
             sys.exit("Planet Zoo 2 installation not found")
-        print(save_path_fixture(pathlib.Path(game) / "PZ2Coop"))
+        print(save_path_fixture(pathlib.Path(game) / "PZ2Coop", name=args.save_path_fixture))
         return 0
 
     eval_code: str | None = args.eval_code
