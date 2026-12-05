@@ -660,6 +660,28 @@ Plan.Register = function(ctx)
       if s.nStageTime - m.t >= 0.6 then
         m.stAlways = st
         m.nLabelCountAlways = w and w.nLabelCount or -1
+        -- P1-C: vanilla fills the whole 64-label atlas; the friend's tag must keep its slot.
+        local V = require("Vector3")
+        local tBig = {}
+        for i = 1, 64 do
+          tBig[i] = {sLabel = "[STRING_LITERAL:Value=|v" .. i .. "|]", vPos = V:new(i, 0, 0), nOpacity = 0.8}
+          m.manager:SetBillboardWidgetUIInfo(m.nType, i, tBig[i])
+        end
+        m.manager:SetBillboardWidgetData(m.nType, tBig)
+        m.sPhase, m.t = "atlas", s.nStageTime
+      end
+      return
+    end
+    if m.sPhase == "atlas" then
+      if s.nStageTime - m.t >= 0.4 then
+        local st = Presence().GetLabelMuxState()
+        local bFriend = Presence().GetLabelPos(0) ~= nil
+        Record("label_atlas_keeps_player_tag", bFriend and st ~= nil and st.nLastC >= 1 and st.nLastV + st.nLastC <= 64,
+          string.format("friend=%s V=%s C=%s", tostring(bFriend), tostring(st and st.nLastV), tostring(st and st.nLastC)))
+        for i, tItem in ipairs(m.tMock) do
+          m.manager:SetBillboardWidgetUIInfo(m.nType, i, tItem)
+        end
+        m.manager:SetBillboardWidgetData(m.nType, m.tMock)
         tPrefs.name_tags = "onfoot"
         m.sPhase, m.t = "onfoot", s.nStageTime
       end
