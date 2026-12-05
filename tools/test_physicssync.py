@@ -442,6 +442,70 @@ def test_guest_reseats_creeping_toy():
     print("[test_physicssync] creeping toy re-seat PASS")
 
 
+def test_reseat_wait_is_bounded():
+    """A walker parked on the old body must not keep two solid bodies loaded forever: after the wait cap the new
+    body is dropped (never the one under the FirstPersonCollider), and a walker on both bodies keeps waiting."""
+    lua, M = make_vm("client", 1)
+    assert M.ReseatAction(False, False, 0.0) == "swap"
+    assert M.ReseatAction(True, False, 1.0) == "wait"
+    assert M.ReseatAction(True, False, 3.0) == "abort"
+    assert M.ReseatAction(True, True, 30.0) == "wait"
+
+    h_lua, H = make_vm("host", 0)
+    g_lua, G = make_vm("client", 1)
+    h_lua.execute("entities[1001] = {name='_Prefab en_large_ball_Game 1', pid=nil, x=10.0, y=0.5, z=20.0, fx=0, fy=0, fz=1, ux=0, uy=1, uz=0}")
+    g_lua.execute("entities[9001] = {name='_Prefab en_large_ball_Game 2', pid=nil, x=10.0, y=0.5, z=20.0, fx=0, fy=0, fz=1, ux=0, uy=1, uz=0}")
+    parts = H.BuildRoster()
+    handle = parts[1].a[1][1]
+    G.OnPacket(g_lua.table(nType=0x30, tData=wire_roundtrip(g_lua, parts[1])))
+    m = G.GetStateForTest().tClientObjs[handle]
+    h_lua.execute("entities[1001].x = 22.0")  # host ball 12 m off; the guest's walker parks on its old body
+    g_lua.execute("entities[9500] = {name='FirstPersonCollider', pid=1, x=10.0, y=0.9, z=20.0, fx=0, fy=0, fz=1, ux=0, uy=1, uz=0}")
+    new_ent = None
+    for _ in range(80):
+        G.OnRows(wire_roundtrip(g_lua, H.TakeRows()))
+        G.Update(0.1)
+        if m.tReseat is not None:
+            new_ent = new_ent or m.tReseat.nEnt
+    assert new_ent is not None, "re-seat never started"
+    destroyed = to_list(g_lua.globals().destroyed)
+    assert 9001 not in destroyed, "destroyed the body under the FirstPersonCollider"
+    assert new_ent in destroyed and m.nEnt == 9001, f"double body kept: destroyed={destroyed} nEnt={m.nEnt}"
+    assert "aborted after" in " | ".join(to_list(g_lua.globals().log))
+    print("[test_physicssync] bounded re-seat wait PASS")
+
+
+def test_refused_claim_glides_back():
+    """A claim the host never grants: once the 0.6 s pending window ends, the overlay must glide from the kicked
+    pose to the host pose, not snap there in one frame."""
+    h_lua, H = make_vm("host", 0)
+    g_lua, G = make_vm("client", 1)
+    h_lua.execute("entities[1001] = {name='_Prefab en_large_ball_Game 1', pid=nil, x=10.0, y=0.5, z=20.0, fx=0, fy=0, fz=1, ux=0, uy=1, uz=0}")
+    g_lua.execute("entities[9001] = {name='_Prefab en_large_ball_Game 2', pid=nil, x=10.0, y=0.5, z=20.0, fx=0, fy=0, fz=1, ux=0, uy=1, uz=0}")
+    g_lua.execute("entities[9500] = {name='FirstPersonCollider', pid=1, x=8.5, y=0.9, z=20.0, fx=0, fy=0, fz=1, ux=0, uy=1, uz=0}")
+    parts = H.BuildRoster()
+    handle = parts[1].a[1][1]
+    G.OnPacket(g_lua.table(nType=0x30, tData=wire_roundtrip(g_lua, parts[1])))
+    G.OnRows(wire_roundtrip(g_lua, H.TakeRows()))
+    G.Update(0.05)
+    G.Update(0.3)
+    g_lua.execute("entities[9001].x = 11.0")  # kicked 1 m; the claim goes out but is never granted
+    G.Update(0.05)
+    assert [p for p in to_list(g_lua.globals().packets) if p.tData.k == "phys_claim"], "no claim sent"
+    G.OnRows(wire_roundtrip(g_lua, [[handle, 1000, 50, 2000, 0, 0, 1000, 0, 1000, 0, 0, 0]]))
+    g_lua.execute("shownAt = {}")
+    xs = []
+    for _ in range(24):
+        G.Update(0.05)
+        tr = g_lua.globals().shownAt[9001]
+        if tr is not None:
+            xs.append(tr.x)
+    assert xs, "overlay never resumed after the claim lapsed"
+    assert xs[0] > 10.5, f"refused claim snapped to the host pose in one frame: first x={xs[0]}"
+    assert abs(xs[-1] - 10.0) < 0.01, f"glide did not end at the host pose: {xs}"
+    print("[test_physicssync] refused claim glide PASS")
+
+
 def to_list(t):
     return [t[i] for i in range(1, len(t) + 1)] if t is not None else []
 
@@ -452,4 +516,6 @@ if __name__ == "__main__":
     test_row_cap()
     test_guest_slot2_claim_stream_reseat()
     test_guest_reseats_creeping_toy()
+    test_reseat_wait_is_bounded()
+    test_refused_claim_glides_back()
     print("ALL PHYSICSSYNC OFFLINE TESTS PASSED")

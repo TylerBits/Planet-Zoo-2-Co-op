@@ -28,7 +28,7 @@ SHORT = [
 ("Building speed & fidelity upgrades (pb, gmove, fc)","Offline Only","s","Needs retail Cobra checks on undo, gmove, SetColour"),
 ("Per-player Undo / Redo","Live Solo + Offline","b","Terrain brush undo solo-verified; redo, water/fence/stamp undo, conflict blocking offline-only"),
 ("Partner build-intent ghost ring & tool label","Offline Only","s","NOT verified in game / 2-PC"),
-("Dynamic physics / enrichment object sync (IMP-01)","Live Solo","b","G4: guest slot fix, no pose-fight launch, safe re-seat (solo verified); needs 2-PC"),
+("Dynamic physics / enrichment object sync (IMP-01)","Live Solo","b","G4: guest slot fix, no pose-fight launch, safe re-seat (solo verified); bounded re-seat wait + refused-claim glide (offline only); needs 2-PC"),
 ("Host cash ledger overwrite","Live Solo","b","Needs 2-PC check on purchases"),
 ("Career objective & cutscene sync","Live 2-PC (prior)","w","Regression check needed (ANI-05)"),
 ("Pause & game speed sync (SIM-02)","Live Solo / Offline","b","Guest side offline-only"),

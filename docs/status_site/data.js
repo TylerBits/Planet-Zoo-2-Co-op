@@ -494,7 +494,7 @@ window.STATUS={
      "state": "Live Solo",
      "kind": "b",
      "pct": 82,
-     "note": "G4: guest slot fix, no pose-fight launch, safe re-seat (solo verified); needs 2-PC",
+     "note": "G4: guest slot fix, no pose-fight launch, safe re-seat (solo verified); bounded re-seat wait + refused-claim glide (offline only); needs 2-PC",
      "done": [
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
       "physics_sync PASS solo (spawn, roster, interp, lease).",
@@ -504,6 +504,7 @@ window.STATUS={
      "left": [
       "Confirm between two real Steam PCs.",
       "P0 fix 2026-12-05: guests use their real bridge slot (slot 2 verified solo: claims, streams phys_pose, host accepts), host poses never overwrite a kicked toy while the claim is pending/held (no launch), re-seat waits until the walker's collider is off the old body, a still-creeping toy (<10 cm moves) no longer blocks the guest re-seat (the plan's old ~25% flake), [PhysicsSync] claim/lease/re-seat lines now reach diag.log.",
+      "2026-12-05 (offline only, NOT verified in game): a re-seat waiting on a parked walker drops the new body after 3 s (no permanent double body), a claim that lapses unanswered glides back to the host pose over 0.35 s instead of snapping.",
       "Real 2-PC needs checking."
      ],
      "full": "Dynamic physics / enrichment object sync (IMP-01)",

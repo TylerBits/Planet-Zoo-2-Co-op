@@ -378,8 +378,20 @@ def _counter(root: pathlib.Path, value: int | None = None) -> int:
     return value
 
 
+def crlf_lua_files(root: pathlib.Path) -> list[str]:
+    """src/ovl_mod/**/*.lua files holding CRLF bytes (the game's Lua loader and diffs need LF)."""
+    base = root / "src" / "ovl_mod"
+    return sorted(f.relative_to(root).as_posix() for f in base.rglob("*.lua") if b"\r\n" in f.read_bytes())
+
+
 def gate(root: pathlib.Path, payload: dict) -> tuple[int, str]:
     """(exit code, stderr message). 0 = allow stop, 2 = block."""
+    # Fail closed before anything else: no disclaimer, stamp or clean git state lets CRLF Lua through.
+    crlf = crlf_lua_files(root)
+    if crlf:
+        return 2, (f"BLOCKED: CRLF line endings in {len(crlf)} Lua file(s): {', '.join(crlf[:5])}"
+                   f"{' ...' if len(crlf) > 5 else ''}\n"
+                   "Convert to LF (.gitattributes: *.lua eol=lf), e.g. git add --renormalize src/ovl_mod")
     # Only this session's edits count: files another session left dirty are its own Stop hook's job.
     dirty = session_dirty_files(root, payload.get("session_id"))
     if not dirty:

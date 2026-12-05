@@ -42,7 +42,7 @@ def repo():
     try:
         for rel, text in FILES.items():
             (tmp / rel).parent.mkdir(parents=True, exist_ok=True)
-            (tmp / rel).write_text(text, encoding="utf-8")
+            (tmp / rel).write_text(text, encoding="utf-8", newline="\n")
         git(tmp, "init", "-q")
         git(tmp, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
         git(tmp, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "base")
@@ -52,7 +52,7 @@ def repo():
 
 
 def edit(root: pathlib.Path, rel: str) -> None:
-    with (root / rel).open("a", encoding="utf-8") as fh:
+    with (root / rel).open("a", encoding="utf-8", newline="\n") as fh:
         fh.write("-- edit\n")
 
 
@@ -78,6 +78,21 @@ def test_dirty_without_stamp_blocks():
         assert vg.dirty_production_files(r) == ["src/ovl_mod/pz2coop.regionsync.lua"]
         assert vg.required_plans(vg.dirty_production_files(r)) == ["mirror_place"]
         assert blocked(r)
+
+
+def test_crlf_lua_blocks_fail_closed():
+    with repo() as r:
+        assert vg.gate(r, {})[0] == 0  # clean git state, LF only
+        lua = r / "src/ovl_mod/pz2coop.bridge.lua"
+        lua.write_bytes(b"-- bridge\r\nlocal x = 1\r\n")
+        git(r, "-c", "user.email=t@t", "-c", "user.name=t", "-c", "core.autocrlf=false", "commit", "-qam", "crlf")
+        honest = {"last_assistant_message": "Offline only, NOT verified in game.", "stop_hook_active": True}
+        for payload in ({}, honest):
+            code, msg = vg.gate(r, payload)
+            assert code == 2 and "src/ovl_mod/pz2coop.bridge.lua" in msg, (code, msg)
+            assert len(msg.splitlines()) <= 3
+        lua.write_bytes(b"-- bridge\nlocal x = 1\n")
+        assert "CRLF" not in vg.gate(r, {})[1]
 
 
 def test_stale_hash_or_missing_plan_blocks():
@@ -109,7 +124,7 @@ def test_test_only_edit_allows():
         edit(r, "src/ovl_mod/pz2coop.autotest.lua")
         edit(r, "tools/test_live_game.py")
         edit(r, "docs/notes.md")
-        (r / "src/ovl_mod" / vg.GENERATED_META).write_text("-- generated\n", encoding="utf-8")
+        (r / "src/ovl_mod" / vg.GENERATED_META).write_text("-- generated\n", encoding="utf-8", newline="\n")
         assert vg.dirty_production_files(r) == []
         assert not blocked(r)
 
@@ -247,7 +262,7 @@ def test_modular_autotest_files_tracked_as_tests():
     with repo() as r:
         assert not vg.is_production("src/ovl_mod/pz2coop.at_vehicle_bounds.lua")
         h0 = vg.compute_test_hash(r)
-        (r / "src/ovl_mod/pz2coop.at_demo.lua").write_text("-- demo\n", encoding="utf-8")
+        (r / "src/ovl_mod/pz2coop.at_demo.lua").write_text("-- demo\n", encoding="utf-8", newline="\n")
         h1 = vg.compute_test_hash(r)
         assert h1 != h0
         assert vg.dirty_production_files(r) == []
