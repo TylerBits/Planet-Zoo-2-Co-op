@@ -118,14 +118,15 @@ const helpersCode = [
     extractFn(coopSrc, 'coopMenuValue'),
     extractFn(coopSrc, 'statusOf'),
     extractFn(coopSrc, 'hudRoomCode'),
+    extractFn(coopSrc, 'hudResyncInfo'),
     extractFn(coopSrc, 'playersOf'),
     extractFn(joinSrc, 'joinPill'),
     extractFn(wheelSrc, 'parseEmoteState'),
     extractFn(wheelSrc, 'polarSegmentIndex'),
-    'return { hudRoomCode, playersOf, literal, formatModVersion, parseCoopState, isGuestWorld, coopMenuValue, statusOf, joinPill, parseEmoteState, polarSegmentIndex };',
+    'return { hudRoomCode, hudResyncInfo, playersOf, literal, formatModVersion, parseCoopState, isGuestWorld, coopMenuValue, statusOf, joinPill, parseEmoteState, polarSegmentIndex };',
 ].join('\n');
 
-const { hudRoomCode, playersOf, literal, formatModVersion, parseCoopState, isGuestWorld, coopMenuValue, statusOf, joinPill, parseEmoteState, polarSegmentIndex } = new Function(helpersCode)();
+const { hudRoomCode, hudResyncInfo, playersOf, literal, formatModVersion, parseCoopState, isGuestWorld, coopMenuValue, statusOf, joinPill, parseEmoteState, polarSegmentIndex } = new Function(helpersCode)();
 
 // 3b. G5 guest Resync button: renderClient with a stub preact.h; press it, it asks the host once and rests 5 s.
 {
@@ -174,6 +175,7 @@ const { hudRoomCode, playersOf, literal, formatModVersion, parseCoopState, isGue
         assert.equal(resyncButton(menu, { ...guest, connected: false }), undefined, 'guest Resync button needs a connected host');
         const before = resyncButton(menu, guest);
         assert.ok(before, 'guest co-op menu must show a Resync button');
+        assert.equal(before.props.label, literal('Resync zoo'), 'P2-1: the guest button reads "Resync zoo"');
         assert.equal(before.props.disabled, false, 'guest Resync button starts enabled');
         before.props.onSelect();
         assert.deepEqual(menu.sent, ['requestresync'], 'guest Resync must send requestresync once');
@@ -187,6 +189,18 @@ const { hudRoomCode, playersOf, literal, formatModVersion, parseCoopState, isGue
     } finally {
         Date.now = realNow;
     }
+}
+
+// 3b2. P2-1 resync HUD: live download progress outside the menu, gone when done or disconnected.
+{
+    assert.equal(hudResyncInfo(JSON.stringify({ role: 'client', guestWorld: true, connected: true, phase: 'download', zooGot: 3, zooTotal: 12, zooBytes: 2097152 })).text,
+        'Resyncing zoo... 25% (2.0 MB)');
+    assert.equal(hudResyncInfo(JSON.stringify({ role: 'client', guestWorld: true, connected: true, phase: 'download', zooGot: 3, zooTotal: 12 })).pct, 25);
+    assert.equal(hudResyncInfo(JSON.stringify({ role: 'client', connected: true, phase: 'download', zooGot: 0, zooTotal: 0 })).text,
+        'Downloading host zoo... 0% (0.0 MB)');
+    assert.equal(hudResyncInfo(JSON.stringify({ role: 'client', guestWorld: true, connected: true, phase: 'joined' })), null, 'no popup once loaded');
+    assert.equal(hudResyncInfo(JSON.stringify({ role: 'client', connected: false, phase: 'joining' })), null, 'no popup when disconnected');
+    assert.equal(hudResyncInfo(JSON.stringify({ role: 'host', connected: true, phase: 'host' })), null, 'host never shows it');
 }
 
 // 3c. G6 banned list: collapsed by default, toggle shows one compact row per ban, Unban sends that player's id.

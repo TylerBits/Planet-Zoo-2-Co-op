@@ -217,6 +217,17 @@ export function hudRoomCode(json) {
     return s.role === 'host' && s.streamer === true && s.hudCode === true && s.code ? s.code : '';
 }
 
+// Resync / zoo download popup for the in-game HUD (P2-1): null unless the host's zoo is arriving.
+export function hudResyncInfo(json) {
+    const s = parseCoopState(json);
+    if (s.role !== 'client' || !s.connected || s.phase !== 'download') {
+        return null;
+    }
+    const pct = s.zooTotal > 0 ? Math.floor((100 * s.zooGot) / s.zooTotal) : 0;
+    const mb = ((s.zooBytes || 0) / 1048576).toFixed(1);
+    return { text: `${s.guestWorld ? 'Resyncing zoo' : 'Downloading host zoo'}... ${pct}% (${mb} MB)`, pct };
+}
+
 // Connection ping pill for the in-game HUD, '' when disabled or not connected.
 export function hudPingInfo(json) {
     const s = parseCoopState(json);
@@ -403,10 +414,16 @@ export class RoomCodeHud extends preact.Component {
         }
         const code = hudRoomCode(state.pz2coopState);
         const ping = hudPingInfo(state.pz2coopState);
-        if (code === '' && ping === null) {
+        const resync = hudResyncInfo(state.pz2coopState);
+        if (code === '' && ping === null && resync === null) {
             return null;
         }
         return preact.h("div", { className: 'CoopHud_root' },
+            resync !== null &&
+                preact.h("div", { className: 'CoopHud_resync' },
+                    preact.h("div", { className: 'CoopHud_resyncText' }, resync.text),
+                    preact.h("div", { className: 'CoopHud_resyncBar' },
+                        preact.h("div", { className: 'CoopHud_resyncFill', style: { width: `${resync.pct}%` } }))),
             code !== '' &&
                 preact.h(StatItem, { modifiers: 'small', bgModifiers: 'land', icon: ICON.people, label: literal('Room code'), value: literal(code) }),
             ping !== null &&
@@ -779,8 +796,8 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
             viewer && preact.h(Notice, { text: 'You are a Guest — explore on foot, emote, and ride as a passenger.' }),
             viewer && preact.h(Button, { icon: ICON.walk, label: literal('Return to Entrance / Unstuck'), modifiers: 'stretch white', onSelect: () => { this.send('returnentrance'); this.props.onClose?.(); } }),
             players.map((p) => this.playerRow(p, s)),
-            s.connected && preact.h(Button, { icon: ICON.refresh, label: literal(this.askedResync() ? 'Snapshot requested...' : 'Resync my zoo'), modifiers: 'stretch white', disabled: this.askedResync(), onSelect: () => this.requestResync() }),
-            s.connected && preact.h("div", { className: 'CoopMenu_hint' }, 'Asks the host for a fresh copy of the zoo to fix desync.'));
+            s.connected && preact.h(Button, { icon: ICON.refresh, label: literal(this.askedResync() ? 'Resync started...' : 'Resync zoo'), modifiers: 'stretch white', disabled: this.askedResync(), onSelect: () => this.requestResync() }),
+            s.connected && preact.h("div", { className: 'CoopMenu_hint' }, "Reloads the host's current zoo right away to fix desync. Progress shows at the top of the screen."));
     }
     // Guest: the host sends its join-time snapshot again; the button rests as long as the host's throttle.
     requestResync() {
