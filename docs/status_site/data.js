@@ -403,10 +403,12 @@ window.STATUS={
      "state": "Live Solo",
      "kind": "b",
      "pct": 75,
-     "note": "Open bug PHY-01; 2-PC pending",
+     "note": "P1-B aquarium staff gate live solo; open bug PHY-01; 2-PC pending",
      "done": [
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
-      "Passes fences_water solo."
+      "Passes fences_water solo.",
+      "P1-B a staff gate (aquariumentrance) on an aquarium sent as walls + gates now lands on the friend's glass face (aimed at the face from outside like the tool's cursor.",
+      "Before: placed from above, refused bGateAboveWater) and reaches the friend on the whole-habitat route too (mp_staff_gate_aquarium_pieces, mp_staff_gate_aquarium), live solo 2026-12-05."
      ],
      "left": [
       "Confirm between two real Steam PCs.",
@@ -777,7 +779,7 @@ window.STATUS={
      "state": "Live Solo / 2-PC",
      "kind": "b",
      "pct": 90,
-     "note": "IMP-04 multi-outpost, gate bounds & 2x speed; G3 park border + NPC pass-through, C5 camera + live speed sync live solo; P1-A remote outpost commit + no preview vids live solo; guest pass-through deferred; 2-PC open",
+     "note": "IMP-04 multi-outpost, gate bounds & 2x speed; G3 park border + NPC pass-through, C5 camera + live speed sync live solo; P1-A remote outpost commit + no preview vids live solo; car-vs-car collision engine limit; guest pass-through deferred; 2-PC open",
      "done": [
       "Verified between two real Steam PCs.",
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
@@ -790,6 +792,8 @@ window.STATUS={
       "No placement bug reproduced), live solo 2026-12-04.",
       "P1-A a friend's Research Outpost on the undo-free remote route commits on the first try (the commit check asks api.undo, where the unlimited-outposts override lives, since the engine table is read-only.",
       "Before: refused for bMultipleOutposts, previewed/cancelled 3 times, then a resync request) and a placement preview's buggy is no longer registered as a vehicle (veh_outpost_raw_commit, veh_no_preview_vid), live solo 2026-12-05, 2-PC recheck open.",
+      "Vehicle-vs-vehicle collision stays a known engine limitation (the friend's car is a pose mirror.",
+      "Vanilla Lua has no API to move another car's physics body, AGENTS.md rule 7).",
       "Open 2-PC checks: VEH-01, VEH-03, VEH-04."
      ],
      "left": [
