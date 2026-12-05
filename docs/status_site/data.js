@@ -744,12 +744,12 @@ window.STATUS={
      "state": "Live 2-PC / Solo",
      "kind": "w",
      "pct": 94,
-     "note": "BUG-06 flicker, hover-exit & P1-C tag-after-resync passed live solo; 2-PC pending",
+     "note": "BUG-06 flicker, hover-exit & P1-C tag-after-resync & full-atlas tags passed live solo; 2-PC pending",
      "done": [
       "Verified between two real Steam PCs.",
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
       "Explore/Guest mode & avatars work 2-PC.",
-      "P1-C: a tag dropped when the engine rebuilt the label context (resync) now redraws (guest_resync gr_nametag_context_rebuild PASS)."
+      "P1-C: a tag dropped when the engine rebuilt the label context (resync) now redraws (guest_resync gr_nametag_context_rebuild PASS) and player tags keep their slot when vanilla fills the 64-label atlas (avatar_ui label_atlas_keeps_player_tag PASS)."
      ],
      "left": [
       "BUG-06 name-tag flicker & hover-exit tooltip cleanup verified live solo (avatar_ui PASS).",

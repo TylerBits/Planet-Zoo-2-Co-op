@@ -508,9 +508,9 @@ do
   local c_nLabelAtlasMax = 64 -- BillboardedWidgetLabels 4x16 UI2 texture atlas
 
   local FlushLabelMux = function(_manager, _mux, _bVanillaChanged, _bRecreateContext)
-    local nV = #_mux.tVanillaData
-    local nCMax = math.max(0, c_nLabelAtlasMax - nV)
-    local nC = math.min(#_mux.tCoopData, nCMax)
+    -- Player tags are reserved first; a full atlas drops the last vanilla labels instead of the tags (P1-C).
+    local nC = math.min(#_mux.tCoopData, c_nLabelAtlasMax)
+    local nV = math.min(#_mux.tVanillaData, c_nLabelAtlasMax - nC)
     if nV == 0 and nC == 0 then
       if _mux.bActive or _bVanillaChanged then
         _mux.bActive = false
