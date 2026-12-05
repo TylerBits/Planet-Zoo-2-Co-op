@@ -815,7 +815,14 @@ Plan.Register = function(ctx)
       c.sPhase, c.nAt = "settle", s.nStageTime
       return
     end
-    if nT >= 3.0 then
+    -- Next case once the clean-up has applied and no sync module still works (3 s cap). The 1 s floor covers the
+    -- SetNewMode("Select") some cases end with; every case has its own spot c_nSpacingM further on.
+    local bIdle = nT >= 1.0 and bw.co == nil and not Bridge.IsApplying() and require("PZ2Coop.BuildSync").IsIdle() and
+      require("PZ2Coop.TerrainSync").IsIdle() and require("PZ2Coop.WaterSync").IsIdle()
+    if bIdle or nT >= 3.0 then
+      local nLeft = tCase.sPart ~= nil and (PartsNear(tCase.sPart, c.x, c.y, c.z) - (c.n0 or 0) +
+        PartsNear(tCase.sPart, c.x + c_nMirrorDxM, c.y, c.z) - (c.nM0 or 0)) or 0
+      Log(string.format("bw: %s settled in %.1fs idle=%s leftOver=%d", tCase.sName, nT, tostring(bIdle), nLeft))
       bw.c = nil
     end
   end
