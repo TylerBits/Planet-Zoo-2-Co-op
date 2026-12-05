@@ -150,6 +150,14 @@ Plan.Register = function(ctx)
       Record("veh_remote_driver_rig", st.nLocalSeat == 2 and bRig and bBodyHidden,
         string.format("localSeat=%s rig=%s rigAvatar=%s steer=%s friendBody=%s", tostring(st.nLocalSeat), tostring(bRig),
           tostring(tFD and tFD.nAvatar), tostring(tFD and tFD.nSteer), sFriend))
+      -- #4: outside Career the research vehicle's compass (outpost radar) stays off; Career keeps it.
+      local cm = api.world.GetWorldAPIs().CompassManager
+      local V = Vehicles()
+      local bSandbox = V.HidesCompass ~= nil and V.HidesCompass() == true
+      local bCareer = V.HidesCompass ~= nil and V.HidesCompass("ScenarioCareer") == false
+      Record("veh_compass_hidden_sandbox", st.nLocalSeat == 2 and cm ~= nil and cm.context == nil and bSandbox and bCareer,
+        string.format("seat=%s compassOn=%s hideHere=%s careerKeeps=%s", tostring(st.nLocalSeat),
+          tostring(cm ~= nil and cm.context ~= nil), tostring(bSandbox), tostring(bCareer)))
       SetFriendSeat(3)
       SetStage("vc_seated")
     end
@@ -393,6 +401,16 @@ Plan.Register = function(ctx)
       Record("veh_passenger_exit_tracks", bOk,
         string.format("localSeat=%s maxErrBefore=%.2fm maxErrAfter=%.2fm minUp=%.2f nativeSpd=%.2f",
           tostring(st.nLocalSeat), vc.nMaxErrBefore, vc.nMaxErrAfter, vc.nMinUp, vc.nMaxSpd))
+      -- On foot again, Explore's own compass (vanilla WalkingCameraUIMode) must be back on.
+      local cm = api.world.GetWorldAPIs().CompassManager
+      local sMode = nil
+      pcall(function()
+        local BaseUIMode = require("Editors.Shared.BaseUIMode")
+        sMode = api.world.GetWorldAPIs().ModeHelperComponent:GetCurrentModeName(BaseUIMode.GetModeHelperEntity())
+      end)
+      Record("veh_compass_restored_on_exit", st.nLocalSeat == nil and st.bCompassHidden ~= true and cm ~= nil and
+        sMode == "WalkingCamera" and cm.context ~= nil, string.format("seat=%s hiddenFlag=%s mode=%s compassOn=%s",
+        tostring(st.nLocalSeat), tostring(st.bCompassHidden), tostring(sMode), tostring(cm ~= nil and cm.context ~= nil)))
       SetStage("vc_multi")
     end
   end
