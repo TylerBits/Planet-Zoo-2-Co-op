@@ -54,6 +54,10 @@ local c_tMPCases = {
   {sName = "mp_terrain_undo", sKind = "terrain", nSpot = -3},
   -- P0 #2: a group delete takes the group of the sender's size, not the nearest centre (StepGroupDeleteCase).
   {sName = "mp_aquarium_delete_exact", sKind = "gdel", nSpot = -4},
+  -- P1-B bug 3: a staff gate (aquariumentrance) added to an acrylic aquarium ring both players already have.
+  {sName = "mp_staff_gate_aquarium", sKind = "aqgate", nSpot = -5},
+  -- The same gate on a habitat sent as walls + gates (how a ring built with the vanilla tool travels).
+  {sName = "mp_staff_gate_aquarium_pieces", sKind = "aqgate", bPieces = true, nSpot = -6},
 }
 local c_nPersistS = 10.0
 
@@ -292,6 +296,7 @@ local FinishMPCase = function(_bPass, _sDetail, _sMeasure)
   end
   rawset(global, "PZ2COOP_FORCE_EDITOR", nil)
   rawset(global, "PZ2COOP_TEST_KEEP_UNDO", nil)
+  rawset(global, "PZ2COOP_TEST_FENCE_PIECES", nil)
   Bridge.SetLoopback(false)
   Bridge.SetLoopLagMs(s.nLagMs or 0)
   CloseTool()
@@ -752,6 +757,141 @@ local StepGroupDeleteCase = function(_c)
   end
 end
 
+-- P1-B bug 3 (play test): a staff gate placed on an aquarium never showed on the friend's side. The acrylic ring is
+-- built on both sides first (loopback off, as if synced long ago), then the player places the aquariumentrance with
+-- loopback on. PASS: the mirror ring gains exactly one AquariumEntrance and forms an aquarium habitat.
+-- The detail names the failing half: sent=0 is detection (suspect A), sent>0 with no gate is the apply (suspect B).
+local c_nAqSizeM, c_nAqWallM = 12, 5.5
+local c_nAqSettleS = 6.0 -- past RegionSync's doubt window (3 s) after the remote ring applies
+local c_nAqGateWait = 40.0
+
+local AqRing = function(_x, _y, _z)
+  local n, h = c_nAqSizeM, c_nAqWallM
+  local p1 = MakePost(_x, _y, _z, 1, 0, "Acrylic", h)
+  local p2 = MakePost(_x + n, _y, _z, 0, 1, "Acrylic", h)
+  local p3 = MakePost(_x + n, _y, _z + n, -1, 0, "Acrylic", h)
+  local p4 = MakePost(_x, _y, _z + n, 0, -1, "Acrylic", h)
+  require("PZ2Coop.RegionSync").OnPacket({nType = 0x22, tData = {k = "fence", mode = "pieces", n = 8, ox = 0,
+    x0 = math.floor((_x - 3) * 100), y0 = math.floor((_y - 5) * 100), z0 = math.floor((_z - 3) * 100),
+    x1 = math.floor((_x + n + 3) * 100), y1 = math.floor((_y + h + 3) * 100), z1 = math.floor((_z + n + 3) * 100),
+    posts = Arr(p1, p2, p3, p4), panels = Arr(MakePanel(1, 2, p1, p2, "Acrylic"), MakePanel(2, 3, p2, p3, "Acrylic"),
+      MakePanel(3, 4, p3, p4, "Acrylic"), MakePanel(4, 1, p4, p1, "Acrylic"))}})
+end
+
+-- AquariumEntrance props of habitats inside the ring at _x.._x+size, and whether one of them is an aquarium.
+local AqGates = function(_x, _z)
+  local tW = api.world.GetWorldAPIs()
+  local nGates, bAq = 0, false
+  pcall(function()
+    for _, nEnt in pairs(tW.facilities:GetAllHabitatsEntityIDs() or {}) do
+      local tObjects = tW.habitatboundary:GetBoundaryObjectsForHabitat(tW.habitat:GetHabitatIDFromEntityID(nEnt)) or {}
+      for oProp in pairs(tObjects.tAttachableProps or {}) do
+        local d = oProp:GetAllData()
+        local gx, gz = d.vPos:GetX(), d.vPos:GetZ()
+        if gx >= _x - 1 and gx <= _x + c_nAqSizeM + 1 and gz >= _z - 1 and gz <= _z + c_nAqSizeM + 1 then
+          if string.lower(tostring(d.sPropName)) == "aquariumentrance" then
+            nGates = nGates + 1
+          end
+          bAq = bAq or tW.habitat:IsAquarium(nEnt) == true
+        end
+      end
+    end
+  end)
+  return nGates, bAq
+end
+
+-- The player's staff gate on the ring's south wall, committed the way HabitatBoundaryEditMode commits one.
+local PlaceAqGate = function(_c)
+  local Vector3 = require("Vector3")
+  require("PZ2Coop.BuildSync").QueueJob(function()
+    local tW = api.world.GetWorldAPIs()
+    local x, y, z = _c.x + c_nAqSizeM / 2, _c.y, _c.z
+    local h = tW.editors:CreateUndoOperationsHierarchy()
+    pcall(function() h:SetBoundaryEditPreviewModeModifyVolumes(true) end)
+    h:SetPerformTerrainModificationsModifyVolumes(false)
+    local cl = h:GetHabitatBoundaryChangeList()
+    h:BeginVolumeModificationsBlock()
+    local bPlaced, sErr = pcall(function()
+      tW.habitatboundary:PlaceAttachableProp("aquariumentrance", {oHabitatBoundaryChangeList = cl,
+        vPlacePoint = Vector3:new(x, y, z), vFacingDirection = Vector3:new(0, 0, -1),
+        vRayStart = Vector3:new(x, y + 1.5, z - 8), vRayDir = Vector3:new(0, 0, 1),
+        nSmoothness = 0, nPanelMode = 0, nHeightAngleStart = 0, nHeightAngleEnd = 0, nWindowCutDistFromBase = 0,
+        nWindowCutDistFromTop = 0, nBoundaryExtraFlags = 0, nTopRelativeHeight = c_nAqWallM,
+        nTopWorldHeight = y + c_nAqWallM, bTopHeightWorldRelative = false, bBottomHeightWorldRelative = false,
+        bUseHeightDeadZones = false, nDeadZoneRange = 0.25, bAlignMultiSelectHeights = false,
+        sBoundaryType = "Acrylic", sHabitatType = "Aquarium"})
+    end)
+    cl:RefreshAdjacentPosts()
+    h:EndVolumeModificationsBlock()
+    tW.habitatboundary:AddCashDeltaOperation(cl, false)
+    local undo = api.undo
+    local busyToken, previewToken = undo.PreviewChangeList(h:GetFullUndoChangeList())
+    while not undo.IsOperationComplete(busyToken) do
+      coroutine.yield()
+    end
+    h:BeginVolumeModificationsBlock()
+    h:SetPerformTerrainModificationsModifyVolumes(true)
+    h:EndVolumeModificationsBlock()
+    local bCan = undo.CanCommitPreview(previewToken)
+    while bCan == nil do
+      coroutine.yield()
+      bCan = undo.CanCommitPreview(previewToken)
+    end
+    local waitToken = bCan and undo.CommitPreview(previewToken) or undo.CancelPreview(previewToken)
+    while not undo.IsOperationComplete(waitToken) do
+      coroutine.yield()
+    end
+    if bCan then
+      undo.Checkpoint({sMode = "PZ2CoopTest"})
+    end
+    _c.sGate = bPlaced and tostring(bCan) or ("place error " .. tostring(sErr))
+  end)
+end
+
+local FenceSends = function()
+  return Stat("sent fence pieces=(%d+)") + Stat("sent fence region=(%d+)")
+end
+
+local FenceApplies = function()
+  return Stat("applied fence region=(%d+)") + Stat("applied open fence=(%d+)")
+end
+
+local StepAqGateCase = function(_c)
+  local xm = _c.x + c_nMirrorDxM
+  if _c.sPhase == "ag_walls" then
+    local _, nL = CountFenceInBox(_c.x + c_nAqSizeM / 2, _c.y, _c.z + c_nAqSizeM / 2, c_nAqSizeM + 4)
+    local _, nLm = CountFenceInBox(xm + c_nAqSizeM / 2, _c.y, _c.z + c_nAqSizeM / 2, c_nAqSizeM + 4)
+    if nL < 4 or nLm < 4 or not require("PZ2Coop.BuildSync").IsIdle() or _c.nT < c_nAqSettleS then
+      if _c.nT >= 30.0 then
+        FinishMPCase(false, string.format("acrylic rings not built: panels=%d mirror=%d", nL, nLm))
+      end
+      return
+    end
+    _c.nMirGates0 = AqGates(xm, _c.z)
+    _c.nSent0, _c.nApplied0 = FenceSends(), FenceApplies()
+    Bridge.SetLoopback(true)
+    if _c.tCase.bPieces then
+      rawset(global, "PZ2COOP_TEST_FENCE_PIECES", true)
+    end
+    PlaceAqGate(_c)
+    _c.sPhase = "ag_gate"
+    ResetCaseClock(_c)
+    return
+  end
+  local nMirGates, bMirAq = AqGates(xm, _c.z)
+  if (_c.sGate == nil or nMirGates <= _c.nMirGates0 or not require("PZ2Coop.BuildSync").IsIdle()) and
+      _c.nT < c_nAqGateWait then
+    return
+  end
+  local nGates, bAq = AqGates(_c.x, _c.z)
+  local nSent, nApplied = FenceSends() - _c.nSent0, FenceApplies() - _c.nApplied0
+  local sStage = nSent == 0 and "A:not sent" or (nApplied == 0 and "B:not applied" or
+    (nMirGates == _c.nMirGates0 + 1 and "ok" or "B:applied without gate"))
+  FinishMPCase(_c.sGate == "true" and nGates == 1 and bAq and nMirGates == _c.nMirGates0 + 1 and bMirAq,
+    string.format("committed=%s localGates=%d localAq=%s mirrorGates=%d->%d mirrorAq=%s sent=%d applied=%d stage=%s t=%.1fs",
+      tostring(_c.sGate), nGates, tostring(bAq), _c.nMirGates0, nMirGates, tostring(bMirAq), nSent, nApplied, sStage, _c.nT))
+end
+
 local StepMPCase = function()
   local mp = s.mp
   local RegionSync = require("PZ2Coop.RegionSync")
@@ -805,6 +945,13 @@ local StepMPCase = function()
     end
     if tCase.sKind == "gdel" then
       StartGroupDeleteCase(c, nX, nY, nZ)
+      return
+    end
+    if tCase.sKind == "aqgate" then
+      AqRing(c.x, c.y, c.z)
+      AqRing(c.x + c_nMirrorDxM, c.y, c.z)
+      c.sPhase = "ag_walls"
+      ResetCaseClock(c)
       return
     end
     if tCase.sKind == "path" then
@@ -890,6 +1037,10 @@ local StepMPCase = function()
   end
   if tCase.sKind == "gdel" then
     StepGroupDeleteCase(c)
+    return
+  end
+  if tCase.sKind == "aqgate" then
+    StepAqGateCase(c)
     return
   end
   -- wait phase

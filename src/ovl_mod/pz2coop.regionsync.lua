@@ -1397,7 +1397,9 @@ Job_SendFence = function(_r, _nTry, _b, _bRepair)
     for key, o in pairs(tHabitat.tPosts) do
       tPosts[key] = o
     end
-    if nRing > nListed then
+    -- PZ2COOP_TEST_FENCE_PIECES (autotest only): a habitat the test built lists its whole ring; send it the way a
+    -- vanilla-tool habitat travels.
+    if nRing > nListed or global.rawget(global, "PZ2COOP_TEST_FENCE_PIECES") == true then
       tGates = tGates or Arr()
       for _, tGate in ipairs(tHabGates) do
         table.insert(tGates, tGate)
@@ -1959,9 +1961,16 @@ Job_ApplyFencePieces = function(_tData)
               break
             end
           end)
+          -- Aquarium gates sit in the glass face: a ray from above puts them on the rim, refused with bGateAboveWater
+          -- (live 2026-12-05). Aim at the face from outside along the gate's direction, as the tool's cursor does.
+          local vRayStart, vRayDir, vFace = t.vPos + Vector3:new(0, 20, 0), Vector3:new(0, -1, 0), vDir
+          if HabitatTypeFor(sType) == "Aquarium" then
+            vRayStart = Vector3:new(t.vPos:GetX() - vDir:GetX() * 8, t.vPos:GetY() + 1.5, t.vPos:GetZ() - vDir:GetZ() * 8)
+            vRayDir, vFace = vDir, Vector3:new(-vDir:GetX(), -vDir:GetY(), -vDir:GetZ())
+          end
           local bOk, sError = pcall(function()
             api_hb:PlaceAttachableProp(t.sPropName, {oHabitatBoundaryChangeList = cl, vPlacePoint = t.vPos,
-              vFacingDirection = vDir, vRayStart = t.vPos + Vector3:new(0, 20, 0), vRayDir = Vector3:new(0, -1, 0),
+              vFacingDirection = vFace, vRayStart = vRayStart, vRayDir = vRayDir,
               nSmoothness = 0, nPanelMode = 0, nHeightAngleStart = 0, nHeightAngleEnd = 0, nWindowCutDistFromBase = 0,
               nWindowCutDistFromTop = 0, nBoundaryExtraFlags = 0, nTopRelativeHeight = nTop - t.vPos:GetY(),
               nTopWorldHeight = nTop, bTopHeightWorldRelative = false, bBottomHeightWorldRelative = false,
