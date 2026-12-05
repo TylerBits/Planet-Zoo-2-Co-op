@@ -59,6 +59,9 @@ FAST_CHECK_MAP: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("test_live_game", ("verify gate + live stamp",)),
     ("autotest_learn", ("autotest learning",)),
     ("pdb_symbols", ("crash dump symbols",)),
+    ("ovl_mod/", ("lua static refs",)),
+    ("lua_static_refs", ("lua static refs",)),
+    ("analyze_2pc_logs", ("2-PC log correlator",)),
 )
 
 
@@ -200,6 +203,8 @@ def main() -> int:
         ("autotest learning", [py, "tools/test_autotest_learn.py"]),
         ("mutation smoke check", [py, "tools/test_assertion_quality.py"]),
         ("crash dump symbols", [py, "tools/test_pdb_symbols.py"]),
+        ("lua static refs", [py, "tools/test_lua_static_refs.py"]),
+        ("2-PC log correlator", [py, "tools/test_analyze_2pc_logs.py"]),
         ("release invariants", check_invariants),
     ]
 
