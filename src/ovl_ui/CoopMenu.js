@@ -873,7 +873,7 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
         // P2-3: a guest or builder sees only settings for its own client; speeds and room rules follow the host.
         const host = s.role !== 'client';
         return preact.h("div", { className: 'CoopMenu_settings' },
-            !host && preact.h(Notice, { text: "Vehicle and walking speed, crowd sync, and name-tag rules follow the host's settings." }),
+            !host && preact.h(Notice, { text: "Vehicle and walking speed and name-tag rules follow the host's settings." }),
             preact.h(InnerPanel, { rootClassName: 'CoopMenu_settingsGroup', modifiers: 'mediumSpacing', headerText: literal('Vehicles and Movement') },
                 host && speedSlider('veh_speed', 'Vehicle speed', 'Scales Research Vehicle forward and reverse driving speed (0.50x to 2.50x). Wall collisions stay active.'),
                 checkbox('veh_free_roam', 'Free-roam driving', 'Disables lookahead auto-brake and habitat keep-out zones while keeping real physical wall collisions intact.'),
@@ -887,9 +887,9 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
             preact.h(InnerPanel, { rootClassName: 'CoopMenu_settingsGroup', modifiers: 'mediumSpacing', headerText: literal('HUD and Notifications') },
                 stepper('hud_ping', 'Connection ping on HUD', 'Shows a compact ping pill at the top of the screen while connected to a co-op session.'),
                 stepper('notifications', 'Co-op toast notifications', 'Controls in-game notification pop-ups for joins, leaves, resyncs, and co-op status alerts.')),
-            host && preact.h(InnerPanel, { rootClassName: 'CoopMenu_settingsGroup', modifiers: 'mediumSpacing', headerText: literal('Performance and Sync') },
-                stepper('visitor_cap', 'Synced visitor crowd limit', 'Maximum nearby park visitors mirrored from the host. Lowering this saves CPU on Steam Deck and lower-end PCs.'),
-                checkbox('mob_sync', 'Sync animals and staff movement', "Mirrors the host's habitat animals and staff positions. Turn off for lighter co-op performance.")),
+            preact.h(InnerPanel, { rootClassName: 'CoopMenu_settingsGroup', modifiers: 'mediumSpacing', headerText: literal('This PC: Performance') },
+                stepper('visitor_cap', 'Synced visitor crowd limit', 'Maximum nearby park visitors this PC mirrors from the host. Lowering this saves CPU on Steam Deck and lower-end PCs.'),
+                checkbox('mob_sync', 'Sync animals and staff movement', "Mirrors the host's habitat animals and staff positions on this PC. Turn off for lighter co-op performance.")),
             host && preact.h(InnerPanel, { rootClassName: 'CoopMenu_settingsGroup', modifiers: 'mediumSpacing', headerText: literal('Host Defaults and Permissions') },
                 stepper('default_privacy', 'Default room privacy', 'Sets whether new rooms you host open as Friends only or Anyone with the code.'),
                 stepper('default_role', 'Default role on join', 'Choose who joins your rooms as a Builder vs. a Guest (view-only). Manually promoted builders stay remembered.'),
