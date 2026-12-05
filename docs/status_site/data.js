@@ -793,7 +793,7 @@ window.STATUS={
      "state": "Live Solo / 2-PC",
      "kind": "b",
      "pct": 90,
-     "note": "IMP-04 multi-outpost, gate bounds & 2x speed; G3 park border + NPC pass-through, C5 camera + live speed sync live solo; P1-A remote outpost commit + no preview vids live solo; car-vs-car collision engine limit; guest pass-through deferred; 2-PC open",
+     "note": "IMP-04 multi-outpost, gate bounds & 2x speed; G3 park border + NPC pass-through, C5 camera + live speed sync live solo; P1-A remote outpost commit + no preview vids live solo; compass hidden outside Career (solo); car-vs-car collision engine limit; guest pass-through deferred; 2-PC open",
      "done": [
       "Verified between two real Steam PCs.",
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
@@ -808,6 +808,7 @@ window.STATUS={
       "Before: refused for bMultipleOutposts, previewed/cancelled 3 times, then a resync request) and a placement preview's buggy is no longer registered as a vehicle (veh_outpost_raw_commit, veh_no_preview_vid), live solo 2026-12-05, 2-PC recheck open.",
       "Vehicle-vs-vehicle collision stays a known engine limitation (the friend's car is a pose mirror.",
       "Vanilla Lua has no API to move another car's physics body, AGENTS.md rule 7).",
+      "#4: outside Career (and Career wild areas) the vehicle compass / outpost radar stays off while driving and Explore's compass is back on after exit (vehicle_coop veh_compass_hidden_sandbox, veh_compass_restored_on_exit, live solo).",
       "Open 2-PC checks: VEH-01, VEH-03, VEH-04."
      ],
      "left": [

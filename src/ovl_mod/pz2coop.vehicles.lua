@@ -2605,6 +2605,21 @@ local ResolveSeatExitPose = function(_oDriveSelf, _nSeat)
   return nil, nil
 end
 
+-- #4: the research vehicle's compass (outpost radar) is a Career tool. Outside Career (and Career wild areas) it is
+-- switched off while driving: the drive mode gets a do-nothing compass, the real one goes back before vanilla's exit.
+local c_tNoCompass = setmetatable({}, {__index = function() return function() end end})
+
+Vehicles.HidesCompass = function(_sMode)
+  local sMode = _sMode
+  if sMode == nil then
+    pcall(function()
+      local sm = api.world.GetScript(api.world.GetActive()).tEnvironment:RequestInterface("Interfaces.IScenarioManager")
+      sMode = sm ~= nil and tostring(sm:GetGameMode()) or nil
+    end)
+  end
+  return sMode ~= nil and sMode ~= "ScenarioCareer" and sMode ~= "WildArea"
+end
+
 -- ---- vanilla wraps: DriveVehicleUIMode, VehicleCamera, PhotoUIMode, WalkingCameraUIMode ----------
 
 local AddVehiclePrompts = function()
@@ -2708,6 +2723,13 @@ local InstallDriveModeWrap = function()
 
     local r = fnOrigIn(self, tParams, ...)
 
+    if self.compassAPI ~= nil and self.compassAPI ~= c_tNoCompass and Vehicles.HidesCompass() then
+      pcall(self.compassAPI.HideZooMarkers, self.compassAPI, {"Icon_ResearchOutpost"})
+      pcall(self.compassAPI.SetIsDriving, self.compassAPI, false)
+      pcall(self.compassAPI.SetEnabled, self.compassAPI, false)
+      s.compassReal, self.compassAPI, s.bCompassHidden = self.compassAPI, c_tNoCompass, true
+    end
+
     -- Register gamepad DPad Up context for Swap Seat.
     if self.inputManager ~= nil and self.inputManager.CreateGamepadTemporaryContext ~= nil then
       pcall(self.inputManager.CreateGamepadTemporaryContext, self.inputManager, "PZ2CoopVehiclePad", {
@@ -2756,6 +2778,10 @@ local InstallDriveModeWrap = function()
     s.bLightsKeyWasDown = false
     s.bExitInFlight = false
     s.tDriveModeSelf = nil
+    if s.bCompassHidden and self.compassAPI == c_tNoCompass then
+      self.compassAPI = s.compassReal -- vanilla's exit hides markers and disables it (already off: no-op)
+    end
+    s.compassReal, s.bCompassHidden = nil, false
     local r = fnOrigOut(self, ...)
     self.nAvatar = nSavedAvatar
     return r
