@@ -835,8 +835,14 @@ local RefreshVehicles = function(_tWorld)
     if s.nVehicle ~= nil and IsValidVehicleEntity(s.nVehicle) then
       tFound[s.nVehicle] = true
     end
+    -- An outpost ghost (the player's held item or a friend's previewed placement) carries a short-lived buggy at
+    -- each spot it passes; new vehicles are only taken once no change list is previewed (the next 1 s scan).
+    local bOkPrev, bPreviewing = pcall(api.undo.IsPreviewingChangeList)
+    bPreviewing = bOkPrev and bPreviewing == true
     for nVeh in pairs(tFound) do
-      EnsureVehicleRecord(nVeh, tWorld)
+      if not bPreviewing or s.tEntToVid[nVeh] ~= nil then
+        EnsureVehicleRecord(nVeh, tWorld)
+      end
     end
   end)
 

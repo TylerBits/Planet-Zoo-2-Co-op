@@ -670,16 +670,21 @@ local Yielding_Commit = function(_hierarchy, _fnAdjust)
       Bridge.Log("build sync: adjust before commit failed: " .. tostring(sError))
     end
   end
-  local bCanCommit = undo.CanCommitPreview(previewToken)
+  -- The commit check goes through api.undo, as the editors' does: the engine table is read-only ("Scripts may NOT
+  -- modify the API"), so rule overrides such as unlimited Research Outposts (vehicles.lua) live on our proxy. Asked
+  -- of the engine table, a friend's outpost was refused for bMultipleOutposts: previewed, cancelled, retried 3 times
+  -- (flicker), then a repair/resync request (2-PC playtest 2026-12-05).
+  local check = api.undo
+  local bCanCommit = check.CanCommitPreview(previewToken)
   while bCanCommit == nil do
     coroutine.yield()
-    bCanCommit = undo.CanCommitPreview(previewToken)
+    bCanCommit = check.CanCommitPreview(previewToken)
   end
   local waitToken
   if bCanCommit then
     waitToken = undo.CommitPreview(previewToken)
   else
-    local bReasons, tReasons = pcall(undo.GetCommitFailReasons, previewToken)
+    local bReasons, tReasons = pcall(check.GetCommitFailReasons, previewToken)
     local tNames = {}
     if bReasons and type(tReasons) == "table" then
       for k, v in pairs(tReasons) do
@@ -3306,6 +3311,7 @@ BuildSync.Yielding_NativeStep = function(_bUndo, _fnEachFrame)
   return true
 end
 BuildSync.Yielding_ModeOperation = Yielding_ModeOperation
+BuildSync.Yielding_Commit = Yielding_Commit -- autotest: the undo-free remote commit
 BuildSync.TakeLastLandedCm = function() -- autotest: distance of the last remote group from its target
   local n = s.nLastLandedCm
   s.nLastLandedCm = nil
