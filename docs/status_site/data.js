@@ -777,7 +777,7 @@ window.STATUS={
      "state": "Live Solo / 2-PC",
      "kind": "b",
      "pct": 90,
-     "note": "IMP-04 multi-outpost, gate bounds & 2x speed; G3 park border + NPC pass-through, C5 camera + live speed sync live solo; guest pass-through deferred; 2-PC open",
+     "note": "IMP-04 multi-outpost, gate bounds & 2x speed; G3 park border + NPC pass-through, C5 camera + live speed sync live solo; P1-A remote outpost commit + no preview vids live solo; guest pass-through deferred; 2-PC open",
      "done": [
       "Verified between two real Steam PCs.",
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
@@ -788,6 +788,8 @@ window.STATUS={
       "A guest beside a railing or other solid still stops the car.",
       "C5 passenger cabin camera re-placed after pose smoothing in the same tick (veh_camera_follows_fast_turn drift 0.000 m at 12 m/s, r = 15 m) and the host's vehicle speed multiplier re-sent every 1 s and on change (veh_live_speed_multiplier), rotated outpost placed by the other player routes poses by vid (veh_place_rotated_outpost.",
       "No placement bug reproduced), live solo 2026-12-04.",
+      "P1-A a friend's Research Outpost on the undo-free remote route commits on the first try (the commit check asks api.undo, where the unlimited-outposts override lives, since the engine table is read-only.",
+      "Before: refused for bMultipleOutposts, previewed/cancelled 3 times, then a resync request) and a placement preview's buggy is no longer registered as a vehicle (veh_outpost_raw_commit, veh_no_preview_vid), live solo 2026-12-05, 2-PC recheck open.",
       "Open 2-PC checks: VEH-01, VEH-03, VEH-04."
      ],
      "left": [

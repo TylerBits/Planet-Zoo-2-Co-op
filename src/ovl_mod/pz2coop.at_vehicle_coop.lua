@@ -15,6 +15,7 @@ local ipairs = global.ipairs
 local next = global.next
 local table = global.table
 local require = global.require
+local coroutine = global.coroutine
 local Bridge = require("PZ2Coop.Bridge")
 local H = require("PZ2Coop.AT_Helpers")
 
@@ -661,6 +662,70 @@ Plan.Register = function(ctx)
         tRec.tSeats[1] = nil
         tRec.tRemotePose, tRec.tSmoothPose = nil, nil
       end
+      SetStage("vc_outpost_raw")
+    end
+  end
+
+  -- P1-A: a friend's outpost on the undo-free remote route (buildsync.lua Yielding_Commit asks the engine undo table,
+  -- not BuildSync's proxy) must commit on the first try, with bMultipleOutposts its only fail reason; in 2-PC play it was
+  -- previewed, cancelled and retried 3 times (flicker), then a repair/resync. The preview is held 1.5 s so the 1 s
+  -- vehicle scan runs during it: no vid may be registered while only the preview's buggy exists.
+  local StepOutpostRaw = function()
+    local vc = s.vc
+    local V = Vehicles()
+    local r = vc.tRaw
+    if r == nil then
+      r = {tKnown = {}, tPreviewVids = {}, nAt = s.nStageTime}
+      for sVid in pairs(V.GetVehicles()) do
+        r.tKnown[sVid] = true
+      end
+      vc.tRaw = r
+      vc.tClearSpots = vc.tClearSpots or {}
+      vc.nNextSpot = (vc.nNextSpot or 0) + 1
+      local t = vc.tClearSpots[vc.nNextSpot]
+      if t == nil then
+        Record("veh_outpost_raw_commit", false, "no clear spot left")
+        SetStage("vc_cleanup")
+        return
+      end
+      local BuildSync = require("PZ2Coop.BuildSync")
+      BuildSync.QueueRemote(function()
+        local Vector3 = require("Vector3")
+        local TransformQ = require("TransformQ")
+        local h = api.world.GetWorldAPIs().editors:CreateUndoOperationsHierarchy()
+        local mo = require("Editors.Scenery.SceneryEditHelper").Yielding_CreateNewPart_Scenery(h, "FAC_Wild_ResearchOutpost")
+        mo:SetTransform(TransformQ.Identity:WithPos(Vector3:new(t.x, t.y, t.z)), {})
+        -- The adjust step runs once the preview stands: hold it ~1.5 s so a vehicle scan sees the preview's buggy.
+        r.bCan = BuildSync.Yielding_Commit(h, function()
+          r.sPhase = "preview"
+          for _ = 1, 90 do coroutine.yield() end
+        end)
+        r.sPhase = "done"
+        r.nDoneAt = s.nStageTime
+      end, false, false)
+      Log(string.format("vc_outpost_raw: queued at (%.1f,%.1f)", t.x, t.z))
+      return
+    end
+    if r.sPhase == "preview" then
+      for sVid in pairs(V.GetVehicles()) do
+        if not r.tKnown[sVid] then
+          r.tPreviewVids[sVid] = true
+        end
+      end
+    end
+    if r.sPhase == "done" and s.nStageTime - r.nDoneAt >= 3.0 or s.nStageTime - r.nAt >= 40.0 then
+      local nNew, nPrev = 0, 0
+      local tWorld = api.world.GetWorldAPIs()
+      for sVid, t in pairs(V.GetVehicles()) do
+        if not r.tKnown[sVid] and t.nVehicle ~= nil and tWorld.transform:HasTransform(t.nVehicle) == true then
+          nNew = nNew + 1
+        end
+      end
+      for _ in pairs(r.tPreviewVids) do nPrev = nPrev + 1 end
+      Record("veh_outpost_raw_commit", r.bCan == true and nNew == 1,
+        string.format("committed=%s liveNewVehicles=%d (want true, 1; refusal reasons in diag.log)", tostring(r.bCan), nNew))
+      Record("veh_no_preview_vid", r.sPhase == "done" and nPrev == 0,
+        string.format("vids registered while only the preview stood=%d (want 0) phase=%s", nPrev, tostring(r.sPhase)))
       SetStage("vc_cleanup")
     end
   end
@@ -888,6 +953,7 @@ Plan.Register = function(ctx)
     vc_exit = StepExit,
     vc_multi = StepMulti,
     vc_place = StepPlace,
+    vc_outpost_raw = StepOutpostRaw,
     vc_cleanup = StepCleanup,
     vc_speed = StepSpeed,
     vc_guest = StepGuest,
