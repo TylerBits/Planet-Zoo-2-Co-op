@@ -67,6 +67,9 @@ local c_tMPCases = {
   -- P0: a part name the scenery database does not know (the scenario editor's Guest_Spawner prefab) crashed the
   -- receiving game in CreateNewPart; it must be skipped while a valid part right after it still lands.
   {sName = "mp_invalid_part", sKind = "spawner", bBadFirst = true, nSpot = -9, nDxM = 12}, -- -10 is off the flat map
+  -- The player closes a guest spawner both zoos have, then opens it again: the friend's copy (found by its position,
+  -- +50 m) must follow both times, from exactly two packets (OpenSync, nothing bounced back).
+  {sName = "mp_spawner_toggle", sKind = "sptoggle", nSpot = -9, nDxM = -24},
 }
 local c_nPersistS = 10.0
 
@@ -990,6 +993,90 @@ local StepSpawnerCase = function(_c)
     nNew, nOpen, nRejected, nEnt, tostring(api.world.GetWorldAPIs().park:IsParkOpenForGuests()), sNew, _c.nT))
 end
 
+-- mp_spawner_toggle: own spawner at the spot, the friend's copy +50 m; both arrive through the remote route (sent
+-- nowhere), then the own one is toggled the way its info panel does (park:SetSpawnPointOpen).
+local c_nToggleWait = 10.0
+local c_nToggleCache = 2.5 -- past OpenSync's 1 s poll, so both spawners are known before the player toggles
+local c_nToggleEchoS = 2.0 -- two more polls: a bounced packet would be sent by now
+
+local StartSpawnerToggleCase = function(_c, _nX, _nY, _nZ)
+  _nX = _nX + (_c.tCase.nDxM or 0) * 100
+  _c.tSpawn0 = SpawnPoints()
+  _c.nOwnX = _nX
+  for _, nX in ipairs({_nX, _nX + c_nMirrorDxM * 100}) do
+    require("PZ2Coop.BuildSync").OnPacket({sKind = "packet", nType = 0x20, tData = {k = "p", n = "fac_guest_spawnercoach",
+      x = nX, y = _nY, z = _nZ, yaw = 0, pitch = 0, roll = 0}})
+  end
+  _c.sPhase = "spt_place"
+  ResetCaseClock(_c)
+end
+
+local StepSpawnerToggleCase = function(_c)
+  local park = api.world.GetWorldAPIs().park
+  local tW = api.world.GetWorldAPIs()
+  if _c.sPhase == "spt_place" then
+    local tNew = {}
+    for e in pairs(SpawnPoints()) do
+      if _c.tSpawn0[e] == nil then
+        local bOk, v = pcall(function() return tW.transform:CalculateWorldTransform(e):GetPos() end)
+        if bOk and v ~= nil then
+          table.insert(tNew, {e = e, x = v:GetX() * 100})
+        end
+      end
+    end
+    if #tNew < 2 and _c.nT < c_nSpawnerWait then
+      return
+    end
+    for _, t in ipairs(tNew) do
+      if math.abs(t.x - _c.nOwnX) < 100 then
+        _c.eOwn = t.e
+      elseif math.abs(t.x - (_c.nOwnX + c_nMirrorDxM * 100)) < 100 then
+        _c.eMirror = t.e
+      end
+    end
+    if _c.eOwn == nil or _c.eMirror == nil then
+      FinishMPCase(false, string.format("spawners not placed: new=%d own=%s mirror=%s", #tNew, tostring(_c.eOwn),
+        tostring(_c.eMirror)))
+      return
+    end
+    _c.sPhase = "spt_cache"
+    ResetCaseClock(_c)
+  elseif _c.sPhase == "spt_cache" then
+    if _c.nT < c_nToggleCache then
+      return
+    end
+    _c.bMirror0 = park:IsSpawnPointOpen(_c.eMirror) == true
+    _c.nSent0 = Stat("sent spawn open=(%d+)")
+    Bridge.SetLoopback(true)
+    park:SetSpawnPointOpen(_c.eOwn, false)
+    _c.sPhase = "spt_close"
+    ResetCaseClock(_c)
+  elseif _c.sPhase == "spt_close" then
+    local bMirror = park:IsSpawnPointOpen(_c.eMirror) == true
+    if bMirror and _c.nT < c_nToggleWait then
+      return
+    end
+    _c.bClosedSeen, _c.nCloseT = not bMirror, _c.nT
+    park:SetSpawnPointOpen(_c.eOwn, true)
+    _c.sPhase = "spt_open"
+    ResetCaseClock(_c)
+  elseif _c.sPhase == "spt_open" then
+    local bMirror = park:IsSpawnPointOpen(_c.eMirror) == true
+    if _c.nOpenT == nil and bMirror then
+      _c.nOpenT = _c.nT
+    end
+    if (_c.nOpenT == nil and _c.nT < c_nToggleWait) or (_c.nOpenT ~= nil and _c.nT - _c.nOpenT < c_nToggleEchoS) then
+      return
+    end
+    local bOwn = park:IsSpawnPointOpen(_c.eOwn) == true
+    local nSent = Stat("sent spawn open=(%d+)") - _c.nSent0
+    FinishMPCase(_c.bMirror0 and _c.bClosedSeen and bMirror and bOwn and nSent == 2,
+      string.format("mirrorBefore=%s mirrorClosed=%s (%.1fs) mirrorReopened=%s (%s s) ownOpen=%s sent=%d applied=%d",
+        tostring(_c.bMirror0), tostring(_c.bClosedSeen), _c.nCloseT, tostring(bMirror), tostring(_c.nOpenT), tostring(bOwn),
+        nSent, Stat("applied spawn open=(%d+)")))
+  end
+end
+
 local c_tRotPremades = {107, 118, 121} -- SO restaurant, SO building, SO decorative (build_queue's fallbacks)
 
 -- The player's premade commit exactly as BlueprintPlacementMode does it (CreateNew origin set-up, check hook, commit,
@@ -1204,6 +1291,10 @@ local StepMPCase = function()
       StartSpawnerCase(c, nX, nY, nZ)
       return
     end
+    if tCase.sKind == "sptoggle" then
+      StartSpawnerToggleCase(c, nX, nY, nZ)
+      return
+    end
     if tCase.sKind == "aqgate" then
       AqRing(c.x, c.y, c.z)
       AqRing(c.x + c_nMirrorDxM, c.y, c.z)
@@ -1306,6 +1397,10 @@ local StepMPCase = function()
   end
   if tCase.sKind == "spawner" then
     StepSpawnerCase(c)
+    return
+  end
+  if tCase.sKind == "sptoggle" then
+    StepSpawnerToggleCase(c)
     return
   end
   -- wait phase

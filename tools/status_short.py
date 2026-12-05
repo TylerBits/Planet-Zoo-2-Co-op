@@ -35,6 +35,7 @@ SHORT = [
 ("Park Reputation overlay (SIM-03)","Live Solo / Offline","b","Guest side offline-only"),
 ("Time-of-Day lighting sync (SIM-01)","Live Solo","b","No sim-clock setter; guest HUD clock can differ"),
 ("Research tier unlocks","Offline Only","s","Needs live & 2-PC verification"),
+("Park open & spawner toggles","Live Solo","b","Host & Builders sync, Guests read-only; solo verified; needs 2-PC"),
 ("Conservation Credits overwrite","Blocked / Planned","o","No engine setter exists"),
 ("Staff & animal movement mirror","Live 2-PC + Offline","w","Beta 0.5 2-PC verified; mob_sync live 8/8; shutdown tEnvironment fix (offline)"),
 ("Park visitor crowd mirror","Live 2-PC + Offline","w","Beta 0.5 2-PC verified; spawner arrives open (live solo); outfits & spawning native-only (Rule 7)"),
