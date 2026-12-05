@@ -19,7 +19,7 @@ SHORT = [
 ("Terrain brush strokes","Live 2-PC","w","Verified in 2-PC; no blue outline left on peer (solo)"),
 ("Paths: draw / extend / demolish + ground height","Live 2-PC","w","Verified in Beta 0.5 2-PC; G1 builds hold at 350 ms lag (solo); ground/undo need 2-PC"),
 ("Groups, floors, walls & blueprints","Live 2-PC","w","P0 roof-delete fixed solo; rotated group lands exact solo; 2-PC delete/move and BLD-05 re-check"),
-("Single scenery pieces (place / delete / rotate)","Live 2-PC / Solo","w","Walking replay and BLD-05 passed solo; need 2-PC"),
+("Single scenery pieces (place / delete / rotate)","Live 2-PC / Solo","w","Walking replay, BLD-05 & unknown-part crash guard passed solo; need 2-PC"),
 ("Water lakes: creation","Live 2-PC","w","Removal edge cases need 2-PC"),
 ("Part scale, screens, sign text, shops, water filters","Live Solo","b","Passed build_water solo"),
 ("Water treatment plumbing","Live Solo","b","Needs 2-PC"),

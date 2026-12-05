@@ -64,6 +64,9 @@ local c_tMPCases = {
   {sName = "mp_rotated_premade", sKind = "rotbp", bPremade = true, nSpot = -8},
   -- P1-C a: a guest spawner the friend placed must arrive as an open spawn point (guests spawn from it).
   {sName = "mp_guest_spawner", sKind = "spawner", nSpot = -9},
+  -- P0: a part name the scenery database does not know (the scenario editor's Guest_Spawner prefab) crashed the
+  -- receiving game in CreateNewPart; it must be skipped while a valid part right after it still lands.
+  {sName = "mp_invalid_part", sKind = "spawner", bBadFirst = true, nSpot = -9, nDxM = 12}, -- -10 is off the flat map
 }
 local c_nPersistS = 10.0
 
@@ -949,7 +952,13 @@ local SpawnPoints = function()
 end
 
 local StartSpawnerCase = function(_c, _nX, _nY, _nZ)
+  _nX = _nX + (_c.tCase.nDxM or 0) * 100
   _c.tSpawn0 = SpawnPoints()
+  _c.nRejected0 = Stat("rejected part=(%d+)")
+  if _c.tCase.bBadFirst then
+    require("PZ2Coop.BuildSync").OnPacket({sKind = "packet", nType = 0x20, tData = {k = "p", n = "Guest_Spawner",
+      x = _nX + c_nMirrorDxM * 100 - 600, y = _nY, z = _nZ, yaw = 0, pitch = 0, roll = 0}})
+  end
   require("PZ2Coop.BuildSync").OnPacket({sKind = "packet", nType = 0x20, tData = {k = "p", n = "fac_guest_spawnercoach",
     x = _nX + c_nMirrorDxM * 100, y = _nY, z = _nZ, yaw = 0, pitch = 0, roll = 0}})
   _c.sPhase = "sp_wait"
@@ -974,8 +983,11 @@ local StepSpawnerCase = function(_c)
       end
     end
   end)
-  FinishMPCase(nNew == 1 and nOpen == 1, string.format("newSpawnPoints=%d open=%d entrancesNear=%d parkOpen=%s [%s ] t=%.1fs",
-    nNew, nOpen, nEnt, tostring(api.world.GetWorldAPIs().park:IsParkOpenForGuests()), sNew, _c.nT))
+  local nRejected = Stat("rejected part=(%d+)") - _c.nRejected0
+  local bRejectOk = (_c.tCase.bBadFirst and 1 or 0) == nRejected
+  FinishMPCase(nNew == 1 and nOpen == 1 and bRejectOk,
+    string.format("newSpawnPoints=%d open=%d rejected=%d entrancesNear=%d parkOpen=%s [%s ] t=%.1fs",
+    nNew, nOpen, nRejected, nEnt, tostring(api.world.GetWorldAPIs().park:IsParkOpenForGuests()), sNew, _c.nT))
 end
 
 local c_tRotPremades = {107, 118, 121} -- SO restaurant, SO building, SO decorative (build_queue's fallbacks)

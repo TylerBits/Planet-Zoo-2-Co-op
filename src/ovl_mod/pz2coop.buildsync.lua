@@ -1958,10 +1958,36 @@ local BuildOnePartInClh = function(_clh, _tData)
   ApplyPartCustom(moveObject, _tData)
 end
 
+-- Only parts the scenery database knows can be created by name: CreateNewPart on anything else (the scenario
+-- editor's Guest_Spawner prefab) crashed the game. Same check as AssetsShowroomDebugManager._CheckPrefabExists.
+local tPlaceable = {}
+local IsPlaceablePart = function(_sName)
+  if tPlaceable[_sName] == nil then
+    local bOk, bKnown = pcall(function()
+      local db = api.database
+      local ps = db.GetPreparedStatementInstance("ModularScenery", "GetPartDataPrefab")
+      db.BindParameter(ps, 1, _sName)
+      db.BindComplete(ps)
+      db.Step(ps)
+      return db.IsReadyForResult(ps) == true
+    end)
+    -- A failing query (no database here) leaves the part to the editor as before; only a clear "unknown" skips.
+    tPlaceable[_sName] = not bOk or bKnown
+  end
+  if not tPlaceable[_sName] then
+    Count("rejected part")
+    Bridge.Log("build sync: WARNING remote part " .. tostring(_sName) .. " is not a placeable scenery part, skipped")
+  end
+  return tPlaceable[_sName]
+end
+
 -- A part is re-created by name, as the asset showroom spawns scenery
 -- (managers.assetsshowroomdebugmanager.lua: Yielding_CreateNewPart_Scenery + SetTransform).
 local FindNear -- defined below (remote deletes); also finds the part just placed for its texture edit
 local Job_ApplyPlacePart = function(_tData)
+  if not IsPlaceablePart(_tData.n) then
+    return
+  end
   local bDone = Yielding_ModeOperation("part " .. tostring(_tData.n), _tData, function(clh)
     BuildOnePartInClh(clh, _tData)
   end)
@@ -1987,7 +2013,8 @@ end
 local Job_ApplyPlacePartBatch = function(_tParts, _bReplay)
   local tTodo = {}
   for _, tP in ipairs(_tParts) do
-    if type(tP) == "table" and type(tP.n) == "string" and IsNum(tP.x) and IsNum(tP.y) and IsNum(tP.z) then
+    if type(tP) == "table" and type(tP.n) == "string" and IsNum(tP.x) and IsNum(tP.y) and IsNum(tP.z) and
+        IsPlaceablePart(tP.n) then
       if not (_bReplay and IsAlreadyThere({bReplay = true}, tP)) then
         table.insert(tTodo, tP)
       end

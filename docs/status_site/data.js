@@ -337,11 +337,13 @@ window.STATUS={
      "state": "Live 2-PC / Solo",
      "kind": "w",
      "pct": 90,
-     "note": "Walking replay and BLD-05 passed solo; need 2-PC",
+     "note": "Walking replay, BLD-05 & unknown-part crash guard passed solo; need 2-PC",
      "done": [
       "Verified between two real Steam PCs.",
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
-      "Works in 2-PC."
+      "Works in 2-PC.",
+      "P0: a remote part the scenery database does not know (e.g.",
+      "The scenario editor's Guest_Spawner) is skipped with a diag warning instead of crashing the game (mirror_place mp_invalid_part PASS)."
      ],
      "left": [
       "Walking replay & BLD-05 (holding a part while friend builds) passed solo, need 2-PC confirmation."
