@@ -61,6 +61,13 @@ PLAN_RULES = {
     "src/ovl_mod/pz2coop.ui.lua": ["coop_ui"],
     "src/ovl_mod/pz2coop.presence.lua": ["avatar_ui", "players"],
     "src/ovl_mod/pz2coop.vehicles.lua": ["vehicle_coop", "avatar_ui"],
+    "src/proxy_dll/vehicle_patch.cpp": ["vehicle_coop"],
+    "src/proxy_dll/vehicle_patch.hpp": ["vehicle_coop"],
+    # Career-only modules: the flat Sandbox zoo of the "*" fallback never runs them. No plan checks them yet;
+    # animal_career at least loads a Career zoo with them active.
+    "src/ovl_mod/pz2coop.careersync.lua": ["animal_career"],
+    "src/ovl_mod/pz2coop.researchsync.lua": ["animal_career"],
+    "src/ovl_mod/pz2coop.driftsync.lua": ["guest_resync"],
     # Pure logic covered by pz2coop_selftest: no plan, only a current offline stamp.
     "src/proxy_dll/coop_prefs.hpp": [],
     "src/proxy_dll/lz4_codec.hpp": [],
