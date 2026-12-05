@@ -22,10 +22,10 @@ Plan.Register = function(ctx)
   s.au = nil -- per-run state (Register runs once per Autotest.Start)
   -- --case <name>: run only that group of stages, then clean up.
   local c_tCaseStart = {door = "au_door", fac_door = "au_fac_door", vine = "au_vine", hat = "au_hat_inject",
-    label = "au_label_setup", label_mux = "au_label_mux", hover_exit = "au_hover_exit", props = "au_props"}
+    label = "au_label_setup", label_mux = "au_label_mux", hover_exit = "au_hover_exit", holdr = "au_holdr", props = "au_props"}
   local c_tStageCase = {au_door = "door", au_fac_door = "fac_door", au_vine = "vine", au_hat_inject = "hat",
     au_hat_check = "hat", au_label_setup = "label", au_label_seated = "label", au_label_mux = "label_mux",
-    au_hover_exit = "hover_exit", au_props = "props"}
+    au_hover_exit = "hover_exit", au_holdr = "holdr", au_props = "props"}
   local SetStage = function(_sStage)
     local sCase = c_tStageCase[_sStage]
     if s.sCase ~= nil and sCase ~= nil then
@@ -875,6 +875,78 @@ Plan.Register = function(ctx)
         "mode=%s sawShow=%s showsAfter=%d hidesAfter=%d last=%s trace=%s",
         sMode, tostring(h.bSawShow), h.nShowsAfterExit, h.nHidesAfterExit, h.sLastEvent,
         table.concat(h.tTrace, ",")))
+      SetStage("au_holdr")
+    end
+  end
+
+  -- #5: holding R in Explore puts the player back onto the nearest path deck; a short tap does nothing.
+  local StepHoldR = function()
+    s.au = s.au or {}
+    local h = s.au.holdr
+    local P = Presence()
+    local Eye = function()
+      local v = api.world.GetWorldAPIs().CameraModeManager:GetPosYPRZoom()
+      return v:GetX(), v:GetY(), v:GetZ()
+    end
+    if h == nil then
+      if P.FindNearestPathPoint == nil or P.SimulateHoldR == nil or P.IsPathDeckAt == nil then
+        Record("explore_hold_r_to_path", false, "Presence has no hold-R path return")
+        return SetStage("au_props")
+      end
+      local x, y, z = Eye()
+      local px, py, pz = P.FindNearestPathPoint(x, RaycastGroundY(x, z, y) or y, z)
+      if px == nil then
+        Record("explore_hold_r_to_path", false, string.format("no path within 128 m of (%.1f,%.1f)", x, z))
+        return SetStage("au_props")
+      end
+      -- An off-path spot 14 m from that path: the test player stands there in Explore.
+      for i = 0, 7 do
+        local a = i * math.pi / 4
+        local gx, gz = px + math.cos(a) * 14, pz + math.sin(a) * 14
+        local gy = RaycastGroundY(gx, gz, py + 10)
+        if gy ~= nil and math.abs(gy - py) < 6 and not P.IsPathDeckAt(gx, gy, gz) then
+          h = {sPhase = "settle", t = s.nStageTime, gx = gx, gy = gy, gz = gz}
+          break
+        end
+      end
+      if h == nil then
+        Record("explore_hold_r_to_path", false, "no off-path ground within 14 m of the path")
+        return SetStage("au_props")
+      end
+      s.au.holdr = h
+      P.TeleportToPoint(h.gx, h.gy, h.gz, 0)
+      return
+    end
+    local nT = s.nStageTime - h.t
+    if h.sPhase == "settle" and nT >= 3.0 then
+      h.x0, h.y0, h.z0 = Eye()
+      P.SimulateHoldR(true)
+      h.sPhase, h.t = "tap", s.nStageTime
+    elseif h.sPhase == "tap" and nT >= 0.3 then
+      P.SimulateHoldR(false)
+      h.sPhase, h.t = "tapwait", s.nStageTime
+    elseif h.sPhase == "tapwait" and nT >= 1.0 then
+      local x, _, z = Eye()
+      h.nTapMoved = math.sqrt((x - h.x0) ^ 2 + (z - h.z0) ^ 2)
+      P.SimulateHoldR(true)
+      h.sPhase, h.t = "hold", s.nStageTime
+    elseif h.sPhase == "hold" and nT >= 1.0 then
+      P.SimulateHoldR(false)
+      h.sPhase, h.t = "holdwait", s.nStageTime
+    elseif h.sPhase == "holdwait" and nT >= 2.0 then
+      local x, y, z = Eye()
+      local gy = RaycastGroundY(x, z, y)
+      local bDeck = gy ~= nil and P.IsPathDeckAt(x, gy, z)
+      local nMoved = math.sqrt((x - h.x0) ^ 2 + (z - h.z0) ^ 2)
+      local sMode = nil
+      pcall(function()
+        local BaseUIMode = require("Editors.Shared.BaseUIMode")
+        sMode = api.world.GetWorldAPIs().ModeHelperComponent:GetCurrentModeName(BaseUIMode.GetModeHelperEntity())
+      end)
+      Record("explore_tap_r_ignored", h.nTapMoved < 0.5, string.format("moved %.2f m after a 0.3 s tap", h.nTapMoved))
+      Record("explore_hold_r_to_path", bDeck and nMoved > 5 and sMode == "WalkingCamera" and P.GetHoldRResult() == "path",
+        string.format("start=(%.1f,%.1f,%.1f) now=(%.1f,%.1f,%.1f) moved=%.1f m onDeck=%s mode=%s result=%s",
+          h.x0, h.y0, h.z0, x, y, z, nMoved, tostring(bDeck), tostring(sMode), tostring(P.GetHoldRResult())))
       SetStage("au_props")
     end
   end
@@ -1078,6 +1150,7 @@ Plan.Register = function(ctx)
     au_label_seated = StepLabelSeated,
     au_label_mux = StepLabelMux,
     au_hover_exit = StepHoverExit,
+    au_holdr = StepHoldR,
     au_props = StepProps,
     au_cleanup = StepCleanup,
   }
