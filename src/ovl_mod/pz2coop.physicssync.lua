@@ -67,11 +67,14 @@ local c_nLeaseDur = 0.5        -- rolling lease duration while active
 local c_nMinLeaseHold = 0.25   -- anti-oscillation minimum hold before transfer
 local c_nClaimRangeM = 3.5     -- local avatar/camera proximity required to claim
 local c_nClientPoseInterval = 0.1
-local c_nLogLimit = 120
+local c_nLogLimit = 400
 
 local c_nReseatM = 0.5         -- guest body further than this from the settled synced pose is re-seated there
 local c_nReseatSettle = 1.0    -- s after the last interpolation ends before re-seating (a short pause mid-roll is not rest)
+local c_nSettleM = 0.1         -- streamed pose moves under this count as settled (a ball creeping on a slope)
 local c_nReseatGap = 1.0       -- s between re-seat attempts of one object
+local c_nClaimPending = 0.6    -- s after a local claim during which host poses never overwrite the kicked body
+local c_nPusherClearM = 2.0    -- a re-seat destroys the old body only when the FirstPersonCollider is this far off
 local c_nClaimSpeed = 1.0      -- m/s of local Havok motion near our walker that claims the toy (frame-rate independent)
 
 local s = {
@@ -98,6 +101,8 @@ local s = {
   tBound = {},       -- local entity ID -> handle
   tLocalPool = {},   -- cached {nEnt, sPrefab, x, y, z}
   tReseating = {},   -- entity IDs of re-seated bodies still loading
+  vPusher = nil,     -- this frame's FirstPersonCollider position (nil when not walking)
+  tTestOut = {},     -- test guest only: packets that would have been sent
 }
 
 -- ---- pure helpers (exported for offline unit tests) -------------------------------------------------------
@@ -128,8 +133,8 @@ local Log = function(_s)
     return
   end
   s.nLogs = s.nLogs + 1
-  if Bridge ~= nil and Bridge.Diag ~= nil then
-    Bridge.Diag("[PhysicsSync] " .. tostring(_s))
+  if Bridge ~= nil and Bridge.Log ~= nil then
+    Bridge.Log("[PhysicsSync] " .. tostring(_s))
   end
 end
 
@@ -308,14 +313,42 @@ local IsGuest = function()
   return Bridge ~= nil and Bridge.GetRole() == "client"
 end
 
+-- The bridge's players event sets the slot; Bridge.GetPlayers() returns it second (Session() has no slot field).
+-- Slot 0 is the host's: a guest never has it (the solo test guest runs on a hosting bridge), so 0 falls through.
 local SelfSlot = function()
-  if Bridge ~= nil and Bridge.GetSession ~= nil then
-    local tSess = Bridge.GetSession()
-    if type(tSess) == "table" and IsFinite(tSess.nSelfSlot) then
-      return math.floor(tSess.nSelfSlot)
+  if Bridge ~= nil and Bridge.GetPlayers ~= nil then
+    local _, nSelf = Bridge.GetPlayers()
+    if IsFinite(nSelf) and nSelf >= 1 then
+      return math.floor(nSelf)
     end
   end
   return IsHost() and 0 or 1
+end
+
+-- Sends, or in test guest mode keeps what would have been sent (the autotest reads s.tTestOut).
+local SendGuest = function(_tData)
+  if s.bTestGuest then
+    if #s.tTestOut < 64 then
+      s.tTestOut[#s.tTestOut + 1] = _tData
+    end
+  elseif Bridge ~= nil then
+    Bridge.SendPacket(c_nPresencePacket, nil, _tData)
+  end
+end
+
+-- Our walker moves this toy: we own it, or our claim is still on its way to the host. Host poses must not be
+-- written onto the body then, or Havok fights the overwrite against the walker and flings the toy.
+local ClaimHeld = function(_m, _nSelf)
+  return _m.nOwner == _nSelf or s.nClock - (_m.nLastClaimAt or -10) < c_nClaimPending
+end
+
+local PusherPos = function(_tWorld)
+  local bP, nPusher = pcall(api.entity.FindEntityByName, "FirstPersonCollider")
+  if not bP or nPusher == nil then
+    return nil
+  end
+  local bT, tr = pcall(_tWorld.transform.CalculateWorldTransform, _tWorld.transform, nPusher)
+  return (bT and tr ~= nil) and tr:GetPos() or nil
 end
 
 -- Discover all dynamic physics-simulated enrichment entities in the world.
@@ -468,12 +501,29 @@ local StartReseat = function(_nHandle, _m, _tPose)
 end
 
 -- Swaps in the re-seated body once it has loaded; the old one stays drawn until then.
-local FinishReseat = function(_nHandle, _m, _tMap)
+-- Destroying a Havok body the kinematic FirstPersonCollider overlaps in the same tick risks a crash, so the swap
+-- waits until the walker is c_nPusherClearM away (the new body stays loaded meanwhile).
+local FinishReseat = function(_nHandle, _m, _tMap, _tWorld)
   local bDone, bReady = pcall(api.entity.HaveRequestsCompleted, _m.tReseat.oToken)
   if not bDone or bReady ~= true then
     return false
   end
+  local v = s.vPusher
+  if v ~= nil and _tWorld ~= nil then
+    local bW, tr = pcall(_tWorld.transform.CalculateWorldTransform, _tWorld.transform, _m.nEnt)
+    if bW and tr ~= nil then
+      local x, y, z = VecXYZ(tr:GetPos())
+      if (x - v:GetX()) ^ 2 + (y - v:GetY()) ^ 2 + (z - v:GetZ()) ^ 2 < c_nPusherClearM * c_nPusherClearM then
+        if not _m.tReseat.bWaitLogged then
+          _m.tReseat.bWaitLogged = true
+          Log(string.format("re-seat h=%s waits: walker on old body %s", tostring(_nHandle), tostring(_m.nEnt)))
+        end
+        return false
+      end
+    end
+  end
   pcall(api.entity.DestroyEntity, _m.nEnt)
+  Log(string.format("re-seat h=%s done %s -> %s", tostring(_nHandle), tostring(_m.nEnt), tostring(_m.tReseat.nEnt)))
   _tMap[_m.nEnt] = nil
   s.tReseating[_m.tReseat.nEnt] = nil
   _m.nEnt = _m.tReseat.nEnt
@@ -486,6 +536,7 @@ end
 
 -- A peer's lease ended: the host takes the toy back where that peer left it (its own body never followed).
 local ExpireLease = function(_nHandle, _o)
+  Log(string.format("lease expire h=%s slot=%s seq=%s", tostring(_nHandle), tostring(_o.nOwner), tostring(_o.nLeaseSeq)))
   if _o.tRemoteRow ~= nil and _o.tReseat == nil then
     local tPose = PhysicsSync.DequantizePose(_o.tRemoteRow)
     if tPose ~= nil then
@@ -680,7 +731,7 @@ local HostUpdate = function(_nDt, _tWorld)
   end
   for nHandle, o in pairs(s.tHostObjs) do
     if o.tReseat ~= nil then
-      FinishReseat(nHandle, o, s.tEntToHandle)
+      FinishReseat(nHandle, o, s.tEntToHandle, _tWorld)
     end
     if o.nOwner ~= 0 and s.nClock >= o.nExpiresAt then
       ExpireLease(nHandle, o)
@@ -856,12 +907,20 @@ PhysicsSync.OnRows = function(_tRows)
       if m ~= nil then
         local tPose, nOwner, nSeq = PhysicsSync.DequantizePose(r)
         if tPose ~= nil then
+          if (nOwner == nSelf) ~= (m.nOwner == nSelf) then
+            Log(string.format("lease %s h=%s slot=%s seq=%s", nOwner == nSelf and "granted" or "released",
+              tostring(r[1]), tostring(nOwner), tostring(nSeq)))
+            m.tCur = nil -- after holding it, glide from the host's newest pose, not the pose from before the kick
+          end
           m.nOwner = nOwner
           if nSeq >= (m.nLeaseSeq or 0) then
             m.nLeaseSeq = nSeq
           end
           -- Do not overwrite our own pose while we hold the active lease.
           if m.nOwner ~= nSelf then
+            if s.nClock - (m.nLastClaimAt or -10) < c_nClaimPending then
+              m.tCur = nil -- claim pending: if refused, resume at the host's newest pose
+            end
             if m.tCur == nil then
               m.tFrom = tPose
               m.tTo = tPose
@@ -876,6 +935,10 @@ PhysicsSync.OnRows = function(_tRows)
               m.nDur = (m.nLastRx == 0 or nDt > 0.5) and c_nWakeDur or Clamp(nDt, c_nMinInterpDur, c_nMaxInterpDur)
             end
             m.nLastRx = s.nClock
+            local a = m.tMovedFrom
+            if a == nil or (tPose[1] - a[1]) ^ 2 + (tPose[2] - a[2]) ^ 2 + (tPose[3] - a[3]) ^ 2 > c_nSettleM * c_nSettleM then
+              m.tMovedFrom, m.nMovedAt = tPose, s.nClock
+            end
           end
         end
       end
@@ -887,12 +950,7 @@ local GuestUpdate = function(_nDt, _tWorld)
   local nSelf = SelfSlot()
   -- The walking camera's kinematic FirstPersonCollider is what kicks toys (vanilla walkingcamera.lua names it so);
   -- the camera stands in when there is none.
-  local vNear = nil
-  local bP, nPusher = pcall(api.entity.FindEntityByName, "FirstPersonCollider")
-  if bP and nPusher ~= nil then
-    local bT, trP = pcall(_tWorld.transform.CalculateWorldTransform, _tWorld.transform, nPusher)
-    if bT and trP ~= nil then vNear = trP:GetPos() end
-  end
+  local vNear = s.vPusher
   if vNear == nil and _tWorld.CameraModeManager ~= nil then
     local bOk, v = pcall(_tWorld.CameraModeManager.GetPosYPRZoom, _tWorld.CameraModeManager)
     if bOk then vNear = v end
@@ -910,7 +968,7 @@ local GuestUpdate = function(_nDt, _tWorld)
 
   for nHandle, m in pairs(s.tClientObjs) do
     if m.tReseat ~= nil then
-      FinishReseat(nHandle, m, s.tBound)
+      FinishReseat(nHandle, m, s.tBound, _tWorld)
     end
     if m.nEnt ~= nil then
       local bHas, bTr = pcall(_tWorld.transform.HasTransform, _tWorld.transform, m.nEnt)
@@ -934,7 +992,7 @@ local GuestUpdate = function(_nDt, _tWorld)
           end
           m.tPrevSim = {sx, sy, sz}
           -- Not right after our own kick: the host's grant is still on its way (a refused claim is re-seated later).
-          if m.nOwner ~= nSelf and m.tTo ~= nil and m.tReseat == nil and s.nClock - m.nAt >= m.nDur + c_nReseatSettle and
+          if m.nOwner ~= nSelf and m.tTo ~= nil and m.tReseat == nil and s.nClock - (m.nMovedAt or m.nAt) >= c_nReseatSettle and
             s.nClock - (m.nReseatAt or -10) >= c_nReseatGap and s.nClock - m.nLastClaimAt >= c_nReseatGap + c_nReseatSettle and
             (sx - m.tTo[1]) ^ 2 + (sy - m.tTo[2]) ^ 2 + (sz - m.tTo[3]) ^ 2 > c_nReseatM * c_nReseatM then
             StartReseat(nHandle, m, m.tTo)
@@ -943,13 +1001,13 @@ local GuestUpdate = function(_nDt, _tWorld)
 
         if m.nOwner == nSelf then
           -- We hold the active lease: stream our local Havok pose to Host at 10 Hz.
-          if bSendPoseTick and Bridge ~= nil and not s.bTestGuest then
+          if bSendPoseTick then
             local tRow = ReadEntityRow(_tWorld, nHandle, m.nEnt, nSelf, m.nLeaseSeq)
             if tRow ~= nil then
-              Bridge.SendPacket(c_nPresencePacket, nil, {k = "phys_pose", h = nHandle, r = tRow})
+              SendGuest({k = "phys_pose", h = nHandle, r = tRow})
             end
           end
-        elseif m.tFrom ~= nil and m.tTo ~= nil then
+        elseif m.tFrom ~= nil and m.tTo ~= nil and not ClaimHeld(m, nSelf) then
           -- Smoothly interpolate and overlay authoritative pose.
           local nAlpha = m.nDur > 0 and ((s.nClock - m.nAt) / m.nDur) or 1
           local tCur = PhysicsSync.InterpolatePose(m.tFrom, m.tTo, nAlpha)
@@ -987,9 +1045,8 @@ PhysicsSync.RequestLease = function(_nHandle, _nSlot)
     o.nGrantedAt = tNext.nGrantedAt
     return bGranted, o.nOwner, o.nLeaseSeq
   end
-  if Bridge ~= nil and not s.bTestGuest then
-    Bridge.SendPacket(c_nPresencePacket, nil, {k = "phys_claim", h = _nHandle, seq = s.nLocalClaimSeq})
-  end
+  SendGuest({k = "phys_claim", h = _nHandle, seq = s.nLocalClaimSeq})
+  Log(string.format("claim sent h=%s slot=%s seq=%s", tostring(_nHandle), tostring(nSlot), tostring(s.nLocalClaimSeq)))
   return true, nSlot, s.nLocalClaimSeq
 end
 
@@ -1007,7 +1064,12 @@ local OnLeaseClaim = function(_tMsg)
   end
   local nClaimant = IsFinite(_tMsg.nSender) and math.floor(_tMsg.nSender) or 0
   local nSeq = IsFinite(d.seq) and math.floor(d.seq) or 0
+  local nPrev = o.nOwner
   local bGranted, tNext = PhysicsSync.ArbitrateLease(o, nClaimant, nSeq, s.nClock)
+  if not bGranted or nPrev ~= tNext.nOwner then
+    Log(string.format("lease %s h=%s slot=%s seq=%s (owner %s -> %s)", bGranted and "grant" or "refuse",
+      tostring(d.h), tostring(nClaimant), tostring(nSeq), tostring(nPrev), tostring(tNext.nOwner)))
+  end
   o.nOwner = tNext.nOwner
   o.nLeaseSeq = tNext.nLeaseSeq
   o.nExpiresAt = tNext.nExpiresAt
@@ -1075,6 +1137,7 @@ PhysicsSync.ResetSnapshot = function()
   s.tClientObjs = {}
   s.tBound = {}
   s.tLocalPool = {}
+  s.tTestOut = {}
 end
 
 PhysicsSync.Install = function()
@@ -1109,6 +1172,7 @@ PhysicsSync.Update = function(_nDt)
   if tWorld == nil then
     return
   end
+  s.vPusher = PusherPos(tWorld)
   if IsHost() then
     HostUpdate(nDt, tWorld)
   elseif IsGuest() then
