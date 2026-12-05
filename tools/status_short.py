@@ -41,7 +41,7 @@ SHORT = [
 ("Animal add / remove / contraceptives","Live Solo / Offline","b","Crate-loop fix (ANI-02) offline-only"),
 ("Staff hire / fire sync (NPC-01)","Live Solo","b","BUG-02 hardened & verified live solo (animal_staff PASS); needs 2-PC"),
 ("Radial Emote Wheel","Live 2-PC","w","Verified on both screens (Social & Reactions; Props hidden)"),
-("Third-person avatars & name tags (AVA-03)","Live 2-PC / Solo","w","BUG-06 flicker, hover-exit & P1-C tag-after-resync & full-atlas tags passed live solo; 2-PC pending"),
+("Third-person avatars & name tags (AVA-03)","Live 2-PC / Solo","w","BUG-06 flicker, hover-exit & P1-C tag-after-resync, full-atlas tags & P2-2 host hide-all passed live solo; 2-PC pending"),
 ("World interactions (photo boards, doors)","Live Solo / Offline","b","Doors, facility doors & vines passed solo (prop pickups disabled); needs 2-PC"),
 ("4-seat Research Vehicles","Live Solo / 2-PC","b","IMP-04 multi-outpost, gate bounds & 2x speed; G3 park border + NPC pass-through, C5 camera + live speed sync live solo; P1-A remote outpost commit + no preview vids live solo; car-vs-car collision engine limit; guest pass-through deferred; 2-PC open"),
 ("World seating (benches, tables, bleachers)","Live Solo (partial)","b","BUG-05 mirrored-NPC occupancy passed live solo; pose checks & 2-PC pending"),

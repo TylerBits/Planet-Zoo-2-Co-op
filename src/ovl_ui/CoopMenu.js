@@ -75,6 +75,7 @@ const DEFAULT_PREFS = {
     notifications: 'all',
     visitor_cap: 200,
     mob_sync: true,
+    host_hide_tags: false,
     default_privacy: 'friends',
     default_role: 'friends_builder',
     speed_control: 'builders',
@@ -889,7 +890,8 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
             preact.h(InnerPanel, { rootClassName: 'CoopMenu_settingsGroup', modifiers: 'mediumSpacing', headerText: literal('Host Defaults and Permissions') },
                 stepper('default_privacy', 'Default room privacy', 'Sets whether new rooms you host open as Friends only or Anyone with the code.'),
                 stepper('default_role', 'Default role on join', 'Choose who joins your rooms as a Builder vs. a Guest (view-only). Manually promoted builders stay remembered.'),
-                stepper('speed_control', 'Who can pause and change speed', 'Controls whether guests or builders can pause and change simulation speed in rooms you host.')),
+                stepper('speed_control', 'Who can pause and change speed', 'Controls whether guests or builders can pause and change simulation speed in rooms you host.'),
+                checkbox('host_hide_tags', 'Hide name tags for everyone', 'Hides the floating name tags for every player in rooms you host, whatever their own name tag setting.')),
             preact.h(InnerPanel, { rootClassName: 'CoopMenu_settingsGroup', modifiers: 'mediumSpacing' },
                 this.renderStreamer(s)),
             (s.bans || []).length > 0 &&

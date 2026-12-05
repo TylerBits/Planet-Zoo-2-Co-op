@@ -857,7 +857,7 @@ private:
                 for (const char* optKey : {"veh_speed", "veh_free_roam", "veh_auto_gates", "walk_speed",
                                            "cam_view", "cam_shoulder", "sprint_fov", "name_tags",
                                            "hud_ping", "notifications", "visitor_cap", "mob_sync",
-                                           "default_privacy", "default_role", "speed_control"}) {
+                                           "host_hide_tags", "default_privacy", "default_role", "speed_control"}) {
                     const std::string val = jsonGetString(json, optKey);
                     if (!val.empty()) {
                         prefs_.setOption(optKey, val);
@@ -1121,6 +1121,7 @@ private:
                            R"(,"notifications":)" + jsonQuote(prefs_.notifications.c_str()) +
                            R"(,"visitor_cap":)" + std::to_string(prefs_.visitorCap) +
                            R"(,"mob_sync":)" + (prefs_.mobSync ? "true" : "false") +
+                           R"(,"host_hide_tags":)" + (prefs_.hostHideTags ? "true" : "false") +
                            R"(,"default_privacy":)" + jsonQuote(prefs_.defaultPrivacy.c_str()) +
                            R"(,"default_role":)" + jsonQuote(prefs_.defaultRole.c_str()) +
                            R"(,"speed_control":)" + jsonQuote(prefs_.speedControl.c_str()) +

@@ -531,6 +531,18 @@ Bridge.SetHostVehSpeed = function(_nPct)
   s.nHostVehSpeed = _nPct
 end
 
+-- P2-2: true while the host hides every player's name tags (the host reads its own setting).
+Bridge.GetHostHideTags = function()
+  if s.sRole == "host" and not s.bLoopback then
+    local p = Session().tPrefs
+    return p ~= nil and p.host_hide_tags == true
+  end
+  if s.sRole == "client" or s.bLoopback then
+    return s.bHostHideTags == true
+  end
+  return false
+end
+
 Bridge.GetHostVehSpeed = function()
   if s.sRole == "client" or s.bLoopback then
     return s.nHostVehSpeed
@@ -939,6 +951,7 @@ local DefaultPrefs = function()
     notifications = "all",
     visitor_cap = 200,
     mob_sync = true,
+    host_hide_tags = false,
     default_privacy = "friends",
     default_role = "friends_builder",
     speed_control = "builders",
@@ -1072,6 +1085,7 @@ local TrackSession = function(_tEvent)
     s.sHostDifficulty = nil
     s.bHostWildArea = false
     s.nHostVehSpeed = nil
+    s.bHostHideTags = nil
     tSession.sPartner = nil
     tSession.nPing = nil
     tSession.tZoo = nil
@@ -1085,6 +1099,7 @@ local TrackSession = function(_tEvent)
     s.tPeerAvatars = nil
     s.tHostJoin = nil
     s.nHostVehSpeed = nil
+    s.bHostHideTags = nil
     s.sRole = "none"
     s.tVersionMismatch = nil
     s.sHostMode = nil
@@ -1127,6 +1142,7 @@ local TrackSession = function(_tEvent)
     if type(_tEvent.notifications) == "string" then p.notifications = _tEvent.notifications end
     if type(_tEvent.visitor_cap) == "number" then p.visitor_cap = _tEvent.visitor_cap end
     if _tEvent.mob_sync ~= nil then p.mob_sync = _tEvent.mob_sync == true end
+    if _tEvent.host_hide_tags ~= nil then p.host_hide_tags = _tEvent.host_hide_tags == true end
     if type(_tEvent.default_privacy) == "string" then p.default_privacy = _tEvent.default_privacy end
     if type(_tEvent.default_role) == "string" then p.default_role = _tEvent.default_role end
     if type(_tEvent.speed_control) == "string" then p.speed_control = _tEvent.speed_control end
@@ -1289,7 +1305,8 @@ end
 local c_tHostTypes = {[c_nSaveChunkData] = true, [c_nSaveLoadCommit] = true, [c_nPlayerList] = true, [c_nSaveBegin] = true,
   [c_nLedgerSync] = true, [0x31] = true}
 local c_tHostKinds = {roster = true, crowd = true, mobs = true, ground = true, digest = true, phys_roster = true}
-local c_tHostSessionOps = {rep = true, host_left_world = true, host_missing = true, base = true, relocate = true}
+local c_tHostSessionOps = {rep = true, host_left_world = true, host_missing = true, base = true, relocate = true,
+  hostflags = true}
 local c_tViewerKinds = {action = true, vehicle = true, avatar_req = true, phys_claim = true, phys_pose = true}
 
 -- True when connected as a client whose assigned room role is "viewer" (Guest).
@@ -1528,6 +1545,12 @@ Bridge.Pump = function(_nDeltaTime)
       if nVspd ~= nil and nVspd >= 50 and nVspd <= 250 and
           ((s.sRole == "client" and tMsg.tData.slot == s.nSelfSlot) or s.bLoopback) then
         s.nHostVehSpeed = nVspd
+      end
+    elseif tMsg.nType == c_nPresenceAvatar and type(tMsg.tData) == "table" and tMsg.tData.k == "session" and
+        tMsg.tData.op == "hostflags" then
+      -- P2-2: the host's room-wide switches, re-sent every second (only the host sends them, see IsAllowedFromSender).
+      if s.sRole == "client" or s.bLoopback then
+        s.bHostHideTags = tMsg.tData.tags == true
       end
     elseif tMsg.nType == c_nSaveLoadCommit and (s.sRole == "client" or s.bLoopback) then
       OnSaveArrived()

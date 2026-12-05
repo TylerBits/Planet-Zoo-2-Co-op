@@ -659,7 +659,7 @@ do
       return
     end
     local sMode = Pref("name_tags", "always")
-    if sMode == "off" then
+    if sMode == "off" or Bridge.GetHostHideTags() then
       ClearCoopLabels()
       return
     end
@@ -5088,6 +5088,15 @@ Presence.Update = function(_nDt, _bActive)
   end
   for _, p in ipairs(tNow) do
     UpdateFriend(p, _nDt)
+  end
+  -- P2-2: the host re-sends its room-wide switches every second and on change (join/Resync carry them in "base").
+  if _bActive and Bridge.GetRole() == "host" and (Bridge.IsPeerConnected() or Bridge.IsLoopback()) then
+    local bTags = Pref("host_hide_tags", false) == true
+    s.nHostFlagsTimer = (s.nHostFlagsTimer or 0) - _nDt
+    if s.nHostFlagsTimer <= 0 or s.bHostFlagsSent ~= bTags then
+      s.nHostFlagsTimer, s.bHostFlagsSent = 1.0, bTags
+      Bridge.SendPacket(c_nAvatar, nil, {k = "session", op = "hostflags", tags = bTags})
+    end
   end
   if next(s.tPlayers) ~= nil then
     local bLabel, sError = pcall(PushLabels)
