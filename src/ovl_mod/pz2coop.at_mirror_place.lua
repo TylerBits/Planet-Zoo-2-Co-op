@@ -58,6 +58,10 @@ local c_tMPCases = {
   {sName = "mp_staff_gate_aquarium", sKind = "aqgate", nSpot = -5},
   -- The same gate on a habitat sent as walls + gates (how a ring built with the vanilla tool travels).
   {sName = "mp_staff_gate_aquarium_pieces", sKind = "aqgate", bPieces = true, nSpot = -6},
+  -- P1-B bug 2: a blueprint the player placed rotated (yaw 37 deg) must land with the same rotation on the friend's side.
+  {sName = "mp_rotated_blueprint", sKind = "rotbp", nSpot = -7},
+  -- The same with a game premade (sent as its ID + final transform, BuildSync.NotePremadeCommit / SendPremade).
+  {sName = "mp_rotated_premade", sKind = "rotbp", bPremade = true, nSpot = -8},
 }
 local c_nPersistS = 10.0
 
@@ -892,6 +896,195 @@ local StepAqGateCase = function(_c)
       tostring(_c.sGate), nGates, tostring(bAq), _c.nMirGates0, nMirGates, tostring(bMirAq), nSent, nApplied, sStage, _c.nT))
 end
 
+-- P1-B bug 2 (play test): a large blueprint a friend placed sat misaligned on the other PC. The player's own placement
+-- of test_aquarium.bin at yaw c_nRotYaw goes out on the real sender route (one group, loopback on). PASS: every member
+-- part of the copy sits within c_nRotTolCm of its original shifted c_nMirrorDxM east (offset AND rotation).
+local c_nRotYaw = 0.65 -- rad, ~37 deg: not a multiple of any snap angle
+local c_nRotTolCm = 5
+local c_nRotWait = 40.0
+
+-- Member part positions (cm) of the building group nearest _x, _y, _z (cm).
+local GroupParts = function(_x, _y, _z)
+  local BuildSync = require("PZ2Coop.BuildSync")
+  local nGroup = BuildSync.FindNear({x = _x, y = _y, z = _z, r = 30000}, true)
+  local tOut = {}
+  local bOk, tMembers = pcall(function() return api.world.GetWorldAPIs().scenery_group:GetGroupMembers(nGroup) end)
+  for _, nPart in ipairs(nGroup ~= nil and bOk and type(tMembers) == "table" and tMembers or {}) do
+    local tKey = BuildSync.KeyOf("p" .. nPart)
+    if tKey ~= nil then
+      table.insert(tOut, {tKey.x, tKey.y, tKey.z})
+    end
+  end
+  return tOut, nGroup
+end
+
+-- World positions (cm) of every scenery entity within _nR m of _x, _z (m): a premade spans several groups.
+local SceneryNear = function(_x, _y, _z, _nR)
+  local Vector3 = require("Vector3")
+  local tW = api.world.GetWorldAPIs()
+  local sp = tW.spatial
+  local tOut = {}
+  for _, e in ipairs(sp:SphereQuery(Vector3:new(_x, _y, _z), _nR, (sp.Flag_Scenery or 0) | (sp.Flag_NonStaticScenery or 0),
+      0, 8000) or {}) do
+    local bOk, v = pcall(function() return tW.transform:CalculateWorldTransform(e):GetPos() end)
+    if bOk and v ~= nil then
+      table.insert(tOut, {v:GetX() * 100, v:GetY() * 100, v:GetZ() * 100})
+    end
+  end
+  return tOut
+end
+
+local c_tRotPremades = {107, 118, 121} -- SO restaurant, SO building, SO decorative (build_queue's fallbacks)
+
+-- The player's premade commit exactly as BlueprintPlacementMode does it (CreateNew origin set-up, check hook, commit,
+-- placed hook); true when it landed.
+local CommitRotatedPremade = function(_c, _nID)
+  local Vector3, TransformQ, Quaternion = require("Vector3"), require("TransformQ"), require("Quaternion")
+  local BuildSync = require("PZ2Coop.BuildSync")
+  local Mode = require("Editors.Blueprint.BlueprintPlacementMode")
+  local SceneryUtils = require("Editors.Scenery.Utils.SceneryUtils")
+  local undo, tW = api.undo, api.world.GetWorldAPIs()
+  local bFile, sFile = pcall(Mode._GetBlueprintFileFromDatabase, nil, _nID)
+  local h = tW.editors:CreateUndoOperationsHierarchy()
+  local LSM = api.game.GetEnvironment():RequireInterface("Interfaces.IParkLoadSaveManager")
+  if not bFile or type(sFile) ~= "string" or not LSM:LoadBlueprintFromFile(sFile) then
+    return false
+  end
+  while not h:IsLoadedBlueprintReadyForEditing() do
+    coroutine.yield()
+  end
+  local mo = h:CreateCompositeObject({})
+  h:AddBlueprintToCompositeObject(mo)
+  pcall(function() mo:DecayCompositeAlignmentType(mo.CompositeAlignmentType_ItemAligned) end)
+  pcall(SceneryUtils.SetInitialBoundingBoxPlacement, mo)
+  mo:SetCompositeOriginToOBBCentre()
+  pcall(function() mo:AlignCompositeRotation() end)
+  mo:SetTransform(TransformQ.FromOrPos(Quaternion.FromYawPitchRoll(Vector3:new(c_nRotYaw, 0, 0)),
+    Vector3:new(_c.tAt.x / 100, _c.tAt.y / 100, _c.tAt.z / 100)), {})
+  local busy, preview = undo.PreviewChangeList(h:GetFullUndoChangeList())
+  while not undo.IsOperationComplete(busy) do
+    coroutine.yield()
+  end
+  BuildSync.VanillaPlacementCommitStep(h, mo)
+  local bCan = undo.CanCommitPreview(preview)
+  while bCan == nil do
+    coroutine.yield()
+    bCan = undo.CanCommitPreview(preview)
+  end
+  if bCan then
+    BuildSync.NotePremadeCommit({blueprintID = _nID}, mo)
+  end
+  local wait = bCan and undo.CommitPreview(preview) or undo.CancelPreview(preview)
+  while not undo.IsOperationComplete(wait) do
+    coroutine.yield()
+  end
+  undo.Checkpoint({sMode = "PZ2CoopTest"})
+  if bCan then
+    BuildSync.SendPremade()
+  end
+  return bCan == true
+end
+
+local StartRotatedCase = function(_c, _nX, _nY, _nZ)
+  local Vector3, TransformQ, Quaternion = require("Vector3"), require("TransformQ"), require("Quaternion")
+  local BuildSync = require("PZ2Coop.BuildSync")
+  _c.tAt = {x = _nX, y = _nY + (s.mp.nAqHalfCm or 867), z = _nZ}
+  _c.nGroups0, _c.nSent0 = AppliedGroups(), Stat("sent group=(%d+)")
+  _c.nPre0, _c.nPreApplied0 = Stat("sent premade=(%d+)"), Stat("applied premade=(%d+)")
+  Bridge.SetLoopback(true)
+  if _c.tCase.bPremade then
+    _c.tAt.y = _nY + 300
+    BuildSync.QueueJob(function()
+      for _, nID in ipairs(c_tRotPremades) do
+        local bRun, bOk = pcall(CommitRotatedPremade, _c, nID)
+        if bRun and bOk then
+          _c.nPremade, _c.sPlaced = nID, "true"
+          return
+        end
+        Log("mp_rotated_premade: blueprint " .. nID .. " ran=" .. tostring(bRun) .. " " .. tostring(bOk))
+      end
+      _c.sPlaced = "no premade landed"
+    end)
+    _c.sPhase = "rot_wait"
+    ResetCaseClock(_c)
+    return
+  end
+  BuildSync.QueueJob(function()
+    local undo, tW = api.undo, api.world.GetWorldAPIs()
+    local h = tW.editors:CreateUndoOperationsHierarchy()
+    local LSM = api.game.GetEnvironment():RequireInterface("Interfaces.IParkLoadSaveManager")
+    if not LSM:LoadBlueprintFromFile(Bridge.GetPrefix() .. "test_aquarium.bin") then
+      _c.sPlaced = "load failed"
+      return
+    end
+    while not h:IsLoadedBlueprintReadyForEditing() do
+      coroutine.yield()
+    end
+    local mo = h:CreateCompositeObject({})
+    h:AddBlueprintToCompositeObject(mo)
+    mo:SetCompositeOriginToOBBCentre()
+    mo:SetTransform(TransformQ.FromOrPos(Quaternion.FromYawPitchRoll(Vector3:new(c_nRotYaw, 0, 0)),
+      Vector3:new(_c.tAt.x / 100, _c.tAt.y / 100, _c.tAt.z / 100)), {})
+    local busy, preview = undo.PreviewChangeList(h:GetFullUndoChangeList())
+    while not undo.IsOperationComplete(busy) do
+      coroutine.yield()
+    end
+    BuildSync.VanillaPlacementCommitStep(h, mo)
+    local bCan = undo.CanCommitPreview(preview)
+    while bCan == nil do
+      coroutine.yield()
+      bCan = undo.CanCommitPreview(preview)
+    end
+    local wait = bCan and undo.CommitPreview(preview) or undo.CancelPreview(preview)
+    while not undo.IsOperationComplete(wait) do
+      coroutine.yield()
+    end
+    undo.Checkpoint({sMode = "PZ2CoopTest"})
+    _c.sPlaced = tostring(bCan)
+  end)
+  _c.sPhase = "rot_wait"
+  ResetCaseClock(_c)
+end
+
+local StepRotatedCase = function(_c)
+  local BuildSync = require("PZ2Coop.BuildSync")
+  local nLanded = BuildSync.TakeLastLandedCm()
+  if nLanded ~= nil then
+    _c.nLandedAt = _c.nT
+  end
+  local bApplied = AppliedGroups() > _c.nGroups0
+  if _c.tCase.bPremade then
+    bApplied = Stat("applied premade=(%d+)") > _c.nPreApplied0
+    _c.nLandedAt = bApplied and (_c.nLandedAt or _c.nT) or nil
+  end
+  if not (bApplied and _c.nLandedAt ~= nil and _c.nT - _c.nLandedAt >= 8.0 and BuildSync.IsIdle()) and _c.nT < c_nRotWait then
+    return
+  end
+  local tOrig = GroupParts(_c.tAt.x, _c.tAt.y, _c.tAt.z)
+  local tCopy = GroupParts(_c.tAt.x + c_nMirrorDxM * 100, _c.tAt.y, _c.tAt.z)
+  if _c.tCase.bPremade then
+    local x, y, z = _c.tAt.x / 100, _c.tAt.y / 100, _c.tAt.z / 100
+    tOrig, tCopy = SceneryNear(x, y, z, 24), SceneryNear(x + c_nMirrorDxM, y, z, 24)
+  end
+  -- Each original part, shifted east, to its nearest copy part; the worst miss and the mean miss.
+  local nWorst, nSum = 0, 0
+  for _, a in ipairs(tOrig) do
+    local nBest = math.huge
+    for _, b in ipairs(tCopy) do
+      local dx, dy, dz = a[1] + c_nMirrorDxM * 100 - b[1], a[2] - b[2], a[3] - b[3]
+      nBest = math.min(nBest, dx * dx + dy * dy + dz * dz)
+    end
+    nBest = math.sqrt(nBest)
+    nWorst, nSum = math.max(nWorst, nBest), nSum + nBest
+  end
+  local nMean = #tOrig > 0 and nSum / #tOrig or -1
+  FinishMPCase(_c.sPlaced == "true" and #tOrig > 0 and #tCopy == #tOrig and nWorst <= c_nRotTolCm,
+    string.format("placed=%s premade=%s sentPremade=%d sent=%d applied=%s parts=%d copy=%d worstMissCm=%.1f meanMissCm=%.1f tol=%d t=%.1fs",
+      tostring(_c.sPlaced), tostring(_c.nPremade), Stat("sent premade=(%d+)") - _c.nPre0, Stat("sent group=(%d+)") - _c.nSent0,
+      tostring(bApplied), #tOrig, #tCopy, nWorst, nMean,
+      c_nRotTolCm, _c.nT))
+end
+
 local StepMPCase = function()
   local mp = s.mp
   local RegionSync = require("PZ2Coop.RegionSync")
@@ -945,6 +1138,10 @@ local StepMPCase = function()
     end
     if tCase.sKind == "gdel" then
       StartGroupDeleteCase(c, nX, nY, nZ)
+      return
+    end
+    if tCase.sKind == "rotbp" then
+      StartRotatedCase(c, nX, nY, nZ)
       return
     end
     if tCase.sKind == "aqgate" then
@@ -1041,6 +1238,10 @@ local StepMPCase = function()
   end
   if tCase.sKind == "aqgate" then
     StepAqGateCase(c)
+    return
+  end
+  if tCase.sKind == "rotbp" then
+    StepRotatedCase(c)
     return
   end
   -- wait phase

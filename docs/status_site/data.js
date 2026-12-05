@@ -318,11 +318,12 @@ window.STATUS={
      "state": "Live 2-PC",
      "kind": "w",
      "pct": 90,
-     "note": "P0 roof-delete crash/duplicate fixed solo; 2-PC delete/move and BLD-05 re-check",
+     "note": "P0 roof-delete fixed solo; rotated group lands exact solo; 2-PC delete/move and BLD-05 re-check",
      "done": [
       "Verified between two real Steam PCs.",
       "Core works in 2-PC.",
-      "P0 roof-delete fix (vanilla group teardown, refund vPos fixed."
+      "P0 roof-delete fix (vanilla group teardown, refund vPos fixed.",
+      "A group placed turned 37 deg keeps its rotation on the friend's side (mp_rotated_blueprint: 688 parts, worst miss 1.0 cm), live solo 2026-12-05."
      ],
      "left": [
       "Delete takes only a group of the sender's size + member count, no duplicate house) passed solo mp_aquarium_delete_exact, needs 2-PC re-check.",
@@ -419,21 +420,21 @@ window.STATUS={
     },
     {
      "feature": "Premade game-DB blueprints sent whole",
-     "state": "Offline Only",
-     "kind": "s",
-     "pct": 70,
-     "note": "Fixes aviary duplication; NOT verified in game",
+     "state": "Live Solo",
+     "kind": "b",
+     "pct": 80,
+     "note": "Rotated premade lands exact solo; P1-B misalignment not reproduced, 2-PC",
      "done": [
-      "Passes offline unit / E2E tests.",
-      "Fixes aviary duplication/net bugs."
+      "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
+      "Fixes aviary duplication/net bugs.",
+      "P1-B a premade placed turned 37 deg lands exactly on the friend's side (mp_rotated_premade: 711 parts, worst miss 0.0 cm), live solo 2026-12-05."
      ],
      "left": [
       "Confirm between two real Steam PCs.",
-      "Verify in the live game (not verified in game yet).",
-      "NOT verified in game."
+      "The play-test misalignment (P1-B bug 2) is not reproduced on flat ground and needs the blueprint name + ground from the next 2-PC test."
      ],
      "full": "Premade game-DB blueprints sent whole (0x20 k=\"bp\")",
-     "fullstate": "Offline Only"
+     "fullstate": "Live Solo"
     },
     {
      "feature": "Building speed & fidelity upgrades (pb, gmove, fc)",
