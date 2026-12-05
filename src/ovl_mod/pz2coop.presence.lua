@@ -2773,7 +2773,7 @@ local InstallCameraWrap = function()
     local fnOrigWASD = WalkingCamera.AdvanceWalkingWASD
     rawset(WalkingCamera, "__PZ2CoopOriginalWASD", fnOrigWASD)
     WalkingCamera.AdvanceWalkingWASD = function(_tData, _tWorldAPIs, _nUnscaledDeltaTime, _nDeltaTime, ...)
-      local nPct = tonumber(Pref("walk_speed", 100)) or 100
+      local nPct = Presence.WalkSpeedPct()
       local nScale = math.max(0.5, math.min(2.5, nPct / 100.0))
       local nDtScaled = type(_nUnscaledDeltaTime) == "number" and (_nUnscaledDeltaTime * nScale) or _nUnscaledDeltaTime
       return fnOrigWASD(_tData, _tWorldAPIs, nDtScaled, _nDeltaTime, ...)
@@ -5092,10 +5092,11 @@ Presence.Update = function(_nDt, _bActive)
   -- P2-2: the host re-sends its room-wide switches every second and on change (join/Resync carry them in "base").
   if _bActive and Bridge.GetRole() == "host" and (Bridge.IsPeerConnected() or Bridge.IsLoopback()) then
     local bTags = Pref("host_hide_tags", false) == true
+    local nWspd = math.max(50, math.min(250, math.floor((tonumber(Pref("walk_speed", 100)) or 100) + 0.5)))
     s.nHostFlagsTimer = (s.nHostFlagsTimer or 0) - _nDt
-    if s.nHostFlagsTimer <= 0 or s.bHostFlagsSent ~= bTags then
-      s.nHostFlagsTimer, s.bHostFlagsSent = 1.0, bTags
-      Bridge.SendPacket(c_nAvatar, nil, {k = "session", op = "hostflags", tags = bTags})
+    if s.nHostFlagsTimer <= 0 or s.bHostFlagsSent ~= bTags or s.nHostWspdSent ~= nWspd then
+      s.nHostFlagsTimer, s.bHostFlagsSent, s.nHostWspdSent = 1.0, bTags, nWspd
+      Bridge.SendPacket(c_nAvatar, nil, {k = "session", op = "hostflags", tags = bTags, wspd = nWspd})
     end
   end
   if next(s.tPlayers) ~= nil then
@@ -5256,6 +5257,11 @@ Presence.GetFriendBody = function(_nSlot)
 end
 
 -- Where the friend's name label was last placed ({x, y, z}) or nil; read by the avatar_ui autotest.
+-- P2-3: on-foot speed percent: the host's while in its room, otherwise this player's own walk_speed.
+Presence.WalkSpeedPct = function()
+  return Bridge.GetHostWalkSpeed() or tonumber(Pref("walk_speed", 100)) or 100
+end
+
 Presence.GetLabelPos = function(_nSlot)
   local p = GetPlayer(_nSlot)
   return p and p.tLabelPos

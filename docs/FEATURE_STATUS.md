@@ -33,7 +33,7 @@ Snapshot of every feature's verification state and estimated completion percenta
 |---|---|---|---|
 | Overhead camera **Jump to Friend** / **Walk Beside** | Live 2-PC | **100%** | Verified in Beta 0.5 2-PC (Jump to Friend, Walk-Beside & Teleport work) |
 | Esc Co-op menu & Join HUD (`src/ovl_ui/CoopMenu.js`) | Live 2-PC | **95%** | Working in Beta 0.5 2-PC; **`IMP-06`** polish coded (tabbed header, native `InnerPanel` settings, mod version in subheader, trimmed copy & role badges; headless JS tested, needs in-game layout check) |
-| Streamer mode (hide/show room code) & persistent `coop_prefs.txt` | Live Solo | **90%** | Passed solo (`coop_ui`); needs 2-PC check |
+| Streamer mode (hide/show room code) & persistent `coop_prefs.txt` | Live Solo | **90%** | Passed solo (`coop_ui`); P2-3: guests/builders see only their own client settings (host speeds, crowd sync and room rules hidden; `test_ui_js`), host walk speed syncs to everyone like vehicle speed (`avatar_ui` `walk_speed_from_host` PASS); needs 2-PC check |
 | Roles (Builder / Guest), Steam-friend auto-Builder, Kick / Ban / Unban | Live 2-PC + Offline | **90%** | Beta 0.5 2-PC verified roles, auto-Builder, Guest→Builder switch & Kick; **`IMP-02`** strict Guest locks (entrance spawn, Return to Entrance, no free-cam/build) & single-click `maxBuilders` handoff coded (offline only, NOT verified in game); **`G6`** compact banned list (name + Unban, collapsed by default) coded & UI-tested offline — layout pending visual check in-game; Ban/Unban needs 2-PC check |
 | Controller / Steam Deck menu focus support | Offline Only | **70%** | Headless JS tested; physical gamepad untested |
 
