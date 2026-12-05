@@ -158,12 +158,13 @@ window.STATUS={
      "state": "Live Solo / Offline",
      "kind": "b",
      "pct": 85,
-     "note": "BUG-04 & IMP-05 coded (offline); G5 guest Resync button, 5 s throttle (solo verified); P2-1 Resync zoo HUD progress (offline)",
+     "note": "BUG-04 & IMP-05 coded (offline); G5 guest Resync button, 5 s throttle (solo verified); P2-1 Resync zoo HUD progress (offline); base packet host flags (solo verified)",
      "done": [
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
       "Passes offline unit / E2E tests.",
       "G5 guest Resync button asks the host for the join-time snapshot (save + vehicle speed multiplier + ledger), host throttles 1 per 5 s per guest (guest_resync live solo verified).",
-      "P2-1: the guest button is Resync zoo (starts at once) and a HUD popup shows live download % outside the menu (offline test_ui_js only, layout NOT checked in game)."
+      "P2-1: the guest button is Resync zoo (starts at once) and a HUD popup shows live download % outside the menu (offline test_ui_js only, layout NOT checked in game).",
+      "gr_drift now drifts a host-missing guest edit that only the snapshot clears (gr_host_missing_cleared), vehicle speed self-heals in 1 s (gr_vspd_autoheal), and the base packet carries the host's name-tag and walk-speed flags from the first frame (gr_base_flags, live solo)."
      ],
      "left": [
       "Confirm between two real Steam PCs.",

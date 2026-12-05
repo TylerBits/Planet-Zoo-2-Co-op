@@ -1,12 +1,14 @@
 -- Autotest plan module (loaded lazily by pz2coop.autotest.lua).
 -- Plan "guest_resync" (G5): the guest Co-op menu's Resync button. Solo loopback: the button's command goes out as the
 -- guest's request, loops back to this host, and the join-time snapshot sender saves and reloads the zoo. The forced
--- drift is the host vehicle speed multiplier a guest holds. Host and "guest" share one world here, so a build that
--- differs between two zoos is not covered (that needs 2 PCs).
+-- drift is a guest edit the host's zoo lacks (host "missing edits" list): only a fresh snapshot ends it. A drifted
+-- vehicle speed multiplier heals on its own (the host re-sends it every second). Host and "guest" share one world
+-- here, so a build that differs between two zoos is not covered (that needs 2 PCs).
 local global = _G
 local string = global.string
 local tostring = global.tostring
 local tonumber = global.tonumber
+local math = global.math
 local rawget = global.rawget
 local pcall = global.pcall
 local api = global.api
@@ -35,6 +37,16 @@ Plan.Register = function(ctx)
   local Counts = function()
     local b = rawget(global, "__PZ2CoopBridgeState") or {}
     return b.nGuestResyncTaken or 0, b.nGuestResyncRefused or 0
+  end
+
+  local Missing = function()
+    return #Bridge.GetHostMissing()
+  end
+
+  -- Host room flags (name tags hidden, walk speed) that came in the snapshot's "base" packet.
+  local BaseFlags = function()
+    local b = rawget(global, "__PZ2CoopBridgeState") or {}
+    return b.nBaseFlags or 0
   end
 
   -- P1-C: the friend's (loopback mirror's) name tag as the label widget draws it.
@@ -70,7 +82,8 @@ Plan.Register = function(ctx)
       local tPrefs = Bridge.GetPrefs()
       local nHost = tonumber(tPrefs and tPrefs.veh_speed) or 100
       gr = {nHost = nHost, nDrift = nHost == 250 and 50 or 250, sPhase = "drift", nAt = s.nStageTime}
-      -- Forced drift: this "guest" holds a speed multiplier the host does not use.
+      -- Forced drifts: a guest edit the host could not apply, and a speed multiplier the host does not use.
+      Bridge.NoteHostMissing(1, "autotest drift edit")
       if Bridge.SetHostVehSpeed ~= nil then
         Bridge.SetHostVehSpeed(gr.nDrift)
       end
@@ -79,10 +92,12 @@ Plan.Register = function(ctx)
     local nT = s.nStageTime - gr.nAt
     if gr.sPhase == "drift" then
       if nT >= 1.5 then
-        Record("gr_drift", HostSpeed() == gr.nDrift and Applied() == gr.nDrift,
+        Record("gr_drift", Missing() >= 1, "host missing edits=" .. Missing() .. " (want >= 1 before the Resync)")
+        Record("gr_vspd_autoheal", HostSpeed() == gr.nHost and Applied() == gr.nHost,
           "host=" .. gr.nHost .. " forced=" .. gr.nDrift .. " held=" .. tostring(HostSpeed()) ..
-          " applied=" .. tostring(Applied()))
+          " applied=" .. tostring(Applied()) .. " (1 s re-send, no Resync)")
         gr.nTaken, gr.nRefused = Counts()
+        gr.nBaseFlags = BaseFlags()
         gr.bTagBefore, gr.sTagBefore = Tag()
         -- The button, pressed twice 0.6 s apart (past pz2coop.ui.lua's 0.3 s click debounce): the host takes the
         -- first and refuses the second (5 s throttle).
@@ -128,6 +143,13 @@ Plan.Register = function(ctx)
       Record("gr_snapshot_reload", true, "zoo replaced by the host's snapshot and back up")
       Record("gr_veh_speed_reconverged", HostSpeed() == gr.nHost and Applied() == gr.nHost,
         "host=" .. gr.nHost .. " held=" .. tostring(HostSpeed()) .. " applied=" .. tostring(Applied()))
+      Record("gr_host_missing_cleared", Missing() == 0, "host missing edits after the snapshot=" .. Missing())
+      local tPrefs = Bridge.GetPrefs() or {}
+      local nWant = math.max(50, math.min(250, math.floor((tonumber(tPrefs.walk_speed) or 100) + 0.5)))
+      Record("gr_base_flags", BaseFlags() > gr.nBaseFlags and Bridge.GetHostWalkSpeed() == nWant and
+        Bridge.GetHostHideTags() == (tPrefs.host_hide_tags == true),
+        "base packets with flags=" .. (BaseFlags() - gr.nBaseFlags) .. " wspd=" .. tostring(Bridge.GetHostWalkSpeed()) ..
+        " want=" .. nWant .. " tags=" .. tostring(Bridge.GetHostHideTags()))
       local m = require("Managers.PZ2CoopManager").GetActive()
       local nLedgers = m and m.nLedgerCount or 0
       Record("gr_ledger_after_snapshot", nLedgers >= 1, "ledgers sent since the reload=" .. nLedgers)
