@@ -203,6 +203,46 @@ const { hudRoomCode, hudResyncInfo, playersOf, literal, formatModVersion, parseC
     assert.equal(hudResyncInfo(JSON.stringify({ role: 'host', connected: true, phase: 'host' })), null, 'host never shows it');
 }
 
+// 3b3. P2-3 settings split: guests and builders see only settings for their own client.
+{
+    const extractBlock = (src, marker) => {
+        const start = src.indexOf(marker);
+        assert.ok(start >= 0, `missing ${marker}`);
+        let depth = 0;
+        for (let i = src.indexOf('{', start); i < src.length; i++) {
+            if (src[i] === '{') depth++;
+            else if (src[i] === '}' && --depth === 0) return src.slice(start, i + 1);
+        }
+        throw new Error(`unclosed ${marker}`);
+    };
+    const Menu = new Function('literal', [
+        extractBlock(coopSrc, 'const STEPPER_OPTIONS = ') + ';',
+        "const ListStepperListItem = 'Stepper', CheckBoxListItem = 'Check', SliderListItem = 'Slider', InnerPanel = 'Panel', Notice = 'Notice';",
+        'const preact = { h: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }) };',
+        'return class { prefValue() { return undefined; } setSetting() {} renderStreamer() { return null; }',
+        extractBlock(coopSrc, '\n    renderSettings(').slice(1),
+        '};',
+    ].join('\n'))(literal);
+    const keys = (node, out = []) => {
+        if (node && typeof node === 'object') {
+            if (node.props && typeof node.props.key === 'string') out.push(node.props.key);
+            (node.children || []).forEach((c) => keys(c, out));
+        }
+        return out;
+    };
+    const hostOnly = ['veh_speed', 'walk_speed', 'visitor_cap', 'mob_sync', 'default_privacy', 'default_role', 'speed_control', 'host_hide_tags'];
+    const asClient = keys(new Menu().renderSettings({ role: 'client' }));
+    const asHost = keys(new Menu().renderSettings({ role: 'host' }));
+    const asSolo = keys(new Menu().renderSettings({ role: 'none' }));
+    for (const k of hostOnly) {
+        assert.ok(!asClient.includes(k), `guests/builders must not see host-only setting ${k}`);
+        assert.ok(asHost.includes(k) && asSolo.includes(k), `host (and a player not in a room) sees ${k}`);
+    }
+    for (const k of ['name_tags', 'cam_view', 'hud_ping', 'notifications', 'veh_free_roam']) {
+        assert.ok(asClient.includes(k), `guests keep their own setting ${k}`);
+    }
+}
+
 // 3c. G6 banned list: collapsed by default, toggle shows one compact row per ban, Unban sends that player's id.
 {
     const start = coopSrc.indexOf('\n    renderBans(');

@@ -543,6 +543,14 @@ Bridge.GetHostHideTags = function()
   return false
 end
 
+-- P2-3: the host's on-foot walk speed (percent); nil = this player's own setting (host, or not in a room).
+Bridge.GetHostWalkSpeed = function()
+  if s.sRole == "client" or s.bLoopback then
+    return s.nHostWalkSpeed
+  end
+  return nil
+end
+
 Bridge.GetHostVehSpeed = function()
   if s.sRole == "client" or s.bLoopback then
     return s.nHostVehSpeed
@@ -1086,6 +1094,7 @@ local TrackSession = function(_tEvent)
     s.bHostWildArea = false
     s.nHostVehSpeed = nil
     s.bHostHideTags = nil
+    s.nHostWalkSpeed = nil
     tSession.sPartner = nil
     tSession.nPing = nil
     tSession.tZoo = nil
@@ -1100,6 +1109,7 @@ local TrackSession = function(_tEvent)
     s.tHostJoin = nil
     s.nHostVehSpeed = nil
     s.bHostHideTags = nil
+    s.nHostWalkSpeed = nil
     s.sRole = "none"
     s.tVersionMismatch = nil
     s.sHostMode = nil
@@ -1551,6 +1561,8 @@ Bridge.Pump = function(_nDeltaTime)
       -- P2-2: the host's room-wide switches, re-sent every second (only the host sends them, see IsAllowedFromSender).
       if s.sRole == "client" or s.bLoopback then
         s.bHostHideTags = tMsg.tData.tags == true
+        local n = type(tMsg.tData.wspd) == "number" and math.floor(tMsg.tData.wspd + 0.5) or nil
+        s.nHostWalkSpeed = n ~= nil and n >= 50 and n <= 250 and n or nil
       end
     elseif tMsg.nType == c_nSaveLoadCommit and (s.sRole == "client" or s.bLoopback) then
       OnSaveArrived()

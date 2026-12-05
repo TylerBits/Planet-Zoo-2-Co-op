@@ -701,9 +701,24 @@ Plan.Register = function(ctx)
         else
           Record("label_host_hide_all", m.bHideOk and st ~= nil and st.nLastC >= 1 and not bFlag,
             "local name_tags=always; host hide(" .. m.sHide .. ") host show(" .. sGot .. ")")
-          tPrefs.name_tags = "onfoot"
-          m.sPhase, m.t = "onfoot", s.nStageTime
+          -- P2-3: the host's walk speed reaches the (looped-back) guest and drives its on-foot speed.
+          m.nWalk0 = tPrefs.walk_speed
+          tPrefs.walk_speed = 200
+          m.sPhase, m.t = "wspd", s.nStageTime
         end
+      end
+      return
+    end
+    if m.sPhase == "wspd" then
+      if s.nStageTime - m.t >= 1.5 then
+        local B = require("PZ2Coop.Bridge")
+        local nHost = B.GetHostWalkSpeed ~= nil and B.GetHostWalkSpeed() or nil
+        local nUsed = Presence().WalkSpeedPct ~= nil and Presence().WalkSpeedPct() or nil
+        Record("walk_speed_from_host", nHost == 200 and nUsed == 200,
+          "host walk_speed=200 received=" .. tostring(nHost) .. " applied=" .. tostring(nUsed))
+        tPrefs.walk_speed = m.nWalk0
+        tPrefs.name_tags = "onfoot"
+        m.sPhase, m.t = "onfoot", s.nStageTime
       end
       return
     end

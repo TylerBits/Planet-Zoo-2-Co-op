@@ -215,10 +215,12 @@ window.STATUS={
      "state": "Live Solo",
      "kind": "b",
      "pct": 90,
-     "note": "Needs 2-PC check",
+     "note": "P2-3 settings split & host walk-speed sync passed solo; needs 2-PC check",
      "done": [
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
-      "Passed solo (coop_ui)."
+      "Passed solo (coop_ui).",
+      "P2-3: guests/builders see only their own client settings (host speeds, crowd sync and room rules hidden.",
+      "test_ui_js), host walk speed syncs to everyone like vehicle speed (avatar_ui walk_speed_from_host PASS)."
      ],
      "left": [
       "Confirm between two real Steam PCs.",
