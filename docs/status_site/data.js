@@ -669,14 +669,18 @@ window.STATUS={
      "state": "Live 2-PC + Offline",
      "kind": "w",
      "pct": 85,
-     "note": "Beta 0.5 2-PC verified; recent scan upgrades offline-only",
+     "note": "Beta 0.5 2-PC verified; spawner arrives open (live solo); outfits & spawning native-only (Rule 7)",
      "done": [
       "Verified between two real Steam PCs.",
       "Passes offline unit / E2E tests.",
-      "Beta 0.5 2-PC verified: NPCs sync accurately."
+      "Beta 0.5 2-PC verified: NPCs sync accurately.",
+      "P1-C: a friend's guest spawner arrives as an open spawn point (mirror_place mp_guest_spawner PASS).",
+      "Known limits (Rule 7): vanilla Lua has no visitor-spawn call, so the guest shows only visitors its own sim spawned (stand-ins by age+gender).",
+      "Per-guest clothing/avatar is native-only (only the climate-wide guests:SetOutfit), so stand-ins wear their own outfits."
      ],
      "left": [
-      "Recent time-sliced scans, close-range priority & shop-entry hot-swap upgrades are offline only."
+      "Recent time-sliced scans, close-range priority & shop-entry hot-swap upgrades are offline only.",
+      "visitor_sync needs a test zoo with visitors (PZ2Coop_TestZoo.bin has 0)."
      ],
      "full": "Park visitor crowd mirror (0x30/0x31, pz2coop.visitorsync.lua, 120 m / 200 peeps)",
      "fullstate": "Live 2-PC + Offline upgrades"

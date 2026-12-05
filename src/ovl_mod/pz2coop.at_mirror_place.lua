@@ -62,6 +62,8 @@ local c_tMPCases = {
   {sName = "mp_rotated_blueprint", sKind = "rotbp", nSpot = -7},
   -- The same with a game premade (sent as its ID + final transform, BuildSync.NotePremadeCommit / SendPremade).
   {sName = "mp_rotated_premade", sKind = "rotbp", bPremade = true, nSpot = -8},
+  -- P1-C a: a guest spawner the friend placed must arrive as an open spawn point (guests spawn from it).
+  {sName = "mp_guest_spawner", sKind = "spawner", nSpot = -9},
 }
 local c_nPersistS = 10.0
 
@@ -934,6 +936,48 @@ local SceneryNear = function(_x, _y, _z, _nR)
   return tOut
 end
 
+-- P1-C a: the friend's guest spawner part (fac_guest_spawnercoach, as a Sandbox zoo holds it) applied at the mirror spot.
+local c_nSpawnerWait = 20.0
+
+local SpawnPoints = function()
+  local tOut = {}
+  local park = api.world.GetWorldAPIs().park
+  for _, e in pairs(park:GetSpawnPoints() or {}) do
+    tOut[e] = park:IsSpawnPointOpen(e) == true
+  end
+  return tOut
+end
+
+local StartSpawnerCase = function(_c, _nX, _nY, _nZ)
+  _c.tSpawn0 = SpawnPoints()
+  require("PZ2Coop.BuildSync").OnPacket({sKind = "packet", nType = 0x20, tData = {k = "p", n = "fac_guest_spawnercoach",
+    x = _nX + c_nMirrorDxM * 100, y = _nY, z = _nZ, yaw = 0, pitch = 0, roll = 0}})
+  _c.sPhase = "sp_wait"
+  ResetCaseClock(_c)
+end
+
+local StepSpawnerCase = function(_c)
+  local nNew, nOpen, sNew = 0, 0, ""
+  for e, bOpen in pairs(SpawnPoints()) do
+    if _c.tSpawn0[e] == nil then
+      nNew, nOpen, sNew = nNew + 1, nOpen + (bOpen and 1 or 0), sNew .. " " .. tostring(e) .. "=" .. tostring(bOpen)
+    end
+  end
+  if nNew == 0 and _c.nT < c_nSpawnerWait then
+    return
+  end
+  local nEnt = 0
+  pcall(function()
+    for e in pairs(SpawnPoints()) do
+      if _c.tSpawn0[e] == nil then
+        for _ in pairs(api.world.GetWorldAPIs().park:GetParkEntrancesCloseToSpawn(e) or {}) do nEnt = nEnt + 1 end
+      end
+    end
+  end)
+  FinishMPCase(nNew == 1 and nOpen == 1, string.format("newSpawnPoints=%d open=%d entrancesNear=%d parkOpen=%s [%s ] t=%.1fs",
+    nNew, nOpen, nEnt, tostring(api.world.GetWorldAPIs().park:IsParkOpenForGuests()), sNew, _c.nT))
+end
+
 local c_tRotPremades = {107, 118, 121} -- SO restaurant, SO building, SO decorative (build_queue's fallbacks)
 
 -- The player's premade commit exactly as BlueprintPlacementMode does it (CreateNew origin set-up, check hook, commit,
@@ -1144,6 +1188,10 @@ local StepMPCase = function()
       StartRotatedCase(c, nX, nY, nZ)
       return
     end
+    if tCase.sKind == "spawner" then
+      StartSpawnerCase(c, nX, nY, nZ)
+      return
+    end
     if tCase.sKind == "aqgate" then
       AqRing(c.x, c.y, c.z)
       AqRing(c.x + c_nMirrorDxM, c.y, c.z)
@@ -1242,6 +1290,10 @@ local StepMPCase = function()
   end
   if tCase.sKind == "rotbp" then
     StepRotatedCase(c)
+    return
+  end
+  if tCase.sKind == "spawner" then
+    StepSpawnerCase(c)
     return
   end
   -- wait phase
