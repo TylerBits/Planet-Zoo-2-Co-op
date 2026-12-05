@@ -15,6 +15,7 @@ Zero human intervention:
 from __future__ import annotations
 
 import argparse
+import ctypes
 import hashlib
 import json
 import os
@@ -54,9 +55,20 @@ def kill_crash_reporter() -> None:
     subprocess.run(["taskkill", "/IM", "crash_reporter.exe", "/F"], capture_output=True)
 
 
+_last_kill = -1e9  # time.monotonic() of the last taskkill that ended a running game
+STEAM_RELAUNCH_GAP_S = 1.5  # Steam -applaunch right after a kill can start and drop the game at once
+
+
 def kill_game() -> None:
-    subprocess.run(["taskkill", "/IM", "PlanetZoo2.exe", "/F"], capture_output=True)
+    global _last_kill
+    if subprocess.run(["taskkill", "/IM", "PlanetZoo2.exe", "/F"], capture_output=True).returncode == 0:
+        _last_kill = time.monotonic()
     kill_crash_reporter()
+
+
+def wait_steam_relaunch_gap() -> None:
+    """Sleeps only what is left of STEAM_RELAUNCH_GAP_S since a game was last killed (none if none was)."""
+    time.sleep(max(0.0, STEAM_RELAUNCH_GAP_S - (time.monotonic() - _last_kill)))
 
 
 def is_process_running(image: str) -> bool:
@@ -64,9 +76,36 @@ def is_process_running(image: str) -> bool:
     return image.lower() in out.lower()
 
 
+if os.name == "nt":
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _kernel32.OpenProcess.argtypes = (ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32)
+    _kernel32.OpenProcess.restype = ctypes.c_void_p
+    _kernel32.WaitForSingleObject.argtypes = (ctypes.c_void_p, ctypes.c_uint32)
+    _kernel32.WaitForSingleObject.restype = ctypes.c_uint32
+    _kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
+else:
+    _kernel32 = None
+_SYNCHRONIZE, _WAIT_TIMEOUT = 0x00100000, 0x102
+_game_handle: int | None = None  # held handle of the game seen last: its pid cannot be reused while we hold it
+_GAME_PID_RE = re.compile(r'^"PlanetZoo2\.exe","(\d+)"', re.IGNORECASE | re.MULTILINE)
+
+
 def is_game_running() -> bool:
-    res = subprocess.run(["tasklist", "/FI", "IMAGENAME eq PlanetZoo2.exe", "/NH"], capture_output=True, text=True)
-    return "PlanetZoo2.exe" in res.stdout
+    """tasklist (~140 ms) only until the game is seen; then a 0 ms wait on a held process handle."""
+    global _game_handle
+    if _game_handle is not None:
+        if _kernel32.WaitForSingleObject(_game_handle, 0) == _WAIT_TIMEOUT:
+            return True
+        _kernel32.CloseHandle(_game_handle)
+        _game_handle = None
+    res = subprocess.run(["tasklist", "/FI", "IMAGENAME eq PlanetZoo2.exe", "/FO", "CSV", "/NH"],
+                         capture_output=True, text=True)
+    m = _GAME_PID_RE.search(res.stdout)
+    if m is None:
+        return False
+    if _kernel32 is not None:
+        _game_handle = _kernel32.OpenProcess(_SYNCHRONIZE, 0, int(m.group(1))) or None
+    return True
 
 
 def list_dumps() -> set[pathlib.Path]:
@@ -377,7 +416,7 @@ def run_single_plan(
     for attempt in range(1, attempts + 1):
         if not use_warm:
             kill_game()
-            time.sleep(1.5)
+            wait_steam_relaunch_gap()
         dumps_before = list_dumps()
         run_id = uuid.uuid4().hex
         # A reused game (warm) is hot too: earlier runs' state is still in it.

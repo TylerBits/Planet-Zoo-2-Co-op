@@ -135,8 +135,31 @@ def test_source_location_resolver_and_fast_selection() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_game_handle_poll_sees_exit() -> None:
+    # The held-handle check in test_live_game.is_game_running, on a child process instead of the game.
+    out = '"PlanetZoo2.exe","4242","Console","1","2,700,000 K"\r\n'
+    assert live._GAME_PID_RE.search(out).group(1) == "4242"
+    assert live._GAME_PID_RE.search("INFO: No tasks are running which match the specified criteria.") is None
+    if live._kernel32 is None:
+        return
+    import subprocess
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    h = live._kernel32.OpenProcess(live._SYNCHRONIZE, 0, child.pid)
+    try:
+        assert h, "OpenProcess failed"
+        assert live._kernel32.WaitForSingleObject(h, 0) == live._WAIT_TIMEOUT  # running
+        child.kill()
+        child.wait()
+        assert live._kernel32.WaitForSingleObject(h, 0) == 0  # WAIT_OBJECT_0: exited
+    finally:
+        if h:
+            live._kernel32.CloseHandle(h)
+        child.kill()
+
+
 def main() -> int:
     tests = [
+        test_game_handle_poll_sees_exit,
         test_cold_vs_warm_adaptive_timeout,
         test_three_way_zoo_grouping,
         test_offline_ordering_failed_then_slowest,
