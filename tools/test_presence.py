@@ -1032,6 +1032,11 @@ do
   assert(Presence.PathMidOffset(5, 10, 12, 0, -1) == 2, "4 m deck: middle 2 m in")
   assert(Presence.PathMidOffset(19, 10, 12, -1, 0) == Presence.tOpen.nMidCap, "deck past 8 m (plaza): capped offset")
   assert(Presence.PathMidOffset(19.5, 10, 10, 1, 0) == 0.75, "narrow deck: never under 0.75 m")
+  -- Start past the path end (x = -6, z = 11.9): the nearest edge point is the corner (0, 12); samples stay 1 m off it,
+  -- so the pick is the end edge's (0, 11) probed 3.5 m in, not the corner probed along the side edge (z = 12).
+  x, y, z = Presence.FindNearestPathPoint(-6, 10, 11.9)
+  assert(x ~= nil and z <= 11 + 1e-6 and z >= 9 - 1e-6, "past the path end: want >= 1 m off the side edge, got " ..
+    tostring(x) .. ", " .. tostring(z))
   assert(Presence.IsSpotClear(x, y, z) == true, "empty deck spot must be clear")
   nBlockX0, nBlockX1 = 4, 6
   assert(Presence.IsSpotClear(5, 10, 11.25) == false, "spot inside the body must be blocked")
@@ -1068,11 +1073,11 @@ do
   x, y, z, nBlocked, nTier = Presence.FindNearestPathPoint(5, 10, 20)
   assert(x ~= nil and math.abs(x - 5) < 1e-6 and math.abs(z - 10) < 1e-6 and nTier == 2,
     "all roofed: want tier 2 (5, 10), got " .. tostring(x) .. ", " .. tostring(z) .. " tier " .. tostring(nTier))
-  -- Roof everywhere but x >= 13: the nearest open spot (x >= 13) is > 3 m farther than the tier 2 spot (5, 10); it wins only
+  -- Roof everywhere but x >= 13: the nearest open spot (13.5, 11) is 2.4 m farther than the tier 2 spot (5, 10); it wins only
   -- within nPrefer.
   api.physics.RayCast = function(_, vFrom) return vFrom:GetX() < 13 and {{nEntityID = 99}} or {} end
   local savedPrefer = Presence.tOpen.nPrefer
-  Presence.tOpen.nPrefer = 3
+  Presence.tOpen.nPrefer = 2
   x, y, z, nBlocked, nTier = Presence.FindNearestPathPoint(5, 10, 20)
   assert(x ~= nil and math.abs(x - 5) < 1e-6 and nTier == 2, "open spot past nPrefer: want tier 2 at x 5, got " .. tostring(x))
   Presence.tOpen.nPrefer = 4

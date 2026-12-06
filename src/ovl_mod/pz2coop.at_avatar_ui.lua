@@ -1223,6 +1223,13 @@ Plan.Register = function(ctx)
       c.sOpenBefore = OpenAt(c.px, c.py, c.pz)
       local d = DeckProfile(c.px, c.py, c.pz)
       c.nAlong, c.nDelta, c.nWidthP = (d.nAxis or 0) + math.pi / 2, 2.0, d.nWidth
+      -- The remote delete misses the explore_hold_r_clear table (diag: "remote delete found no part"); a leftover there
+      -- makes the editor refuse this one (bObstructed), so put this table on P's side away from it.
+      local o = s.au.holdr_clear
+      if o ~= nil and o.px ~= nil and (c.px + math.cos(c.nAlong) * 2 - o.px) ^ 2 + (c.pz + math.sin(c.nAlong) * 2 - o.pz) ^ 2 <
+        (c.px - math.cos(c.nAlong) * 2 - o.px) ^ 2 + (c.pz - math.sin(c.nAlong) * 2 - o.pz) ^ 2 then
+        c.nAlong = c.nAlong + math.pi
+      end
       c.bx, c.bz = c.px + math.cos(c.nAlong) * c.nDelta, c.pz + math.sin(c.nAlong) * c.nDelta
       SendBlock(c, 0x20)
       c.bPlaced = true

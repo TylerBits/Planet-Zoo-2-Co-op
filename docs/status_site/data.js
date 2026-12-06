@@ -189,7 +189,7 @@ window.STATUS={
      "done": [
       "Verified between two real Steam PCs.",
       "Verified in Beta 0.5 2-PC (Jump to Friend, Walk-Beside & Teleport work).",
-      "#5: hold R 0.7 s in Explore returns to the nearest path deck within 128 m (8/32/128 m path search, nav-mesh checked, off the railing, skipping spots blocked by solid bodies or deep water) or the park entrance, landing in the path middle (width probed, capped 3.5 m in from the edge) and preferring an open spot (no body within 1.2 m, no Flag_Building roof above) over a nearer walled/roofed one when at most 16 m farther.",
+      "#5: hold R 0.7 s in Explore returns to the nearest path deck within 128 m (8/32/128 m path search, nav-mesh checked, off the railing, skipping spots blocked by solid bodies or deep water) or the park entrance, landing in the path middle (width probed, capped 3.5 m in from the edge, edge samples kept 1 m off path corners) and preferring an open spot (no body within 1.2 m, no Flag_Building roof above) over a nearer walled/roofed one when at most 16 m farther.",
       "A tap does nothing (avatar_ui explore_hold_r_to_path, explore_tap_r_ignored, explore_hold_r_clear, explore_hold_r_centered, explore_hold_r_open, live solo).",
       "The native on-foot controls bar lists R (hold) Nearest Path on mouse & keyboard (explore_hold_r_prompt, live solo."
      ],
