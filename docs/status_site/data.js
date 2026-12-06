@@ -449,21 +449,23 @@ window.STATUS={
     },
     {
      "feature": "Building speed & fidelity upgrades (pb, gmove, fc)",
-     "state": "Offline Only",
-     "kind": "s",
-     "pct": 65,
-     "note": "Needs retail Cobra checks on undo, gmove, SetColour",
+     "state": "Live Solo (partial)",
+     "kind": "b",
+     "pct": 80,
+     "note": "pb batch, gmove group move & fc colours passed solo; other upgrades offline; needs 2-PC",
      "done": [
-      "Passes offline unit / E2E tests.",
-      "Passing unit + 4-peer E2E offline."
+      "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
+      "Passing unit + 4-peer E2E offline.",
+      "Live solo 2026-12-06: five parts in one multi-part RequestUndoOperation travel as one pb packet and all land (build_water bw_part_batch), a recoloured part's flexicolours match exactly on the mirror (bw_flexi_edit), a moved 688-part group travels as one gmove and the copy is moved, not re-created, within 1 cm (mirror_place mp_group_move)."
      ],
      "left": [
       "Confirm between two real Steam PCs.",
-      "Verify in the live game (not verified in game yet).",
-      "NOT verified in game (needs retail Cobra checks on multi-part RequestUndoOperation, gmove, SetColour)."
+      "Not shipping in v1.0 as-is: blocked, planned or cut.",
+      "Gmove drift adjust, OBB shift, lazy snapshots & tLive scan still offline only.",
+      "Needs 2-PC."
      ],
      "full": "Recent building speed & fidelity upgrades (k=\"pb\" batching, k=\"gmove\" transform move, loose-part flexicolours fc, pre-commit OBB shift, lazy group snapshots, gated breadcrumb stalls, tLive fast scan)",
-     "fullstate": "Offline Only"
+     "fullstate": "Live Solo (partial)"
     },
     {
      "feature": "Per-player Undo / Redo",

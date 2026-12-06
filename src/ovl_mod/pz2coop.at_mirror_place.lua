@@ -70,6 +70,9 @@ local c_tMPCases = {
   -- The player closes a guest spawner both zoos have, then opens it again: the friend's copy (found by its position,
   -- +50 m) must follow both times, from exactly two packets (OpenSync, nothing bounced back).
   {sName = "mp_spawner_toggle", sKind = "sptoggle", nSpot = -9, nDxM = -24},
+  -- Item 1: the player's synced aquarium group moved 10 m travels as one k = "gmove" (StepGroupMoveCase). Spot 0
+  -- (the base row) is free; at spot 8 the commit was refused (live 2026-12-06, cause not probed).
+  {sName = "mp_group_move", sKind = "gmove", nYaw = 0, nSpot = 0},
 }
 local c_nPersistS = 10.0
 
@@ -1166,7 +1169,7 @@ local StartRotatedCase = function(_c, _nX, _nY, _nZ)
     local mo = h:CreateCompositeObject({})
     h:AddBlueprintToCompositeObject(mo)
     mo:SetCompositeOriginToOBBCentre()
-    mo:SetTransform(TransformQ.FromOrPos(Quaternion.FromYawPitchRoll(Vector3:new(c_nRotYaw, 0, 0)),
+    mo:SetTransform(TransformQ.FromOrPos(Quaternion.FromYawPitchRoll(Vector3:new(_c.tCase.nYaw or c_nRotYaw, 0, 0)),
       Vector3:new(_c.tAt.x / 100, _c.tAt.y / 100, _c.tAt.z / 100)), {})
     local busy, preview = undo.PreviewChangeList(h:GetFullUndoChangeList())
     while not undo.IsOperationComplete(busy) do
@@ -1228,6 +1231,98 @@ local StepRotatedCase = function(_c)
       c_nRotTolCm, _c.nT))
 end
 
+-- mp_group_move (Item 1): the player's own aquarium group (synced whole, as mp_rotated_blueprint places it, yaw 0) is
+-- then moved c_nGMoveDzM along z the way the move tool commits it (one composite of the group, translated). PASS: it
+-- travels as exactly one k = "gmove" packet (no new blueprint), the friend's copy is moved (not re-created) to the
+-- new spot part for part within c_nRotTolCm, both old spots hold the same scenery (no copy left behind), and
+-- nothing is sent back. 10 m keeps the moved group clear of the path spots +-55 m away.
+local c_nGMoveDzM = 10
+local c_nGMoveWait = 20.0
+local c_nGMoveEchoS = 2.0
+
+local MoveOwnGroup = function(_c)
+  local Vector3, TransformQ = require("Vector3"), require("TransformQ")
+  local SceneryEditHelper = require("Editors.Scenery.SceneryEditHelper")
+  local undo, tW = api.undo, api.world.GetWorldAPIs()
+  local h = tW.editors:CreateUndoOperationsHierarchy()
+  local partSet = tW.scenery:CreateBuildingPartSet()
+  partSet:Add(_c.nOwnGroup)
+  local mo = h:CreateCompositeObject({})
+  SceneryEditHelper.Yielding_AddSelectionToCompositeObject(h, mo, partSet)
+  mo:SetCompositeOriginToOBBCentre()
+  local v = mo:GetPosition()
+  mo:SetTransform(TransformQ.Identity:WithPos(Vector3:new(v:GetX(), v:GetY(), v:GetZ() + c_nGMoveDzM)), {})
+  local busy, preview = undo.PreviewChangeList(h:GetFullUndoChangeList())
+  while not undo.IsOperationComplete(busy) do
+    coroutine.yield()
+  end
+  local bCan = undo.CanCommitPreview(preview)
+  while bCan == nil do
+    coroutine.yield()
+    bCan = undo.CanCommitPreview(preview)
+  end
+  local wait = bCan and undo.CommitPreview(preview) or undo.CancelPreview(preview)
+  while not undo.IsOperationComplete(wait) do
+    coroutine.yield()
+  end
+  undo.Checkpoint({sMode = "PZ2CoopTest"})
+  _c.sMoved = tostring(bCan)
+end
+
+local StepGroupMoveCase = function(_c)
+  local BuildSync = require("PZ2Coop.BuildSync")
+  if _c.sPhase == "rot_wait" then
+    BuildSync.TakeLastLandedCm()
+    local bLanded = AppliedGroups() > _c.nGroups0 and Stat("sent group=(%d+)") > _c.nSent0
+    if not (bLanded and BuildSync.IsIdle() and not Bridge.IsApplying()) and _c.nT < c_nRotWait then
+      return
+    end
+    local tOwn, nOwnGroup = GroupParts(_c.tAt.x, _c.tAt.y, _c.tAt.z)
+    if _c.sPlaced ~= "true" or not bLanded or nOwnGroup == nil then
+      FinishMPCase(false, string.format("own group not placed and mirrored: placed=%s landed=%s group=%s parts=%d",
+        tostring(_c.sPlaced), tostring(bLanded), tostring(nOwnGroup), #tOwn))
+      return
+    end
+    _c.nOwnGroup, _c.nParts = nOwnGroup, #tOwn
+    _c.nMoveSent0, _c.nGroupSent0 = Stat("sent group move=(%d+)"), Stat("sent group=(%d+)")
+    _c.nMoveApplied0 = Stat("applied group move=(%d+)")
+    BuildSync.QueueJob(function() MoveOwnGroup(_c) end)
+    _c.sPhase = "gm_move"
+    ResetCaseClock(_c)
+    return
+  end
+  local nApplied = Stat("applied group move=(%d+)") - _c.nMoveApplied0
+  if _c.nAppliedAt == nil and nApplied >= 1 then
+    _c.nAppliedAt = _c.nT
+  end
+  local bDone = _c.nAppliedAt ~= nil and _c.nT - _c.nAppliedAt >= c_nGMoveEchoS and BuildSync.IsIdle() and
+    not Bridge.IsApplying()
+  if not bDone and _c.nT < c_nGMoveWait then
+    return
+  end
+  local nZ = _c.tAt.z + c_nGMoveDzM * 100
+  local tOrig = GroupParts(_c.tAt.x, _c.tAt.y, nZ)
+  local tCopy = GroupParts(_c.tAt.x + c_nMirrorDxM * 100, _c.tAt.y, nZ)
+  local nWorst = 0
+  for _, a in ipairs(tOrig) do
+    local nBest = math.huge
+    for _, b in ipairs(tCopy) do
+      local dx, dy, dz = a[1] + c_nMirrorDxM * 100 - b[1], a[2] - b[2], a[3] - b[3]
+      nBest = math.min(nBest, dx * dx + dy * dy + dz * dz)
+    end
+    nWorst = math.max(nWorst, math.sqrt(nBest))
+  end
+  local x, y, z = _c.tAt.x / 100, _c.tAt.y / 100, _c.tAt.z / 100
+  local nOldOwn, nOldCopy = #SceneryNear(x, y, z, 15), #SceneryNear(x + c_nMirrorDxM, y, z, 15)
+  local nMoves = Stat("sent group move=(%d+)") - _c.nMoveSent0
+  local nGroups = Stat("sent group=(%d+)") - _c.nGroupSent0
+  FinishMPCase(_c.sMoved == "true" and nMoves == 1 and nGroups == 0 and nApplied == 1 and #tOrig == _c.nParts and
+    #tCopy == #tOrig and nWorst <= c_nRotTolCm and nOldOwn == nOldCopy,
+    string.format("moved=%s sentMoves=%d sentGroups=%d appliedMoves=%d parts=%d->%d copy=%d worstMissCm=%.1f " ..
+      "leftAtOldSpot own=%d copy=%d appliedAt=%s t=%.1fs", tostring(_c.sMoved), nMoves, nGroups, nApplied, _c.nParts,
+      #tOrig, #tCopy, #tOrig > 0 and nWorst or -1, nOldOwn, nOldCopy, tostring(_c.nAppliedAt), _c.nT))
+end
+
 local StepMPCase = function()
   local mp = s.mp
   local RegionSync = require("PZ2Coop.RegionSync")
@@ -1283,7 +1378,7 @@ local StepMPCase = function()
       StartGroupDeleteCase(c, nX, nY, nZ)
       return
     end
-    if tCase.sKind == "rotbp" then
+    if tCase.sKind == "rotbp" or tCase.sKind == "gmove" then
       StartRotatedCase(c, nX, nY, nZ)
       return
     end
@@ -1393,6 +1488,10 @@ local StepMPCase = function()
   end
   if tCase.sKind == "rotbp" then
     StepRotatedCase(c)
+    return
+  end
+  if tCase.sKind == "gmove" then
+    StepGroupMoveCase(c)
     return
   end
   if tCase.sKind == "spawner" then

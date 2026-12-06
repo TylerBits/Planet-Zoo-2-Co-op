@@ -25,7 +25,7 @@ SHORT = [
 ("Water treatment plumbing","Live Solo","b","Needs 2-PC"),
 ("Fences & habitat walls","Live Solo","b","P1-B aquarium staff gate live solo; open bug PHY-01; 2-PC pending"),
 ("Premade game-DB blueprints sent whole","Live Solo","b","Rotated premade lands exact solo; P1-B misalignment not reproduced, 2-PC"),
-("Building speed & fidelity upgrades (pb, gmove, fc)","Offline Only","s","Needs retail Cobra checks on undo, gmove, SetColour"),
+("Building speed & fidelity upgrades (pb, gmove, fc)","Live Solo (partial)","b","pb batch, gmove group move & fc colours passed solo; other upgrades offline; needs 2-PC"),
 ("Per-player Undo / Redo","Live Solo + Offline","b","Terrain brush undo solo-verified; redo, water/fence/stamp undo, conflict blocking offline-only"),
 ("Partner build-intent ghost ring & tool label","Offline Only","s","NOT verified in game / 2-PC"),
 ("Dynamic physics / enrichment object sync (IMP-01)","Live Solo","b","G4: guest slot fix, no pose-fight launch, safe re-seat (solo verified); bounded re-seat wait + refused-claim glide (offline only); needs 2-PC"),
