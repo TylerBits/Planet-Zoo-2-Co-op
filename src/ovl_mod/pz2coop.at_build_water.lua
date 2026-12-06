@@ -74,6 +74,8 @@ local c_tCases = {
   -- clean-up deletes can sit 30 s in BuildSync's remote delete batch ("not committed by the editor within 30 s").
   {sName = "bw_flexi", sPart = "SO_Bench_01", sEdit = "flexi", sEditName = "bw_flexi_edit"},
   {sName = "bw_part_batch", sPart = "SO_Bench_01", bBatch = true},
+  -- The partner deletes 4 parts, then 6 parts standing as stacked pairs, back to back (remote part delete batches).
+  {sName = "bw_delete_batch", sPart = "SO_Bench_01", bDelBatch = true},
 }
 local c_nPersistS = 10.0
 local c_nPitM = 3 -- depth of the dug pit below the ground
@@ -834,6 +836,73 @@ Plan.Register = function(ctx)
     c.sPhase = "clear" -- Clear() takes the two parts at the case spot itself
   end
 
+  -- bw_delete_batch: the partner deletes 4 single parts, then 6 parts that stand as 3 close pairs (1.4 m apart; an
+  -- exact stack is refused by the game), all in one tick on the case's own spot. Each pair's two deletes carry the
+  -- same place, as the clean-up after bw_part_batch sent them. PASS: all 10 gone within c_nDelBatchMaxS and no editor timeout (a stacked pair was
+  -- picked twice for one destroy composite, whose preview never finished: a 30 s stall, live 2026-12-06).
+  local c_nDelBatchMaxS, c_nPairGapM = 10, 1.4
+  local DelSpots = function(c)
+    local t = {}
+    for k = 0, 3 do
+      table.insert(t, {x = c.x, z = c.z + k * c_nBatchGapM, n = 1})
+    end
+    for k = 0, 2 do
+      table.insert(t, {x = c.x + 2 * c_nBatchGapM, z = c.z + k * c_nBatchGapM, n = 2})
+    end
+    return t
+  end
+  local DelLeft = function(c)
+    local n = 0
+    for _, p in ipairs(DelSpots(c)) do
+      n = n + PartsNear(c.tCase.sPart, p.x, c.y, p.z)
+    end
+    return n
+  end
+
+  local StepDelBatch = function(c, nT)
+    local BuildSync = require("PZ2Coop.BuildSync")
+    local bIdle = BuildSync.IsIdle() and not Bridge.IsApplying()
+    if c.sPhase == "commit" then
+      Bridge.SetLoopback(false)
+      c.bQueued = Commit(function(clh)
+        local SceneryEditHelper = require("Editors.Scenery.SceneryEditHelper")
+        for _, p in ipairs(DelSpots(c)) do
+          for k = 1, p.n do
+            local mo = SceneryEditHelper.Yielding_CreateNewPart_Scenery(clh, c.tCase.sPart)
+            mo:SetTransform(Transform(p.x, c.y, p.z + (k - 1) * c_nPairGapM), {})
+          end
+        end
+      end)
+      c.sPhase, c.nAt = "db_place", s.nStageTime
+      return
+    end
+    if c.sPhase == "db_place" then
+      c.nPlaced = DelLeft(c)
+      if not ((c.nPlaced == 10 and bIdle) or nT >= c_nWait) then
+        return
+      end
+      c.nTimeout0, c.nApplied0 = StatSum("editor timeout=(%d+)"), StatSum("applied part delete batch %(%d+%)=(%d+)")
+      for _, p in ipairs(DelSpots(c)) do
+        for _ = 1, p.n do
+          BuildSync.OnPacket({nType = 0x21, tData = {k = "p", n = (s.tBwRes or {})[c.tCase.sPart] or c.tCase.sPart,
+            h = 0, r = 2500, x = Cm(p.x), y = Cm(c.y), z = Cm(p.z)}}) -- r in mm, as Clear() sends it
+        end
+      end
+      c.sPhase, c.nAt = "db_wait", s.nStageTime
+      return
+    end
+    local nLeft = DelLeft(c)
+    if not ((nLeft == 0 and bIdle) or nT >= c_nDelBatchMaxS + 2) then
+      return
+    end
+    local nTimeouts = StatSum("editor timeout=(%d+)") - c.nTimeout0
+    local nBatches = StatSum("applied part delete batch %(%d+%)=(%d+)") - c.nApplied0
+    Record("bw_delete_batch", c.nPlaced == 10 and nLeft == 0 and nT <= c_nDelBatchMaxS and nTimeouts == 0,
+      string.format("placed=%d left=%d batchesApplied=%d editorTimeouts=%d t=%.1fs (max %ds) committed=%s", c.nPlaced,
+        nLeft, nBatches, nTimeouts, nT, c_nDelBatchMaxS, tostring(c.bQueued)))
+    c.sPhase, c.nAt = "settle", s.nStageTime
+  end
+
   local StepCase = function()
     local bw = s.bw
     if bw == nil then
@@ -903,6 +972,10 @@ Plan.Register = function(ctx)
     end
     if tCase.bBatch and c.sPhase ~= "settle" and c.sPhase ~= "clear" then
       StepBatch(c, nT)
+      return
+    end
+    if tCase.bDelBatch and c.sPhase ~= "settle" then
+      StepDelBatch(c, nT)
       return
     end
     if c.sPhase == "walk" then

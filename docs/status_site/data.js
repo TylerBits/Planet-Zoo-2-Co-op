@@ -452,11 +452,12 @@ window.STATUS={
      "state": "Live Solo (partial)",
      "kind": "b",
      "pct": 80,
-     "note": "pb batch, gmove group move & fc colours passed solo; other upgrades offline; needs 2-PC",
+     "note": "pb batch, delete batch, gmove group move & fc colours passed solo; other upgrades offline; needs 2-PC",
      "done": [
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
       "Passing unit + 4-peer E2E offline.",
-      "Live solo 2026-12-06: five parts in one multi-part RequestUndoOperation travel as one pb packet and all land (build_water bw_part_batch), a recoloured part's flexicolours match exactly on the mirror (bw_flexi_edit), a moved 688-part group travels as one gmove and the copy is moved, not re-created, within 1 cm (mirror_place mp_group_move)."
+      "Live solo 2026-12-06: five parts in one multi-part RequestUndoOperation travel as one pb packet and all land (build_water bw_part_batch), a recoloured part's flexicolours match exactly on the mirror (bw_flexi_edit), a moved 688-part group travels as one gmove and the copy is moved, not re-created, within 1 cm (mirror_place mp_group_move), the partner deleting 4 parts plus 3 close pairs in one go applies as one remote delete batch in about 1 s (bw_delete_batch.",
+      "Fixed 2026-12-06: deletes carrying one place took the same part twice, and that destroy never finished its preview, stalling the editor 30 s)."
      ],
      "left": [
       "Confirm between two real Steam PCs.",

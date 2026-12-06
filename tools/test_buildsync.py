@@ -358,6 +358,23 @@ created = nil
 BuildSync.OnPacket({nType = 0x20, tData = {k = "p", n = "pl_rock_01", x = 10300, y = 200, z = -3100}})
 for _ = 1, 10 do BuildSync.Update(0.1, true) end
 assert(created and created.name == "pl_rock_01", "live part treated as a replay")
+-- Deletes of stacked parts carrying one place take each part once: a destroy composite holding one part twice never
+-- finished its preview and stalled the editor 30 s (live bw_delete_batch, 2026-12-06)
+local nStack = #destroyed
+for k = 0, 3 do
+  parts[781 + k] = {name = "pl_stack", pos = vec(300, 2, 300 + k * 0.5)}
+end
+for _ = 1, 4 do
+  BuildSync.OnPacket({nType = 0x21, tData = {k = "p", n = "pl_stack", h = 0, x = 30000, y = 200, z = 30000, r = 2500}})
+end
+for _ = 1, 20 do BuildSync.Update(0.1, true) end
+local tStackIds = {}
+for i = nStack + 1, #destroyed do
+  assert(not tStackIds[destroyed[i]], "stacked part " .. tostring(destroyed[i]) .. " destroyed twice in one batch")
+  tStackIds[destroyed[i]] = true
+end
+assert(#destroyed == nStack + 4 and tStackIds[781] and tStackIds[784], "stacked deletes did not take 4 parts:\n" ..
+  table.concat(log, "\n"))
 -- While a blueprint tool is open a remote place waits; a delete inside its footprint must wait behind it, a delete
 -- elsewhere must not (plan build_queue: the overtaking delete left the building standing)
 BPM.Init(mode)
