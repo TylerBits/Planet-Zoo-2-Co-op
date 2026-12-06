@@ -117,8 +117,14 @@ local c_nExploreCamEaseDur = 1.60 -- smooth cubic ease-out camera transition fro
 local c_nExploreDropHandoffTimeout = 1.5 -- safety timeout if WalkingCamera never activates after SetNewMode
 local c_vHidden = Vector3:new(0, -1000, 0)
 local c_sRing = "Char_Props_PlacementRing"
-local c_tSwitchPrompt = {sLocString = "HUD_Controls_SwitchCamera", sLogicalControl = "GameCamera_ToggleThirdPerson",
-  sLocation = "HUD_CenterPrompts"}
+-- On-foot controls bar entries. tHoldR (#5 hold R in Explore) is keyboard only (its input context is a keyboard
+-- one); vanilla binds Vehicle_Respawn to R with a hold mark, so the keycap shows that.
+local c_tWalkPrompts = {
+  tSwitch = {sLocString = "HUD_Controls_SwitchCamera", sLogicalControl = "GameCamera_ToggleThirdPerson",
+    sLocation = "HUD_CenterPrompts"},
+  tHoldR = {sLocString = "STRING_LITERAL:Value=|Nearest Path|", sLogicalControl = "Vehicle_Respawn",
+    sLocation = "HUD_CenterPrompts"},
+}
 
 -- Kept in _G like the other modules' state: the game can re-run module files.
 local s = rawget(global, "__PZ2CoopPresenceState")
@@ -3951,19 +3957,47 @@ local AddSwitchPrompt = function()
       end
       local bHas = false
       for _, tEntry in ipairs(tList) do
-        bHas = bHas or tEntry.sLogicalControl == c_tSwitchPrompt.sLogicalControl
+        bHas = bHas or tEntry.sLogicalControl == c_tWalkPrompts.tSwitch.sLogicalControl
       end
       if not bHas then
         local tEntry = {}
-        for k, v in pairs(c_tSwitchPrompt) do
+        for k, v in pairs(c_tWalkPrompts.tSwitch) do
           tEntry[k] = v
         end
         table.insert(tList, math.max(1, #tList), tEntry)
       end
     end
   end
-  Log("switch camera prompt added and crouch prompt removed on foot")
+  local tMouse = tWalking.tMouse
+  if tMouse ~= nil then
+    local bHas = false
+    for _, tEntry in ipairs(tMouse) do
+      bHas = bHas or tEntry.sLogicalControl == c_tWalkPrompts.tHoldR.sLogicalControl
+    end
+    if not bHas then
+      local tEntry = {}
+      for k, v in pairs(c_tWalkPrompts.tHoldR) do
+        tEntry[k] = v
+      end
+      table.insert(tMouse, math.max(1, #tMouse), tEntry)
+    end
+  end
+  Log("switch camera and hold R prompts added, crouch prompt removed on foot")
   return true
+end
+
+Presence.RemoveHoldRPrompt = function()
+  local GameDatabase = require("Database.GameDatabase")
+  local tEmpty = GameDatabase.GetButtonPromptData("Empty")
+  local tMouse = type(tEmpty) == "table" and type(tEmpty.WalkingCamera) == "table" and tEmpty.WalkingCamera.tMouse
+  if type(tMouse) ~= "table" then
+    return
+  end
+  for i = #tMouse, 1, -1 do
+    if tMouse[i].sLocString == c_tWalkPrompts.tHoldR.sLocString and tMouse[i].sLogicalControl == c_tWalkPrompts.tHoldR.sLogicalControl then
+      table.remove(tMouse, i)
+    end
+  end
 end
 
 -- ---- go to friend ------------------------------------------------------------------------------
@@ -5662,6 +5696,7 @@ Presence.Reset = function()
   s.nOwnYawRate, s.bOwnInWater, s.nOwnWaterSurface = 0, false, nil
   s.nSprintBlend, s.nBobPhase, s.nBobAmp, s.nOcclRatio, s.tFpNeckLocal = 0, 0, 0, nil, nil
   s.bOwnUnavailable = false
+  pcall(Presence.RemoveHoldRPrompt)
   s.bPromptAdded = false
   s.bWasPhotoMode = false
   s.tSeatOverride = nil

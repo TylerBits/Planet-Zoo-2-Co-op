@@ -354,12 +354,20 @@ assert(Presence.OnPacket({nType = 0x12, tData = {group = "TM", parts = {Head = {
 assert(__PZ2CoopPresenceState.tPlayers[0].tFriendAvatarData == fa, "invalid avatar packet overwrote valid avatar")
 assert(has("dropped friend avatar packet (invalid group)") and has("dropped friend avatar packet (invalid hat prefab)"), dump())
 
--- 3) prompt bar: "Switch Camera" inserted once before Back, and "Crouch" removed from mouse + gamepad
+-- 3) prompt bar: "Switch Camera" inserted once before Back, "Nearest Path" (hold R) once before Back on mouse and
+-- keyboard only, and "Crouch" removed from mouse + gamepad
 local tm = promptData.Empty.WalkingCamera.tMouse
-assert(#tm == 3 and tm[2].sLogicalControl == "GameCamera_ToggleThirdPerson" and tm[3].sLogicalControl == "MouseRight", "prompt not before Back")
+assert(#tm == 4 and tm[2].sLogicalControl == "GameCamera_ToggleThirdPerson" and tm[3].sLogicalControl == "Vehicle_Respawn" and
+  tm[3].sLocString == "STRING_LITERAL:Value=|Nearest Path|" and tm[3].sLocation == "HUD_CenterPrompts" and
+  tm[4].sLogicalControl == "MouseRight", "prompt not before Back")
 for _, e in ipairs(tm) do assert(e.sLogicalControl ~= "GameCamera_Crouch", "mouse crouch prompt must be removed") end
 assert(#promptData.Empty.WalkingCamera.tGamepad == 3, "gamepad prompt missing")
 for _, e in ipairs(promptData.Empty.WalkingCamera.tGamepad) do assert(e.sLogicalControl ~= "GameCamera_Crouch", "gamepad crouch prompt must be removed") end
+for _, e in ipairs(promptData.Empty.WalkingCamera.tGamepad) do assert(e.sLogicalControl ~= "Vehicle_Respawn", "hold R prompt must stay off the gamepad bar") end
+Presence.RemoveHoldRPrompt()
+assert(#tm == 3 and tm[3].sLogicalControl == "MouseRight", "hold R prompt not removed")
+Presence.RemoveHoldRPrompt()
+assert(#tm == 3, "second removal changed the bar")
 
 -- 4) C on foot toggles third person (only in the native explore UI mode), defaulting to third person
 assert(__PZ2CoopPresenceState.bThirdPerson, "explore must default to third person")
