@@ -67,8 +67,11 @@ local c_tCases = {
   {sName = "bw_shop_lag", sPart = "FAC_Guest_BerniesBakes", nLagMs = 350, sPersistName = "bw_shop_lag_persist"},
   {sName = "bw_terrain_water", bTerrainWater = true, nLagMs = 350},
   {sName = "bw_habitat_lag", bHabitat = true, nLagMs = 350},
+  -- Item 2 (own undo): the player's own lake in a pit both zoos have, then Ctrl+Z and Ctrl+Y on both sides.
+  {sName = "bw_water_undo", bWaterUndo = true},
   -- Item 1 (speed & fidelity): the player recolours a placed part (flexicolour channel, fc), and commits five
-  -- neighbouring parts in one operation (one k = "pb" batch packet, no single-part packets).
+  -- neighbouring parts in one operation (one k = "pb" batch packet, no single-part packets). Last: the batch's
+  -- clean-up deletes can sit 30 s in BuildSync's remote delete batch ("not committed by the editor within 30 s").
   {sName = "bw_flexi", sPart = "SO_Bench_01", sEdit = "flexi", sEditName = "bw_flexi_edit"},
   {sName = "bw_part_batch", sPart = "SO_Bench_01", bBatch = true},
 }
@@ -515,6 +518,137 @@ Plan.Register = function(ctx)
     end
   end
 
+  -- bw_water_undo: pits dug on both sides through the remote route (not journaled), the player's lake filled into
+  -- the own pit the way TerrainEditMode.AsyncCreateLake does (editors.terrain.terraineditmode.lua:3730), then
+  -- Ctrl+Z (both lakes gone) and Ctrl+Y (both back) through the hooked MainHUD.RequestUndoRedo. Each step ends as soon
+  -- as both sides show it and the sync went idle, capped at c_nWait.
+  local OwnLakes = function(c)
+    local Vector3 = require("Vector3")
+    local gt = api.world.GetWorldAPIs().gameterrain
+    local bOk, tLakes = pcall(gt.FindLakesWithSphereCheck, gt, Vector3:new(c.x, c.y - c_nPitM / 2, c.z), 6)
+    local n = 0
+    for _ in ipairs(bOk and type(tLakes) == "table" and tLakes or {}) do
+      n = n + 1
+    end
+    return n
+  end
+
+  local UndoRedo = function(_bUndo)
+    local bReq, MainHUD = pcall(require, "Windows.MainHUD")
+    if not bReq or type(MainHUD) ~= "table" or global.rawget(MainHUD, "__PZ2CoopUndoHook") == nil then
+      return false, "Ctrl+Z hook not installed"
+    end
+    return pcall(MainHUD.RequestUndoRedo, {ModeHelperComponentAPI = api.world.GetWorldAPIs().ModeHelperComponent}, _bUndo)
+  end
+
+  local FillOwnLake = function(c)
+    require("PZ2Coop.BuildSync").QueueJob(function()
+      local Vector3 = require("Vector3")
+      local gt, undo = api.world.GetWorldAPIs().gameterrain, api.undo
+      local bOk, sErr = pcall(function()
+        gt:PreviewLakeAddition(Vector3:new(c.x, c.y - c_nPitM + 0.5, c.z), "Lake", "CalmWaterSurface",
+          "CalmWaterUnderside", 1.0, nil, nil, nil)
+        while not gt:IsPreviewLakeAdditionDone() do
+          coroutine.yield()
+        end
+        local cl = gt:IsPreviewLakeAdditionCommitableInTheory() and gt:CreateLakeAddOperationFromLakePreview(false) or nil
+        if cl == nil then
+          c.sFilled = "not commitable"
+          return
+        end
+        local busy, preview = undo.PreviewChangeList(cl)
+        while not undo.IsOperationComplete(busy) do
+          coroutine.yield()
+        end
+        local bCan = undo.CanCommitPreview(preview)
+        while bCan == nil do
+          coroutine.yield()
+          bCan = undo.CanCommitPreview(preview)
+        end
+        bCan = bCan and gt:IsPreviewLakeAdditionCommitableInPractice() == true
+        local wait = bCan and undo.CommitPreview(preview) or undo.CancelPreview(preview)
+        while not undo.IsOperationComplete(wait) do
+          coroutine.yield()
+        end
+        undo.Checkpoint({sMode = "PZ2CoopTest"})
+        c.sFilled = tostring(bCan)
+      end)
+      pcall(function() gt:ResetPreviewLakeAddition() end)
+      if not bOk then
+        c.sFilled = "error " .. tostring(sErr)
+      end
+    end)
+  end
+
+  local StepWaterUndo = function(c, nT)
+    local nWantCm = c_nPitM * 100 / 2
+    local Idle = function()
+      return require("PZ2Coop.BuildSync").IsIdle() and require("PZ2Coop.WaterSync").IsIdle() and not Bridge.IsApplying()
+    end
+    if c.sPhase == "place" then
+      Bridge.SetLoopback(false)
+      c.nGround0 = H.RaycastGroundY(c.x, c.z, c.y)
+      local nBottom = Cm(c.y - c_nPitM)
+      for _, nDxM in ipairs({0, c_nMirrorDxM}) do
+        local tDabs = {}
+        for _ = 1, 4 do
+          table.insert(tDabs, {op = "chisel", x = Cm(c.x + nDxM), y = nBottom, z = Cm(c.z), sz = 500, int = 1000, dx = 0,
+            dy = 1000, dz = 0, ox0 = Cm(c.x + nDxM), oy0 = nBottom, oz0 = Cm(c.z)})
+        end
+        if api.json ~= nil and api.json.GetArrayMetatable ~= nil then
+          global.setmetatable(tDabs, api.json.GetArrayMetatable())
+        end
+        require("PZ2Coop.TerrainSync").OnPacket({nType = 0x23, tData = {k = "terrain", dabs = tDabs}})
+      end
+      c.sPhase, c.nAt = "wu_dig", s.nStageTime
+      return
+    end
+    if c.sPhase == "wu_dig" then
+      local nOwn = Cm(c.nGround0 - H.RaycastGroundY(c.x, c.z, c.nGround0))
+      if not ((nOwn >= nWantCm and MirrorDepth(c) >= nWantCm and Idle()) or nT >= c_nWait) then
+        return
+      end
+      c.sDug = nOwn .. "/" .. MirrorDepth(c)
+      c.nSent0 = StatSum("sent water add=(%d+)") + StatSum("sent water remove=(%d+)")
+      Bridge.SetLoopback(true)
+      FillOwnLake(c)
+      c.sPhase, c.nAt = "wu_fill", s.nStageTime
+      return
+    end
+    local nOwn, nMirror = OwnLakes(c), (MirrorLakes(c))
+    local tWant = {wu_fill = 1, wu_undo = 0, wu_redo = 1}
+    local nWant = tWant[c.sPhase]
+    if nWant == nil then
+      return
+    end
+    local bThere = nOwn == nWant and nMirror == nWant and Idle()
+    if not bThere and nT < c_nWait then
+      return
+    end
+    c.tSeen = c.tSeen or {}
+    table.insert(c.tSeen, string.format("%s own=%d mirror=%d t=%.1fs", c.sPhase, nOwn, nMirror, nT))
+    c.bAll = (c.bAll ~= false) and bThere
+    if c.sPhase ~= "wu_redo" and c.bAll then
+      local bOk, sErr = UndoRedo(c.sPhase == "wu_fill")
+      if not bOk then
+        c.sErr = tostring(sErr)
+      end
+      c.sPhase, c.nAt = c.sPhase == "wu_fill" and "wu_undo" or "wu_redo", s.nStageTime
+      return
+    end
+    local nSent = StatSum("sent water add=(%d+)") + StatSum("sent water remove=(%d+)") - c.nSent0
+    -- Undo/redo replays send without counting; a counted send after the add would be an echo or a re-detection.
+    Record("bw_water_undo", c.bAll and c.sFilled == "true" and c.sErr == nil and nSent == 1,
+      string.format("dug own/mirror=%scm filled=%s %s detectedWaterSends=%d (want 1) err=%s", tostring(c.sDug),
+        tostring(c.sFilled), table.concat(c.tSeen, " | "), nSent, tostring(c.sErr)))
+    Bridge.SetLoopback(false)
+    for _, nDxM in ipairs({0, c_nMirrorDxM}) do
+      require("PZ2Coop.WaterSync").OnPacket({nType = 0x22, tData = {k = "water", op = "remove",
+        x = Cm(c.x + nDxM), y = Cm(c.y - c_nPitM + 0.5), z = Cm(c.z)}})
+    end
+    c.sPhase, c.nAt = "settle", s.nStageTime
+  end
+
   -- Barrier pieces and habitats inside the friend's 8 m loop, and a key that changes when a piece is re-created.
   local MirrorLoop = function(c)
     local nPosts, nPanels, nHabs, tPosts, tPanels = H.CountFenceInBox(c.x + c_nMirrorDxM + 4, c.y, c.z + 4, 8)
@@ -738,7 +872,7 @@ Plan.Register = function(ctx)
       Bridge.SetLoopback(not tCase.bReplay)
       Bridge.SetLoopLagMs(tCase.nLagMs or s.nLagMs or 0)
       bw.tLastPart = nil
-      if tCase.bPipe or tCase.bTerrainWater or tCase.bHabitat then
+      if tCase.bPipe or tCase.bTerrainWater or tCase.bHabitat or tCase.bWaterUndo then
         return
       end
       if tCase.bWalk then
@@ -761,6 +895,10 @@ Plan.Register = function(ctx)
     end
     if tCase.bHabitat and c.sPhase ~= "settle" then
       StepHabitat(c, nT)
+      return
+    end
+    if tCase.bWaterUndo and c.sPhase ~= "settle" then
+      StepWaterUndo(c, nT)
       return
     end
     if tCase.bBatch and c.sPhase ~= "settle" and c.sPhase ~= "clear" then
