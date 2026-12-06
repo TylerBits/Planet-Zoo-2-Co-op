@@ -12,6 +12,7 @@ local table = global.table
 local tostring = global.tostring
 local tonumber = global.tonumber
 local type = global.type
+local next = global.next
 local require = global.require
 local coroutine = global.coroutine
 local H = require("PZ2Coop.AT_Helpers")
@@ -23,10 +24,10 @@ Plan.Register = function(ctx)
   s.au = nil -- per-run state (Register runs once per Autotest.Start)
   -- --case <name>: run only that group of stages, then clean up.
   local c_tCaseStart = {door = "au_door", fac_door = "au_fac_door", vine = "au_vine", hat = "au_hat_inject",
-    label = "au_label_setup", label_mux = "au_label_mux", hover_exit = "au_hover_exit", holdr = "au_holdr", props = "au_props"}
+    label = "au_label_setup", label_mux = "au_label_mux", hover_exit = "au_hover_exit", holdr = "au_holdr", holdr_clear = "au_holdr_clear", props = "au_props"}
   local c_tStageCase = {au_door = "door", au_fac_door = "fac_door", au_vine = "vine", au_hat_inject = "hat",
     au_hat_check = "hat", au_label_setup = "label", au_label_seated = "label", au_label_mux = "label_mux",
-    au_hover_exit = "hover_exit", au_holdr = "holdr", au_props = "props"}
+    au_hover_exit = "hover_exit", au_holdr = "holdr", au_holdr_clear = "holdr_clear", au_props = "props"}
   local SetStage = function(_sStage)
     local sCase = c_tStageCase[_sStage]
     if s.sCase ~= nil and sCase ~= nil then
@@ -1007,7 +1008,113 @@ Plan.Register = function(ctx)
       Record("explore_hold_r_to_path", bDeck and nMoved > 5 and sMode == "WalkingCamera" and P.GetHoldRResult() == "path",
         string.format("start=(%.1f,%.1f,%.1f) now=(%.1f,%.1f,%.1f) moved=%.1f m onDeck=%s mode=%s result=%s",
           h.x0, h.y0, h.z0, x, y, z, nMoved, tostring(bDeck), tostring(sMode), tostring(P.GetHoldRResult())))
+      SetStage("au_holdr_clear")
+    end
+  end
+
+  -- Hold R must skip a path spot taken by a solid body: a picnic table (placed by the remote place-part job, sent
+  -- nowhere) stands on the nearest deck spot P; hold R from 14 m away must land on a clear deck spot >= 1 m from P,
+  -- never inside the table and never at the entrance. Also logs which physics flags the deck and the table answer.
+  local c_sBlockPart = "SO_PicnicTable"
+  local c_tProbeFlags = {"Flag_Building", "Flag_Scenery", "Flag_NonStaticScenery", "Flag_Prop", "Flag_Landscape",
+    "Flag_FirstPersonObstruction", "Flag_HabitatBoundary", "Flag_Animal", "Flag_Tree_trunk", "Flag_Tree_branch",
+    "Flag_Car_OffTrack", "Flag_Path"}
+  local ProbeFlags = function(_x, _y, _z, _r)
+    local tOut = {}
+    pcall(function()
+      local p = api.physics
+      local nPhys = api.entity.FindEntityByName("MainPhysicsWorld")
+      for _, k in ipairs(c_tProbeFlags) do
+        local tHits = type(p[k]) == "number" and p.IntersectSphere(nPhys, require("Vector3"):new(_x, _y, _z), _r, p[k])
+        if type(tHits) == "table" and next(tHits) ~= nil then
+          tOut[#tOut + 1] = string.sub(k, 6)
+        end
+      end
+    end)
+    return #tOut > 0 and table.concat(tOut, "|") or "none"
+  end
+  local SendBlock = function(_c, _nType)
+    local tData = {k = "p", n = c_sBlockPart, x = math.floor(_c.px * 100 + 0.5), y = math.floor(_c.py * 100 + 0.5),
+      z = math.floor(_c.pz * 100 + 0.5)}
+    if _nType == 0x20 then
+      tData.yaw = 0
+    else
+      tData.h, tData.r = 0, 250
+    end
+    require("PZ2Coop.BuildSync").OnPacket({nType = _nType, tData = tData})
+  end
+  local StepHoldRClear = function()
+    s.au = s.au or {}
+    local c = s.au.holdr_clear
+    local P = Presence()
+    local Eye = function()
+      local v = api.world.GetWorldAPIs().CameraModeManager:GetPosYPRZoom()
+      return v:GetX(), v:GetY(), v:GetZ()
+    end
+    local Done = function(_bOk, _sDetail)
+      Record("explore_hold_r_clear", _bOk, _sDetail)
+      if c ~= nil and c.bPlaced then
+        SendBlock(c, 0x21)
+      end
       SetStage("au_props")
+    end
+    if c == nil then
+      if P.FindNearestPathPoint == nil or P.SimulateHoldR == nil then
+        return Done(false, "Presence has no hold-R path return")
+      end
+      local x, y, z = Eye()
+      local px, py, pz = P.FindNearestPathPoint(x, RaycastGroundY(x, z, y) or y, z)
+      if px == nil then
+        return Done(false, string.format("no path within 128 m of (%.1f,%.1f)", x, z))
+      end
+      for i = 0, 7 do
+        local a = i * math.pi / 4
+        local gx, gz = px + math.cos(a) * 14, pz + math.sin(a) * 14
+        local gy = RaycastGroundY(gx, gz, py + 10)
+        if gy ~= nil and math.abs(gy - py) < 6 and not P.IsPathDeckAt(gx, gy, gz) then
+          c = {sPhase = "aim", t = s.nStageTime, gx = gx, gy = gy, gz = gz}
+          break
+        end
+      end
+      if c == nil then
+        return Done(false, "no off-path ground within 14 m of the path")
+      end
+      s.au.holdr_clear = c
+      P.TeleportToPoint(c.gx, c.gy, c.gz, 0)
+      return
+    end
+    local nT = s.nStageTime - c.t
+    if c.sPhase == "aim" and nT >= 2.0 then
+      -- P = the spot hold R picks from here on an unblocked path.
+      c.px, c.py, c.pz = P.FindNearestPathPoint(c.gx, c.gy, c.gz)
+      if c.px == nil then
+        return Done(false, "no path spot from the test stand")
+      end
+      c.bClearP = P.IsSpotClear == nil and "n/a" or tostring(P.IsSpotClear(c.px, c.py, c.pz))
+      c.sDeckFlags = ProbeFlags(c.px, c.py + 0.1, c.pz, 0.3)
+      SendBlock(c, 0x20)
+      c.bPlaced = true
+      c.sPhase, c.t = "placed", s.nStageTime
+    elseif c.sPhase == "placed" and nT >= 2.0 then
+      c.sBodyFlags = ProbeFlags(c.px, c.py + 0.7, c.pz, 0.4)
+      c.bBlockedP = P.IsSpotClear == nil and "n/a" or tostring(not P.IsSpotClear(c.px, c.py, c.pz))
+      P.SimulateHoldR(true)
+      c.sPhase, c.t = "hold", s.nStageTime
+    elseif c.sPhase == "hold" and nT >= 1.0 then
+      P.SimulateHoldR(false)
+      c.sPhase, c.t = "holdwait", s.nStageTime
+    elseif c.sPhase == "holdwait" and nT >= 2.0 then
+      local x, y, z = Eye()
+      local gy = RaycastGroundY(x, z, y)
+      local bDeck = gy ~= nil and P.IsPathDeckAt(x, gy, z)
+      local nFromP = math.sqrt((x - c.px) ^ 2 + (z - c.pz) ^ 2)
+      local bClearNow = P.IsSpotClear ~= nil and gy ~= nil and P.IsSpotClear(x, gy, z, x, z)
+      local sRes = tostring(P.GetHoldRResult())
+      Done(c.bClearP == "true" and c.bBlockedP == "true" and bDeck and nFromP >= 1.0 and bClearNow and sRes == "path",
+        string.format("P=(%.1f,%.1f,%.1f) clearBefore=%s blockedAfter=%s deckFlags=%s bodyFlags=%s " ..
+          "landed=(%.1f,%.1f,%.1f) fromP=%.2f m onDeck=%s clearThere=%s result=%s",
+          c.px, c.py, c.pz, c.bClearP, tostring(c.bBlockedP), c.sDeckFlags, tostring(c.sBodyFlags), x, y, z, nFromP,
+          tostring(bDeck), tostring(bClearNow), sRes))
     end
   end
 
@@ -1211,6 +1318,7 @@ Plan.Register = function(ctx)
     au_label_mux = StepLabelMux,
     au_hover_exit = StepHoverExit,
     au_holdr = StepHoldR,
+    au_holdr_clear = StepHoldRClear,
     au_props = StepProps,
     au_cleanup = StepCleanup,
   }
