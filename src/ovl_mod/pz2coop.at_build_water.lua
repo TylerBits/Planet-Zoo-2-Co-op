@@ -67,6 +67,10 @@ local c_tCases = {
   {sName = "bw_shop_lag", sPart = "FAC_Guest_BerniesBakes", nLagMs = 350, sPersistName = "bw_shop_lag_persist"},
   {sName = "bw_terrain_water", bTerrainWater = true, nLagMs = 350},
   {sName = "bw_habitat_lag", bHabitat = true, nLagMs = 350},
+  -- Item 1 (speed & fidelity): the player recolours a placed part (flexicolour channel, fc), and commits five
+  -- neighbouring parts in one operation (one k = "pb" batch packet, no single-part packets).
+  {sName = "bw_flexi", sPart = "SO_Bench_01", sEdit = "flexi", sEditName = "bw_flexi_edit"},
+  {sName = "bw_part_batch", sPart = "SO_Bench_01", bBatch = true},
 }
 local c_nPersistS = 10.0
 local c_nPitM = 3 -- depth of the dug pit below the ground
@@ -280,6 +284,54 @@ Plan.Register = function(ctx)
       fnDetail = function(c, nLocalPid, nMirrorPid)
         return string.format(" want=%s localTex=%s mirrorTex=%s", tostring(c.sWant),
           nLocalPid and TextureOf(nLocalPid) or "nil", nMirrorPid and TextureOf(nMirrorPid) or "nil")
+      end,
+    },
+    -- The first flexicolour channel the part has (as BuildSync reads it: tag, r, g, b in 0..1000) set to a colour
+    -- far from its default, the way the colour picker does (modularsceneryinfo_flexicolor.lua:80).
+    flexi = {
+      fnPrepare = function(c, nPid)
+        local tKey = require("PZ2Coop.BuildSync").KeyOf("p" .. nPid)
+        local fc = tKey ~= nil and tKey.fc or nil
+        c.sTags = fc ~= nil and table.concat(fc, ",") or "none"
+        if fc ~= nil and fc[1] ~= nil then
+          c.sTag = fc[1]
+          c.tWant = fc[2] > 500 and {100, 850, 200} or {900, 150, 250}
+        end
+        c.nFlexiPid = nPid -- an edit keeps the part's placement ID (diag.log: delete + place of the same ID)
+      end,
+      fnEdit = function(mo, c)
+        if c.sTag ~= nil then
+          local Vector3 = require("Vector3")
+          mo:SetColour(c.sTag, Vector3:new(c.tWant[1] / 1000, c.tWant[2] / 1000, c.tWant[3] / 1000))
+        end
+      end,
+      -- The own part took the colour (within one 8-bit step: the engine stores 898,149,247 for 900,150,250) and the
+      -- friend's copy carries exactly the own part's channels.
+      fnReached = function(c, nNew, nOld, nMirrorPid)
+        local BuildSync = require("PZ2Coop.BuildSync")
+        local Fc = function(nPid)
+          local tKey = nPid ~= nil and BuildSync.KeyOf("p" .. nPid) or nil
+          return tKey ~= nil and tKey.fc or nil
+        end
+        local fcL, fcM = Fc(c.nFlexiPid), Fc(nMirrorPid)
+        if c.sTag == nil or fcL == nil or fcM == nil or table.concat(fcL, ",") ~= table.concat(fcM, ",") then
+          return false
+        end
+        for i = 1, #fcL - 3, 4 do
+          if fcL[i] == c.sTag then
+            return math.abs(fcL[i + 1] - c.tWant[1]) <= 4 and math.abs(fcL[i + 2] - c.tWant[2]) <= 4 and
+              math.abs(fcL[i + 3] - c.tWant[3]) <= 4
+          end
+        end
+        return false
+      end,
+      fnDetail = function(c, nLocalPid, nMirrorPid)
+        local Fc = function(nPid)
+          local tKey = nPid ~= nil and require("PZ2Coop.BuildSync").KeyOf("p" .. nPid) or nil
+          return tKey ~= nil and tKey.fc ~= nil and table.concat(tKey.fc, ",") or "nil"
+        end
+        return string.format(" tagsBefore=%s want=%s=%s localFc=%s mirrorFc=%s", c.sTags or "nil", tostring(c.sTag),
+          c.tWant and table.concat(c.tWant, ",") or "nil", Fc(nLocalPid), Fc(nMirrorPid))
       end,
     },
     text = {
@@ -598,6 +650,56 @@ Plan.Register = function(ctx)
     c.sPhase, c.nAt = "settle", s.nStageTime
   end
 
+  -- bw_part_batch: c_nBatchN parts c_nBatchGapM apart in one commit (BuildSync batches >= 4 neighbouring loose parts
+  -- of one settle). Done once all copies stand and the sync went idle, capped at c_nWait.
+  local c_nBatchN, c_nBatchGapM = 5, 3
+  local BatchCount = function(c, nDxM)
+    local n = 0
+    for k = 0, c_nBatchN - 1 do
+      n = n + PartsNear(c.tCase.sPart, c.x + nDxM, c.y, c.z + k * c_nBatchGapM)
+    end
+    return n
+  end
+
+  local StepBatch = function(c, nT)
+    local BuildSync = require("PZ2Coop.BuildSync")
+    if c.sPhase == "commit" then
+      c.n0, c.nM0 = BatchCount(c, 0), BatchCount(c, c_nMirrorDxM)
+      c.nBatch0, c.nSingle0 = StatSum("sent part batch=(%d+)"), StatSum("sent part=(%d+)")
+      c.bQueued, c.sMode = Commit(function(clh)
+        local SceneryEditHelper = require("Editors.Scenery.SceneryEditHelper")
+        for k = 0, c_nBatchN - 1 do
+          local mo = SceneryEditHelper.Yielding_CreateNewPart_Scenery(clh, c.tCase.sPart)
+          mo:SetTransform(Transform(c.x, c.y, c.z + k * c_nBatchGapM), {})
+        end
+      end)
+      c.sPhase, c.nAt = "batch", s.nStageTime
+      return
+    end
+    local nLocal, nMirror = BatchCount(c, 0) - c.n0, BatchCount(c, c_nMirrorDxM) - c.nM0
+    local nBatch, nSingle = StatSum("sent part batch=(%d+)") - c.nBatch0, StatSum("sent part=(%d+)") - c.nSingle0
+    if c.nReachedAt == nil and nMirror >= c_nBatchN then
+      c.nReachedAt = nT
+    end
+    local bIdle = c.nReachedAt ~= nil and nT - c.nReachedAt >= 1.0 and BuildSync.IsIdle() and not Bridge.IsApplying()
+    if not bIdle and nT < c_nWait then
+      return
+    end
+    Record("bw_part_batch", c.bQueued == true and nLocal == c_nBatchN and nMirror == c_nBatchN and nBatch == 1 and
+      nSingle == 0, string.format("part=%s local=%d mirror=%d batchPackets=%d singlePackets=%d reachedAt=%s editor=%s t=%.1fs",
+      c.tCase.sPart, nLocal, nMirror, nBatch, nSingle, tostring(c.nReachedAt), tostring(c.sMode), nT))
+    Bridge.SetLoopback(false)
+    for k = 1, c_nBatchN - 1 do
+      for _, nDxM in ipairs({0, c_nMirrorDxM}) do
+        for _ = 1, PartsNear(c.tCase.sPart, c.x + nDxM, c.y, c.z + k * c_nBatchGapM) do
+          BuildSync.OnPacket({nType = 0x21, tData = {k = "p", n = (s.tBwRes or {})[c.tCase.sPart] or c.tCase.sPart,
+            h = 0, r = 250, x = Cm(c.x + nDxM), y = Cm(c.y), z = Cm(c.z + k * c_nBatchGapM)}})
+        end
+      end
+    end
+    c.sPhase = "clear" -- Clear() takes the two parts at the case spot itself
+  end
+
   local StepCase = function()
     local bw = s.bw
     if bw == nil then
@@ -659,6 +761,10 @@ Plan.Register = function(ctx)
     end
     if tCase.bHabitat and c.sPhase ~= "settle" then
       StepHabitat(c, nT)
+      return
+    end
+    if tCase.bBatch and c.sPhase ~= "settle" and c.sPhase ~= "clear" then
+      StepBatch(c, nT)
       return
     end
     if c.sPhase == "walk" then

@@ -450,9 +450,29 @@ Bridge.SendPacket = function(_nType, _sFile, _tData)
       tMirror.ox = c_nLoopOffsetCm
     elseif type(tMirror.x) == "number" then
       -- p = 1: the packet is about the "friend's" copy, which sits on the other side of the mirror.
-      tMirror.x = tMirror.x + (tMirror.p == 1 and -c_nLoopOffsetCm or c_nLoopOffsetCm)
+      local nShift = tMirror.p == 1 and -c_nLoopOffsetCm or c_nLoopOffsetCm
+      tMirror.x = tMirror.x + nShift
+      if type(tMirror.nx) == "number" then
+        tMirror.nx = tMirror.nx + nShift -- k = "gmove": the destination moves with the copy
+      end
     end
     tMirror.p = nil
+    if tMirror.k == "pb" and type(tMirror.parts) == "table" then
+      -- Batched loose parts carry their own positions; each is shifted like a single part (copied, not changed).
+      local tParts = {}
+      for i, tItem in ipairs(tMirror.parts) do
+        local tCopy = {}
+        for k, v in pairs(type(tItem) == "table" and tItem or {}) do
+          tCopy[k] = v
+        end
+        if type(tCopy.x) == "number" then
+          tCopy.x = tCopy.x + (tCopy.p == 1 and -c_nLoopOffsetCm or c_nLoopOffsetCm)
+        end
+        tCopy.p = nil
+        tParts[i] = tCopy
+      end
+      tMirror.parts = tParts
+    end
     table.insert(s.tLoopIn, {sKind = "packet", nType = _nType,
       sFile = _sFile and (c_sEnginePrefix .. _sFile) or nil, tData = tMirror})
     Bridge.Log("loopback: mirrored packet type " .. _nType .. " (" .. s.nLoopCount .. "/" .. c_nLoopLimit .. ")")
