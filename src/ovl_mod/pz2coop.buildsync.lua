@@ -2190,7 +2190,8 @@ end
 -- Candidates: objects seen this session + sender's ID hint + spatial query for pre-existing save objects;
 -- the spatial key (and, for parts, the resource name) always decides (CLAUDE.md rule 3).
 -- Second result: how many matched. _bAll: also look for objects of the save when a known one matched.
-FindNear = function(_tData, _bAll)
+-- _tExclude (optional): objects already taken by other edits of the same batch.
+FindNear = function(_tData, _bAll, _tExclude)
   local bPart = _tData.k == "p"
   local nRadiusCm = (_tData.r or c_nSearchRadiusMm) / 10
   local tCandidates = {}
@@ -2206,7 +2207,8 @@ FindNear = function(_tData, _bAll)
     local bestObj, nBestDist, nFound = nil, nil, 0
     for obj in pairs(tCandidates) do
       local tKey = KeyOf(obj)
-      if tKey ~= nil and (bPart and tKey.sName == _tData.n or not bPart and GroupFits(tKey, _tData)) then
+      if tKey ~= nil and not (_tExclude ~= nil and _tExclude[obj]) and
+          (bPart and tKey.sName == _tData.n or not bPart and GroupFits(tKey, _tData)) then
         local tMatch = s.tNetKey[obj] or tKey
         local nDist = DistCm(tMatch, _tData.x, _tData.y, _tData.z)
         if nDist <= nRadiusCm then
@@ -2338,19 +2340,24 @@ end
 local Job_ApplyDeletePartBatch = function(_tParts, _bReplay)
   local tTargets = {}
   local tMisses = {}
+  -- Each part once: deletes of stacked parts at one spot all found the same nearest part, and a destroy composite
+  -- holding a part twice never finishes its preview (the editor stays "previewing a change" until the 30 s
+  -- timeout; probe build_water 2026-12-06: ids=655,652,651,653,654,655 unique=5).
+  local tTaken = {}
   for _, tP in ipairs(_tParts) do
     if type(tP) == "table" and IsNum(tP.x) and IsNum(tP.y) and IsNum(tP.z) then
       NoteRemote(tP.x, tP.y, tP.z, "delete", tP.n)
-      local obj = FindNear(tP)
+      local obj = FindNear(tP, nil, tTaken)
       if obj == nil then
         local alt = FindDrifted(tP)
-        if alt ~= "gone" and alt ~= nil then
+        if alt ~= "gone" and alt ~= nil and not tTaken[alt] then
           obj = alt
         elseif alt == nil and not (_bReplay or IsRetry()) then
           table.insert(tMisses, tP)
         end
       end
       if obj ~= nil and IsPart(obj) then
+        tTaken[obj] = true
         table.insert(tTargets, {obj = obj, tData = tP})
       end
     end
