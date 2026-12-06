@@ -2320,22 +2320,26 @@ local OnSpatialChanged = function(_tMessages)
   end
 end
 
+-- Habitats a remote apply formed (the partner's walls, blueprints, aquariums) are known, never sent: unknown, the
+-- next empty gate message sent all of them with the player's edit as one pieces send (36 posts over 166 m, the
+-- friend's aquarium lost; cold mirror_place 2026-12-06). Learned during every remote apply and c_nLearnAfterApply
+-- after it, from RegionSync.Update. ponytail: the player's own new habitat in that window is not caught by the
+-- empty-message fallback (explicit habitat messages still are); track habitat creation order if that shows up.
+local c_nLearnAfterApply = 1.5
+local LearnHabitats = function()
+  pcall(function()
+    for _, nHabEntity in pairs(api.world.GetWorldAPIs().facilities:GetAllHabitatsEntityIDs() or {}) do
+      s.tKnownHabitats[nHabEntity] = true
+    end
+  end)
+end
+
 local OnHabitatEvent = function(_tMessages)
-  if type(_tMessages) ~= "table" or not s.bSending or s.nClock < s.nStartedAt + c_nStartupIgnore then
+  if type(_tMessages) ~= "table" or not s.bSending or s.nClock < s.nIgnoreFenceUntil or
+      s.nClock < s.nStartedAt + c_nStartupIgnore then
     return
   end
   local tWorldAPIs = api.world.GetWorldAPIs()
-  -- Habitats formed by the partner's open-fence rebuild are known, never sent: unknown, the next empty gate message
-  -- sent all of them with the player's edit as one pieces send (36 posts over 166 m, the friend's aquarium lost;
-  -- cold mirror_place 2026-12-06).
-  if s.nClock < s.nIgnoreFenceUntil then
-    pcall(function()
-      for _, nHabEntity in pairs(tWorldAPIs.facilities:GetAllHabitatsEntityIDs() or {}) do
-        s.tKnownHabitats[nHabEntity] = true
-      end
-    end)
-    return
-  end
   local bFoundExplicit = false
   local QueueHab = function(_nHabEntity)
     if type(_nHabEntity) ~= "number" or tWorldAPIs.habitat == nil then
@@ -2448,6 +2452,12 @@ end
 RegionSync.Update = function(_nDeltaTime, _bSending)
   s.nClock = s.nClock + _nDeltaTime
   s.bSending = _bSending
+  if Bridge.IsApplying() or s.nClock < s.nIgnoreFenceUntil then
+    s.nLearnUntil = s.nClock + c_nLearnAfterApply
+  end
+  if s.nClock < (s.nLearnUntil or -1) then
+    LearnHabitats()
+  end
   while s.tDoubt[1] ~= nil and s.nClock - s.tDoubt[1].nTime > c_nDoubtWindow do
     table.remove(s.tDoubt, 1)
   end
