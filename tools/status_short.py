@@ -10,7 +10,7 @@ SHORT = [
 ("Host returns to main menu (NET-01)","Live 2-PC","w","Verified in Beta 0.5 2-PC; IMP-05 disconnect banner coded (offline); P0-3 modal OK/close fixed (coop_ui live)"),
 ("Baseline save transfer & load on join","Live 2-PC / Offline","b","BUG-01 hardening & save fence coded (offline); needs 2-PC Sandbox check"),
 ("Join progress, mismatch warning, Resync Zoo","Live Solo / Offline","b","BUG-04 & IMP-05 coded (offline); G5 guest Resync button, 5 s throttle (solo verified); P2-1 Resync zoo HUD progress (offline); base packet host flags (solo verified)"),
-("Jump to Friend / Walk Beside camera","Live 2-PC","w","Verified in Beta 0.5 2-PC (incl. Teleport); hold R to nearest clear path + native bar prompt (solo)"),
+("Jump to Friend / Walk Beside camera","Live 2-PC","w","Verified in Beta 0.5 2-PC (incl. Teleport); hold R to nearest open path middle + native bar prompt (solo)"),
 ("Esc Co-op menu & Join HUD","Live 2-PC","w","IMP-06 UI polish coded (tabs, InnerPanel, version, role badges)"),
 ("Streamer mode & persistent coop_prefs.txt","Live Solo","b","P2-3 settings split (This PC perf kept) & host walk-speed sync passed solo; needs 2-PC check"),
 ("Roles, Steam-friend auto-Builder, Kick / Ban / Unban","Live 2-PC + Offline","w","Beta 0.5 2-PC: roles, auto-Builder & Kick; IMP-02 strict Guest & G6 banned list coded (offline; layout check pending)"),

@@ -1016,8 +1016,9 @@ for _, p in pairs(Presence.GetClosedRailingPieces(5, 10, 10, 30, tOpenKeys)) do
 end
 for _ in pairs(tOpenKeys) do nOpenKeys = nOpenKeys + 1 end
 assert(nPieces == 24 and nOpenKeys == 4, "want 24 closed + 4 open pieces, got " .. nPieces .. " + " .. nOpenKeys)
--- Hold R clearance: the nearest deck spot to (5, z=20) is (5, 11.25); a solid body across the deck at x 4..6 must
--- push the pick to the next clear spot along the edge (>= 1 m away), and a fully blocked path must give no spot.
+-- Hold R clearance: the nearest deck spot to (5, z=20) is the path middle (5, 10), not the old 0.75 m edge offset
+-- (5, 11.25); a solid body across the deck at x 4..6 must push the pick to the next clear spot along the edge
+-- (>= 1 m away), and a fully blocked path must give no spot.
 do
   local nBlockX0, nBlockX1 = nil, nil
   local savedSphere = api.physics.IntersectSphere
@@ -1025,9 +1026,12 @@ do
     if nBlockX0 ~= nil and v:GetX() + r > nBlockX0 and v:GetX() - r < nBlockX1 then return {{nEntityID = 4242}} end
     return {}
   end
-  local x, y, z, nBlocked = Presence.FindNearestPathPoint(5, 10, 20)
-  assert(x ~= nil and math.abs(x - 5) < 1e-6 and math.abs(z - 11.25) < 1e-6 and nBlocked == 0,
-    "clear path: want (5, 11.25), got " .. tostring(x) .. ", " .. tostring(z))
+  local x, y, z, nBlocked, nTier = Presence.FindNearestPathPoint(5, 10, 20)
+  assert(x ~= nil and math.abs(x - 5) < 1e-6 and math.abs(z - 10) < 1e-6 and nBlocked == 0 and nTier == 1,
+    "clear path: want the middle (5, 10) tier 1, got " .. tostring(x) .. ", " .. tostring(z) .. " tier " .. tostring(nTier))
+  assert(Presence.PathMidOffset(5, 10, 12, 0, -1) == 2, "4 m deck: middle 2 m in")
+  assert(Presence.PathMidOffset(19, 10, 12, -1, 0) == Presence.tOpen.nMidCap, "deck past 8 m (plaza): capped offset")
+  assert(Presence.PathMidOffset(19.5, 10, 10, 1, 0) == 0.75, "narrow deck: never under 0.75 m")
   assert(Presence.IsSpotClear(x, y, z) == true, "empty deck spot must be clear")
   nBlockX0, nBlockX1 = 4, 6
   assert(Presence.IsSpotClear(5, 10, 11.25) == false, "spot inside the body must be blocked")
@@ -1041,6 +1045,41 @@ do
   x, y, z, nBlocked = Presence.FindNearestPathPoint(5, 10, 20)
   assert(x ~= nil and math.abs(x - 5) >= 1 and z > 8 and z < 12 and nBlocked >= 1,
     "blocked spot must be skipped, got " .. tostring(x) .. ", " .. tostring(z) .. " blocked=" .. tostring(nBlocked))
+  -- Wall comfort: a wall at x 3.7..4.3 leaves (5, 10) clear at 0.4 m but not open at 1.2 m; the open middle 2 m away
+  -- wins over that nearer walled spot.
+  nBlockX0, nBlockX1 = 3.7, 4.3
+  x, y, z, nBlocked, nTier = Presence.FindNearestPathPoint(5, 10, 20)
+  assert(Presence.IsSpotClear(5, 10, 10) and not Presence.IsSpotOpen(5, 10, 10), "walled spot: clear but not open")
+  assert(x ~= nil and math.abs(x - 7) < 1e-6 and math.abs(z - 10) < 1e-6 and nTier == 1,
+    "walled middle: want open (7, 10), got " .. tostring(x) .. ", " .. tostring(z) .. " tier " .. tostring(nTier))
+  -- Roof: a Flag_Building hit straight above x < 6 (and nothing else) sends the pick to the open middle at x 7.
+  nBlockX0, nBlockX1 = nil, nil
+  local savedRay = api.physics.RayCast
+  local nRayFlags = nil
+  api.physics.RayCast = function(_, vFrom, vTo, nFlags)
+    nRayFlags = nFlags
+    return vFrom:GetX() < 6 and vTo:GetY() > vFrom:GetY() + 30 and {{nEntityID = 99}} or {}
+  end
+  x, y, z, nBlocked, nTier = Presence.FindNearestPathPoint(5, 10, 20)
+  assert(nRayFlags == api.physics.Flag_Building, "sky ray must ask Flag_Building only, got " .. tostring(nRayFlags))
+  assert(x ~= nil and math.abs(x - 7) < 1e-6 and nTier == 1, "roofed middle: want (7, 10), got " .. tostring(x))
+  -- Everything roofed: the nearest clear spot (tier 2) is still taken.
+  api.physics.RayCast = function() return {{nEntityID = 99}} end
+  x, y, z, nBlocked, nTier = Presence.FindNearestPathPoint(5, 10, 20)
+  assert(x ~= nil and math.abs(x - 5) < 1e-6 and math.abs(z - 10) < 1e-6 and nTier == 2,
+    "all roofed: want tier 2 (5, 10), got " .. tostring(x) .. ", " .. tostring(z) .. " tier " .. tostring(nTier))
+  -- Roof everywhere but x >= 13: the nearest open spot (x >= 13) is > 3 m farther than the tier 2 spot (5, 10); it wins only
+  -- within nPrefer.
+  api.physics.RayCast = function(_, vFrom) return vFrom:GetX() < 13 and {{nEntityID = 99}} or {} end
+  local savedPrefer = Presence.tOpen.nPrefer
+  Presence.tOpen.nPrefer = 3
+  x, y, z, nBlocked, nTier = Presence.FindNearestPathPoint(5, 10, 20)
+  assert(x ~= nil and math.abs(x - 5) < 1e-6 and nTier == 2, "open spot past nPrefer: want tier 2 at x 5, got " .. tostring(x))
+  Presence.tOpen.nPrefer = 4
+  x, y, z, nBlocked, nTier = Presence.FindNearestPathPoint(5, 10, 20)
+  assert(x ~= nil and x >= 13 and nTier == 1, "open spot within nPrefer: want x >= 13, got " .. tostring(x))
+  Presence.tOpen.nPrefer = savedPrefer
+  api.physics.RayCast = savedRay
   nBlockX0, nBlockX1 = -100, 100
   x, y, z, nBlocked = Presence.FindNearestPathPoint(5, 10, 20)
   assert(x == nil and nBlocked > 12, "fully blocked path must fall back (nil), got " .. tostring(x))

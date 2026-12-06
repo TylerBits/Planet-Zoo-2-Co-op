@@ -24,10 +24,10 @@ Plan.Register = function(ctx)
   s.au = nil -- per-run state (Register runs once per Autotest.Start)
   -- --case <name>: run only that group of stages, then clean up.
   local c_tCaseStart = {door = "au_door", fac_door = "au_fac_door", vine = "au_vine", hat = "au_hat_inject",
-    label = "au_label_setup", label_mux = "au_label_mux", hover_exit = "au_hover_exit", holdr = "au_holdr", holdr_clear = "au_holdr_clear", props = "au_props"}
+    label = "au_label_setup", label_mux = "au_label_mux", hover_exit = "au_hover_exit", holdr = "au_holdr", holdr_clear = "au_holdr_clear", holdr_open = "au_holdr_open", props = "au_props"}
   local c_tStageCase = {au_door = "door", au_fac_door = "fac_door", au_vine = "vine", au_hat_inject = "hat",
     au_hat_check = "hat", au_label_setup = "label", au_label_seated = "label", au_label_mux = "label_mux",
-    au_hover_exit = "hover_exit", au_holdr = "holdr", au_holdr_clear = "holdr_clear", au_props = "props"}
+    au_hover_exit = "hover_exit", au_holdr = "holdr", au_holdr_clear = "holdr_clear", au_holdr_open = "holdr_open", au_props = "props"}
   local SetStage = function(_sStage)
     local sCase = c_tStageCase[_sStage]
     if s.sCase ~= nil and sCase ~= nil then
@@ -881,6 +881,30 @@ Plan.Register = function(ctx)
     end
   end
 
+  -- Deck profile at feet (x, y, z): for 8 axes 22.5 deg apart, the distance to the first non-deck point each way
+  -- (0.1 m steps, up to 6 m). The narrowest axis crosses the path: returns nEdge (nearer side), nOff (from the
+  -- middle), nWidth and that axis angle.
+  local DeckProfile = function(_x, _y, _z)
+    local P = Presence()
+    local Reach = function(_dx, _dz)
+      for i = 1, 60 do
+        if not P.IsPathDeckAt(_x + _dx * i * 0.1, _y, _z + _dz * i * 0.1) then
+          return (i - 1) * 0.1
+        end
+      end
+      return 6.0
+    end
+    local t = {nWidth = math.huge}
+    for i = 0, 7 do
+      local a = i * math.pi / 8
+      local nA, nB = Reach(math.cos(a), math.sin(a)), Reach(-math.cos(a), -math.sin(a))
+      if nA + nB < t.nWidth then
+        t.nWidth, t.nEdge, t.nOff, t.nAxis = nA + nB, math.min(nA, nB), math.abs(nA - nB) * 0.5, a
+      end
+    end
+    return t
+  end
+
   -- #5: holding R in Explore puts the player back onto the nearest path deck; a short tap does nothing.
   local StepHoldR = function()
     s.au = s.au or {}
@@ -1008,6 +1032,12 @@ Plan.Register = function(ctx)
       Record("explore_hold_r_to_path", bDeck and nMoved > 5 and sMode == "WalkingCamera" and P.GetHoldRResult() == "path",
         string.format("start=(%.1f,%.1f,%.1f) now=(%.1f,%.1f,%.1f) moved=%.1f m onDeck=%s mode=%s result=%s",
           h.x0, h.y0, h.z0, x, y, z, nMoved, tostring(bDeck), tostring(sMode), tostring(P.GetHoldRResult())))
+      -- Centred: the landing sits near the path middle, clearly past the old 0.75 m edge offset (needs a deck at
+      -- least 2.6 m wide to tell the two apart).
+      local d = bDeck and DeckProfile(x, gy, z) or {nWidth = 0, nEdge = 0, nOff = 99}
+      Record("explore_hold_r_centered", d.nWidth >= 2.6 and d.nEdge >= 1.2 and d.nOff <= 0.5,
+        string.format("width=%.2f m edge=%.2f m offCentre=%.2f m (old edge offset 0.75 m) onDeck=%s",
+          d.nWidth, d.nEdge, d.nOff, tostring(bDeck)))
       SetStage("au_holdr_clear")
     end
   end
@@ -1034,14 +1064,57 @@ Plan.Register = function(ctx)
     return #tOut > 0 and table.concat(tOut, "|") or "none"
   end
   local SendBlock = function(_c, _nType)
-    local tData = {k = "p", n = c_sBlockPart, x = math.floor(_c.px * 100 + 0.5), y = math.floor(_c.py * 100 + 0.5),
-      z = math.floor(_c.pz * 100 + 0.5)}
+    local tData = {k = "p", n = c_sBlockPart, x = math.floor((_c.bx or _c.px) * 100 + 0.5),
+      y = math.floor(_c.py * 100 + 0.5), z = math.floor((_c.bz or _c.pz) * 100 + 0.5)}
     if _nType == 0x20 then
       tData.yaw = 0
     else
-      tData.h, tData.r = 0, 250
+      tData.h, tData.r = 0, 1000 -- mm: the editor settles the table up to ~0.3 m from the asked spot
     end
     require("PZ2Coop.BuildSync").OnPacket({nType = _nType, tData = tData})
+  end
+  local OpenAt = function(_x, _y, _z, _sx, _sz)
+    local bOk, sWhy = pcall(function()
+      local p, V = api.physics, require("Vector3")
+      local nPhys = api.entity.FindEntityByName("MainPhysicsWorld")
+      local nF = require("Components.Cameras.WalkingCamera").GetCollisionFlags(true) | (p.Flag_HabitatBoundary or 0)
+      local tr = api.world.GetWorldAPIs().transform
+      for _, nH in ipairs({0.7, 1.5}) do
+        for _, h in ipairs(p.IntersectSphere(nPhys, V:new(_x, _y + nH, _z), 1.2, nF) or {}) do
+          local nEnt = type(h) == "table" and (h.nEntityID or h.entityID) or h
+          local bP, v = pcall(function() return tr:CalculateWorldTransform(nEnt):GetPos() end)
+          if not (_sx ~= nil and bP and v ~= nil and (v:GetX() - _sx) ^ 2 + (v:GetZ() - _sz) ^ 2 < 1.0) then
+            return "body"
+          end
+        end
+      end
+      local t = p.RayCast(nPhys, V:new(_x, _y + 0.5, _z), V:new(_x, _y + 40, _z), p.Flag_Building, 1)
+      return type(t) == "table" and t[1] ~= nil and "roof" or "open"
+    end)
+    return bOk and sWhy or ("err " .. tostring(sWhy))
+  end
+  -- A Hold R test stand: the path spot P picked from the eye (or, when that one is not open, e.g. a leftover test
+  -- building, from 40 / 80 m away in 8 directions) with OpenAt(P) == "open", plus off-path ground 14 m from P.
+  -- Returns {gx, gy, gz} or nil, reason.
+  local PickStand = function(_x, _y, _z)
+    local P, sWhy = Presence(), "no open path spot within 80 m"
+    for i = 0, 16 do
+      local nR, a = i == 0 and 0 or (i <= 8 and 40 or 80), (i % 8) * math.pi / 4
+      local sx, sz = _x + math.cos(a) * nR, _z + math.sin(a) * nR
+      local px, py, pz = P.FindNearestPathPoint(sx, RaycastGroundY(sx, sz, _y + 20) or _y, sz)
+      if px ~= nil and OpenAt(px, py, pz) == "open" then
+        for j = 0, 7 do
+          local b = j * math.pi / 4
+          local gx, gz = px + math.cos(b) * 14, pz + math.sin(b) * 14
+          local gy = RaycastGroundY(gx, gz, py + 10)
+          if gy ~= nil and math.abs(gy - py) < 6 and not P.IsPathDeckAt(gx, gy, gz) then
+            return {gx = gx, gy = gy, gz = gz}
+          end
+        end
+        sWhy = "no off-path ground within 14 m of an open path spot"
+      end
+    end
+    return nil, sWhy
   end
   local StepHoldRClear = function()
     s.au = s.au or {}
@@ -1056,29 +1129,19 @@ Plan.Register = function(ctx)
       if c ~= nil and c.bPlaced then
         SendBlock(c, 0x21)
       end
-      SetStage("au_props")
+      SetStage("au_holdr_open")
     end
     if c == nil then
       if P.FindNearestPathPoint == nil or P.SimulateHoldR == nil then
         return Done(false, "Presence has no hold-R path return")
       end
       local x, y, z = Eye()
-      local px, py, pz = P.FindNearestPathPoint(x, RaycastGroundY(x, z, y) or y, z)
-      if px == nil then
-        return Done(false, string.format("no path within 128 m of (%.1f,%.1f)", x, z))
-      end
-      for i = 0, 7 do
-        local a = i * math.pi / 4
-        local gx, gz = px + math.cos(a) * 14, pz + math.sin(a) * 14
-        local gy = RaycastGroundY(gx, gz, py + 10)
-        if gy ~= nil and math.abs(gy - py) < 6 and not P.IsPathDeckAt(gx, gy, gz) then
-          c = {sPhase = "aim", t = s.nStageTime, gx = gx, gy = gy, gz = gz}
-          break
-        end
-      end
+      local sWhy
+      c, sWhy = PickStand(x, y, z)
       if c == nil then
-        return Done(false, "no off-path ground within 14 m of the path")
+        return Done(false, sWhy)
       end
+      c.sPhase, c.t = "aim", s.nStageTime
       s.au.holdr_clear = c
       P.TeleportToPoint(c.gx, c.gy, c.gz, 0)
       return
@@ -1115,6 +1178,83 @@ Plan.Register = function(ctx)
           "landed=(%.1f,%.1f,%.1f) fromP=%.2f m onDeck=%s clearThere=%s result=%s",
           c.px, c.py, c.pz, c.bClearP, tostring(c.bBlockedP), c.sDeckFlags, tostring(c.sBodyFlags), x, y, z, nFromP,
           tostring(bDeck), tostring(bClearNow), sRes))
+    end
+  end
+
+  -- Hold R prefers an open main-path spot over a nearer walled one: a picnic table 2 m along the path from the picked
+  -- spot P (its body reaches 0.8-1.6 m toward P; probed 2026-12-06) leaves P standable (0.4 m clear) but walled (a
+  -- body within 1.2 m); hold R from 14 m away must land
+  -- on an open deck spot >= 1 m from P, at most 16 m farther than P. Open = this test's own check: no on-foot body
+  -- (vanilla WalkingCamera.GetCollisionFlags(true) | Flag_HabitatBoundary) in 1.2 m spheres at feet +0.7 / +1.5 m and no
+  -- Flag_Building hit on an api.physics.RayCast from feet +0.5 m to +40 m.
+  local StepHoldROpen = function()
+    s.au = s.au or {}
+    local c = s.au.holdr_open
+    local P = Presence()
+    local Eye = function()
+      local v = api.world.GetWorldAPIs().CameraModeManager:GetPosYPRZoom()
+      return v:GetX(), v:GetY(), v:GetZ()
+    end
+    local Done = function(_bOk, _sDetail)
+      Record("explore_hold_r_open", _bOk, _sDetail)
+      if c ~= nil and c.bPlaced then
+        SendBlock(c, 0x21)
+      end
+      SetStage("au_props")
+    end
+    if c == nil then
+      local x, y, z = Eye()
+      local sWhy
+      c, sWhy = PickStand(x, y, z)
+      if c == nil then
+        return Done(false, sWhy)
+      end
+      c.sPhase, c.t = "aim", s.nStageTime
+      s.au.holdr_open = c
+      P.TeleportToPoint(c.gx, c.gy, c.gz, 0)
+      return
+    end
+    local nT = s.nStageTime - c.t
+    if c.sPhase == "aim" and nT >= 2.0 then
+      c.px, c.py, c.pz = P.FindNearestPathPoint(c.gx, c.gy, c.gz)
+      if c.px == nil then
+        return Done(false, "no path spot from the test stand")
+      end
+      c.sOpenBefore = OpenAt(c.px, c.py, c.pz)
+      local d = DeckProfile(c.px, c.py, c.pz)
+      c.nAlong, c.nDelta, c.nWidthP = (d.nAxis or 0) + math.pi / 2, 2.0, d.nWidth
+      c.bx, c.bz = c.px + math.cos(c.nAlong) * c.nDelta, c.pz + math.sin(c.nAlong) * c.nDelta
+      SendBlock(c, 0x20)
+      c.bPlaced = true
+      c.sPhase, c.t = "placed", s.nStageTime
+    elseif c.sPhase == "placed" and nT >= 2.0 then
+      c.sTableFlags = ProbeFlags(c.bx, c.py + 0.5, c.bz, 0.3)
+      if c.sTableFlags == "none" and nT < 10.0 then
+        return -- the first remote place job of a cold run streams the asset in
+      end
+      c.bClearP = P.IsSpotClear ~= nil and P.IsSpotClear(c.px, c.py, c.pz)
+      c.sOpenAfter = OpenAt(c.px, c.py, c.pz)
+      P.SimulateHoldR(true)
+      c.sPhase, c.t = "hold", s.nStageTime
+    elseif c.sPhase == "hold" and nT >= 1.0 then
+      P.SimulateHoldR(false)
+      c.sPhase, c.t = "holdwait", s.nStageTime
+    elseif c.sPhase == "holdwait" and nT >= 2.0 then
+      local x, y, z = Eye()
+      local gy = RaycastGroundY(x, z, y)
+      local bDeck = gy ~= nil and P.IsPathDeckAt(x, gy, z)
+      local nFromP = math.sqrt((x - c.px) ^ 2 + (z - c.pz) ^ 2)
+      local nExtra = math.sqrt((x - c.gx) ^ 2 + (z - c.gz) ^ 2) - math.sqrt((c.px - c.gx) ^ 2 + (c.pz - c.gz) ^ 2)
+      local sOpenL = gy ~= nil and OpenAt(x, gy, z, x, z) or "no ground"
+      local sRes = tostring(P.GetHoldRResult())
+      local nBuild = api.physics ~= nil and api.physics.Flag_Building or nil
+      Done(c.sOpenBefore == "open" and c.bClearP == true and c.sOpenAfter == "body" and bDeck and nFromP >= 1.0 and
+        sOpenL == "open" and nExtra <= 16 and sRes == "path",
+        string.format("P=(%.1f,%.1f,%.1f) width=%.2f table=%.2f m(%s) openBefore=%s clear0.4=%s openAfter=%s " ..
+          "landed=(%.1f,%.1f,%.1f) " ..
+          "fromP=%.2f m extra=%.1f m open=%s onDeck=%s result=%s skyFlag=Flag_Building(%s)",
+          c.px, c.py, c.pz, c.nWidthP or 0, c.nDelta or 0, tostring(c.sTableFlags), c.sOpenBefore, tostring(c.bClearP), c.sOpenAfter, x, y, z, nFromP, nExtra,
+          sOpenL, tostring(bDeck), sRes, tostring(nBuild)))
     end
   end
 
@@ -1319,6 +1459,7 @@ Plan.Register = function(ctx)
     au_hover_exit = StepHoverExit,
     au_holdr = StepHoldR,
     au_holdr_clear = StepHoldRClear,
+    au_holdr_open = StepHoldROpen,
     au_props = StepProps,
     au_cleanup = StepCleanup,
   }
