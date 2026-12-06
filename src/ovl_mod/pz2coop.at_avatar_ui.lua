@@ -10,6 +10,7 @@ local pairs = global.pairs
 local ipairs = global.ipairs
 local table = global.table
 local tostring = global.tostring
+local tonumber = global.tonumber
 local type = global.type
 local require = global.require
 local coroutine = global.coroutine
@@ -918,7 +919,66 @@ Plan.Register = function(ctx)
       return
     end
     local nT = s.nStageTime - h.t
+    -- The native Explore controls bar must list the hold-R prompt once: take our entry out, let the vanilla button
+    -- prompts manager rebuild its HUD list, put it back and rebuild again; the list must grow by exactly one entry
+    -- bound to Vehicle_Respawn, and that logical button must resolve to the keyboard keycap R.
+    local PromptMgr = function()
+      local ws = api.world.GetScript(api.world.GetActive())
+      return ws.tEnvironment:RequireInterface("Interfaces.IButtonPromptsManager")
+    end
+    local WalkingMouseList = function()
+      local t = require("Database.GameDatabase").GetButtonPromptData("Empty")
+      return type(t) == "table" and type(t.WalkingCamera) == "table" and t.WalkingCamera.tMouse or nil
+    end
     if h.sPhase == "settle" and nT >= 3.0 then
+      local bOk, sErr = pcall(function()
+        local tList, mgr = WalkingMouseList(), PromptMgr()
+        h.nEntries = 0
+        for i, tE in ipairs(tList or {}) do
+          if tE.sLogicalControl == "Vehicle_Respawn" then
+            h.nEntries, h.nIdx, h.tEntry = h.nEntries + 1, i, tE
+          end
+        end
+        if h.nIdx ~= nil then
+          table.remove(tList, h.nIdx)
+        end
+        mgr.bUpdatePrompts = true
+      end)
+      h.sPromptErr = not bOk and tostring(sErr) or nil
+      h.sPhase, h.t = "prompt_off", s.nStageTime
+    elseif h.sPhase == "prompt_off" and nT >= 0.5 then
+      pcall(function()
+        local mgr = PromptMgr()
+        h.n0 = mgr.nNumDSPrompts
+        if h.tEntry ~= nil then
+          table.insert(WalkingMouseList(), h.nIdx, h.tEntry)
+        end
+        mgr.bUpdatePrompts = true
+      end)
+      h.sPhase, h.t = "prompt_on", s.nStageTime
+    elseif h.sPhase == "prompt_on" and nT >= 0.5 then
+      local nDs, sLabel, sKey, bGamepad, sMode, n1 = 0, nil, nil, nil, nil, nil
+      pcall(function()
+        local mgr = PromptMgr()
+        n1, bGamepad, sMode = mgr.nNumDSPrompts, mgr.bGamepad, mgr.sUIMode
+        for i = 1, tonumber(n1) or 0 do
+          local c = api.ui2.GetDataStoreContext("HUD", "buttonPrompts", "list", "buttonPrompt_" .. i)
+          if api.ui2.GetDataStoreElement(c, "inputName") == "Vehicle_Respawn" then
+            nDs, sLabel = nDs + 1, api.ui2.GetDataStoreElement(c, "label")
+          end
+        end
+      end)
+      -- The HUD's InputIcon.toHTML resolves a keyboard keycap with this exact loc tag.
+      pcall(function()
+        sKey = api.localisation.Translate("[SINGLE_INPUT_ICON:InputName=#LogicalButton.Vehicle_Respawn:device=keyboard#]")
+      end)
+      local bKey = type(sKey) == "string" and string.find(sKey, "^key%(R%)") ~= nil
+      Record("explore_hold_r_prompt", h.sPromptErr == nil and h.nEntries == 1 and tonumber(n1) ~= nil and
+        tonumber(h.n0) ~= nil and n1 == h.n0 + 1 and nDs == 1 and type(sLabel) == "string" and
+        string.find(sLabel, "Nearest Path", 1, true) ~= nil and bKey,
+        string.format("entries=%s prompts %s -> %s inHud=%d label=%s key=%s gamepad=%s uiMode=%s err=%s",
+          tostring(h.nEntries), tostring(h.n0), tostring(n1), nDs, tostring(sLabel), tostring(sKey), tostring(bGamepad),
+          tostring(sMode), tostring(h.sPromptErr)))
       h.x0, h.y0, h.z0 = Eye()
       P.SimulateHoldR(true)
       h.sPhase, h.t = "tap", s.nStageTime

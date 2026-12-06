@@ -185,13 +185,16 @@ window.STATUS={
      "state": "Live 2-PC",
      "kind": "w",
      "pct": 100,
-     "note": "Verified in Beta 0.5 2-PC (incl. Teleport); hold R to nearest path (solo)",
+     "note": "Verified in Beta 0.5 2-PC (incl. Teleport); hold R to nearest path + native bar prompt (solo)",
      "done": [
       "Verified between two real Steam PCs.",
       "Verified in Beta 0.5 2-PC (Jump to Friend, Walk-Beside & Teleport work).",
-      "#5: hold R 0.7 s in Explore returns to the nearest path deck within 128 m (8/32/128 m path search, nav-mesh checked, off the railing) or the park entrance, a tap does nothing (avatar_ui explore_hold_r_to_path, explore_tap_r_ignored, live solo)."
+      "#5: hold R 0.7 s in Explore returns to the nearest path deck within 128 m (8/32/128 m path search, nav-mesh checked, off the railing) or the park entrance, a tap does nothing (avatar_ui explore_hold_r_to_path, explore_tap_r_ignored, live solo).",
+      "The native on-foot controls bar lists R (hold) Nearest Path on mouse & keyboard (explore_hold_r_prompt, live solo."
      ],
-     "left": [],
+     "left": [
+      "Label look pending eye-check)."
+     ],
      "full": "Overhead camera Jump to Friend / Walk Beside",
      "fullstate": "Live 2-PC"
     },
