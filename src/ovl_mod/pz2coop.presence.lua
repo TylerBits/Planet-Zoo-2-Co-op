@@ -2130,7 +2130,7 @@ end
 -- 1.2 m wide: walls, kiosks, stalls, tables) and no Flag_Building roof straight above (vanilla api.physics.RayCast, feet +0.5 m to +40 m;
 -- tree canopy is not Flag_Building, so shaded paths stay open). It wins over a nearer Tier 2 (0.4 m clear) spot
 -- when at most nPrefer m farther. Centre probe: every 1 m inward up to nProbe m, half the width capped at nMidCap.
-Presence.tOpen = {nR = 1.2, tH = {0.7, 1.5}, nSky = 40, nPrefer = 16, nProbe = 8, nMidCap = 3.5}
+Presence.tOpen = {nR = 1.2, tH = {0.7, 1.5}, nSky = 40, nPrefer = 16, nProbe = 8, nMidCap = 3.5, nCorner = 1.0}
 
 -- true when (x, y, z) is a Tier 1 spot (see tOpen). No physics API = true.
 Presence.IsSpotOpen = function(_nX, _nY, _nZ, _nSelfX, _nSelfZ)
@@ -2175,7 +2175,8 @@ Presence.PathMidOffset = function(_nX, _nY, _nZ, _nNx, _nNz)
 end
 
 -- #5: nearest walkable, unobstructed path-deck point to (x, y, z) within 128 m. Path volumes come from a growing
--- cylinder (8, 32, 128 m); each outline edge offers its closest point plus points every 2 m along it. The deck side of
+-- cylinder (8, 32, 128 m); each outline edge offers its closest point plus points every 2 m along it, all at least
+-- nCorner m from its ends. The deck side of
 -- each (0.75 m across the edge, nav mesh checked) is probed for the path middle; the middle spot is tried first, then
 -- nearer offsets 1 m apart down to 0.75 m. Spots blocked by a solid body or under deep water are skipped; up to 48 new
 -- spots per radius. Two tiers: an open middle spot (IsSpotOpen) beats the nearest clear spot when <= nPrefer m farther.
@@ -2207,10 +2208,13 @@ Presence.FindNearestPathPoint = function(_nX, _nY, _nZ)
             local nL2 = dx * dx + dz * dz
             if nL2 > 1e-4 then
               local nL = math.sqrt(nL2)
-              local u0 = math.max(0, math.min(1, ((_nX - ax) * dx + (_nZ - az) * dz) / nL2))
+              -- 1 m off the edge's corners (a shorter edge: its middle only), or the middle probe from a path end
+              -- runs along the side edge (survey 2026-12-06: corner landings 0.0 m from the deck edge).
+              local uM = math.min(O.nCorner, nL * 0.5) / nL
+              local u0 = math.max(uM, math.min(1 - uM, ((_nX - ax) * dx + (_nZ - az) * dz) / nL2))
               for k = -math.floor(nL / C.nStep), math.floor(nL / C.nStep) do
                 local u = u0 + k * C.nStep / nL
-                if u >= 0 and u <= 1 then
+                if u >= uM - 1e-9 and u <= 1 - uM + 1e-9 then
                   local px, pz = ax + dx * u, az + dz * u
                   tCand[#tCand + 1] = {d = (px - _nX) ^ 2 + (pz - _nZ) ^ 2, x = px, y = ay + dy * u, z = pz,
                     nx = -dz / nL, nz = dx / nL}
