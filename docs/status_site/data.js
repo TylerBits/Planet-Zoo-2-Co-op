@@ -1,14 +1,14 @@
 window.STATUS={
- "date": "2026-12-04",
+ "date": "2026-12-07",
  "code": "90–95",
  "ver": "70–75",
  "milestones": [
-  "Finish Beta 0.5 live solo verification (beta_0.5_plan/README.md): All 6 steps (BUG-01..BUG-06, IMP-01..IMP-06) are now coded — BUG-02 (staff hire), BUG-05 (mirrored-NPC seating occupancy), BUG-06 (name-tag flicker + avatar_ui hover-exit & props-disabled check), and IMP-04 (unlimited outposts, multi-vehicle sync, guest-gate bounds & 2x speed multiplier) have passed live solo. Remaining: finish seats pose checks, commit Steps 01–02, and run live solo plans for physics_sync, players (IMP-02/IMP-03), and join_hold (BUG-01/BUG-04/IMP-05).",
-  "Solo live verification batch (~1 session): Run remaining live autotest plans (mob_sync, visitor_sync, build_queue, mirror_place, build_water, fences_water, session_ledger). Fix any Cobra engine quirks exposed in the offline-only building upgrades (k=\"pb\" batching, k=\"gmove\", loose-part SetColour, water/fence/terrain undo).",
-  "Real 2-PC playtest & bug-fix pass (~1–2 playtest sessions + fixes): Complete the remaining boxes in RELEASE_CHECKLIST.md: Confirm all BUG-01..BUG-06 and IMP-01..IMP-06 changes between two real Steam PCs, and resolve/mitigate VEH-01 (Critical) and PHY-01 (High) using dual diag.logs. Verify fences, water/terrain/path delete & undo/redo, Steam invites, Ban/Unban, and economy/speed/reputation between two real PCs. Update docs/HANDOFF.md & docs/nexus/description.bbcode (WORKS/BETA/SOON) to match the v1.0.0 feature set (held props are already disabled in the build).",
-  "Cold release build & Nexus pre-publish review (~1–3 days wall-clock): Pass python tools/run_all_tests.py + every required live plan cold, commit cleanly, build dist/PZ2Coop.zip, run VirusTotal scan, open public GitHub repo, upload hidden Nexus page, and email support@nexusmods.com for proxy-DLL approval."
+  "Fix flaky / failing live plans (~1–2 sessions): Every Beta 0.5 step (BUG-01..BUG-06, IMP-01..IMP-06) is coded, and players, join_hold, session_ledger, build_queue, animal_career and host_stress pass reliably. Still unstable: vehicle_coop (23%), vehicle_bounds (21%), physics_sync (29%), guest_resync (33%), build_water (44%), mirror_place (51%), avatar_ui (55%), coop_ui (54%), mob_sync (1 of 3). visitor_sync has never passed in the current harness. Still offline only: research unlocks, build-intent ghost ring, conflict repair, controller menu focus, ANI-02 crate loop, seats pose checks, per-player stamp undo (FAIL live, deferred).",
+  "Real 2-PC playtest & bug-fix pass (~1–2 playtest sessions + fixes): Complete the remaining boxes in RELEASE_CHECKLIST.md: Confirm all BUG-01..BUG-06 and IMP-01..IMP-06 changes between two real Steam PCs, and resolve/mitigate VEH-01 (Critical), PHY-01 (High), VEH-03/VEH-04 (Medium) using dual diag.logs. Verify fences, water/terrain/path delete & undo/redo, hold-R nearest path, park open/spawner toggles, Steam invites, Ban/Unban, and economy/speed/reputation between two real PCs. Update docs/HANDOFF.md & docs/nexus/description.bbcode (WORKS/BETA/SOON) to match the v1.0.0 feature set (held props are already disabled in the build).",
+  "Cold release build & Nexus pre-publish review (~1–3 days wall-clock): Pass python tools/run_all_tests.py + every required live plan cold, commit cleanly, build dist/PZ2Coop.zip, run VirusTotal scan, open public GitHub repo, upload hidden Nexus page, and email support@nexusmods.com for proxy-DLL approval.",
+  "Post-1.0: raise lobby cap to 3–4 players, held props, Conservation Credits (no engine setter), native IK head/foot."
  ],
- "bottom": "With all 6 Beta 0.5 feature & bug-fix steps now coded and key fixes already passing live solo, v1.0.0 (2-player) is roughly 1–3 focused evenings of live verification and 2-PC bug-fixing plus 1–3 days for Nexus support review away from public release.",
+ "bottom": "Code for the v1.0 (2-player) scope is essentially done; what is left is stabilising the flaky live plans, one or two real 2-PC playtests with fixes, then 1–3 days for Nexus support review before public release.",
  "sections": [
   {
    "num": "01",
@@ -141,14 +141,16 @@ window.STATUS={
      "state": "Live 2-PC / Offline",
      "kind": "b",
      "pct": 85,
-     "note": "BUG-01 hardening & save fence coded (offline); needs 2-PC Sandbox check",
+     "note": "Save fence & join hold live solo (join_hold); save_fail offline; needs 2-PC Sandbox check",
      "done": [
       "Verified between two real Steam PCs.",
       "Passes offline unit / E2E tests.",
-      "Career/save transfers (1.9–8.5 MB) worked previously."
+      "Career/save transfers (1.9–8.5 MB) worked previously.",
+      "The save fence and join hold pass live solo (join_hold: jh_fence, jh_no_duplicate, jh_load_from_menu_guard)."
      ],
      "left": [
-      "BUG-01 hardening coded (save_fail, clean abort on reliable send failure, missing-save error recovery) & multi-joiner save fence (B1–B3) are offline-only — needs live & 2-PC Sandbox join check."
+      "BUG-01 hardening coded (save_fail, clean abort on reliable send failure, missing-save error recovery) & multi-joiner save fence (B1–B3).",
+      "save_fail recovery offline only — needs 2-PC Sandbox join check."
      ],
      "full": "Baseline save transfer & load on join (0x02)",
      "fullstate": "Live 2-PC / Offline"
@@ -158,7 +160,7 @@ window.STATUS={
      "state": "Live Solo / Offline",
      "kind": "b",
      "pct": 85,
-     "note": "BUG-04 & IMP-05 coded (offline); G5 guest Resync button, 5 s throttle (solo verified); P2-1 Resync zoo HUD progress (offline); base packet host flags (solo verified)",
+     "note": "BUG-04 progress & IMP-05 timeout live solo (join_hold); G5 guest Resync button, 5 s throttle (solo verified); P2-1 Resync zoo HUD progress (offline); base packet host flags (solo verified)",
      "done": [
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
       "Passes offline unit / E2E tests.",
@@ -168,7 +170,8 @@ window.STATUS={
      ],
      "left": [
       "Confirm between two real Steam PCs.",
-      "BUG-04 Host join progress (send_progress, guest_loading) & IMP-05 join timeout / Cancel / disconnect feedback coded (offline only).",
+      "BUG-04 Host join progress (send_progress, guest_loading) & IMP-05 join timeout pass live solo (join_hold: jh_host_join_stages, jh_waitzoo_timeout).",
+      "Cancel / disconnect banner offline only.",
       "Mismatch & Resync need 2-PC check."
      ],
      "full": "Join step progress, 0x01 mode/version mismatch, Host Resync Zoo & Guest Resync zoo",
@@ -238,22 +241,23 @@ window.STATUS={
     },
     {
      "feature": "Roles, Steam-friend auto-Builder, Kick / Ban / Unban",
-     "state": "Live 2-PC + Offline",
+     "state": "Live 2-PC + Solo",
      "kind": "w",
-     "pct": 90,
-     "note": "Beta 0.5 2-PC: roles, auto-Builder & Kick; IMP-02 strict Guest & G6 banned list coded (offline; layout check pending)",
+     "pct": 92,
+     "note": "Beta 0.5 2-PC: roles, auto-Builder & Kick; IMP-02 strict Guest live solo; G6 banned list coded (offline; layout check pending)",
      "done": [
       "Verified between two real Steam PCs.",
-      "Passes offline unit / E2E tests.",
+      "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
       "Beta 0.5 2-PC verified roles, auto-Builder, Guest→Builder switch & Kick."
      ],
      "left": [
-      "IMP-02 strict Guest locks (entrance spawn, Return to Entrance, no free-cam/build) & single-click maxBuilders handoff coded (offline only, NOT verified in game).",
+      "IMP-02 strict Guest locks (entrance spawn, no free-cam/build) & Guest→Builder unlock pass live solo (players: pl_guest_strict_lock, pl_guest_entrance_spawn, pl_guest_unlock_builder).",
+      "MaxBuilders handoff offline only.",
       "G6 compact banned list (name + Unban, collapsed by default) coded & UI-tested offline — layout pending visual check in-game.",
       "Ban/Unban needs 2-PC check."
      ],
      "full": "Roles (Builder / Guest), Steam-friend auto-Builder, Kick / Ban / Unban",
-     "fullstate": "Live 2-PC + Offline"
+     "fullstate": "Live 2-PC + Solo"
     },
     {
      "feature": "Controller / Steam Deck menu focus",
@@ -890,21 +894,20 @@ window.STATUS={
     },
     {
      "feature": "Host dragging walking Guests (IMP-03)",
-     "state": "Offline Only",
-     "kind": "s",
-     "pct": 70,
-     "note": "Coded & committed (drag + ground snap); NOT verified in game",
+     "state": "Live Solo",
+     "kind": "b",
+     "pct": 85,
+     "note": "Drag + ground snap passed live solo (players); needs 2-PC",
      "done": [
-      "Passes offline unit / E2E tests.",
-      "Coded & committed (bbc1245): Host drag-to-relocate with Explore placement ring & walkable ground snap."
+      "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
+      "Host drag-to-relocate with Explore placement ring & walkable ground snap passes live solo (players: pl_guest_relocate spoof blocked, host drag lands 0.01 m off)."
      ],
      "left": [
       "Confirm between two real Steam PCs.",
-      "Verify in the live game (not verified in game yet).",
-      "NOT verified in game yet (needs live players plan & 2-PC check)."
+      "Needs 2-PC check."
      ],
      "full": "Host dragging walking Guests (IMP-03)",
-     "fullstate": "Offline Only"
+     "fullstate": "Live Solo"
     },
     {
      "feature": "Native CPU IKHeadLook / IKFootPlant",
