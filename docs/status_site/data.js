@@ -472,19 +472,20 @@ window.STATUS={
      "state": "Live Solo + Offline",
      "kind": "b",
      "pct": 65,
-     "note": "Brush & water undo/redo solo-verified; fence & stamp undo FAIL live (open bugs); conflict blocking offline-only",
+     "note": "Brush, water & fence undo/redo solo-verified; stamp undo FAIL live (deferred); conflict blocking offline-only",
      "done": [
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
       "Passes offline unit / E2E tests.",
       "Core & paths passed solo.",
       "G2 (0.5.1): terrain brush undo refills the edit on host and mirror to 1-3 cm (mp_terrain_undo, solo.",
       "Own lake Ctrl+Z then Ctrl+Y removes and restores it on host and mirror with no echo (build_water bw_water_undo, live solo 2026-12-06).",
-      "A terrain shape stamp cannot be undone once the partner applied anything (\"the partner built since\") and its undo never reaches the friend."
+      "A staff gate added to a partner-built ring (it becomes an aquarium and fills) Ctrl+Z then Ctrl+Y removes and restores gate and water on both sides with no echo (mirror_place mp_fence_undo, live solo 2026-12-06.",
+      "Fixed: partner fences are the before-state, the aquarium fill is part of the gate's undo step, fence applies mute their own wall changes from the start, partner-formed habitats no longer join the player's next fence send)."
      ],
      "left": [
       "Confirm between two real Steam PCs.",
       "2-PC guest undo NOT verified).",
-      "Open bugs (live solo FAIL 2026-12-06): undoing a staff gate added to a partner-built aquarium ring tries to demolish the whole ring (its before-state is empty), the demolish is refused, and the mirror re-sends the ring (echo).",
+      "Open bug (live solo FAIL 2026-12-06, deferred past 2-PC): a terrain shape stamp cannot be undone once the partner applied anything (\"the partner built since\") and its undo never reaches the friend.",
       "Slot pinning & partner conflict blocking offline only."
      ],
      "full": "Per-player Undo / Redo (Ctrl+Z/Ctrl+Y) — groups, loose parts, paths, water, fences, terrain, slot pinning & partner-edit conflict blocking",

@@ -1047,6 +1047,18 @@ local FindPrevHistory = function(_tHist, _r)
   return nil
 end
 
+-- The partner's fence edits are the "before" of the player's next edit there: without them, adding a gate to the
+-- partner's ring journaled an empty before, and Ctrl+Z tried to demolish the whole ring (live mp_fence_undo,
+-- 2026-12-06). Received pieces are kept as the replayable state; a received blueprint lives in a reused receive
+-- file and a refused or shifted (loopback ox) apply left an unknown state: those are "unknown", and an edit over
+-- them is journaled without a replay (native undo only).
+local RememberRemoteFence = function(_tData, _bPieces)
+  local nOx = (_tData.ox or 0) / 100
+  local bKeep = _bPieces and nOx == 0
+  RememberHistory(s.tFenceHistory, Shift(Logic.RegionFromData(_tData), nOx),
+    bKeep and {sMode = "pieces", tData = _tData} or {sMode = "unknown"})
+end
+
 local ReplayFencePieces = function(_tEntry, _bUndo)
   local tState = _bUndo and _tEntry.tBefore or _tEntry.tAfter
   local tArea = _tEntry.tArea
@@ -1336,7 +1348,9 @@ SendFencePieces = function(_r, _tPosts, _tPanels, _tGates, _b, _bRepair)
       RegionFields({k = "fence", mode = "pieces", posts = Arr(), panels = Arr(), n = 0}, rBoth)
     local tAfter = WithArea(tData, rBoth)
     local tEntry = {tBefore = tBefore, tAfter = tAfter, tArea = AreaCm(rBoth)}
-    tEntry.fnReplay = function(_bUndo) ReplayFencePieces(tEntry, _bUndo) end
+    if tPrev == nil or tPrev.sMode ~= "unknown" then
+      tEntry.fnReplay = function(_bUndo) ReplayFencePieces(tEntry, _bUndo) end
+    end
     RememberHistory(s.tFenceHistory, r, {sMode = "pieces", tData = tData})
     BuildSync.JournalRegion("fence", tEntry)
   end
@@ -1450,12 +1464,14 @@ Job_SendFence = function(_r, _nTry, _b, _bRepair)
   if not _bRepair then
     local tPrev = FindPrevHistory(s.tFenceHistory, r)
     local rBoth = tPrev ~= nil and BoxUnion(r, tPrev.r) or r
-    local tBefore = tPrev ~= nil
+    local tBefore = tPrev ~= nil and tPrev.sMode ~= "unknown"
       and {sMode = tPrev.sMode, sFile = tPrev.sFile, tData = WithArea(tPrev.tData, rBoth)}
       or {sMode = "habitat", sFile = nil, tData = RegionFields({k = "fence", n = 0}, rBoth)}
     local tAfter = {sMode = "habitat", sFile = sFile, tData = WithArea(tData, rBoth)}
     local tEntry = {tBefore = tBefore, tAfter = tAfter, tArea = AreaCm(rBoth), tPinnedFiles = {tBefore.sFile, sFile}}
-    tEntry.fnReplay = function(_bUndo) ReplayFenceBlueprint(tEntry, _bUndo) end
+    if tPrev == nil or tPrev.sMode ~= "unknown" then
+      tEntry.fnReplay = function(_bUndo) ReplayFenceBlueprint(tEntry, _bUndo) end
+    end
     RememberHistory(s.tFenceHistory, r, {sMode = "habitat", sFile = sFile, tData = tData})
     BuildSync.JournalRegion("fence", tEntry)
   end
@@ -1629,6 +1645,10 @@ Job_ApplyFence = function(_sFile, _tData)
   local api_hb = tWorldAPIs.habitatboundary
   local r = Shift(RegionFromData(_tData), (_tData.ox or 0) / 100)
   local bHasBlueprint = _sFile ~= nil and (_tData.n or 0) > 0
+  -- The walls this apply takes down are reported while it still runs, outside the apply guard: muted from the
+  -- start, or they went back to the sender as the player's own fence edit (fence_2.bin echo, live probe
+  -- mp_fence_undo 2026-12-06: removed-wall boxes at t=8.62, the old end-of-apply mute at t=8.76).
+  IgnoreArea(r)
   BuildSync.Breadcrumb("apply fence region " .. RegionText(r) .. ": query own fences")
   local tPosts, tPanels, _, _, tProps, tPillars, tRoofs = QueryFencePieces(ExpandY(r, 12))
   CollectConnected(tPosts, tPanels)
@@ -1713,6 +1733,7 @@ Job_ApplyFence = function(_sFile, _tData)
       Log("remote fence region: could not remove own fences, placement skipped")
       return
     end
+    IgnoreArea(r)
   end
   if bHasBlueprint then
     local fnMeasureFence = function(_moveObject)
@@ -2024,6 +2045,7 @@ Job_ApplyFencePieces = function(_tData)
   end
   Log("remote open fence " .. RegionText(r) .. (bDone and " rebuilt" or " rejected") .. " (removed " .. nOld ..
     ", added " .. nAddedPosts .. " posts, " .. nAddedPanels .. " panels)")
+  return bDone
 end
 
 -- Autotest: send the path chunks in an area for real (the local-edit route), and measure the lowest path
@@ -2201,11 +2223,14 @@ RegionSync.OnPacket = function(_tMsg)
   elseif tData.k == "fence" and tData.mode == "pieces" then
     tData.posts = tData.posts or {}
     tData.panels = tData.panels or {}
-    BuildSync.QueueRemote(function() Job_ApplyFencePieces(tData) end, false, c_bLiveFences, tArea)
+    BuildSync.QueueRemote(function()
+      RememberRemoteFence(tData, Job_ApplyFencePieces(tData) == true)
+    end, false, c_bLiveFences, tArea)
   elseif tData.k == "fence" then
     BuildSync.QueueRemote(function()
       if fnMine() then
         Job_ApplyFence(sFile, tData)
+        RememberRemoteFence(tData, false)
       end
     end, sFile ~= nil, false, tArea)
   else
@@ -2296,11 +2321,21 @@ local OnSpatialChanged = function(_tMessages)
 end
 
 local OnHabitatEvent = function(_tMessages)
-  if type(_tMessages) ~= "table" or not s.bSending or
-      s.nClock < s.nIgnoreFenceUntil or s.nClock < s.nStartedAt + c_nStartupIgnore then
+  if type(_tMessages) ~= "table" or not s.bSending or s.nClock < s.nStartedAt + c_nStartupIgnore then
     return
   end
   local tWorldAPIs = api.world.GetWorldAPIs()
+  -- Habitats formed by the partner's open-fence rebuild are known, never sent: unknown, the next empty gate message
+  -- sent all of them with the player's edit as one pieces send (36 posts over 166 m, the friend's aquarium lost;
+  -- cold mirror_place 2026-12-06).
+  if s.nClock < s.nIgnoreFenceUntil then
+    pcall(function()
+      for _, nHabEntity in pairs(tWorldAPIs.facilities:GetAllHabitatsEntityIDs() or {}) do
+        s.tKnownHabitats[nHabEntity] = true
+      end
+    end)
+    return
+  end
   local bFoundExplicit = false
   local QueueHab = function(_nHabEntity)
     if type(_nHabEntity) ~= "number" or tWorldAPIs.habitat == nil then

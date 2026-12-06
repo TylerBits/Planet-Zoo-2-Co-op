@@ -73,6 +73,10 @@ local c_tMPCases = {
   -- Item 1: the player's synced aquarium group moved 10 m travels as one k = "gmove" (StepGroupMoveCase). Spot 0
   -- (the base row) is free; at spot 8 the commit was refused (live 2026-12-06, cause not probed).
   {sName = "mp_group_move", sKind = "gmove", nYaw = 0, nSpot = 0},
+  -- Item 2 (own undo): the player's staff gate on the partner's ring (mp_staff_gate_aquarium's route), then Ctrl+Z
+  -- and Ctrl+Y. Spot -3: mp_terrain_undo leaves no walls there (30 m beside spot -5's ring, region detection merged
+  -- both rings into one pieces send, cold run 2026-12-06).
+  {sName = "mp_fence_undo", sKind = "aqgate", bUndo = true, nSpot = -3},
 }
 local c_nPersistS = 10.0
 
@@ -871,8 +875,53 @@ local FenceApplies = function()
   return Stat("applied fence region=(%d+)") + Stat("applied open fence=(%d+)")
 end
 
+-- mp_fence_undo: after the gate stands on both sides, Ctrl+Z must take it off both rings and Ctrl+Y put it back on
+-- both; each step ends once both rings show it and the sync went idle, capped at c_nAqGateWait.
+local RingLakes = function(_x, _y, _z)
+  local Vector3 = require("Vector3")
+  local gt = api.world.GetWorldAPIs().gameterrain
+  local bOk, tLakes = pcall(gt.FindLakesWithSphereCheck, gt, Vector3:new(_x, _y, _z), 8)
+  local n = 0
+  for _ in ipairs(bOk and type(tLakes) == "table" and tLakes or {}) do
+    n = n + 1
+  end
+  return n
+end
+
+local StepAqGateUndo = function(_c)
+  local xm = _c.x + c_nMirrorDxM
+  local nGates, nMirGates = AqGates(_c.x, _c.z), AqGates(xm, _c.z)
+  local nWant = _c.sPhase == "ag_undo" and 0 or 1
+  local bThere = nGates == nWant and nMirGates == _c.nMirGates0 + nWant and require("PZ2Coop.BuildSync").IsIdle() and
+    not Bridge.IsApplying()
+  if not bThere and _c.nT < c_nAqGateWait then
+    return
+  end
+  table.insert(_c.tSeen, string.format("%s own=%d mirror=%d lakes=%d/%d t=%.1fs", _c.sPhase == "ag_undo" and "undo" or
+    "redo", nGates, nMirGates - _c.nMirGates0, RingLakes(_c.x, _c.y, _c.z), RingLakes(xm, _c.y, _c.z), _c.nT))
+  _c.bAll = _c.bAll and bThere
+  if _c.sPhase == "ag_undo" and _c.bAll then
+    local bOk, sErr = RequestUndoRedo(false)
+    if not bOk then
+      _c.sUndoErr = tostring(sErr)
+    end
+    _c.sPhase = "ag_redo"
+    ResetCaseClock(_c)
+    return
+  end
+  -- Undo/redo replays send their packet without counting it; a counted send after the gate's would be an echo or a
+  -- re-detection of the replayed fence.
+  local nSent = FenceSends() - _c.nSent0
+  FinishMPCase(_c.bAll and _c.sUndoErr == nil and nSent == 1, string.format("%s | %s detectedFenceSends=%d (want 1) err=%s",
+    _c.sGateDetail, table.concat(_c.tSeen, " | "), nSent, tostring(_c.sUndoErr)))
+end
+
 local StepAqGateCase = function(_c)
   local xm = _c.x + c_nMirrorDxM
+  if _c.sPhase == "ag_undo" or _c.sPhase == "ag_redo" then
+    StepAqGateUndo(_c)
+    return
+  end
   if _c.sPhase == "ag_walls" then
     local _, nL = CountFenceInBox(_c.x + c_nAqSizeM / 2, _c.y, _c.z + c_nAqSizeM / 2, c_nAqSizeM + 4)
     local _, nLm = CountFenceInBox(xm + c_nAqSizeM / 2, _c.y, _c.z + c_nAqSizeM / 2, c_nAqSizeM + 4)
@@ -898,13 +947,29 @@ local StepAqGateCase = function(_c)
       _c.nT < c_nAqGateWait then
     return
   end
+  -- mp_fence_undo: the player undoes once the gate edit synced in full, the aquarium's own fill included (it fills
+  -- itself a moment after its walls close; that fill is part of the edit's undo step).
+  if _c.tCase.bUndo and _c.nT < c_nAqGateWait and (RingLakes(_c.x, _c.y, _c.z) == 0 or
+      RingLakes(xm, _c.y, _c.z) ~= RingLakes(_c.x, _c.y, _c.z) or not require("PZ2Coop.WaterSync").IsIdle()) then
+    return
+  end
   local nGates, bAq = AqGates(_c.x, _c.z)
   local nSent, nApplied = FenceSends() - _c.nSent0, FenceApplies() - _c.nApplied0
   local sStage = nSent == 0 and "A:not sent" or (nApplied == 0 and "B:not applied" or
     (nMirGates == _c.nMirGates0 + 1 and "ok" or "B:applied without gate"))
-  FinishMPCase(_c.sGate == "true" and nGates == 1 and bAq and nMirGates == _c.nMirGates0 + 1 and bMirAq,
-    string.format("committed=%s localGates=%d localAq=%s mirrorGates=%d->%d mirrorAq=%s sent=%d applied=%d stage=%s t=%.1fs",
-      tostring(_c.sGate), nGates, tostring(bAq), _c.nMirGates0, nMirGates, tostring(bMirAq), nSent, nApplied, sStage, _c.nT))
+  local bGate = _c.sGate == "true" and nGates == 1 and bAq and nMirGates == _c.nMirGates0 + 1 and bMirAq
+  local sDetail = string.format("committed=%s localGates=%d localAq=%s mirrorGates=%d->%d mirrorAq=%s sent=%d applied=%d stage=%s t=%.1fs",
+    tostring(_c.sGate), nGates, tostring(bAq), _c.nMirGates0, nMirGates, tostring(bMirAq), nSent, nApplied, sStage, _c.nT)
+  if _c.tCase.bUndo and bGate then
+    _c.sGateDetail, _c.tSeen, _c.bAll = sDetail .. string.format(" lakes=%d/%d", RingLakes(_c.x, _c.y, _c.z),
+      RingLakes(_c.x + c_nMirrorDxM, _c.y, _c.z)), {}, true
+    local bOk, sErr = RequestUndoRedo(true)
+    _c.sUndoErr = not bOk and tostring(sErr) or nil
+    _c.sPhase = "ag_undo"
+    ResetCaseClock(_c)
+    return
+  end
+  FinishMPCase(bGate, sDetail)
 end
 
 -- P1-B bug 2 (play test): a large blueprint a friend placed sat misaligned on the other PC. The player's own placement
@@ -1391,6 +1456,8 @@ local StepMPCase = function()
       return
     end
     if tCase.sKind == "aqgate" then
+      c.x = c.x + (tCase.nDxM or 0)
+      c.y = RaycastGroundY(c.x, c.z, 0)
       AqRing(c.x, c.y, c.z)
       AqRing(c.x + c_nMirrorDxM, c.y, c.z)
       c.sPhase = "ag_walls"

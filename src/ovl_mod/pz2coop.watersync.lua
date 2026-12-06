@@ -615,10 +615,11 @@ local ProcessDiff = function()
           Bridge.SendPacket(c_nRegionPacket, nil, BuildAddPacket(tSnap))
           if BuildSync.JournalRegion ~= nil then
             local tSnapCopy = tSnap
-            BuildSync.JournalRegion("water", {
-              tArea = WaterArea(tSnapCopy),
-              fnReplay = function(_bUndo) ReplayWater(tSnapCopy, not _bUndo) end,
-            })
+            local fnReplay = function(_bUndo) ReplayWater(tSnapCopy, not _bUndo) end
+            -- An aquarium's own fill belongs to the wall edit that closed it.
+            if not (tSnap.aq and BuildSync.JournalFollowUp("fence", WaterArea(tSnapCopy), fnReplay)) then
+              BuildSync.JournalRegion("water", {tArea = WaterArea(tSnapCopy), fnReplay = fnReplay})
+            end
           end
         end
       end
