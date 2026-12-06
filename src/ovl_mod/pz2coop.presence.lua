@@ -2082,9 +2082,53 @@ end
 
 Presence.IsPathDeckAt = IsPathDeckAt
 
--- #5: nearest walkable path-deck point to (x, y, z) within 128 m. Path volumes come from a growing cylinder (8, 32,
--- 128 m); the closest point of each outline edge is stepped 0.75 m across that edge onto the deck (nav mesh checked),
--- so the player never lands in a railing. nil = no path that close.
+-- Hold R clearance (module fields: the main chunk is at Lua's 200-local limit). Body mask = vanilla's on-foot
+-- WalkingCamera.GetCollisionFlags(true) (animals, buildings, scenery, tree trunks/branches, first-person obstructions,
+-- off-track cars) plus habitat barriers. Two spheres (r 0.4 m at feet +0.7 m and +1.5 m) clear a curb but catch low
+-- obstacles and overhangs; the path deck itself must not answer this mask (avatar_ui explore_hold_r_clear checks it).
+Presence.tClear = {nR = 0.4, tH = {0.7, 1.5}, nStep = 2.0, nMaxTests = 48}
+
+-- true when a standing body fits at feet (x, y, z). Hits within 1 m of (_nSelfX, _nSelfZ) are the player's own
+-- first-person collider and are ignored. No physics API = true (old behaviour).
+Presence.IsSpotClear = function(_nX, _nY, _nZ, _nSelfX, _nSelfZ)
+  local p = api.physics
+  if p == nil or p.IntersectSphere == nil then
+    return true
+  end
+  local bOk, bClear = pcall(function()
+    local nPhys = api.entity.FindEntityByName("MainPhysicsWorld")
+    if nPhys == nil then
+      return true
+    end
+    if s.nClearFlags == nil then
+      local bW, WC = pcall(require, "Components.Cameras.WalkingCamera")
+      local nF = bW and type(WC) == "table" and WC.GetCollisionFlags ~= nil and WC.GetCollisionFlags(true) or 0
+      s.nClearFlags = nF | (p.Flag_HabitatBoundary or 0)
+    end
+    local tr = WorldAPIs().transform
+    for _, nH in ipairs(Presence.tClear.tH) do
+      local tHits = p.IntersectSphere(nPhys, Vector3:new(_nX, _nY + nH, _nZ), Presence.tClear.nR, s.nClearFlags)
+      for _, h in ipairs(type(tHits) == "table" and tHits or {}) do
+        local nEnt = type(h) == "table" and (h.nEntityID or h.entityID) or h
+        local bSelf = false
+        if _nSelfX ~= nil and tr ~= nil and type(nEnt) == "number" then
+          local bP, v = pcall(function() return tr:CalculateWorldTransform(nEnt):GetPos() end)
+          bSelf = bP and v ~= nil and (v:GetX() - _nSelfX) ^ 2 + (v:GetZ() - _nSelfZ) ^ 2 < 1.0
+        end
+        if not bSelf then
+          return false
+        end
+      end
+    end
+    return true
+  end)
+  return not bOk or bClear ~= false
+end
+
+-- #5: nearest walkable, unobstructed path-deck point to (x, y, z) within 128 m. Path volumes come from a growing
+-- cylinder (8, 32, 128 m); each outline edge offers its closest point plus points every 2 m along it, stepped 0.75 m
+-- across the edge onto the deck (nav mesh checked, so never in a railing). Spots blocked by a solid body or under deep
+-- water are skipped for the next nearest; up to 48 new spots per radius. Returns x, y, z, nBlocked (nil = none).
 -- ponytail: 64 hits per query; in a very dense park the true nearest volume can fall past that cap at 128 m.
 Presence.FindNearestPathPoint = function(_nX, _nY, _nZ)
   local tWorld = WorldAPIs()
@@ -2093,6 +2137,8 @@ Presence.FindNearestPathPoint = function(_nX, _nY, _nZ)
     vol.GetVolumeIDFromEntityID == nil or vol.GetVolumeOutline == nil then
     return nil
   end
+  local C = Presence.tClear
+  local tTried, nBlocked = {}, 0
   for _, nR in ipairs({8, 32, 128}) do
     local bQ, tHits = pcall(sp.CylinderQuery, sp, Vector3:new(_nX, _nY - 40, _nZ), Vector3:new(_nX, _nY + 40, _nZ),
       nR, sp.Flag_Path, 0, 64)
@@ -2109,26 +2155,43 @@ Presence.FindNearestPathPoint = function(_nX, _nY, _nZ)
             local dx, dy, dz = c.vPos:GetX() - ax, c.vPos:GetY() - ay, c.vPos:GetZ() - az
             local nL2 = dx * dx + dz * dz
             if nL2 > 1e-4 then
-              local u = math.max(0, math.min(1, ((_nX - ax) * dx + (_nZ - az) * dz) / nL2))
-              local px, pz, nL = ax + dx * u, az + dz * u, math.sqrt(nL2)
-              tCand[#tCand + 1] = {d = (px - _nX) ^ 2 + (pz - _nZ) ^ 2, x = px, y = ay + dy * u, z = pz,
-                nx = -dz / nL, nz = dx / nL}
+              local nL = math.sqrt(nL2)
+              local u0 = math.max(0, math.min(1, ((_nX - ax) * dx + (_nZ - az) * dz) / nL2))
+              for k = -math.floor(nL / C.nStep), math.floor(nL / C.nStep) do
+                local u = u0 + k * C.nStep / nL
+                if u >= 0 and u <= 1 then
+                  local px, pz = ax + dx * u, az + dz * u
+                  tCand[#tCand + 1] = {d = (px - _nX) ^ 2 + (pz - _nZ) ^ 2, x = px, y = ay + dy * u, z = pz,
+                    nx = -dz / nL, nz = dx / nL}
+                end
+              end
             end
           end
         end
       end
     end
     table.sort(tCand, function(p, q) return p.d < q.d end)
-    for i = 1, math.min(#tCand, 12) do
-      local c = tCand[i]
+    local nTests = 0
+    for _, c in ipairs(tCand) do
       for _, k in ipairs({0.75, -0.75}) do
-        if IsPathDeckAt(c.x + c.nx * k, c.y, c.z + c.nz * k) then
-          return c.x + c.nx * k, c.y, c.z + c.nz * k
+        local x, z = c.x + c.nx * k, c.z + c.nz * k
+        local sKey = string.format("%.1f,%.1f", x, z)
+        if not tTried[sKey] and nTests < C.nMaxTests then
+          tTried[sKey], nTests = true, nTests + 1
+          if IsPathDeckAt(x, c.y, z) then
+            if Presence.IsSpotClear(x, c.y, z, _nX, _nZ) and not IsInDeepWater(x, c.y, z) then
+              return x, c.y, z, nBlocked
+            end
+            nBlocked = nBlocked + 1
+          end
         end
+      end
+      if nTests >= C.nMaxTests then
+        break
       end
     end
   end
-  return nil
+  return nil, nil, nil, nBlocked
 end
 
 -- Railing collision for the move (sx, sz)->(rx, rz) of a body whose feet are at _nFeetY: closed railing edges near the
@@ -4190,12 +4253,13 @@ Presence.ReturnToPath = function()
     return false
   end
   local nH = WalkingHeight()
-  local px, py, pz = Presence.FindNearestPathPoint(vCam:GetX(), vCam:GetY() - nH, vCam:GetZ())
+  local px, py, pz, nBlocked = Presence.FindNearestPathPoint(vCam:GetX(), vCam:GetY() - nH, vCam:GetZ())
   if px == nil then
-    Log("hold R: no path within 128 m, back to the park entrance")
+    Log(string.format("hold R: no clear path within 128 m (%d blocked spots), back to the park entrance",
+      nBlocked or 0))
     return Presence.TeleportToEntrance(), "entrance"
   end
-  Log(string.format("hold R: back to the path at %.2f, %.2f, %.2f", px, py, pz))
+  Log(string.format("hold R: back to the path at %.2f, %.2f, %.2f (%d blocked spots skipped)", px, py, pz, nBlocked))
   return TeleportLocalToEyePose(Vector3:new(px, py + nH, pz), Vector3:new(vYPR ~= nil and vYPR:GetX() or 0, 0, 0)), "path"
 end
 

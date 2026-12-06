@@ -1016,6 +1016,36 @@ for _, p in pairs(Presence.GetClosedRailingPieces(5, 10, 10, 30, tOpenKeys)) do
 end
 for _ in pairs(tOpenKeys) do nOpenKeys = nOpenKeys + 1 end
 assert(nPieces == 24 and nOpenKeys == 4, "want 24 closed + 4 open pieces, got " .. nPieces .. " + " .. nOpenKeys)
+-- Hold R clearance: the nearest deck spot to (5, z=20) is (5, 11.25); a solid body across the deck at x 4..6 must
+-- push the pick to the next clear spot along the edge (>= 1 m away), and a fully blocked path must give no spot.
+do
+  local nBlockX0, nBlockX1 = nil, nil
+  local savedSphere = api.physics.IntersectSphere
+  api.physics.IntersectSphere = function(_, v, r, flags)
+    if nBlockX0 ~= nil and v:GetX() + r > nBlockX0 and v:GetX() - r < nBlockX1 then return {{nEntityID = 4242}} end
+    return {}
+  end
+  local x, y, z, nBlocked = Presence.FindNearestPathPoint(5, 10, 20)
+  assert(x ~= nil and math.abs(x - 5) < 1e-6 and math.abs(z - 11.25) < 1e-6 and nBlocked == 0,
+    "clear path: want (5, 11.25), got " .. tostring(x) .. ", " .. tostring(z))
+  assert(Presence.IsSpotClear(x, y, z) == true, "empty deck spot must be clear")
+  nBlockX0, nBlockX1 = 4, 6
+  assert(Presence.IsSpotClear(5, 10, 11.25) == false, "spot inside the body must be blocked")
+  local savedCwt = tWorldAPIs.transform.CalculateWorldTransform
+  tWorldAPIs.transform.CalculateWorldTransform = function(_, id)
+    return id == 4242 and {GetPos = function() return vec(5, 11.5, 11.25) end} or nil
+  end
+  assert(Presence.IsSpotClear(5, 10, 11.25, 5.2, 11.0) == true, "own collider (within 1 m of the player) must not block")
+  assert(Presence.IsSpotClear(5, 10, 11.25, 8, 11.0) == false, "a body away from the player must block")
+  tWorldAPIs.transform.CalculateWorldTransform = savedCwt
+  x, y, z, nBlocked = Presence.FindNearestPathPoint(5, 10, 20)
+  assert(x ~= nil and math.abs(x - 5) >= 1 and z > 8 and z < 12 and nBlocked >= 1,
+    "blocked spot must be skipped, got " .. tostring(x) .. ", " .. tostring(z) .. " blocked=" .. tostring(nBlocked))
+  nBlockX0, nBlockX1 = -100, 100
+  x, y, z, nBlocked = Presence.FindNearestPathPoint(5, 10, 20)
+  assert(x == nil and nBlocked > 12, "fully blocked path must fall back (nil), got " .. tostring(x))
+  api.physics.IntersectSphere = savedSphere
+end
 tWorldAPIs.spatial, tWorldAPIs.volumes = nil, nil
 
 -- 10b) Opened habitat gate skips Flag_Building doorway slab in MainPhysicsWorld (vanilla RequestHabitatGateOpen
