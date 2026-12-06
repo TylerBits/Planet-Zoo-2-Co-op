@@ -2090,7 +2090,8 @@ Presence.tClear = {nR = 0.4, tH = {0.7, 1.5}, nStep = 2.0, nMaxTests = 48}
 
 -- true when a standing body fits at feet (x, y, z). Hits within 1 m of (_nSelfX, _nSelfZ) are the player's own
 -- first-person collider and are ignored. No physics API = true (old behaviour).
-Presence.IsSpotClear = function(_nX, _nY, _nZ, _nSelfX, _nSelfZ)
+-- _nR / _tH override the sphere radius and heights (the Tier 1 comfort check below).
+Presence.IsSpotClear = function(_nX, _nY, _nZ, _nSelfX, _nSelfZ, _nR, _tH)
   local p = api.physics
   if p == nil or p.IntersectSphere == nil then
     return true
@@ -2106,8 +2107,8 @@ Presence.IsSpotClear = function(_nX, _nY, _nZ, _nSelfX, _nSelfZ)
       s.nClearFlags = nF | (p.Flag_HabitatBoundary or 0)
     end
     local tr = WorldAPIs().transform
-    for _, nH in ipairs(Presence.tClear.tH) do
-      local tHits = p.IntersectSphere(nPhys, Vector3:new(_nX, _nY + nH, _nZ), Presence.tClear.nR, s.nClearFlags)
+    for _, nH in ipairs(_tH or Presence.tClear.tH) do
+      local tHits = p.IntersectSphere(nPhys, Vector3:new(_nX, _nY + nH, _nZ), _nR or Presence.tClear.nR, s.nClearFlags)
       for _, h in ipairs(type(tHits) == "table" and tHits or {}) do
         local nEnt = type(h) == "table" and (h.nEntityID or h.entityID) or h
         local bSelf = false
@@ -2125,10 +2126,60 @@ Presence.IsSpotClear = function(_nX, _nY, _nZ, _nSelfX, _nSelfZ)
   return not bOk or bClear ~= false
 end
 
+-- Hold R open main path: Tier 1 needs no body within 1.2 m spheres at feet +0.7 m and +1.5 m (the clear check made
+-- 1.2 m wide: walls, kiosks, stalls, tables) and no Flag_Building roof straight above (vanilla api.physics.RayCast, feet +0.5 m to +40 m;
+-- tree canopy is not Flag_Building, so shaded paths stay open). It wins over a nearer Tier 2 (0.4 m clear) spot
+-- when at most nPrefer m farther. Centre probe: every 1 m inward up to nProbe m, half the width capped at nMidCap.
+Presence.tOpen = {nR = 1.2, tH = {0.7, 1.5}, nSky = 40, nPrefer = 16, nProbe = 8, nMidCap = 3.5}
+
+-- true when (x, y, z) is a Tier 1 spot (see tOpen). No physics API = true.
+Presence.IsSpotOpen = function(_nX, _nY, _nZ, _nSelfX, _nSelfZ)
+  local O, p = Presence.tOpen, api.physics
+  if not Presence.IsSpotClear(_nX, _nY, _nZ, _nSelfX, _nSelfZ, O.nR, O.tH) then
+    return false
+  end
+  if p == nil or p.RayCast == nil or type(p.Flag_Building) ~= "number" then
+    return true
+  end
+  local bOk, bRoof = pcall(function()
+    local nPhys = api.entity.FindEntityByName("MainPhysicsWorld")
+    local t = nPhys ~= nil and
+      p.RayCast(nPhys, Vector3:new(_nX, _nY + 0.5, _nZ), Vector3:new(_nX, _nY + O.nSky, _nZ), p.Flag_Building, 1)
+    return type(t) == "table" and t[1] ~= nil
+  end)
+  return not (bOk and bRoof)
+end
+
+-- Inward offset from an edge point (x, y, z) along unit (nx, nz) to the local path middle: the deck is probed every
+-- 1 m up to nProbe m, the far edge refined to 0.125 m; half that width, capped at nMidCap, never under 0.75 m.
+Presence.PathMidOffset = function(_nX, _nY, _nZ, _nNx, _nNz)
+  local O = Presence.tOpen
+  local nIn = 0.75
+  for w = 1, O.nProbe do
+    if not IsPathDeckAt(_nX + _nNx * w, _nY, _nZ + _nNz * w) then
+      break
+    end
+    nIn = w
+  end
+  if nIn >= O.nProbe then
+    return O.nMidCap
+  end
+  local nStep = 0.5
+  for _ = 1, 3 do
+    if IsPathDeckAt(_nX + _nNx * (nIn + nStep), _nY, _nZ + _nNz * (nIn + nStep)) then
+      nIn = nIn + nStep
+    end
+    nStep = nStep * 0.5
+  end
+  return math.max(0.75, math.min(O.nMidCap, nIn * 0.5))
+end
+
 -- #5: nearest walkable, unobstructed path-deck point to (x, y, z) within 128 m. Path volumes come from a growing
--- cylinder (8, 32, 128 m); each outline edge offers its closest point plus points every 2 m along it, stepped 0.75 m
--- across the edge onto the deck (nav mesh checked, so never in a railing). Spots blocked by a solid body or under deep
--- water are skipped for the next nearest; up to 48 new spots per radius. Returns x, y, z, nBlocked (nil = none).
+-- cylinder (8, 32, 128 m); each outline edge offers its closest point plus points every 2 m along it. The deck side of
+-- each (0.75 m across the edge, nav mesh checked) is probed for the path middle; the middle spot is tried first, then
+-- nearer offsets 1 m apart down to 0.75 m. Spots blocked by a solid body or under deep water are skipped; up to 48 new
+-- spots per radius. Two tiers: an open middle spot (IsSpotOpen) beats the nearest clear spot when <= nPrefer m farther.
+-- Returns x, y, z, nBlocked, nTier (x nil = none).
 -- ponytail: 64 hits per query; in a very dense park the true nearest volume can fall past that cap at 128 m.
 Presence.FindNearestPathPoint = function(_nX, _nY, _nZ)
   local tWorld = WorldAPIs()
@@ -2137,8 +2188,8 @@ Presence.FindNearestPathPoint = function(_nX, _nY, _nZ)
     vol.GetVolumeIDFromEntityID == nil or vol.GetVolumeOutline == nil then
     return nil
   end
-  local C = Presence.tClear
-  local tTried, nBlocked = {}, 0
+  local C, O = Presence.tClear, Presence.tOpen
+  local tTried, nBlocked, tBest1, tBest2 = {}, 0, nil, nil
   for _, nR in ipairs({8, 32, 128}) do
     local bQ, tHits = pcall(sp.CylinderQuery, sp, Vector3:new(_nX, _nY - 40, _nZ), Vector3:new(_nX, _nY + 40, _nZ),
       nR, sp.Flag_Path, 0, 64)
@@ -2173,25 +2224,53 @@ Presence.FindNearestPathPoint = function(_nX, _nY, _nZ)
     table.sort(tCand, function(p, q) return p.d < q.d end)
     local nTests = 0
     for _, c in ipairs(tCand) do
-      for _, k in ipairs({0.75, -0.75}) do
-        local x, z = c.x + c.nx * k, c.z + c.nz * k
-        local sKey = string.format("%.1f,%.1f", x, z)
-        if not tTried[sKey] and nTests < C.nMaxTests then
-          tTried[sKey], nTests = true, nTests + 1
-          if IsPathDeckAt(x, c.y, z) then
-            if Presence.IsSpotClear(x, c.y, z, _nX, _nZ) and not IsInDeepWater(x, c.y, z) then
-              return x, c.y, z, nBlocked
+      if nTests >= C.nMaxTests or tBest1 ~= nil or
+        (tBest2 ~= nil and math.sqrt(c.d) - O.nMidCap > tBest2.d + O.nPrefer) then
+        break
+      end
+      for _, k in ipairs({1, -1}) do
+        local nKx, nKz = c.nx * k, c.nz * k
+        local sEdge = string.format("e%.1f,%.1f,%d", c.x, c.z, k)
+        if not tTried[sEdge] and tBest1 == nil then
+          tTried[sEdge] = true
+          if IsPathDeckAt(c.x + nKx * 0.75, c.y, c.z + nKz * 0.75) then
+            local nMid = Presence.PathMidOffset(c.x, c.y, c.z, nKx, nKz)
+            local tOff = {}
+            for o = nMid, 0.76, -1 do
+              tOff[#tOff + 1] = o
             end
-            nBlocked = nBlocked + 1
+            tOff[#tOff + 1] = 0.75
+            for _, o in ipairs(tOff) do
+              local x, z = c.x + nKx * o, c.z + nKz * o
+              local sKey = string.format("%.1f,%.1f", x, z)
+              if not tTried[sKey] and nTests < C.nMaxTests then
+                tTried[sKey], nTests = true, nTests + 1
+                if IsPathDeckAt(x, c.y, z) then
+                  if Presence.IsSpotClear(x, c.y, z, _nX, _nZ) and not IsInDeepWater(x, c.y, z) then
+                    local t = {x = x, y = c.y, z = z, d = math.sqrt((x - _nX) ^ 2 + (z - _nZ) ^ 2), nTier = 2}
+                    if o == nMid and Presence.IsSpotOpen(x, c.y, z, _nX, _nZ) then
+                      t.nTier, tBest1 = 1, t
+                    end
+                    tBest2 = tBest2 or t -- nearest edge first (a middle spot always lies deeper than its edge)
+                    break
+                  end
+                  nBlocked = nBlocked + 1
+                end
+              end
+            end
           end
         end
       end
-      if nTests >= C.nMaxTests then
-        break
-      end
+    end
+    if tBest1 ~= nil then
+      break
     end
   end
-  return nil, nil, nil, nBlocked
+  local t = tBest1 ~= nil and tBest2 ~= nil and tBest1.d <= tBest2.d + O.nPrefer and tBest1 or tBest2
+  if t == nil then
+    return nil, nil, nil, nBlocked
+  end
+  return t.x, t.y, t.z, nBlocked, t.nTier
 end
 
 -- Railing collision for the move (sx, sz)->(rx, rz) of a body whose feet are at _nFeetY: closed railing edges near the
