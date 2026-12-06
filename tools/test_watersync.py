@@ -219,11 +219,23 @@ assert(has("water packet without position dropped"), dump())
 tick(20) -- past ignore window from step 6
 calls = {}
 aqFilled = true
+-- 7a) the aquarium's own fill joins the wall edit that closed it: undo drains it before the walls, redo after.
+local fenceSteps = {}
+BuildSync.JournalRegion("fence", {tArea = {x0 = 0, x1 = 6000, z0 = -1000, z1 = 3000},
+  fnReplay = function(b) table.insert(fenceSteps, {b and "undo" or "redo", #packets}) end})
 lakes[99] = {fill = vec(30.0, 2.0, 10.0), props = lakes[1].props}
 fireLakeUpdate()
 tick(10)
 local pAq = packets[#packets]
 assert(pAq.d.k == "water" and pAq.d.op == "add" and pAq.d.aq == true, "aquarium flag missing:\n" .. dump())
+local nBefore = #packets
+assert(BuildSync.HandleUndoRedo(true) == true and #fenceSteps == 1 and fenceSteps[1][1] == "undo", "fence undo not run")
+assert(fenceSteps[1][2] == nBefore + 1 and packets[nBefore + 1].d.op == "remove" and packets[nBefore + 1].d.x == 3000,
+  "aquarium water not drained before the walls' undo:\n" .. dump())
+assert(BuildSync.HandleUndoRedo(false) == true and fenceSteps[2][1] == "redo" and fenceSteps[2][2] == nBefore + 1 and
+  packets[nBefore + 2].d.op == "add" and packets[nBefore + 2].d.aq == true, "aquarium water not refilled after the walls' redo")
+assert(BuildSync.HandleUndoRedo(true) == true and #fenceSteps == 3, "aquarium fill journaled as a step of its own")
+tick(20)
 calls = {}
 aqFilled = false
 pAq.d.ox = 5000

@@ -2844,6 +2844,29 @@ BuildSync.JournalRegion = function(_sKind, _tEntry)
   s.tRedo = {}
 end
 
+-- An edit's automatic follow-up joins that edit's own undo step: an aquarium fills itself once its walls close,
+-- and as a step of its own Ctrl+Z took the water first, or the walls' undo left it standing and Ctrl+Y could not
+-- rebuild around it (bDisruptsLakePlacement, live mp_fence_undo 2026-12-06). Undo removes the follow-up before the
+-- edit, redo redoes it after. false: the last step is not an overlapping _sKind edit; the caller journals its own.
+BuildSync.JournalFollowUp = function(_sKind, _tArea, _fnReplay)
+  local tLast = s.tUndo[#s.tUndo]
+  if tLast == nil or tLast.sRegion ~= _sKind or tLast.fnReplay == nil or _tArea == nil or tLast.tArea == nil or
+      not AreasTouch(tLast.tArea, _tArea) then
+    return false
+  end
+  local fnEdit = tLast.fnReplay
+  tLast.fnReplay = function(_bUndo)
+    if _bUndo then
+      _fnReplay(true)
+      fnEdit(true)
+    else
+      fnEdit(false)
+      _fnReplay(false)
+    end
+  end
+  return true
+end
+
 -- Ctrl+Z / Ctrl+Y reach MainHUD.RequestUndoRedo (windows.mainhud.lua: OnUndo/OnRedo), looked up through the
 -- class on each call, so the module field is wrapped. Re-checked every frame (module files are re-run).
 local HookUndoKeys = function()
