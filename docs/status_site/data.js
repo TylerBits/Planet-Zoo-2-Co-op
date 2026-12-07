@@ -710,12 +710,12 @@ window.STATUS={
      "state": "Live 2-PC + Offline",
      "kind": "w",
      "pct": 85,
-     "note": "Beta 0.5 2-PC verified; mob_sync live 8/8; shutdown tEnvironment fix (offline)",
+     "note": "Beta 0.5 2-PC verified; mob_sync_career live 8/8 (Career zoo); shutdown tEnvironment fix (offline)",
      "done": [
       "Verified between two real Steam PCs.",
       "Passes offline unit / E2E tests.",
       "Beta 0.5 2-PC verified: all NPCs & animal positions sync accurately.",
-      "mob_sync live solo 8/8 PASS (2026-12-05).",
+      "mob_sync_career live solo 8/8 PASS (2026-12-07, Career zoo CAREER_0_Career_Zoo_01_01: the test zoo has no animals or staff).",
       "Park-shutdown tEnvironment nil error on leave fixed (offline test.",
       "Shutdown path itself only seen in 2-PC)."
      ],
@@ -737,11 +737,13 @@ window.STATUS={
       "Beta 0.5 2-PC verified: NPCs sync accurately.",
       "P1-C: a friend's guest spawner arrives as an open spawn point (mirror_place mp_guest_spawner PASS).",
       "Known limits (Rule 7): vanilla Lua has no visitor-spawn call, so the guest shows only visitors its own sim spawned (stand-ins by age+gender).",
-      "Per-guest clothing/avatar is native-only (only the climate-wide guests:SetOutfit), so stand-ins wear their own outfits."
+      "Per-guest clothing/avatar is native-only (only the climate-wide guests:SetOutfit), so stand-ins wear their own outfits.",
+      "visitor_sync_career loads CAREER_0_Career_Zoo_01_01 (1,129 visitors.",
+      "The test zoo gets none): 8/9 PASS 2026-12-07, vs_cost 2.09 ms/frame for 200 shown over the 2.0 ms budget (1.4 ms in the small zoo of 2026-11-30).",
+      "Swap pool rebuilt every 5 s instead of 0.5 s, one engine call less per shown visitor."
      ],
      "left": [
-      "Recent time-sliced scans, close-range priority & shop-entry hot-swap upgrades are offline only.",
-      "visitor_sync needs a test zoo with visitors (PZ2Coop_TestZoo.bin has 0)."
+      "Recent time-sliced scans, close-range priority & shop-entry hot-swap upgrades are offline only."
      ],
      "full": "Park visitor crowd mirror (0x30/0x31, pz2coop.visitorsync.lua, 120 m / 200 peeps)",
      "fullstate": "Live 2-PC + Offline upgrades"
