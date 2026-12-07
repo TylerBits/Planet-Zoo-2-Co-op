@@ -25,7 +25,7 @@ UI_SOURCE = (ROOT / "src" / "ovl_mod" / "pz2coop.ui.lua").read_text(encoding="ut
 
 HARNESS = r"""
 sent, logs, store, overlay, vehicleSyncs, hudEvents = {}, {}, {}, {}, {}, {}
-role, synced, menu, connected, loopback, prefs = "none", true, true, false, false, {}
+role, synced, menu, connected, loopback, prefs, uiOverlayStatus = "none", true, true, false, false, {}, 0
 inviteLobby, menuLoad, loadOk, emotes = nil, nil, true, {}
 session = {tFriends = {}, tInvited = {}, tAvatars = {}}
 Bridge = {
@@ -52,6 +52,7 @@ Bridge = {
   RequestTestJoin = function() table.insert(sent, "testjoin") end,
   GetPlayers = function() return {}, 0 end,
   ClearDisconnectReason = function() session.sDisconnectReason = nil end,
+  GetUiOverlayStatus = function() return uiOverlayStatus end,
 }
 env = {RequireInterface = function(_, sName)
   if sName == "Interfaces.INextWorldDataManager" then
@@ -115,7 +116,14 @@ local function count(prefix)
   return n
 end
 
--- 1) overlay load and release
+-- 1) overlay load and release (must wait for version.dll ready status; never crash-load when missing/failed)
+tick(0.1) tick(0.1)
+assert(overlay.load == nil and overlay.map == nil, "overlay loaded while version.dll status is still pending (0)")
+uiOverlayStatus = -1
+tick(0.1)
+assert(overlay.load == nil and _G.__PZ2CoopUIState.sOverlay == "failed", "failed overlay build must disable overlay without calling LoadOverlay")
+_G.__PZ2CoopUIState.sOverlay = "idle"
+uiOverlayStatus = 1
 tick(0.1) tick(0.1)
 assert(overlay.load == 1 and overlay.map == nil, "overlay mapped before it loaded")
 overlayLoaded = true
@@ -283,12 +291,26 @@ session.tAvatars["5"] = {nSize = 2, sRgb = "AAAA"}
 tick() tick()
 assert(#store == 1 and store[1] == "pz2coopAv_5", "avatar not sent exactly once: " .. table.concat(store, ","))
 session.sLatestVersion = "9.9.9"
+session.sRecentCrash = "crash_20261208_093007.log"
+session.sRecentCrashSummary = "0xC0000005 at PlanetZoo2.exe+0x36DA7D"
 tick()
 assert(state.latestVersion == "9.9.9", "update popup version missing")
+assert(state.recentCrash == "crash_20261208_093007.log", "recentCrash missing from published state")
 __PZ2CoopAutotestState = {}
 tick()
-assert(state.latestVersion == nil, "update popup shown during an autotest")
+assert(state.latestVersion == nil and state.recentCrash == nil, "update/crash popup shown during an autotest")
 __PZ2CoopAutotestState = nil
+
+-- 11) user-initiated bug/crash report helper + dismiss_crash validation
+sent = {}
+cmd("report_bug")
+assert(last() == "report_bug", "report_bug command not forwarded to version.dll")
+cmd("dismiss_crash:../evil.log")
+assert(count("dismiss_crash") == 0, "unsafe crash log filename accepted")
+session.sRecentCrash = "crash_20261208_093007.log"
+cmd("dismiss_crash:crash_20261208_093007.log")
+assert(last() == "dismiss_crash file=crash_20261208_093007.log" and session.sRecentCrash == nil,
+  "dismiss_crash did not clear session and forward safe filename")
 return "ok: ui commands"
 """
 

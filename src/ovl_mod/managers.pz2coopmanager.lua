@@ -298,15 +298,31 @@ PZ2CoopManager._Start = function(self)
   self.sScenarioCode, self.sGameDifficulty, self.bIsWildArea = self:_ReadScenarioMeta(scenarioManager)
   Bridge.SetSyncedPark(true)
   s_tActive = self
+  self.bDeactivated = false
+  if Bridge.SetCrashContext ~= nil then
+    Bridge.SetCrashContext({
+      ver = Bridge.GetModVersion and Bridge.GetModVersion() or "",
+      mode = sMode or "",
+      scenario = self.sScenarioCode or "",
+      tool = "",
+    })
+  end
   SaveGuard.OnParkStart()
-  Bridge.SetHandler(function(_tMsg)
+  self.fnBridgeHandler = function(_tMsg)
     BuildSync.SetSender(_tMsg.nSender, type(_tMsg.tData) == "table" and _tMsg.tData.q or nil)
-    local bOk, sError = pcall(self._OnMessage, self, _tMsg)
+    local bOk, sError
+    if Bridge.Xpcall ~= nil then
+      bOk, sError = Bridge.Xpcall("message:" .. tostring(_tMsg.nType or (_tMsg.tData and _tMsg.tData.event)),
+        self._OnMessage, self, _tMsg)
+    else
+      bOk, sError = pcall(self._OnMessage, self, _tMsg)
+    end
     BuildSync.SetSender(nil)
     if not bOk then
       self:_LogError("message " .. tostring(_tMsg.nType or (_tMsg.tData and _tMsg.tData.event)), sError)
     end
-  end)
+  end
+  Bridge.SetHandler(self.fnBridgeHandler)
   BuildSync.Install(function()
     self.bLedgerDirty = true
   end)
@@ -375,10 +391,24 @@ end
 -- lifecycle calls mark park changes. A newly loaded park needs a fresh build snapshot.
 PZ2CoopManager.Activate = function(self)
   Bridge.Log("park manager Activate")
+  if self.bDeactivated and self.fnBridgeHandler ~= nil then
+    self.bDeactivated = false
+    s_tActive = self
+    Bridge.SetSyncedPark(true)
+    Bridge.SetHandler(self.fnBridgeHandler)
+  end
 end
 
 PZ2CoopManager.Deactivate = function(self)
   Bridge.Log("park manager Deactivate")
+  -- Returning to StartScreenEnvironment only deactivates DarwinEnvironment (no Shutdown): release
+  -- Bridge's park handler so a subsequent main-menu rejoin routes the host's save via sMenuLoad (NET-03/CAR-01).
+  self.bDeactivated = true
+  if s_tActive == self then
+    s_tActive = nil
+  end
+  Bridge.SetHandler(nil)
+  Bridge.SetSyncedPark(false)
 end
 
 PZ2CoopManager.ParkReset = function(self)
@@ -455,6 +485,9 @@ PZ2CoopManager._Advance = function(self)
   if self.nHeartbeat >= c_nHeartbeatInterval then
     self.nHeartbeat = 0
     Bridge.Log("alive: role=" .. Bridge.GetRole() .. " " .. BuildSync.Summary())
+  end
+  if Bridge.SetCrashContext ~= nil and BuildSync.GetTool ~= nil then
+    Bridge.SetCrashContext({tool = tostring(BuildSync.GetTool() or "")})
   end
   SaveGuard.SyncAutosaveState()
   InstallVanillaHooks()
@@ -581,7 +614,7 @@ PZ2CoopManager._SendHandshakeHello = function(self)
     scenario = self.sScenarioCode,
     diff = self.sGameDifficulty,
     wild = self.bIsWildArea == true,
-    ver = Bridge.GetModVersion and Bridge.GetModVersion() or "0.6.0",
+    ver = Bridge.GetModVersion and Bridge.GetModVersion() or "0.6.1",
   })
 end
 

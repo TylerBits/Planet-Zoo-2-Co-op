@@ -44,6 +44,7 @@ struct CoopPrefs {
     std::string defaultPrivacy = "friends";// "friends" | "public"
     std::string defaultRole = "friends_builder"; // "friends_builder" | "all_builder" | "all_viewer"
     std::string speedControl = "builders"; // "builders" | "everyone" | "host"
+    std::string lastSeenCrash;             // newest crash_*.log filename already dismissed by user
 
     bool operator==(const CoopPrefs&) const = default;
 
@@ -153,6 +154,17 @@ struct CoopPrefs {
             speedControl = std::string(val);
             return true;
         }
+        if (key == "last_seen_crash") {
+            if (val.size() < 11 || val.size() > 40 || !val.starts_with("crash_") || !val.ends_with(".log")) {
+                return false;
+            }
+            for (std::size_t i = 6; i + 4 < val.size(); ++i) {
+                const char c = val[i];
+                if (!((c >= '0' && c <= '9') || c == '_')) return false;
+            }
+            lastSeenCrash = std::string(val);
+            return true;
+        }
         return false;
     }
 
@@ -230,6 +242,7 @@ struct CoopPrefs {
         if (defaultPrivacy != "friends") out += "opt default_privacy " + defaultPrivacy + "\n";
         if (defaultRole != "friends_builder") out += "opt default_role " + defaultRole + "\n";
         if (speedControl != "builders") out += "opt speed_control " + speedControl + "\n";
+        if (!lastSeenCrash.empty()) out += "opt last_seen_crash " + lastSeenCrash + "\n";
         return out;
     }
 

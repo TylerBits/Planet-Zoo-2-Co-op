@@ -75,7 +75,8 @@ local c_nSettleM = 0.1         -- streamed pose moves under this count as settle
 local c_nReseatGap = 1.0       -- s between re-seat attempts of one object
 local c_nClaimPending = 0.6    -- s after a local claim during which host poses never overwrite the kicked body
 local c_nPusherClearM = 2.0    -- a re-seat destroys the old body only when the FirstPersonCollider is this far off
-local c_nReseatWaitMax = 3.0   -- s a loaded re-seat waits for the walker; then the new body is dropped (no double body)
+local c_nAnimalClearM = 2.5    -- never destroy an enrichment toy while a habitat animal is interacting near it (CAR-01)
+local c_nReseatWaitMax = 3.0   -- s a loaded re-seat waits for the walker/animal; then the new body is dropped (no double body)
 local c_nRefusedGlide = 0.35   -- s glide from the locally kicked pose back to the host pose when a claim lapses
 local c_nClaimSpeed = 1.0      -- m/s of local Havok motion near our walker that claims the toy (frame-rate independent)
 
@@ -518,6 +519,45 @@ local PusherNear = function(_tWorld, _nEnt)
   return (x - v:GetX()) ^ 2 + (y - v:GetY()) ^ 2 + (z - v:GetZ()) ^ 2 < c_nPusherClearM * c_nPusherClearM
 end
 
+-- Checks whether any habitat animal is within c_nAnimalClearM of an enrichment toy (cached 0.5 s).
+-- Destroying a toy entity while an animal AI/physics job holds it risks a native crash in populated Career zoos (CAR-01).
+local AnimalNear = function(_tWorld, _nEnt)
+  if _tWorld == nil or _tWorld.animalsDataHelpers == nil or _tWorld.transform == nil then
+    return false
+  end
+  local bW, tr = pcall(_tWorld.transform.CalculateWorldTransform, _tWorld.transform, _nEnt)
+  if not bW or tr == nil then
+    return false
+  end
+  local x, y, z = VecXYZ(tr:GetPos())
+  if s.tAnimalPosCache == nil or s.nClock - (s.nAnimalCacheAt or -99) >= 0.5 then
+    s.nAnimalCacheAt = s.nClock
+    local tPos = {}
+    local bList, tIds = pcall(function()
+      local dh = _tWorld.animalsDataHelpers
+      return dh:GetAllAnimalEntities(dh.AnimalListType_Habitat)
+    end)
+    if bList and type(tIds) == "table" then
+      for _, nAnim in ipairs(tIds) do
+        local bA, trA = pcall(_tWorld.transform.CalculateWorldTransform, _tWorld.transform, nAnim)
+        if bA and trA ~= nil then
+          local ax, ay, az = VecXYZ(trA:GetPos())
+          tPos[#tPos + 1] = {ax, ay, az}
+        end
+      end
+    end
+    s.tAnimalPosCache = tPos
+  end
+  local nR2 = c_nAnimalClearM * c_nAnimalClearM
+  for _, p in ipairs(s.tAnimalPosCache) do
+    local dx, dy, dz = x - p[1], y - p[2], z - p[3]
+    if dx * dx + dy * dy + dz * dz < nR2 then
+      return true
+    end
+  end
+  return false
+end
+
 -- Pure decision for a loaded re-seat: "swap" (destroy old), "wait" or "abort" (destroy the new body, keep the old).
 -- Waiting keeps two solid bodies, so it is capped: after c_nReseatWaitMax the new body goes unless the walker is on
 -- it too (then neither body can be destroyed safely; the walker moving 2 m off either ends the wait).
@@ -537,9 +577,9 @@ local FinishReseat = function(_nHandle, _m, _tMap, _tWorld)
     return false
   end
   local tR = _m.tReseat
-  local bOldNear = PusherNear(_tWorld, _m.nEnt)
+  local bOldNear = PusherNear(_tWorld, _m.nEnt) or AnimalNear(_tWorld, _m.nEnt)
   tR.nWaitAt = tR.nWaitAt or s.nClock
-  local sAct = PhysicsSync.ReseatAction(bOldNear, bOldNear and PusherNear(_tWorld, tR.nEnt), s.nClock - tR.nWaitAt)
+  local sAct = PhysicsSync.ReseatAction(bOldNear, bOldNear and (PusherNear(_tWorld, tR.nEnt) or AnimalNear(_tWorld, tR.nEnt)), s.nClock - tR.nWaitAt)
   if sAct == "wait" then
     if not tR.bWaitLogged then
       tR.bWaitLogged = true
@@ -1181,6 +1221,8 @@ PhysicsSync.ResetSnapshot = function()
   s.tClientObjs = {}
   s.tBound = {}
   s.tLocalPool = {}
+  s.tAnimalPosCache = nil
+  s.nAnimalCacheAt = nil
   s.tTestOut = {}
 end
 

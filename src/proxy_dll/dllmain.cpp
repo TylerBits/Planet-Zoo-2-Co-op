@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cwchar>
 
+#include "crash_handler.hpp"
 #include "diag.hpp"
 #include "ipc_bridge.hpp"
 #include "steam_p2p.hpp"
@@ -154,6 +155,7 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID /*reserved*/) {
             GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
                                reinterpret_cast<LPCWSTR>(&DllMain), &self);
             pz2::installDiagnostics(); // import-table patch only; no loading or locking here
+            pz2::installCrashHandler(); // SEH / terminate / abort local crash log (zero telemetry)
             pz2::installAutotestInputHook(); // passthrough XInputGetState hook for headless vehicle autotests
             // Threads only start running after the loader lock is released.
             pz2::startDiagnosticScan();

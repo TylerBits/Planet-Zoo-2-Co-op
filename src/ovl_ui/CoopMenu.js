@@ -897,6 +897,9 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
                 checkbox('host_hide_tags', 'Hide name tags for everyone', 'Hides the floating name tags for every player in rooms you host, whatever their own name tag setting.')),
             preact.h(InnerPanel, { rootClassName: 'CoopMenu_settingsGroup', modifiers: 'mediumSpacing' },
                 this.renderStreamer(s)),
+            preact.h(InnerPanel, { rootClassName: 'CoopMenu_settingsGroup', modifiers: 'mediumSpacing', headerText: literal('Diagnostics and Bug Reporting') },
+                preact.h("div", { className: 'CoopMenu_hint' }, 'Opens your local logs folder, copies a scrubbed summary (no username), and opens a pre-filled GitHub issue page. Nothing is uploaded automatically.'),
+                preact.h(Button, { icon: ICON.warning, label: literal('Report Bug / Open Logs'), modifiers: 'stretch', onSelect: () => this.send('report_bug') })),
             (s.bans || []).length > 0 &&
                 preact.h(InnerPanel, { rootClassName: 'CoopMenu_settingsGroup', modifiers: 'mediumSpacing' },
                     this.renderBans(s)));

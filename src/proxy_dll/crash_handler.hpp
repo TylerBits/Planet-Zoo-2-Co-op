@@ -1,0 +1,73 @@
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace pz2 {
+
+// Public GitHub repository for user-initiated manual bug reports (zero automatic uploads / telemetry).
+inline constexpr char kGitHubIssuesBaseUrl[] = "https://github.com/TylerBits/Planet-Zoo-2-Co-op/issues/new";
+
+struct CrashStackFrame {
+    std::string module;
+    std::uint64_t rva = 0;
+};
+
+struct CrashReportInput {
+    std::uint32_t exceptionCode = 0;
+    std::string exceptionName;
+    std::string faultModule;
+    std::uint64_t faultRva = 0;
+    std::uint64_t rip = 0;
+    std::uint64_t rsp = 0;
+    std::uint64_t rbp = 0;
+    std::string modVersion;
+    std::string gameMode;
+    std::string scenario;
+    std::string coopRole;
+    int peerCount = 0;
+    std::string activeTool;
+    std::string lastLuaError;
+    std::vector<CrashStackFrame> stack;
+    std::vector<std::string> recentDiag;
+};
+
+// Installs C++ SEH (SetUnhandledExceptionFilter, chained), invalid-parameter, terminate, and SIGABRT handlers.
+// Safe to call once during startup; writes crash_<timestamp>.log locally without heap allocations during SEH.
+void installCrashHandler();
+
+// Lock-free-friendly diag ring buffer update (called by diag.cpp on every line).
+void recordDiagLineForCrash(std::string_view line);
+
+// Runtime context setters (fixed-size static buffers, safe to read inside an exception handler).
+void setCrashContextLogDir(const std::filesystem::path& dir);
+void setCrashContextVersion(std::string_view version);
+void setCrashContextMode(std::string_view mode, std::string_view scenario);
+void setCrashContextRole(std::string_view role, int peerCount);
+void setCrashContextTool(std::string_view tool);
+void setCrashContextLuaError(std::string_view error);
+
+// Pure helpers (unit-tested in selftest.cpp):
+// Scrubs local Windows usernames, computer names, and optionally 17-digit Steam64 IDs.
+std::string scrubSensitiveText(std::string_view text, std::string_view userName, std::string_view computerName,
+                               bool maskSteamIds = false);
+// Convenience wrapper using the current Windows USERPROFILE/USERNAME/COMPUTERNAME.
+std::string scrubCurrentEnvText(std::string_view text, bool maskSteamIds = false);
+std::string urlEncode(std::string_view text);
+std::string buildGitHubIssueUrl(std::string_view title, std::string_view body);
+std::string formatCrashReport(const CrashReportInput& info);
+bool isSafeCrashLogName(std::string_view name);
+
+// Finds the newest crash_*.log in dir; returns true and fills filename + scrubbed 1-line summary when found.
+bool findLatestCrashLog(const std::filesystem::path& dir, std::string& outFileName, std::string& outSummary);
+
+// Strictly user-initiated "Report Bug / Crash" helper (never runs automatically):
+//   1. Copies a scrubbed diagnostic summary to the Windows clipboard,
+//   2. Opens logDir in Windows Explorer highlighting the latest crash/diag log,
+//   3. Opens a pre-filled GitHub New Issue URL in the default browser.
+void openBugReportHelper(const std::filesystem::path& logDir);
+
+} // namespace pz2

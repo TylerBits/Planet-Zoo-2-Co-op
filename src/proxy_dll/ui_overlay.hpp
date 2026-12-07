@@ -20,6 +20,8 @@ namespace pz2 {
 
 // Starts the build on its own thread (skipped when the cached output is still valid).
 void startUiOverlayBuild();
+// Build state for Lua (mem_bridge slot 8): 0 = building, 1 = PZ2CoopUI.ovl ready, -1 = failed (do not load).
+int uiOverlayStatus();
 // Called from the game's CreateFileW hook: an open of our PZ2CoopUI.ovl waits (max 20 s) until the build is
 // done, so the engine's content scan / api.ui2.LoadOverlay never sees a missing or half-built file.
 void waitForUiOverlayIfOurs(const wchar_t* path);

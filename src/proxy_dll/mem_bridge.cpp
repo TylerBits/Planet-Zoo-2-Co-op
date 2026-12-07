@@ -2,6 +2,7 @@
 
 #include "diag.hpp"
 #include "steam_p2p.hpp"
+#include "ui_overlay.hpp"
 
 #include <windows.h>
 
@@ -20,6 +21,7 @@ namespace {
 constexpr std::size_t kSlotClaim = 5;
 constexpr std::size_t kSlotBeat = 6;
 constexpr std::size_t kSlotVersion = 7;
+constexpr std::size_t kSlotUiOverlay = 8;
 constexpr std::size_t kSlotOutHead = 9;
 constexpr std::size_t kSlotOutTail = 10;
 constexpr std::size_t kSlotInHead = 11;
@@ -178,6 +180,8 @@ void MemBridge::adopt(std::uint8_t* base, std::size_t stride) {
     std::random_device rd;
     const std::int64_t claim = (static_cast<std::int64_t>(rd()) << 20) | 1;
     writeSlots(kSlotClaim, &claim, 1);
+    const std::int64_t uiStatus = uiOverlayStatus();
+    writeSlots(kSlotUiOverlay, &uiStatus, 1);
     char text[256];
     std::snprintf(text, sizeof(text), "mem bridge: adopted Lua table at %p, TValue stride %zu, beat %lld, tag bytes %02x %02x %02x %02x %02x %02x %02x %02x",
                   static_cast<void*>(base), stride, static_cast<long long>(lastBeat_), tagBytes_[0], tagBytes_[1],
@@ -237,6 +241,12 @@ void MemBridge::poll(FileBridge& protocol, const FileBridge::Deliver& deliver, C
     } else if (!verified_ && now - lastBeatChange_ > kBeatTimeout) {
         lose("no heartbeat after adoption", protocol);
         return;
+    }
+
+    // Keep UI overlay status synced so Lua only calls api.ui2.LoadOverlay once PZ2CoopUI.ovl exists.
+    const std::int64_t uiStatus = uiOverlayStatus();
+    if (header[kSlotUiOverlay - 1] != uiStatus) {
+        writeSlots(kSlotUiOverlay, &uiStatus, 1);
     }
 
     // Lua -> DLL

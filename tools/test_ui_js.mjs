@@ -220,7 +220,7 @@ const { hudRoomCode, hudResyncInfo, playersOf, literal, formatModVersion, parseC
     };
     const Menu = new Function('literal', [
         extractBlock(coopSrc, 'const STEPPER_OPTIONS = ') + ';',
-        "const ListStepperListItem = 'Stepper', CheckBoxListItem = 'Check', SliderListItem = 'Slider', InnerPanel = 'Panel', Notice = 'Notice';",
+        "const ListStepperListItem = 'Stepper', CheckBoxListItem = 'Check', SliderListItem = 'Slider', InnerPanel = 'Panel', Notice = 'Notice', Button = 'Button', ICON = { warning: 'warn' };",
         'const preact = { h: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }) };',
         'return class { prefValue() { return undefined; } setSetting() {} renderStreamer() { return null; }',
         extractBlock(coopSrc, '\n    renderSettings(').slice(1),
@@ -356,6 +356,9 @@ for (const [latest, current, want] of [
 }
 assert.match(joinSrc, /send\('update_check'\)/, 'main menu card must ask for the update check');
 assert.match(joinSrc, /send\('open_update'\)/, 'update popup must open the Nexus page through version.dll');
+assert.match(coopSrc, /this\.send\('report_bug'\)/, 'CoopMenu must expose user-initiated report_bug helper');
+assert.match(joinSrc, /send\('report_bug'\)/, 'JoinFriends crash notice must expose user-initiated report_bug helper');
+assert.match(joinSrc, /send\('dismiss_crash'/, 'JoinFriends crash notice must dismiss persisted crash file');
 const streaming = { role: 'host', streamer: true, hudCode: true, code: 'PZ-abc123' };
 assert.equal(hudRoomCode(JSON.stringify(streaming)), 'PZ-abc123');
 for (const off of [{ streamer: false }, { hudCode: false }, { role: 'client' }, { code: undefined }]) {

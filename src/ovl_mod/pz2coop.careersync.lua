@@ -169,6 +169,10 @@ local ApplyRemoteTarget = function(_mgr, _ch, _st, _tStage)
   if bPeerAhead and s.nClock < s.nNextStepAt then
     return false
   end
+  -- Wait briefly after park load so opening Career intro/narrative transitions settle before finishing objectives (CAR-01).
+  if s.nClock < (s.nStartedAt or 0) + 3.0 then
+    return false
+  end
   local nFinished = 0
   for _, oObj in ipairs(_tStage.tObjectives) do
     if oObj ~= nil and oObj.GetUniqueNarrativeID ~= nil then

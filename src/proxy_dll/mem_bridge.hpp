@@ -23,6 +23,7 @@ namespace pz2 {
 //   5      DLL claim nonce        (DLL writes; Lua waits for non-zero)
 //   6      Lua heartbeat          (Lua increments every frame; proves a found table is live, once)
 //   7      protocol version       (Lua writes kMemVersion)
+//   8      UI overlay status      (DLL writes: 0 = pending, 1 = ready, -1 = failed; guards LoadOverlay)
 //   9/10   Lua -> DLL ring head (Lua) / tail (DLL), in slots
 //   11/12  DLL -> Lua ring head (DLL) / tail (Lua), in slots
 //   17 ..  Lua -> DLL data, kMemRingSlots slots; then DLL -> Lua data, kMemRingSlots slots
