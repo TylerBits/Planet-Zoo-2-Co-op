@@ -238,7 +238,7 @@ local StepMenu = function()
 end
 
 local StepWaitPark = function()
-  if Bridge.IsSyncedPark() then
+  if Bridge.IsSyncedPark() and not Bridge.IsStartScreenActive() then
     local bHasWorld, tWorld = pcall(function() return api.world.GetWorldAPIs() end)
     if bHasWorld and tWorld ~= nil then
       Record("park_load", true, "synced Sandbox park loaded (" .. tostring(s.sZoo or "already open") .. ")")
@@ -246,6 +246,23 @@ local StepWaitPark = function()
     end
   elseif s.nStageTime >= (s.tPlan.career ~= nil and 150.0 or 60.0) then
     Record("park_load", false, "timed out waiting for park load")
+    SetStage("cleanup")
+  end
+end
+
+local StepWarmSettle = function()
+  local bIdle = true
+  pcall(function()
+    local BuildSync = require("PZ2Coop.BuildSync")
+    if BuildSync ~= nil and BuildSync.IsIdle ~= nil then
+      bIdle = BuildSync.IsIdle() == true
+    end
+  end)
+  if not Bridge.IsApplying() and bIdle then
+    EnterPark()
+  elseif s.nStageTime >= 10.0 then
+    Record("warm_reset", false, "previous run left dirty state (applying=" ..
+      tostring(Bridge.IsApplying()) .. " idle=" .. tostring(bIdle) .. ")")
     SetStage("cleanup")
   end
 end
@@ -276,6 +293,7 @@ end
 local c_tBaseStages = {
   wait_menu = StepMenu,
   wait_park = StepWaitPark,
+  warm_settle = StepWarmSettle,
   park_host = StepParkHost,
   cleanup = StepCleanup,
 }
@@ -323,14 +341,26 @@ Autotest.Start = function(_sPlan)
   s.bStaffHireSent = false
   s.bStaffFireSent = false
   s.nStaffCountBefore = 0
-  s.fw, s.sc, s.gp, s.ep, s.mp, s.hs, s.vb, s.vc, s.st = nil, nil, nil, nil, nil, nil, nil, nil, nil
+  -- Clear every per-plan state table on s so --warm runs never leak state across plans.
+  local tPlanKeys = {"ac", "ae", "ah", "as", "aw", "au", "bw", "cu", "ep", "fw", "gp", "hs",
+    "mp", "ms", "pl", "ps", "sc", "sl", "slq", "st", "vb", "vc", "vs"}
+  for _, sKey in global.ipairs(tPlanKeys) do
+    s[sKey] = nil
+  end
   s.sEvalHex = Bridge.TakeAutotestEvalHex and Bridge.TakeAutotestEvalHex() or nil
   s.nTimeStart = Now()
   s.nTimeLoadReq = nil
   s.nTimeParkReady = nil
   s.nTimePlanStart = nil
 
-  s.tPlan = c_tPlans[s.sPlan] or c_tPlans.full
+  s.tPlan = c_tPlans[s.sPlan]
+  if s.tPlan == nil then
+    local tAliases = {mob_sync = "mob_sync_career", visitor_sync = "visitor_sync_career"}
+    local sHint = tAliases[s.sPlan] and (" (use " .. tAliases[s.sPlan] .. " instead)") or ""
+    Record("plan_load", false, "unknown plan: " .. tostring(s.sPlan) .. sHint)
+    Finish()
+    return
+  end
   s.tStages = {}
   for k, v in pairs(c_tBaseStages) do
     s.tStages[k] = v
@@ -359,7 +389,11 @@ Autotest.Start = function(_sPlan)
   if Bridge.IsSyncedPark() then
     s.nTimeLoadReq = s.nTimeStart
     Record("park_load", true, "warm park already loaded")
-    EnterPark()
+    if s.bHot then
+      SetStage("warm_settle")
+    else
+      EnterPark()
+    end
   else
     SetStage("wait_menu")
   end

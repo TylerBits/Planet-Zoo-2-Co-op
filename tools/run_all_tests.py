@@ -33,7 +33,7 @@ import verify_gate  # noqa: E402
 
 # Map dirty file substrings -> offline check labels for --fast incremental iteration.
 FAST_CHECK_MAP: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("proxy_dll/", ("cpp selftest", "ui overlay (DLL vs Py)")),
+    ("proxy_dll/", ("cpp selftest", "ui overlay (DLL vs Py)", "lua lint rules")),
     ("ovl_ui/", ("ui overlay (DLL vs Py)", "ui JS headless")),
     ("bridge", ("bridge ring", "two-peer E2E wire")),
     ("buildsync", ("buildsync", "two-peer E2E wire")),
@@ -63,9 +63,13 @@ FAST_CHECK_MAP: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("test_live_game", ("verify gate + live stamp",)),
     ("autotest_learn", ("autotest learning",)),
     ("pdb_symbols", ("crash dump symbols",)),
-    ("ovl_mod/", ("lua static refs",)),
+    ("ovl_mod/", ("lua static refs", "lua lint rules")),
     ("lua_static_refs", ("lua static refs",)),
+    ("lint_lua_rules", ("lua lint rules",)),
     ("analyze_2pc_logs", ("2-PC log correlator",)),
+    ("feature_status.md", ("status site sync",)),
+    ("build_status_site", ("status site sync",)),
+    ("status_short", ("status site sync",)),
 )
 
 
@@ -211,7 +215,10 @@ def main() -> int:
         ("mutation smoke check", [py, "tools/test_assertion_quality.py"]),
         ("crash dump symbols", [py, "tools/test_pdb_symbols.py"]),
         ("lua static refs", [py, "tools/test_lua_static_refs.py"]),
+        ("lua lint rules", [py, "tools/lint_lua_rules.py"]),
+        ("selene lint", [shutil.which("selene"), "src/ovl_mod"] if shutil.which("selene") else None),
         ("2-PC log correlator", [py, "tools/test_analyze_2pc_logs.py"]),
+        ("status site sync", [py, "tools/build_status_site.py", "--check"]),
         ("release invariants", check_invariants),
     ]
 

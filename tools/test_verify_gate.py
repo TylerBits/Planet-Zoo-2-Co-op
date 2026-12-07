@@ -361,7 +361,11 @@ def test_agent_status_is_short_and_read_only():
     assert 3 <= len(out) <= agent_status.MAX_LINES and out[0].startswith("git: "), out
     assert vg.git_changed(ROOT) == before  # wrote nothing
     sym = agent_status.symbols(ROOT, "regionsync_logic")
-    assert any("Logic.PlanPathChunks = function(" in s for s in sym), sym
+    assert any(re.search(r"L\d+-\d+ \(\d+L\) Logic\.PlanPathChunks\b", s) for s in sym), sym
+    secs = agent_status.sections(ROOT, "regionsync_logic")
+    assert any("path chunks" in s for s in secs), secs
+    grepped = agent_status.grep_symbol(ROOT, "PlanPathChunks")
+    assert any("regionsync_logic.lua" in s and "Logic.PlanPathChunks" in s for s in grepped), grepped
 
 
 def test_hot_logic_guard():
@@ -417,6 +421,59 @@ def test_offline_stamp_allows_only_when_live_cannot_run():
         (backup / "test_path.bin").write_bytes(b"x")  # restorable from the build/fixtures backup
         assert vg.live_blocker(["mirror_place"], game, backup) is None
         assert vg.guard_stamp(r, {"tool_input": {"file_path": "build/offline_stamp.json"}})[0] == 2
+
+
+def test_non_production_and_minimal_plan_rules() -> None:
+    """Pure tool/linter/doc/offline-test files never require live boots; C++ pure headers stay offline-only."""
+    for rel in (
+        "tools/lint_lua_rules.py",
+        "tools/agent_status.py",
+        "tools/build_status_site.py",
+        "tools/status_short.py",
+        "tools/run_all_tests.py",
+        "tools/test_verify_gate.py",
+        "tools/cobra_lua53.yml",
+        "selene.toml",
+        "AGENTS.md",
+        "docs/plans/harness_stabilization.md",
+        "src/ovl_mod/pz2coop.autotest.lua",
+        "src/proxy_dll/selftest.cpp",
+    ):
+        assert not vg.is_production(rel), f"{rel} should not trigger live boot"
+    assert vg.required_plans(["src/proxy_dll/spsc_queue.hpp", "src/proxy_dll/diag_rotate.hpp", "src/proxy_dll/update_check.hpp"]) == []
+    assert vg.required_plans(["src/proxy_dll/ui_overlay.cpp", "src/proxy_dll/update_check.cpp"]) == ["coop_ui"]
+    assert vg.required_plans(["src/proxy_dll/steam_p2p.hpp"]) == ["host_stress", "session_ledger"]
+
+
+def test_quiet_diag_tail_and_perf_summary() -> None:
+    diag = [
+        (1, "AUTOTEST_META run_id=r1 build_hash=a plan=build_water"),
+        (2, "AUTOTEST_CHECK bw_ok PASS | ok"),
+        (3, "lua: line 1"),
+        (4, "lua: line 2"),
+        (5, "lua: line 3"),
+        (6, "lua: line 4"),
+        (7, "lua: line 5"),
+        (8, "lua: line 6"),
+        (9, "AUTOTEST_CHECK bw_fail FAIL | bad"),
+        (10, "lua: volume SpatialDatabase=25000"),
+        (11, "lua: perf: 12 remote jobs, delay avg 1.20 s max 12.50 s, run avg 0.30 s, longest queue 70, waiting now 0"),
+    ]
+    tail = live.recent_check_diag(diag, 9, limit=5)
+    assert [ln for ln, _ in tail] == [4, 5, 6, 7, 8], tail
+    perf = live.extract_perf_summary(diag, 100.0, plan="build_water")
+    assert perf is not None and "PERF-01>200/s" in perf and "PERF-02" in perf, perf
+    # build_queue intentionally holds the editor for 35s; PERF-02 warning must not fire on it.
+    perf_bq = live.extract_perf_summary(diag, 100.0, plan="build_queue")
+    assert perf_bq is not None and "PERF-02" not in perf_bq, perf_bq
+
+
+def test_warm_reuse_guards() -> None:
+    assert not live.can_warm_reuse("players", "mirror_place", allow_warm=False)
+    assert live.can_warm_reuse("players", "mirror_place", allow_warm=True)
+    assert not live.can_warm_reuse("players", "coop_ui", allow_warm=True)
+    assert not live.can_warm_reuse("players", "session_ledger", allow_warm=True)
+    assert not live.can_warm_reuse("mirror_place", "animal_career", allow_warm=True)
 
 
 def main() -> int:

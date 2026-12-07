@@ -44,10 +44,15 @@ MAX_CONSECUTIVE_BLOCKS = 2
 GENERATED_META = "pz2coop.build_meta.lua"
 
 PLAN_RULES = {
+    "src/ovl_mod/database.pz2coopluadatabase.lua": ["coop_ui"],
     "src/ovl_mod/pz2coop.regionsync.lua": ["mirror_place"],
+    "src/ovl_mod/pz2coop.regionsync_logic.lua": ["mirror_place"],
     "src/ovl_mod/pz2coop.buildsync.lua": ["mirror_place", "animal_career", "build_water", "build_queue", "join_hold"],
     "src/ovl_mod/pz2coop.bridge.lua": ["mirror_place", "build_queue", "join_hold"],
     "src/ovl_mod/pz2coop.watersync.lua": ["build_water"],
+    "src/ovl_mod/pz2coop.terrainsync.lua": ["mirror_place"],
+    "src/ovl_mod/pz2coop.conflictsync.lua": ["mirror_place"],
+    "src/ovl_mod/pz2coop.saveguard.lua": ["join_hold"],
     "src/ovl_mod/managers.pz2coopmanager.lua": ["session_ledger", "join_hold", "guest_resync"],
     "src/ovl_mod/pz2coop.animalsync.lua": ["animal_staff", "animal_career", "animal_aquarium_career"],
     "src/ovl_mod/pz2coop.staffsync.lua": ["animal_staff"],
@@ -55,6 +60,10 @@ PLAN_RULES = {
     "src/ovl_mod/pz2coop.visitorsync.lua": ["visitor_sync_career"],
     "src/ovl_mod/pz2coop.physicssync.lua": ["physics_sync"],
     "src/proxy_dll/steam_p2p.cpp": ["session_ledger", "host_stress"],
+    "src/proxy_dll/steam_p2p.hpp": ["session_ledger", "host_stress"],
+    "src/proxy_dll/ui_overlay.cpp": ["coop_ui"],
+    "src/proxy_dll/ui_overlay.hpp": ["coop_ui"],
+    "src/proxy_dll/update_check.cpp": ["coop_ui"],
     "src/ovl_mod/pz2coop.actions.lua": ["avatar_ui", "players"],
     "src/ovl_mod/pz2coop.seats.lua": ["seats"],
     "src/ovl_mod/pz2coop.avatar.lua": ["avatar_ui"],
@@ -69,10 +78,13 @@ PLAN_RULES = {
     "src/ovl_mod/pz2coop.researchsync.lua": ["animal_career"],
     "src/ovl_mod/pz2coop.driftsync.lua": ["guest_resync"],
     "src/ovl_mod/pz2coop.opensync.lua": ["mirror_place", "coop_ui"],
-    # Pure logic covered by pz2coop_selftest: no plan, only a current offline stamp.
+    # Pure logic covered by pz2coop_selftest: no live plan, only a current offline stamp.
     "src/proxy_dll/coop_prefs.hpp": [],
+    "src/proxy_dll/diag_rotate.hpp": [],
     "src/proxy_dll/lz4_codec.hpp": [],
     "src/proxy_dll/peer_hub.hpp": [],
+    "src/proxy_dll/spsc_queue.hpp": [],
+    "src/proxy_dll/update_check.hpp": [],
     "*": ["mirror_place"],
 }
 

@@ -47,6 +47,16 @@ CASE_PLANS = ("mirror_place", "build_water", "build_water_career", "avatar_ui") 
 # Plans that load the game's flat Sandbox zoo, not PZ2Coop_TestZoo.bin (the user's own, changing zoo).
 FLAT_PLANS = ("mirror_place", "build_water", "players", "coop_ui", "seats", "physics_sync", "vehicle_bounds")
 QUIT_PLANS = ("session_ledger", "quit_probe")  # plans that end with api.game.Quit: the exit itself is checked
+# Plans that MUST always boot cold (verify UI overlay/menu startup or clean process exit).
+COLD_ONLY_PLANS = ("coop_ui", "full", *QUIT_PLANS)
+PERF_SPATIAL_RE = re.compile(r"volume SpatialDatabase=(\d+)")
+PERF_QUEUE_RE = re.compile(
+    r"perf:\s*(\d+)\s+remote jobs,\s*delay avg\s+([\d.]+)\s*s\s+max\s+([\d.]+)\s*s,\s*"
+    r"run avg\s+([\d.]+)\s*s,\s*longest queue\s+(\d+)"
+)
+PERF_SPATIAL_WARN_HZ = 200.0   # PERF-01 staged regression threshold (idle target <= 50/s)
+PERF_QUEUE_WARN_DEPTH = 64     # PERF-02 staged regression threshold (target <= 32)
+PERF_QUEUE_WARN_DELAY_S = 10.0 # PERF-02 staged regression threshold (target <= 5.0s; excl. build_queue)
 HOT_LOGIC_MAX = 14 * 1024  # leaves room for the wrapper inside the 16 KB eval bridge
 HOT_LOGIC_FORBIDDEN = (r"\bapi\s*\.", r"RegisterReceiver", r"\brequire\b", r"\bundo\b", r"\bcoroutine\b")
 
@@ -307,6 +317,79 @@ def diag_slice(first_line: int, sig_lines: list[int], last_line: int, context: i
     return f"DIAG_SLICE: diag.log:L{start}-L{max(start, last_line)}"
 
 
+def recent_check_diag(
+    diag_lines: list[tuple[int, str]],
+    check_line: int,
+    limit: int = 5,
+) -> list[tuple[int, str]]:
+    """Return at most `limit` relevant diag.log lines immediately preceding a failing AUTOTEST_CHECK."""
+    out: list[tuple[int, str]] = []
+    for ln, text in reversed(diag_lines):
+        if ln >= check_line:
+            continue
+        if "AUTOTEST_CHECK " in text or "AUTOTEST_META " in text:
+            break
+        s = text.strip()
+        if not s:
+            continue
+        out.append((ln, s if len(s) <= 140 else s[:137] + "..."))
+        if len(out) >= limit:
+            break
+    out.reverse()
+    return out
+
+
+def write_build_log(root: pathlib.Path, plan: str, diag_lines: list[tuple[int, str]]) -> pathlib.Path | None:
+    """Save the full diag.log slice for this run under build/ so stdout can stay compact."""
+    if not diag_lines:
+        return None
+    out = root / "build" / f"live_{plan}_last.log"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("\n".join(f"L{ln}: {txt}" for ln, txt in diag_lines) + "\n", encoding="utf-8")
+    return out
+
+
+def extract_perf_summary(diag_lines: list[tuple[int, str]], wall_s: float, plan: str = "") -> str | None:
+    """Parse non-intrusive PERF-01 (SpatialDatabase rate) and PERF-02 (remote build queue) metrics."""
+    max_spatial = 0
+    max_queue = 0
+    max_delay_s = 0.0
+    saw_queue = False
+    for _, text in diag_lines:
+        ms = PERF_SPATIAL_RE.search(text)
+        if ms:
+            max_spatial = max(max_spatial, int(ms.group(1)))
+        mq = PERF_QUEUE_RE.search(text)
+        if mq:
+            saw_queue = True
+            max_delay_s = max(max_delay_s, float(mq.group(3)))
+            max_queue = max(max_queue, int(mq.group(5)))
+    if max_spatial == 0 and not saw_queue:
+        return None
+    parts: list[str] = []
+    warns: list[str] = []
+    if max_spatial > 0 and wall_s > 1.0:
+        hz = max_spatial / wall_s
+        parts.append(f"spatial_hz={hz:.1f}({max_spatial}/{wall_s:.0f}s)")
+        if hz > PERF_SPATIAL_WARN_HZ:
+            warns.append(f"PERF-01>{PERF_SPATIAL_WARN_HZ:.0f}/s")
+    if saw_queue:
+        parts.append(f"queue_peak={max_queue} delay_max_s={max_delay_s:.2f}")
+        if plan != "build_queue" and (max_queue > PERF_QUEUE_WARN_DEPTH or max_delay_s > PERF_QUEUE_WARN_DELAY_S):
+            warns.append(f"PERF-02(q>{PERF_QUEUE_WARN_DEPTH}|delay>{PERF_QUEUE_WARN_DELAY_S:.0f}s)")
+    if not parts:
+        return None
+    warn_tag = f" [PERF_WARN: {','.join(warns)}]" if warns else ""
+    return "PERF_SUMMARY " + " ".join(parts) + warn_tag
+
+
+def can_warm_reuse(prev_plan: str, next_plan: str, allow_warm: bool) -> bool:
+    """True only when warm reuse is explicitly opted into, same zoo bucket, and next_plan allows warm."""
+    if not allow_warm or next_plan in COLD_ONLY_PLANS or prev_plan in QUIT_PLANS:
+        return False
+    return autotest_learn.zoo_bucket(prev_plan, FLAT_PLANS) == autotest_learn.zoo_bucket(next_plan, FLAT_PLANS)
+
+
 def check_hot_logic(path: pathlib.Path) -> str | None:
     """None when path is a pure logic module that may be hot swapped, else why not."""
     if not re.fullmatch(r"pz2coop\.[a-z0-9_]+_logic\.lua", path.name):
@@ -402,6 +485,7 @@ def run_single_plan(
     case: str | None = None,
     hot: bool = False,
     lag_ms: int = 0,
+    quiet: bool = False,
 ) -> tuple[bool, bool]:
     """Runs one plan (with auto-retry on transient Steam early-exit). Returns (all_ok, game_left_open)."""
     exe = game / "PlanetZoo2.exe"
@@ -458,6 +542,7 @@ def run_single_plan(
         meta_problem: str | None = None
         timing_str: str | None = None
         checks: list[tuple[str, str, str]] = []
+        check_lines: dict[str, int] = {}
         measures: dict[str, str] = {}
         errors: list[str] = []
         diag_lines: list[tuple[int, str]] = []  # (line no, text) of this run, for the failure packet
@@ -543,6 +628,7 @@ def run_single_plan(
                                 status = head[1] if len(head) >= 2 and head[1] == "PASS" else "FAIL"
                                 detail = parts[1] if len(parts) > 1 else ""
                                 checks.append((name, status, detail))
+                                check_lines[name] = line_no
                                 print(f"AUTOTEST_CHECK {name} {status} {detail}".rstrip())
                                 if status == "FAIL" and name in measures:
                                     print(f"  MEASURE {name} {measures[name]}")
@@ -615,7 +701,8 @@ def run_single_plan(
             and errors == ["PlanetZoo2.exe exited early"]
         )
         if is_transient_early_exit and attempt < attempts:
-            print(f"[live_test] transient Steam early-exit ({elapsed:.1f}s, 0 dumps); cooling down 6s and retrying...")
+            if not quiet:
+                print(f"[live_test] transient Steam early-exit ({elapsed:.1f}s, 0 dumps); cooling down 6s and retrying...")
             time.sleep(6.0)
             continue
 
@@ -636,10 +723,14 @@ def run_single_plan(
 
         if timing_str:
             print(f"AUTOTEST_TIMING {timing_str} wall={elapsed:.1f}s")
-        sigs = failure_signatures(diag_lines) if not all_ok else []
+        perf_line = extract_perf_summary(diag_lines, elapsed, plan=plan)
+        if perf_line:
+            print(perf_line)
+        full_log_path = write_build_log(ROOT, plan, diag_lines)
+        sigs = failure_signatures(diag_lines, limit=6 if quiet else 12) if not all_ok else []
         if not all_ok:
             # Failure packet: what failed, grouped error lines (+ resolved file:line), known hints, crash frames, slice.
-            for p in problems:
+            for p in problems[: (5 if quiet else len(problems))]:
                 print(f"FAIL {p}")
             if sigs:
                 print("SIGNATURES:")
@@ -650,12 +741,20 @@ def run_single_plan(
             hint_inputs = [s for s, _, _ in sigs] + problems
             for hit in autotest_learn.match_signatures(ROOT, hint_inputs, plan=plan, max_hits=2):
                 print(autotest_learn.format_hint_line(hit))
+            for name, st, _ in checks:
+                if st != "PASS" and name in check_lines:
+                    tail = recent_check_diag(diag_lines, check_lines[name], limit=5)
+                    if tail:
+                        print(f"DIAG_TAIL[{name}] (last {len(tail)}):")
+                        for ln, txt in tail:
+                            print(f"  L{ln} {txt}")
             for d in new_dumps:
                 print(f"CRASH {d.name}:")
                 subprocess.run([sys.executable, str(ROOT / "tools" / "crashdump_info.py"), "--max-refs", "8", str(d)])
             last_line = diag_lines[-1][0] if diag_lines else first_line
             fail_lines = [n for n, t in diag_lines if is_problem_line(t)]
-            print(diag_slice(first_line, fail_lines, last_line))
+            log_note = f" (full: {full_log_path.relative_to(ROOT).as_posix()})" if full_log_path else ""
+            print(diag_slice(first_line, fail_lines, last_line) + log_note)
 
         if plan != "eval":
             boot_s, park_s, plan_s = autotest_learn.parse_timing_kv(timing_str)
@@ -711,6 +810,8 @@ def main() -> int:
     parser.add_argument("--install", action="store_true", help="Run build_ovl_mod.py --install before running")
     parser.add_argument("--offline", action="store_true", help="Run run_all_tests.py --quiet before running")
     parser.add_argument("--retries", type=int, default=2, help="Auto-retries on transient Steam early exit (default: 2)")
+    parser.add_argument("--quiet", action="store_true",
+                        help="Compact output: verbatim AUTOTEST_CHECK lines + capped failure packet (full log under build/)")
     parser.add_argument("--stop-on-fail", action="store_true", help="Abort plan immediately on first FAIL check")
     parser.add_argument("--with-intro", action="store_true", help="Do not pass -nointro fast-boot flags")
     parser.add_argument("--eval", dest="eval_code", default=None, help="Run an inline Lua probe inside the loaded park")
@@ -758,9 +859,9 @@ def main() -> int:
             sys.exit(f"--case is supported by: {', '.join(CASE_PLANS)}")
     if args.fast_batch and len(plans) > 1 and "eval" not in plans:
         reordered = autotest_learn.order_plans(plans, FLAT_PLANS, QUIT_PLANS)
-        if reordered != plans:
+        if reordered != plans and not args.quiet:
             print(f"[live_test] --fast-batch grouped plans by zoo: {','.join(reordered)}")
-            plans = reordered
+        plans = reordered
     if not 0 <= args.lag_ms <= 5000:
         sys.exit("--lag-ms: 0..5000")
     # A whole plan under simulated latency is a diagnosis run, never stamp proof.
@@ -774,21 +875,25 @@ def main() -> int:
     if not ok_pre:
         return 1
 
-    warm = (args.warm or eval_code is not None) and not reinstalled
+    allow_warm_chain = bool(args.warm or args.fast_batch)
+    warm = (args.warm or eval_code is not None) and not reinstalled and plans[0] not in COLD_ONLY_PLANS
     all_plans_ok = True
     try:
         for idx, plan in enumerate(plans):
             is_last = idx == len(plans) - 1
+            if plan in COLD_ONLY_PLANS:
+                warm = False
             # build_water: + ~70 s of G1 persistence cases (350 ms lag, 10 s hold each).
             # mob_sync: its one recorded cold pass took 184 s wall (park load + 137 s plan).
             default_to = {"mirror_place": 420, "build_water": 360, "mob_sync_career": 360}.get(plan, 180)
             plan_timeout = args.timeout or autotest_learn.suggest_timeout(ROOT, plan, default_to, warm=warm)
+            next_warm = (not is_last) and can_warm_reuse(plan, plans[idx + 1], allow_warm_chain)
             ok, left_open = run_single_plan(
                 game=game,
                 plan=plan,
                 timeout=plan_timeout,
                 warm=warm,
-                keep_open=(not is_last) or args.keep_open,
+                keep_open=next_warm or args.keep_open,
                 stop_on_fail=args.stop_on_fail,
                 fast_boot=not args.with_intro,
                 max_retries=args.retries,
@@ -796,15 +901,12 @@ def main() -> int:
                 case=args.case if plan != "eval" else None,
                 hot=hot,
                 lag_ms=args.lag_ms,
+                quiet=args.quiet,
             )
             if not ok:
                 all_plans_ok = False
                 break
-            # the next plan may need a different zoo bucket (flat / baseline / career): then it must start cold
-            warm = left_open and (
-                is_last
-                or autotest_learn.zoo_bucket(plan, FLAT_PLANS) == autotest_learn.zoo_bucket(plans[idx + 1], FLAT_PLANS)
-            )
+            warm = left_open and next_warm
     finally:
         if not args.keep_open:
             kill_game()
