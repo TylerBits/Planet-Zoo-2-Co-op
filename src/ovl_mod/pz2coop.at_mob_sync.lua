@@ -111,6 +111,16 @@ Plan.Register = function(ctx)
     SetStage(#tRows > 0 and "ms_animals" or "ms_end")
   end
 
+  -- Small land walkers: hares (the old test zoo), warthogs and aardvarks (CAREER_0_Career_Zoo_01_01).
+  local Walker = function(_sSpecies)
+    for _, sKind in ipairs({"Hare", "Warthog", "Aardvark"}) do
+      if string.find(_sSpecies, sKind, 1, true) then
+        return true
+      end
+    end
+    return false
+  end
+
   -- Ghost hosts: each picked animal's host copy paces 3 m to either side of its spot.
   local StepAnimals = function()
     local ms = s.ms
@@ -123,7 +133,7 @@ Plan.Register = function(ctx)
         local nVis = nEnt ~= nil and M.GetKind(tRow[1]) == 1 and tWorld.animals:GetAnimalVisual(nEnt) or nil
         local sSp = nVis ~= nil and tWorld.animals:GetSpecies(nEnt) or ""
         -- Land walkers only: swimmers, climbers (lemurs) and perched birds cannot pace a straight ground line.
-        if nVis ~= nil and string.find(sSp, "Hare", 1, true) and #ms.tGhosts < c_nAnimals then
+        if nVis ~= nil and Walker(sSp) and #ms.tGhosts < c_nAnimals then
           local x, y, z = Pos(nVis)
           table.insert(ms.tGhosts, {tRow = tRow, nVis = nVis, nEnt = nEnt, x = x, y = y, z = z, nPath = 0, nShow = 0,
             nShowN = 0, nGap = 0})
@@ -309,11 +319,11 @@ Plan.Register = function(ctx)
       ms.nS0, ms.nA0 = StaffCount(), AnimalCount()
       ms.tRef = M.BuildRoster()
       for _, tRow in ipairs(ms.tRef) do
-        ms.tAnimalRow = ms.tAnimalRow or (tRow[2] == 1 and string.find(tRow[4], "Hare", 1, true) and tRow) or nil
+        ms.tAnimalRow = ms.tAnimalRow or (tRow[2] == 1 and Walker(tRow[4]) and tRow) or nil
         ms.tStaffRow = ms.tStaffRow or (tRow[2] == 2 and tRow[4] == "Keeper" and tRow) or nil
       end
       if ms.tAnimalRow == nil or ms.tStaffRow == nil then
-        Record("ms_missing_extra", false, "no hare / keeper row to copy")
+        Record("ms_missing_extra", false, "no land walker / keeper row to copy")
         SetStage("ms_end")
         return
       end
