@@ -7,6 +7,7 @@ extracted/
 # Build & release output
 build/
 dist/
+release/
 __pycache__/
 *.py[cod]
 
@@ -30,15 +31,42 @@ tools/unluac.jar
 *secret*
 *webhook*
 
-# Personal workflow, Discord/showcase pipeline, brand kits & internal planning notes
+# Personal AI tooling, workflow configs & local prompts
+.claude/
+.cursor/
+.cursorrules
+.windsurf/
+.windsurfrules
+.codex/
+.gemini/
+.agent/
+.agents/
+.aider*
 AGENTS.md
+AGENTS.local.md
 CLAUDE.md
+CLAUDE.local.md
+GEMINI.md
+*.local.md
+
+# Personal workflow, Discord/showcase pipeline, brand kits & internal planning notes
 docs/HANDOFF.md
 docs/RELEASE_CHECKLIST.md
-docs/agent_execution_plan_*.md
+docs/*_plan/
+docs/personal/
 docs/brand/
 docs/nexus/
 assets/brand/
+notes/
+scratch/
+TODO.md
+*.notes.md
+*.scratch.*
+*.bak
+*.orig
+*.tmp
+*.swp
+*~
 tools/record_showcase.py
 tools/render_showcase.py
 tools/run_showcase_pipeline.ps1
