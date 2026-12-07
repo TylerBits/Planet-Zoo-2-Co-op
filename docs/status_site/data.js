@@ -143,14 +143,15 @@ window.STATUS={
      "feature": "Host returns to main menu / host quits cleanly (NET-01, NET-03)",
      "state": "Live 2-PC / Solo",
      "kind": "w",
-     "pct": 95,
+     "pct": 96,
      "note": "Verified in Beta 0.5 2-PC; IMP-05 Start Screen disconnect reason banner & distinct close reasons coded; P0-3 disconnect/banned modal OK & close fixed",
      "done": [
       "Verified between two real Steam PCs.",
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
       "Verified in Beta 0.5 2-PC.",
       "P0-3 disconnect/banned modal OK & close fixed.",
-      "Phase 1 (NET-03) clears stale park handler in Deactivate() and routes 0x03 save commits while on the start screen (join_hold 12/12 PASS solo."
+      "Phase 1+2A (NET-03) clears stale park state/handler in Deactivate(), resets bGuestWorld on StartScreenEnvironment:Activate, re-binds reused DarwinEnvironment in Activate() with guest_ready, and surfaces \"loading\" phase + 15 s stall timeout (zoo_load_failed) on menu rejoin (join_hold 12/12, coop_ui 17/17, session_ledger 8/8 PASS solo.",
+      "Offline test_two_peer_e2e/test_ui_commands/test_ui_js PASS."
      ],
      "left": [
       "IMP-05 Start Screen disconnect reason banner & distinct close reasons coded.",
@@ -182,12 +183,13 @@ window.STATUS={
      "feature": "Join step progress, 0x01 mode/version mismatch, Host Resync Zoo & Guest Resync zoo",
      "state": "Live Solo / Offline",
      "kind": "b",
-     "pct": 85,
+     "pct": 88,
      "note": "BUG-04 Host join progress (send_progress, guest_loading) & IMP-05 join timeout pass live solo (join_hold: jh_host_join_stages, jh_waitzoo_timeout)",
      "done": [
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
       "Passes offline unit / E2E tests.",
-      "G5 guest Resync button asks the host for the join-time snapshot (save + vehicle speed multiplier + ledger), host throttles 1 per 5 s per guest (guest_resync live solo verified).",
+      "G5 guest Resync button asks the host for the join-time snapshot (save + vehicle speed multiplier + ledger), host throttles 1 per 5 s per guest (guest_resync 12/12 live solo verified).",
+      "Phase 2A (ANI-02) drops queued pre-resync BuildSync/RegionSync edits, suppresses outgoing edits during guest resync, and prunes pre-base / echoed pre-resync held edits before first frame (test_bridge/test_two_peer_e2e/test_four_peer_e2e + live solo guest_resync/join_hold/mirror_place PASS).",
       "P2-1: the guest button is Resync zoo (starts at once) and a HUD popup shows live download % outside the menu (offline test_ui_js only, layout NOT checked in game).",
       "gr_drift now drifts a host-missing guest edit that only the snapshot clears (gr_host_missing_cleared), vehicle speed self-heals in 1 s (gr_vspd_autoheal), and the base packet carries the host's name-tag and walk-speed flags from the first frame (gr_base_flags, live solo)."
      ],
@@ -195,7 +197,7 @@ window.STATUS={
       "Confirm between two real Steam PCs.",
       "BUG-04 Host join progress (send_progress, guest_loading) & IMP-05 join timeout pass live solo (join_hold: jh_host_join_stages, jh_waitzoo_timeout).",
       "Cancel / disconnect banner offline only.",
-      "Mismatch & Resync need 2-PC check."
+      "Mismatch & 2-PC habitat Resync need 2-PC check."
      ],
      "full": "Join step progress, 0x01 mode/version mismatch, Host Resync Zoo & Guest Resync zoo",
      "fullstate": "Live Solo / Offline"
@@ -229,15 +231,18 @@ window.STATUS={
      "feature": "Esc Co-op menu & Join HUD",
      "state": "Live 2-PC",
      "kind": "w",
-     "pct": 95,
+     "pct": 96,
      "note": "Working in Beta 0.5 2-PC; IMP-06 polish coded (tabbed header, native InnerPanel settings, mod version in subheader, trimmed copy & role badges",
      "done": [
       "Verified between two real Steam PCs.",
-      "In Beta 0.5 2-PC."
+      "In Beta 0.5 2-PC.",
+      "Phase 2A (UI-01) speeds up initial mem_bridge discovery (250 ms for first 30 s) and same-frame LoadOverlay -> MapResources so PZ2CoopUI.ovl maps before StartScreenEnvironment (beat 5, 2.8 s early in cold live runs.",
+      "coop_ui 17/17 PASS."
      ],
      "left": [
       "IMP-06 polish coded (tabbed header, native InnerPanel settings, mod version in subheader, trimmed copy & role badges.",
-      "Headless JS tested, needs in-game layout check)."
+      "Headless JS tested, needs in-game layout check).",
+      "2-PC cold reopen check pending)."
      ],
      "full": "Esc Co-op menu & Join HUD (src/ovl_ui/CoopMenu.js)",
      "fullstate": "Live 2-PC"
@@ -266,15 +271,17 @@ window.STATUS={
      "feature": "Roles (Builder / Guest), Steam-friend auto-Builder, Kick / Ban / Unban",
      "state": "Live 2-PC + Solo",
      "kind": "w",
-     "pct": 92,
+     "pct": 94,
      "note": "Beta 0.5 2-PC verified roles, auto-Builder, Guest→Builder switch & Kick",
      "done": [
       "Verified between two real Steam PCs.",
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
-      "Beta 0.5 2-PC verified roles, auto-Builder, Guest→Builder switch & Kick."
+      "Beta 0.5 2-PC verified roles, auto-Builder, Guest→Builder switch & Kick.",
+      "Phase 2A (NET-04) persists explicit demoted viewer <steamid> overrides in coop_prefs.txt so demoted Steam friends stay Guest across kick/rejoin until re-promoted (pz2coop_selftest PASS."
      ],
      "left": [
       "IMP-02 strict Guest locks (entrance spawn, no free-cam/build) & Guest→Builder unlock pass live solo (players: pl_guest_strict_lock, pl_guest_entrance_spawn, pl_guest_unlock_builder).",
+      "2-PC kick/rejoin check pending).",
       "MaxBuilders handoff offline only.",
       "G6 compact banned list (name + Unban, collapsed by default) coded & UI-tested offline — layout pending visual check in-game.",
       "Ban/Unban needs 2-PC check."

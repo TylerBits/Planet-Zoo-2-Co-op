@@ -2071,7 +2071,7 @@ RegionSync.TestPathChunks = function(_r)
   return bOk and type(tChunks) == "table" and #tChunks or nil
 end
 
--- Autotest (--warm / --case): forget changes and echo areas an earlier test case left behind.
+-- Autotest (--warm / --case) and guest resync (ANI-02): forget changes and echo areas left behind.
 RegionSync.ResetTransient = function()
   s.tAcc = {}
   s.tIgnore = {}
@@ -2083,6 +2083,13 @@ RegionSync.ResetTransient = function()
   s.tSeenFlags = {}
   s.nIgnoreFenceUntil = -1
   s.nLastPathDy = nil
+end
+
+-- Park reload / resync baseline: drop queued region changes, ground samples, and restart the startup ignore window.
+RegionSync.ResetSnapshot = function()
+  RegionSync.ResetTransient()
+  s.tGroundMem = {}
+  s.nStartedAt = s.nClock
 end
 
 -- Autotest: last measured path bottom offset (cm) of a remote path apply, then cleared.
@@ -2460,6 +2467,13 @@ RegionSync.Update = function(_nDeltaTime, _bSending)
   end
   while s.tDoubt[1] ~= nil and s.nClock - s.tDoubt[1].nTime > c_nDoubtWindow do
     table.remove(s.tDoubt, 1)
+  end
+  if Bridge.IsGuestResyncPending ~= nil and Bridge.IsGuestResyncPending() then
+    if next(s.tAcc) ~= nil then
+      s.tAcc = {}
+      s.bSettled = false
+    end
+    return
   end
   if next(s.tAcc) == nil then
     s.bSettled = false

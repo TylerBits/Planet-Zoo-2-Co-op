@@ -200,6 +200,10 @@ PZ2CoopManager.Shutdown = function(self)
   if BuildSync.SetUndoBlockedListener ~= nil then
     BuildSync.SetUndoBlockedListener(nil)
   end
+  Bridge.SetForgetListener(nil)
+  if Bridge.SetResyncRequestListener ~= nil then
+    Bridge.SetResyncRequestListener(nil)
+  end
   ConflictSync.SetReportListener(nil)
   ConflictSync.Reset()
   DriftSync.Reset()
@@ -352,6 +356,18 @@ PZ2CoopManager._Start = function(self)
     ConflictSync.ForgetSlot(_nSlot)
     DriftSync.ForgetSlot(_nSlot)
   end)
+  self.fnResyncRequestListener = function()
+    local nDropped = BuildSync.ResetTransient ~= nil and BuildSync.ResetTransient() or 0
+    if RegionSync.ResetTransient ~= nil then
+      RegionSync.ResetTransient()
+    end
+    if nDropped > 0 then
+      Bridge.Log("resync: dropped " .. tostring(nDropped) .. " queued pre-resync job(s) on guest request")
+    end
+  end
+  if Bridge.SetResyncRequestListener ~= nil then
+    Bridge.SetResyncRequestListener(self.fnResyncRequestListener)
+  end
   ConflictSync.SetReportListener(function(_tSlots, _sWhat)
     self:_OnDifference(_tSlots, _sWhat)
   end)
@@ -393,9 +409,40 @@ PZ2CoopManager.Activate = function(self)
   Bridge.Log("park manager Activate")
   if self.bDeactivated and self.fnBridgeHandler ~= nil then
     self.bDeactivated = false
+    local scenarioManager = self:_GetScenarioManager()
+    local sMode = scenarioManager ~= nil and tostring(scenarioManager:GetGameMode()) or "none"
+    if not Bridge.IsAllowedGameMode(sMode) then
+      self.bDisabled = true
+      Bridge.SetSyncedPark(false)
+      Bridge.Log("park manager Activate idle: game mode " .. sMode .. " is not synced")
+      return
+    end
+    self.bDisabled = false
+    self.sScenarioCode, self.sGameDifficulty, self.bIsWildArea = self:_ReadScenarioMeta(scenarioManager)
+    if Bridge.SetCrashContext ~= nil then
+      Bridge.SetCrashContext({
+        ver = Bridge.GetModVersion and Bridge.GetModVersion() or "",
+        mode = sMode or "",
+        scenario = self.sScenarioCode or "",
+        tool = "",
+      })
+    end
     s_tActive = self
     Bridge.SetSyncedPark(true)
+    SaveGuard.OnParkStart()
+    SaveGuard.SyncAutosaveState()
     Bridge.SetHandler(self.fnBridgeHandler)
+    if Bridge.SetResyncRequestListener ~= nil and self.fnResyncRequestListener ~= nil then
+      Bridge.SetResyncRequestListener(self.fnResyncRequestListener)
+    end
+    if Bridge.GetRole() == "host" and Bridge.IsPeerConnected() then
+      self.nAutoBaselineTimer = 1.5
+    elseif Bridge.GetRole() == "client" and Bridge.IsPeerConnected() then
+      Bridge.SendPacket(c_nSessionPacket, nil, {k = "session", op = "guest_ready"})
+      if Bridge.IsStrictGuest ~= nil and Bridge.IsStrictGuest() then
+        self.nGuestSpawnDelay = 0.4
+      end
+    end
   end
 end
 
@@ -404,16 +451,35 @@ PZ2CoopManager.Deactivate = function(self)
   -- Returning to StartScreenEnvironment only deactivates DarwinEnvironment (no Shutdown): release
   -- Bridge's park handler so a subsequent main-menu rejoin routes the host's save via sMenuLoad (NET-03/CAR-01).
   self.bDeactivated = true
+  self.sLoadFile = nil
+  self.nLoadAge = 0
+  self.nReturnToMenuTimer = nil
+  if self.saveJob ~= nil then
+    self:_EndSaveJob()
+  end
+  VisitorSync.ResetSnapshot()
+  MobSync.ResetSnapshot()
   if s_tActive == self then
     s_tActive = nil
   end
   Bridge.SetHandler(nil)
+  if Bridge.SetResyncRequestListener ~= nil then
+    Bridge.SetResyncRequestListener(nil)
+  end
   Bridge.SetSyncedPark(false)
 end
 
 PZ2CoopManager.ParkReset = function(self)
   Bridge.Log("park manager ParkReset")
   BuildSync.ResetSnapshot()
+  if BuildSync.ResetTransient ~= nil then
+    BuildSync.ResetTransient()
+  end
+  if RegionSync.ResetSnapshot ~= nil then
+    RegionSync.ResetSnapshot()
+  elseif RegionSync.ResetTransient ~= nil then
+    RegionSync.ResetTransient()
+  end
   WaterSync.ResetSnapshot()
   TerrainSync.ResetSnapshot()
   MobSync.ResetSnapshot()
@@ -429,6 +495,14 @@ end
 PZ2CoopManager.WorldLoad = function(self, _tLoad, _nLoadedVersion)
   Bridge.Log("park manager WorldLoad version=" .. tostring(_nLoadedVersion))
   BuildSync.ResetSnapshot()
+  if BuildSync.ResetTransient ~= nil then
+    BuildSync.ResetTransient()
+  end
+  if RegionSync.ResetSnapshot ~= nil then
+    RegionSync.ResetSnapshot()
+  elseif RegionSync.ResetTransient ~= nil then
+    RegionSync.ResetTransient()
+  end
   WaterSync.ResetSnapshot()
   TerrainSync.ResetSnapshot()
   MobSync.ResetSnapshot()
@@ -788,6 +862,15 @@ PZ2CoopManager._OnMessage = function(self, _tMsg)
   end
   if _tMsg.nType == c_nSaveLoadCommit and _tMsg.sFile ~= nil then
     self.sLoadFile, self.nLoadAge = _tMsg.sFile, 0
+    if Bridge.IsGuestResyncPending ~= nil and Bridge.IsGuestResyncPending() then
+      local nDropped = BuildSync.ResetTransient ~= nil and BuildSync.ResetTransient() or 0
+      if RegionSync.ResetTransient ~= nil then
+        RegionSync.ResetTransient()
+      end
+      if nDropped > 0 then
+        Bridge.Log("resync: dropped " .. tostring(nDropped) .. " queued pre-resync job(s) on snapshot commit")
+      end
+    end
   elseif _tMsg.nType == c_nLedgerSync then
     self:_ApplyLedger(_tMsg.tData)
   elseif _tMsg.nType == c_nSessionPacket and type(_tMsg.tData) == "table" and _tMsg.tData.k == "session" then
@@ -1005,6 +1088,12 @@ PZ2CoopManager._LoadBaseline = function(self, _sFile)
         end
       end
     end)
+  end
+  if BuildSync.ResetTransient ~= nil then
+    BuildSync.ResetTransient()
+  end
+  if RegionSync.ResetTransient ~= nil then
+    RegionSync.ResetTransient()
   end
   local parkLoadSaveManager = tGameEnv:RequireInterface("Interfaces.IParkLoadSaveManager")
   local bOk, sError = parkLoadSaveManager:RequestLoadParkFromFile(_sFile)

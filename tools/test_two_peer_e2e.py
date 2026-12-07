@@ -873,7 +873,98 @@ def main() -> int:
     assert m_guest.globals().state["returnedToStart"] == 1, "guest stayed in the world after the host went to the menu"
     assert m_host.globals().state["returnedToStart"] == 0, "host must not be sent anywhere"
 
-    print("ok: two-peer E2E (handshake+ver-mismatch, reconnect, scenarios, saveguard, host-exit kick, host-to-menu kick, speed+ToD, guest speed request, rep, avatars+emotes+props 0x12, water 0x22, staff+research+exhibit 0x30, notifications, Franchise lockout)")
+    # 10. Guest-initiated Resync drops queued pre-resync fence jobs and never replays them on first frame (ANI-02)
+    r_host = make_peer("host", "TM")
+    r_guest = make_peer("client", "AF")
+    for peer, role in ((r_host, "host"), (r_guest, "client")):
+        peer.globals().deliverEvent(py_to_lua(peer, {"event": "status", "role": role, "connected": True,
+                                                     "partner_name": "P", "partner_id": "1"}))
+        peer.globals().deliverEvent(py_to_lua(peer, {"event": "players", "self": 0 if role == "host" else 1,
+                                                     "list": [{"slot": 0, "role": "host", "id": "111", "name": "H"},
+                                                              {"slot": 1, "role": "builder", "id": "222", "name": "G"}]}))
+        peer.globals().deliverEvent(py_to_lua(peer, {"event": "peer_connected", "slot": 1 if role == "host" else 0,
+                                                     "id": "222" if role == "host" else "111", "name": "P"}))
+    pump_wire(r_host, r_guest, rounds=10)
+    r_guest.execute(r"""
+      local BuildSync = require("PZ2Coop.BuildSync")
+      local RegionSync = require("PZ2Coop.RegionSync")
+      state.staleFenceRan = 0
+      BuildSync.QueueRemote(function() state.staleFenceRan = state.staleFenceRan + 1 end, false, false, nil)
+      -- Queue a stale pre-resync fence region job and initiate guest resync.
+      Bridge.RequestHostResync()
+    """)
+    assert r_guest.globals().Bridge.IsGuestResyncPending() is True, "ANI-02: guest resync pending not set"
+    # Simulate host SaveBegin + stale echoed own fence edit + SaveLoadCommit + reload WorldLoad.
+    r_guest.execute(r"""
+      local stateTbl = rawget(_G, "__PZ2CoopBridgeState")
+      local prevUpdate = Bridge.Update
+      local function inject(tMsgs)
+        Bridge.Update = function() return tMsgs end
+        Bridge.Pump(0.03)
+        Bridge.Update = prevUpdate
+      end
+      inject({
+        {sKind = "packet", nSender = 0, nType = 5, tData = {}},
+        {sKind = "packet", nSender = 1, nType = 0x22, tData = {k = "fence", q = 1, x0 = 0, z0 = 0, x1 = 10, z1 = 10}},
+        {sKind = "packet", nSender = 0, nType = 3, sFile = "/run/PZ2Coop/rx_save.bin", tData = {}},
+        {sKind = "packet", nSender = 0, nType = 0x12, tData = {k = "session", op = "base", slot = 1, b = {0, 1}}},
+      })
+      -- Queue another stale job right before WorldLoad to prove WorldLoad drops pre-resync queued jobs too.
+      local BuildSync = require("PZ2Coop.BuildSync")
+      BuildSync.QueueRemote(function() state.staleFenceRan = state.staleFenceRan + 1 end, false, false, nil)
+      mgr:WorldLoad({}, 1)
+      Bridge.SetHandler(mgr.fnBridgeHandler)
+    """)
+    r_guest.globals().tick(10)
+    assert r_guest.globals().state["staleFenceRan"] == 0, (
+        f"ANI-02: stale pre-resync fence job replayed after snapshot reload ({r_guest.globals().state['staleFenceRan']})"
+    )
+
+    # 11. Host restarts room -> Guest returns to StartScreenEnvironment via Deactivate (no Shutdown) -> rejoins cleanly (NET-03)
+    n3_guest = make_peer("client", "AF")
+    n3_guest.globals().deliverEvent(py_to_lua(n3_guest, {"event": "status", "role": "client", "connected": True,
+                                                         "partner_name": "Host1", "partner_id": "111"}))
+    n3_guest.globals().deliverEvent(py_to_lua(n3_guest, {"event": "peer_connected", "slot": 0, "id": "111", "name": "Host1"}))
+    n3_guest.globals().Bridge.SetGuestWorld(True)
+    n3_guest.globals().tick(5)
+    assert n3_guest.globals().Bridge.IsSyncedPark() is True
+    # Return to StartScreenEnvironment: Cobra calls DarwinEnvironment:Deactivate (NOT Shutdown), then StartScreenEnvironment:Activate.
+    n3_guest.execute(r"""
+      mgr:Deactivate()
+      local startEnv = {}
+      Bridge.NoteEnvironment(startEnv, "Environments.StartScreenEnvironment", "Activate")
+    """)
+    assert n3_guest.globals().Bridge.IsSyncedPark() is False, "NET-03: Deactivate must clear IsSyncedPark"
+    assert n3_guest.globals().Bridge.HasHostZoo() is False, "NET-03: StartScreenEnvironment:Activate must clear bGuestWorld even while role=client"
+    # Disconnect from old room, join Host's reopened room, receive 0x03 SAVE_LOAD_COMMIT on start screen via real Bridge.Pump -> must route to sMenuLoad.
+    n3_guest.execute(r"""
+      local prevUpdate = Bridge.Update
+      local function inject(tMsgs)
+        Bridge.Update = function() return tMsgs end
+        Bridge.Pump(0.03)
+        Bridge.Update = prevUpdate
+      end
+      inject({
+        {sKind = "event", tData = {event = "peer_disconnected"}},
+        {sKind = "event", tData = {event = "lobby_joined"}},
+        {sKind = "event", tData = {event = "peer_connected", slot = 0, id = "111", name = "Host2"}},
+        {sKind = "packet", nSender = 0, nType = 0x03, sFile = "/run/PZ2Coop/rx_save.bin", tData = {}},
+      })
+    """)
+    menu_load = n3_guest.globals().Bridge.TakeMenuLoad()
+    assert menu_load == "/run/PZ2Coop/rx_save.bin", f"NET-03: rejoined save did not route to sMenuLoad: {menu_load}"
+    # Re-activating the reused DarwinEnvironment must restore handler, IsSyncedPark, and emit guest_ready.
+    n3_guest.execute(r"""
+      Bridge.NoteEnvironment({}, "Environments.StartScreenEnvironment", "Deactivate")
+      mgr:Activate()
+    """)
+    assert n3_guest.globals().Bridge.IsSyncedPark() is True, "NET-03: Activate did not restore IsSyncedPark"
+    n3_out = lua_to_py(n3_guest.globals().drainOutbox())
+    assert any(m["nType"] == 0x12 and '"guest_ready"' in m["json"] for m in n3_out), (
+        f"NET-03: reused DarwinEnvironment Activate did not send guest_ready: {n3_out}"
+    )
+
+    print("ok: two-peer E2E (handshake+ver-mismatch, reconnect, scenarios, saveguard, host-exit kick, host-to-menu kick, guest-resync ANI-02, menu-rejoin NET-03, speed+ToD, guest speed request, rep, avatars+emotes+props 0x12, water 0x22, staff+research+exhibit 0x30, notifications, Franchise lockout)")
     return 0
 
 

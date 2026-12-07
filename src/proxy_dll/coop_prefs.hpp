@@ -1,8 +1,8 @@
 #pragma once
 
-// The player's choices that outlive a session: banned players, players made builders,
-// streamer mode, and co-op QOL settings. Kept in <game>\PZ2Coop\coop_prefs.txt, one entry
-// per line: "ban <steamid> <name>", "builder <steamid>", "streamer", "hud_code", "opt <k> <v>".
+// The player's choices that outlive a session: banned players, explicit builder/viewer role
+// overrides, streamer mode, and co-op QOL settings. Kept in <game>\PZ2Coop\coop_prefs.txt, one entry
+// per line: "ban <steamid> <name>", "builder <steamid>", "viewer <steamid>", "streamer", "hud_code", "opt <k> <v>".
 
 #include <algorithm>
 #include <charconv>
@@ -24,6 +24,7 @@ struct CoopPrefs {
 
     std::vector<Ban> bans;
     std::vector<std::uint64_t> builders; // the host made them builders by hand
+    std::vector<std::uint64_t> viewers;  // the host demoted them to viewer by hand (overrides friends_builder / all_builder)
     bool streamer = false;
     bool hudCode = false; // streamer mode: show the room code on the HUD instead of hiding it
 
@@ -192,28 +193,50 @@ struct CoopPrefs {
 
     // False when nothing changed.
     bool setBuilder(std::uint64_t id, bool builder) {
-        const bool known = std::find(builders.begin(), builders.end(), id) != builders.end();
-        if (id == 0 || known == builder) {
+        if (id == 0) {
             return false;
         }
+        const bool inBuilders = std::find(builders.begin(), builders.end(), id) != builders.end();
+        const bool inViewers = std::find(viewers.begin(), viewers.end(), id) != viewers.end();
         if (builder) {
-            builders.push_back(id);
-        } else {
-            std::erase(builders, id);
+            if (inBuilders && !inViewers) {
+                return false;
+            }
+            std::erase(viewers, id);
+            if (!inBuilders) {
+                builders.push_back(id);
+            }
+            return true;
+        }
+        if (inViewers && !inBuilders) {
+            return false;
+        }
+        std::erase(builders, id);
+        if (!inViewers) {
+            viewers.push_back(id);
         }
         return true;
     }
 
-    // Role on joining: honours defaultRole while preserving manually promoted builders.
+    bool isDemoted(std::uint64_t id) const {
+        return std::find(viewers.begin(), viewers.end(), id) != viewers.end();
+    }
+
+    // Role on joining: explicit overrides (viewers/builders) take precedence over defaultRole.
     bool joinsAsBuilder(std::uint64_t id, bool steamFriend) const {
+        if (isDemoted(id)) {
+            return false;
+        }
+        if (std::find(builders.begin(), builders.end(), id) != builders.end()) {
+            return true;
+        }
         if (defaultRole == "all_builder") {
             return true;
         }
-        const bool promoted = std::find(builders.begin(), builders.end(), id) != builders.end();
         if (defaultRole == "all_viewer") {
-            return promoted;
+            return false;
         }
-        return steamFriend || promoted;
+        return steamFriend;
     }
 
     std::string serialize() const {
@@ -223,6 +246,9 @@ struct CoopPrefs {
         }
         for (const std::uint64_t id : builders) {
             out += "builder " + std::to_string(id) + "\n";
+        }
+        for (const std::uint64_t id : viewers) {
+            out += "viewer " + std::to_string(id) + "\n";
         }
         out += streamer ? "streamer\n" : "";
         out += hudCode ? "hud_code\n" : "";
@@ -265,14 +291,15 @@ struct CoopPrefs {
                 if (sp != std::string_view::npos && sp > 0 && sp + 1 < line.size()) {
                     p.setOption(line.substr(0, sp), line.substr(sp + 1));
                 }
-            } else if (const bool builder = line.starts_with("builder "); builder || line.starts_with("ban ")) {
-                line.remove_prefix(builder ? 8 : 4);
+            } else if (const bool builder = line.starts_with("builder "), viewer = line.starts_with("viewer ");
+                       builder || viewer || line.starts_with("ban ")) {
+                line.remove_prefix(builder ? 8 : (viewer ? 7 : 4));
                 std::uint64_t id = 0;
                 const auto [next, ec] = std::from_chars(line.data(), line.data() + line.size(), id);
                 const auto used = static_cast<std::size_t>(next - line.data());
-                if (builder) {
+                if (builder || viewer) {
                     if (ec == std::errc{} && used == line.size()) {
-                        p.setBuilder(id, true);
+                        p.setBuilder(id, builder);
                     }
                 } else if (ec == std::errc{} && (used == line.size() || line[used] == ' ')) {
                     p.ban(id, line.substr(std::min(used + 1, line.size())));

@@ -35,6 +35,7 @@ local c_nStatusInterval = 2.0 -- while the co-op screen is open
 local c_nFriendsInterval = 5.0
 local c_nDebounce = 0.3
 local c_nBusyTimeout = 20.0 -- no room/lobby/error answer by then: show an error instead of spinning
+local c_nMenuLoadTimeout = 15.0 -- host zoo received on StartScreenEnvironment but park load never left the menu (NET-03)
 
 -- The game re-runs module files during boot (package cache resets), so state lives in _G like the
 -- bridge's: the overlay is loaded once and the publish cache survives.
@@ -75,7 +76,8 @@ local UpdateOverlay = function()
     local bOk, sError = pcall(api.ui2.LoadOverlay, c_sOverlay, c_sOverlayPath)
     s.sOverlay = bOk and "loading" or "failed"
     Bridge.Log("ui overlay LoadOverlay " .. c_sOverlayPath .. ": " .. (bOk and "requested" or tostring(sError)))
-  elseif s.sOverlay == "loading" then
+  end
+  if s.sOverlay == "loading" then
     local bOk, bLoaded = pcall(api.ui2.IsOverlayLoaded, c_sOverlay)
     if not bOk then
       s.sOverlay = "failed"
@@ -83,7 +85,9 @@ local UpdateOverlay = function()
     elseif bLoaded then
       local bMapped, sError = pcall(api.ui2.MapResources, c_sOverlay)
       s.sOverlay = bMapped and "mapped" or "failed"
-      Bridge.Log("ui overlay MapResources: " .. (bMapped and "ok" or tostring(sError)))
+      local bLateMenu = bMapped and Bridge.IsStartScreenActive and Bridge.IsStartScreenActive()
+      Bridge.Log("ui overlay MapResources: " .. (bMapped and "ok" or tostring(sError)) ..
+        (bLateMenu and " (WARNING: StartScreenEnvironment already active)" or ""))
     end
   end
 end
@@ -603,13 +607,15 @@ local JoinPhase = function(_tSession, _sRole, _bBusy)
       return "waitzoo"
     elseif not tZoo.bReceived then
       return "download"
+    elseif Bridge.IsStartScreenActive and Bridge.IsStartScreenActive() then
+      return "loading"
     end
     return "joined"
   end
   return _bBusy and "connecting" or _sRole
 end
 
-local c_tWaitPhases = {connecting = true, joining = true, waitzoo = true, download = true}
+local c_tWaitPhases = {connecting = true, joining = true, waitzoo = true, download = true, loading = true}
 
 -- Everybody in the room by slot, the host first.
 local BuildPlayers = function(_Presence)
@@ -676,7 +682,13 @@ local BuildState = function()
   if sPhase ~= s.sPhase then
     s.sPhase = sPhase
     s.nPhaseSince = s.nClock
+    s.bMenuLoadTimedOut = false
     Bridge.Log("co-op phase: " .. sPhase)
+  elseif sPhase == "loading" and not s.bMenuLoadTimedOut and s.nClock - s.nPhaseSince > c_nMenuLoadTimeout then
+    s.bMenuLoadTimedOut = true
+    tSession.sError = "zoo_load_failed"
+    Bridge.Log("menu join: host zoo did not start loading within " .. c_nMenuLoadTimeout .. " s, leaving session")
+    Bridge.SendCommand("leave")
   end
   local tZoo = tSession.tZoo
   local Presence = GetPresence()

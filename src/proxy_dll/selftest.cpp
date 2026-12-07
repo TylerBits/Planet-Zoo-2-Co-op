@@ -82,18 +82,34 @@ int main(int argc, char** argv) {
                   !pz2::CoopPrefs::parse(pz2::CoopPrefs().serialize()).hostHideTags,
               "host_hide_tags round-trip");
 
-        // Role on joining: guest, unless a Steam friend or made builder before (and not made a guest since).
+        // Role on joining: explicit builder/viewer overrides persist across reload and override defaultRole (NET-04).
         pz2::CoopPrefs roles;
         check(!roles.joinsAsBuilder(5, false) && roles.joinsAsBuilder(5, true), "strangers join as guests, friends as builders");
-        check(roles.setBuilder(5, true) && !roles.setBuilder(5, true) && !roles.setBuilder(0, true) && !roles.setBuilder(6, false),
+        check(roles.setBuilder(5, true) && !roles.setBuilder(5, true) && !roles.setBuilder(0, true) && !roles.setBuilder(0, false),
               "only a new choice changes the builders");
+        check(roles.setBuilder(6, false) && !roles.setBuilder(6, false), "demoting records an explicit viewer override once");
         roles.ban(5, "x");
         roles = pz2::CoopPrefs::parse(roles.serialize());
-        check(roles.joinsAsBuilder(5, false) && !roles.joinsAsBuilder(6, false) && roles.isBanned(5), "builders survive a save");
-        check(roles.setBuilder(5, false) && !pz2::CoopPrefs::parse(roles.serialize()).joinsAsBuilder(5, false),
-              "a player made a guest again joins as a guest");
-        roles = pz2::CoopPrefs::parse("builder\nbuilder \nbuilder 0\nbuilder 7x\nbuilder 7 x\nban 8 builder 9\nbuilder 10\r\n");
-        check(roles.builders == std::vector<std::uint64_t>{10} && roles.bans.size() == 1, "bad builder lines ignored");
+        check(roles.joinsAsBuilder(5, false) && !roles.joinsAsBuilder(6, false) && !roles.joinsAsBuilder(6, true) && roles.isBanned(5),
+              "builders and demoted viewers survive a save");
+        // NET-04 lifecycle: promote -> demote -> reload prefs -> Steam friend rejoin stays viewer -> re-promote returns to builder.
+        check(roles.setBuilder(5, false), "demoting a promoted player changes prefs");
+        roles = pz2::CoopPrefs::parse(roles.serialize());
+        check(!roles.joinsAsBuilder(5, false) && !roles.joinsAsBuilder(5, true),
+              "NET-04: demoted Steam friend stays viewer after prefs reload under friends_builder");
+        roles.setOption("default_role", "all_builder");
+        check(!roles.joinsAsBuilder(5, true) && roles.joinsAsBuilder(99, false),
+              "NET-04: explicit viewer override also beats all_builder");
+        roles.setOption("default_role", "friends_builder");
+        check(roles.setBuilder(5, true), "NET-04: re-promoting demoted player changes prefs");
+        roles = pz2::CoopPrefs::parse(roles.serialize());
+        check(roles.joinsAsBuilder(5, true) && roles.joinsAsBuilder(5, false) && !roles.isDemoted(5),
+              "NET-04: re-promoted player rejoins as builder and clears viewer override");
+        roles = pz2::CoopPrefs::parse(
+            "builder\nbuilder \nbuilder 0\nbuilder 7x\nbuilder 7 x\nban 8 builder 9\nbuilder 10\r\n"
+            "viewer\nviewer \nviewer 0\nviewer 11x\nviewer 11 x\nviewer 12\r\n");
+        check(roles.builders == std::vector<std::uint64_t>{10} && roles.viewers == std::vector<std::uint64_t>{12} && roles.bans.size() == 1,
+              "bad builder and viewer lines ignored");
     }
 
     // RFC 6455 section 1.3 example.
@@ -816,6 +832,11 @@ int main(int argc, char** argv) {
         *slot(7) = pz2::kMemVersion;
         const auto hit = pz2::findMemMagic(base, 4 * kStride + 8);
         check(hit.offset == 0 && hit.stride == kStride, "magic run + stride detected");
+        check(pz2::discoveryInterval(false, std::chrono::seconds(0)) == pz2::kFastDiscoveryInterval &&
+                  pz2::discoveryInterval(false, std::chrono::seconds(29)) == pz2::kFastDiscoveryInterval &&
+                  pz2::discoveryInterval(false, std::chrono::seconds(30)) == pz2::kDiscoveryInterval &&
+                  pz2::discoveryInterval(true, std::chrono::seconds(1)) == pz2::kDiscoveryInterval,
+              "UI-01: fast initial mem_bridge discovery during boot, 5 s after adoption or window");
 
         namespace fs = std::filesystem;
         const fs::path dir = fs::temp_directory_path() / "pz2coop_selftest_mem";

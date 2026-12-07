@@ -29,7 +29,6 @@ constexpr std::size_t kSlotInTail = 12;
 constexpr std::size_t kOutData = kMemHeaderSlots + 1;
 constexpr std::size_t kInData = kOutData + kMemRingSlots;
 constexpr auto kBeatTimeout = std::chrono::seconds(8);
-constexpr auto kDiscoveryInterval = std::chrono::seconds(5);
 constexpr std::size_t kStrides[] = {16, 24, 32};
 
 std::int64_t load64(const std::uint8_t* p) {
@@ -199,18 +198,29 @@ void MemBridge::lose(const char* why, FileBridge& protocol) {
 }
 
 void MemBridge::poll(FileBridge& protocol, const FileBridge::Deliver& deliver, Clock::time_point now) {
+    if (firstPoll_ == Clock::time_point{}) {
+        firstPoll_ = now;
+    }
     if (base_ == nullptr) {
         if (gameQuitting()) {
             return; // Lua detached its table to quit; a rescan would only read memory being torn down
         }
         if (std::uint8_t* found = foundBase_.exchange(nullptr)) {
+            wasScanning_ = false;
             adopt(found, foundStride_.load());
             if (base_ != nullptr) {
+                everAdopted_ = true;
                 protocol.setExternalTransport(true);
             }
-        } else if (!scanning_.load() && now >= nextDiscovery_) {
-            nextDiscovery_ = now + kDiscoveryInterval;
-            startDiscovery();
+        } else if (!scanning_.load()) {
+            if (wasScanning_) {
+                wasScanning_ = false;
+                nextDiscovery_ = now + discoveryInterval(everAdopted_, now - firstPoll_);
+            }
+            if (now >= nextDiscovery_) {
+                wasScanning_ = true;
+                startDiscovery();
+            }
         }
         return;
     }

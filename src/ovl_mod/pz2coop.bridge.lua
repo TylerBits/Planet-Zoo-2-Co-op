@@ -341,19 +341,63 @@ Bridge.SetForgetListener = function(_fn)
   s.fnOnForget = _fn
 end
 
--- Guest: what the zoo it was just sent holds.
+-- Guest: what the zoo it was just sent holds. Also prunes any already-covered edits out of s.tHeldIn (ANI-02).
 Bridge.RaiseBase = function(_b)
   s.tRx = s.tRx or {}
+  local tFloor = s.tHeldIn ~= nil and (s.tBaseFloor or {}) or nil
   for nSlot = 0, 15 do
     local n = type(_b) == "table" and _b[nSlot + 1] or nil
-    if math.type(n) == "integer" and n > (s.tRx[nSlot] or 0) and n < 1 << 31 and nSlot ~= SelfSlot() then
-      s.tRx[nSlot] = n
+    if math.type(n) == "integer" and n >= 0 and n < 1 << 31 then
+      if tFloor ~= nil and n > (tFloor[nSlot] or 0) then
+        tFloor[nSlot] = n
+      end
+      if n > (s.tRx[nSlot] or 0) and nSlot ~= SelfSlot() then
+        s.tRx[nSlot] = n
+      end
+    end
+  end
+  if tFloor ~= nil then
+    s.tBaseFloor = tFloor
+    if #s.tHeldIn > 0 then
+      local tKeep, nDrop = {}, 0
+      for _, tMsg in ipairs(s.tHeldIn) do
+        local nSender = tMsg.nSender or 0
+        local d = tMsg.tData
+        local nFloor = tFloor[nSender] or 0
+        if IsCounted(tMsg.nType) and type(d) == "table" and math.type(d.q) == "integer" and nFloor > 0 and d.q <= nFloor then
+          nDrop = nDrop + 1
+        else
+          table.insert(tKeep, tMsg)
+        end
+      end
+      if nDrop > 0 then
+        Bridge.Log("resync: dropped " .. nDrop .. " pre-base held edit(s) already covered by snapshot")
+      end
+      s.tHeldIn = tKeep
     end
   end
 end
 
 local ResetCounts = function()
-  s.nOwnQ, s.tRx = 0, {}
+  s.nOwnQ, s.tRx, s.tBaseFloor = 0, {}, nil
+end
+
+local IsPreResyncHeld = function(_tMsg)
+  if s.sRole ~= "client" or s.bLoopback or _tMsg.sKind ~= "packet" or not IsZooEdit(_tMsg.nType, _tMsg.tData) then
+    return false
+  end
+  local nSender = _tMsg.nSender or 0
+  if s.bGuestResyncPending and s.nSelfSlot ~= nil and nSender == s.nSelfSlot then
+    return true
+  end
+  local d = _tMsg.tData
+  if s.tBaseFloor ~= nil and IsCounted(_tMsg.nType) and type(d) == "table" and math.type(d.q) == "integer" then
+    local nFloor = s.tBaseFloor[nSender] or 0
+    if nFloor > 0 and d.q <= nFloor then
+      return true
+    end
+  end
+  return false
 end
 
 -- Hands a message to the park's manager and counts the edits of others.
@@ -385,8 +429,8 @@ Bridge.SendPacket = function(_nType, _sFile, _tData)
   if _nType >= 0x20 and s.bApplying then
     return false
   end
-  if s.bLoading and not s.bLoopback and IsZooEdit(_nType, _tData) then
-    return false -- made in the zoo that is being replaced
+  if (s.bLoading or s.bGuestResyncPending) and not s.bLoopback and IsZooEdit(_nType, _tData) then
+    return false -- made in the zoo that is being replaced or resynced
   end
   local bCounted = IsCounted(_nType) and not s.bLoopback and SelfSlot() ~= nil and s.sRole ~= "none"
   if bCounted then
@@ -530,9 +574,25 @@ Bridge.RequestResync = function(_sId)
   end
 end
 
+Bridge.SetResyncRequestListener = function(_fn)
+  s.fnOnResyncRequested = _fn
+end
+
+Bridge.IsGuestResyncPending = function()
+  return s.bGuestResyncPending == true
+end
+
 -- Guest Co-op menu "Resync": asks the host for the join-time snapshot. Solo test: it loops back to this host.
+-- Drops queued local pre-resync edits and suppresses outgoing zoo edits until the snapshot reloads (ANI-02).
 Bridge.RequestHostResync = function()
   if (s.sRole == "client" and s.bPeerConnected == true) or s.bLoopback then
+    if s.sRole == "client" and not s.bLoopback then
+      s.bGuestResyncPending = true
+      s.nGuestResyncAge = 0
+      if s.fnOnResyncRequested ~= nil then
+        pcall(s.fnOnResyncRequested)
+      end
+    end
     Bridge.SendPacket(c_nPresenceAvatar, nil, {k = "session", op = "resync_request"})
   end
 end
@@ -962,7 +1022,8 @@ Bridge.NoteEnvironment = function(_tEnvironment, _sPrototypeModule, _sEvent)
     s.tLiveEnvironments[_tEnvironment] = {sPrototype = _sPrototypeModule, bActive = _sEvent ~= "Deactivate"}
   end
   -- Returning to the main menu unloads the host's world, restoring normal saving/autosaving for solo play.
-  if _sPrototypeModule == "Environments.StartScreenEnvironment" and _sEvent == "Activate" and s.sRole ~= "client" then
+  if _sPrototypeModule == "Environments.StartScreenEnvironment" and _sEvent == "Activate" then
+    -- At the main menu we are never inside a host's park (resets stale bGuestWorld across rejoins, NET-03).
     s.bGuestWorld = false
     -- A host back at the main menu keeps the room open (loading a zoo sends it to the friend again), but the
     -- friend must not stay in a world nobody hosts any more.
@@ -1013,6 +1074,11 @@ Bridge.SetHandler = function(_fnHandler)
   if _fnHandler ~= nil then
     s.bLoading = false
     s.bHeldInReady = s.tHeldIn ~= nil -- the host's zoo is up; Pump hands the waiting edits over
+    if s.tHeldIn == nil then
+      s.bGuestResyncPending = false
+      s.nGuestResyncAge = 0
+      s.tBaseFloor = nil
+    end
   end
 end
 
@@ -1024,6 +1090,9 @@ local DropHeldIn = function(_sWhy)
   s.bHeldInReady = false
   s.bTransfer = false
   s.bLoading = false
+  s.bGuestResyncPending = false
+  s.nGuestResyncAge = 0
+  s.tBaseFloor = nil
 end
 
 -- Details for the co-op screen (pz2coop.ui.lua); role/connected stay in s.sRole / s.bPeerConnected.
@@ -1470,9 +1539,13 @@ local OnSaveBegin = function(_tData)
     s.tHeldIn = s.tHeldIn or {}
     s.nHeldMark = #s.tHeldIn -- what waits for an earlier save stays until this one is complete
     s.nHeldInAge = 0
+    s.tBaseFloor = nil
     s.bTransfer = true
   elseif s.bTransfer then
     s.bTransfer = false
+    s.bGuestResyncPending = false
+    s.nGuestResyncAge = 0
+    s.tBaseFloor = nil
     if not (s.bGuestWorld or s.bLoading) then
       FailJoin("the host could not send its zoo")
       return
@@ -1486,21 +1559,30 @@ local OnSaveBegin = function(_tData)
   end
 end
 
--- Guest: a complete save arrived. Held edits it contains are dropped: those from before its fence, and the host's own
--- (the host holds its edits from the save on, so whatever came from it before the save is in it).
+-- Guest: a complete save arrived. Held edits it contains are dropped: those from before its fence, the host's own
+-- (the host holds its edits from the save on, so whatever came from it before the save is in it), and any pre-resync
+-- own edits from a guest-initiated resync (ANI-02).
 local OnSaveArrived = function()
   s.bViewerTold = false
-  local tKeep = {}
+  local tKeep, nDropPreResync = {}, 0
   for i = (s.bTransfer and s.nHeldMark or #(s.tHeldIn or {})) + 1, #(s.tHeldIn or {}) do
-    if (s.tHeldIn[i].nSender or 0) ~= 0 then
-      table.insert(tKeep, s.tHeldIn[i])
+    local tMsg = s.tHeldIn[i]
+    if (tMsg.nSender or 0) == 0 then
+      -- host pre-save edit: already in the save
+    elseif IsPreResyncHeld(tMsg) then
+      nDropPreResync = nDropPreResync + 1
+    else
+      table.insert(tKeep, tMsg)
     end
+  end
+  if nDropPreResync > 0 then
+    Bridge.Log("resync: dropped " .. nDropPreResync .. " pre-resync edit(s) on snapshot arrival")
   end
   s.tHeldIn = tKeep
   s.nHeldInAge = 0
   s.bHeldInReady = false
   s.bTransfer = false
-  if s.fnHandler == nil then
+  if s.fnHandler == nil or Bridge.IsStartScreenActive() then
     Bridge.BeginLoad() -- at the main menu, or still loading an earlier save; a park's manager does it itself
   end
 end
@@ -1559,16 +1641,38 @@ Bridge.Pump = function(_nDeltaTime)
   else
     s.sClientWaitPhase, s.nClientPhaseAge = nil, 0
   end
+  if s.bGuestResyncPending and not s.bTransfer and not s.bLoading then
+    s.nGuestResyncAge = (s.nGuestResyncAge or 0) + (_nDeltaTime or 0)
+    if s.nGuestResyncAge > 8.0 then
+      s.bGuestResyncPending = false
+      s.nGuestResyncAge = 0
+      Bridge.Log("resync: guest resync request timed out waiting for host snapshot")
+    end
+  end
   if s.tHeldIn ~= nil then
     s.nHeldInAge = s.nHeldInAge + _nDeltaTime
     if s.bHeldInReady and s.fnHandler ~= nil and not s.bTransfer then
       local tHeld = s.tHeldIn
+      local tReplay, nDropPreResync = {}, 0
+      for _, tMsg in ipairs(tHeld) do
+        if IsPreResyncHeld(tMsg) then
+          nDropPreResync = nDropPreResync + 1
+        else
+          table.insert(tReplay, tMsg)
+        end
+      end
       s.tHeldIn = nil
       s.bHeldInReady = false
-      if #tHeld > 0 then
-        Bridge.Log("join: zoo is up, applying " .. #tHeld .. " edit(s) received while it loaded")
+      s.bGuestResyncPending = false
+      s.nGuestResyncAge = 0
+      s.tBaseFloor = nil
+      if nDropPreResync > 0 then
+        Bridge.Log("resync: dropped " .. nDropPreResync .. " stale pre-resync held edit(s) before first frame")
       end
-      for _, tMsg in ipairs(tHeld) do
+      if #tReplay > 0 then
+        Bridge.Log("join: zoo is up, applying " .. #tReplay .. " edit(s) received while it loaded")
+      end
+      for _, tMsg in ipairs(tReplay) do
         tMsg.bReplay = true
         Dispatch(tMsg)
       end
@@ -1589,7 +1693,11 @@ Bridge.Pump = function(_nDeltaTime)
         Bridge.Log("refused packet type " .. tostring(tMsg.nType) .. " from player " .. tostring(tMsg.nSender))
       end
     elseif bHold then
-      table.insert(tHold, tMsg)
+      if tHold == s.tHeldIn and IsPreResyncHeld(tMsg) then
+        Bridge.Log("resync: dropped stale pre-resync edit while snapshot loading")
+      else
+        table.insert(tHold, tMsg)
+      end
     elseif tMsg.sKind == "event" then
       TrackSession(tMsg.tData)
       if tMsg.tData.event == "error" and tMsg.tData.code == "zoo_transfer_failed" and s.sRole == "client" then
