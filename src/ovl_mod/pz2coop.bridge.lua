@@ -1176,6 +1176,9 @@ local TrackSession = function(_tEvent)
     if type(_tEvent.default_privacy) == "string" then p.default_privacy = _tEvent.default_privacy end
     if type(_tEvent.default_role) == "string" then p.default_role = _tEvent.default_role end
     if type(_tEvent.speed_control) == "string" then p.speed_control = _tEvent.speed_control end
+  elseif sEvent == "update" then
+    -- Newest released version from latest.json (version.dll update_check.cpp); "" = check failed.
+    tSession.sLatestVersion = type(_tEvent.latest) == "string" and _tEvent.latest or ""
   elseif sEvent == "friends" then
     tSession.bFriendsAvailable = _tEvent.available == true
     tSession.tFriends = type(_tEvent.list) == "table" and _tEvent.list or {}

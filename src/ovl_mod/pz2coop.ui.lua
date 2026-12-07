@@ -399,6 +399,13 @@ local c_tCommands = {
       Vehicles.SyncSpeedSetting()
     end
   end,
+  -- Main menu update popup (JoinFriends.js): version.dll fetches once per game run and answers each ask.
+  update_check = function()
+    Bridge.SendCommand("update_check")
+  end,
+  open_update = function()
+    Bridge.SendCommand("open_update")
+  end,
   copy = function()
     local sCode = Bridge.GetSession().sCode
     if sCode ~= nil then
@@ -691,6 +698,8 @@ local BuildState = function()
     error = tSession.sError,
     version = Bridge.GetModVersion and Bridge.GetModVersion() or nil,
     versionMismatch = Bridge.GetVersionMismatch and Bridge.GetVersionMismatch() or nil,
+    -- Hidden during autotests so the popup never covers a scripted run.
+    latestVersion = rawget(global, "__PZ2CoopAutotestState") == nil and tSession.sLatestVersion or nil,
     friendsAvailable = tSession.bFriendsAvailable,
     friends = tFriends,
     dev = (function()

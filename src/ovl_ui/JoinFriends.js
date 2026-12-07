@@ -52,6 +52,47 @@ export function joinPill(json) {
     return { text: `${count} Online`, live: count > 0 };
 }
 
+// latest (latest.json via version.dll) is a newer release than current, semver order:
+// 0.5.1-beta.2 < 0.5.1-beta.10 < 0.5.1 < 0.5.2. Anything unparsable is never newer.
+export function isNewerVersion(latest, current) {
+    const parse = (v) => {
+        const m = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+.*)?$/.exec(typeof v === 'string' ? v.trim() : '');
+        return m ? { nums: [Number(m[1]), Number(m[2]), Number(m[3])], pre: m[4] ? m[4].split('.') : [] } : null;
+    };
+    const a = parse(latest);
+    const b = parse(current);
+    if (!a || !b) {
+        return false;
+    }
+    for (let i = 0; i < 3; i++) {
+        if (a.nums[i] !== b.nums[i]) {
+            return a.nums[i] > b.nums[i];
+        }
+    }
+    if (a.pre.length === 0 || b.pre.length === 0) {
+        return a.pre.length === 0 && b.pre.length > 0;
+    }
+    for (let i = 0; i < Math.max(a.pre.length, b.pre.length); i++) {
+        const x = a.pre[i];
+        const y = b.pre[i];
+        if (x === undefined || y === undefined) {
+            return y === undefined;
+        }
+        if (x !== y) {
+            const xn = /^\d+$/.test(x);
+            const yn = /^\d+$/.test(y);
+            if (xn && yn) {
+                return Number(x) > Number(y);
+            }
+            return xn !== yn ? yn : x > y;
+        }
+    }
+    return false;
+}
+
+// Version whose popup was closed: survives the card remounting each time the main menu comes back.
+let dismissedUpdate = '';
+
 export class JoinFriendsCard extends preact.Component {
     _dataHelper = new DataStoreHelper();
     state = { open: false };
@@ -59,6 +100,7 @@ export class JoinFriendsCard extends preact.Component {
         bindDSPropsToState(this, UI_CONTEXT, this._dataHelper, 'pz2coopState');
         this._dataHelper.getAllPropertiesNow();
         send('watch', 'on');
+        send('update_check');
     }
     componentWillUnmount() {
         this._dataHelper.clear();
@@ -70,6 +112,7 @@ export class JoinFriendsCard extends preact.Component {
         const s = known ? parseCoopState(state.pz2coopState) : {};
         const pill = known ? joinPill(state.pz2coopState) : { text: 'Offline', live: false };
         const disconnectText = s.disconnectReason ? (ERRORS[s.disconnectReason] ?? `Disconnected from co-op (${s.disconnectReason}).`) : null;
+        const update = !disconnectText && !state.open && s.latestVersion !== dismissedUpdate && isNewerVersion(s.latestVersion, s.version) ? s.latestVersion : null;
         return preact.h("div", { className: classNames('JoinFriends_card', { fill: props.fill }) },
             preact.h(ImageButton, { rootClassName: 'HomeButtons_button', showLabelCuts: true, modifiers: 'secondary leftAlign joinFriends HomeButtons autoHeightLabel mediumLabel', labelIcon: ICON.people, label: literal('Join Friends'), disabled: !known, onSelect: this.open, imageChildren: [
                     preact.h("div", { className: 'JoinFriends_glyph', key: 'glyph' },
@@ -93,12 +136,35 @@ export class JoinFriendsCard extends preact.Component {
                         { label: literal('OK'), modifiers: 'white', focusable: false, inputName: InputName.Select, onSelect: this.dismissDisconnect },
                     ],
                 }),
+            update &&
+                preact.h(DialogContainer, {
+                    controlContextName: 'UI_PZ2CoopUpdateNotice',
+                    focusModulePriority: ProjectModuleFocusPriority.GameDialog,
+                    focusBarrier: Focus.Barrier.Input_Hover_Spatial,
+                    header: literal('Co-op Mod Update Available'),
+                    headerIcon: ICON.warning,
+                    primaryLabel: literal(`PZ2 Co-op ${formatModVersion(update)} is out (you have ${formatModVersion(s.version)}). Download it from Nexus Mods, and make sure your friends update too.`),
+                    onMouseDownBackground: this.dismissUpdate,
+                    onClose: this.dismissUpdate,
+                    items: [
+                        { label: literal('Open Nexus Mods'), modifiers: 'white', focusable: false, inputName: InputName.Select, onSelect: this.openUpdate },
+                        { label: literal('Later'), focusable: false, inputName: InputName.Cancel, onSelect: this.dismissUpdate },
+                    ],
+                }),
             state.open &&
                 preact.h(Layer, { darkenBackground: true, onMouseDownBackground: this.close },
                     preact.h(JoinFriendsModal, { focusableIfEmpty: true, focusBarrier: Focus.Barrier.Input_Hover_Spatial, focusModulePriority: ProjectModuleFocusPriority.SaveLoadMenu, coopState: state.pz2coopState, onClose: this.close })));
     }
     dismissDisconnect = () => {
         send('dismiss_disconnect');
+    };
+    dismissUpdate = () => {
+        dismissedUpdate = parseCoopState(this.state.pz2coopState).latestVersion;
+        this.forceUpdate();
+    };
+    openUpdate = () => {
+        send('open_update');
+        this.dismissUpdate();
     };
     open = () => {
         this.setState({ open: true });

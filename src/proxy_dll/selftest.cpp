@@ -8,6 +8,7 @@
 #include "mem_bridge.hpp"
 #include "spsc_queue.hpp"
 #include "steam_p2p.hpp"
+#include "update_check.hpp"
 #include "ui_overlay.hpp"
 #include "vehicle_patch.hpp"
 
@@ -99,6 +100,9 @@ int main(int argc, char** argv) {
 
     check(pz2::jsonGetString(R"({"cmd" : "join", "code":"PZ-abc123"})", "code") == "PZ-abc123", "json string field");
     check(pz2::jsonGetString(R"({"cmd":"host"})", "code").empty(), "json missing field");
+    check(pz2::parseLatestVersion(R"({"version": "0.5.2-beta.1"})") == "0.5.2-beta.1", "update manifest version");
+    check(pz2::parseLatestVersion(R"({"version":"0.5<script>"})").empty(), "update manifest rejects odd chars");
+    check(pz2::parseLatestVersion("<html>404</html>").empty(), "update manifest rejects non-json");
     check(pz2::jsonQuote("Sam") == "\"Sam\"", "jsonQuote plain");
     check(pz2::jsonQuote("a\"b\\c\n") == "\"a\\\"b\\\\c \"", "jsonQuote escapes quote, backslash, control");
     check(pz2::jsonQuote(nullptr) == "\"\"", "jsonQuote null");

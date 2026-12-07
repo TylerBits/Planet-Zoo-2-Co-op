@@ -5,6 +5,7 @@
 #include "mem_bridge.hpp"
 #include "spsc_queue.hpp"
 #include "steam_p2p.hpp"
+#include "update_check.hpp"
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -13,6 +14,7 @@
 #include <wincrypt.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cstring>
@@ -123,6 +125,7 @@ public:
             pollExploreHotkey();
             pumpMessages();
             forwardIncoming();
+            pollUpdateCheck();
             outgoing_.flush();
         }
     }
@@ -147,6 +150,14 @@ private:
             }
             if (cmd == "clipboard") {
                 copyToClipboard(data);
+                return;
+            }
+            if (cmd == "update_check") {
+                startUpdateCheck();
+                return;
+            }
+            if (cmd == "open_update") {
+                openUpdatePage();
                 return;
             }
             if (cmd.empty()) {
@@ -183,6 +194,32 @@ private:
 #endif
             files_.forward(*msg);
         }
+    }
+
+    // Main menu asks once per Lua start; the manifest is fetched once per game run on a worker thread.
+    void startUpdateCheck() {
+        updateWanted_ = true;
+        if (!updateStarted_) {
+            updateStarted_ = true;
+            std::thread([this] {
+                updateLatest_ = fetchLatestVersion();
+                updateDone_.store(true, std::memory_order_release);
+            }).detach();
+        }
+    }
+
+    // {"event":"update","latest":"<version or empty>"} to Lua once the fetch has finished.
+    void pollUpdateCheck() {
+        if (!updateWanted_ || !updateDone_.load(std::memory_order_acquire)) {
+            return;
+        }
+        updateWanted_ = false;
+        diagLog("update check: latest " + (updateLatest_.empty() ? std::string("unknown") : updateLatest_));
+        const std::string json = R"({"event":"update","latest":")" + updateLatest_ + "\"}";
+        NetMessage msg;
+        msg.kind = MsgKind::Json;
+        msg.data.assign(json.begin(), json.end());
+        files_.forward(msg);
     }
 
     // Copy button of the co-op screen: Lua sends {"cmd":"clipboard","text":"PZ-xxxxxx"}.
@@ -685,6 +722,10 @@ private:
     MemBridge mem_;    // shared Lua-table transport
     HWND clipWindow_ = nullptr;
     std::string roomCode_;
+    bool updateWanted_ = false;
+    bool updateStarted_ = false;
+    std::atomic<bool> updateDone_{false};
+    std::string updateLatest_; // written by the worker before updateDone_
     Clock::time_point nextAutotest_ = Clock::now();
     bool exploreKeyDown_ = false;
 };
