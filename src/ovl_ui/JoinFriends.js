@@ -208,7 +208,7 @@ export const JoinFriendsModal = Focusable.decorate(class JoinFriendsModal extend
         const ver = formatModVersion(s.version);
         const subHeader = ver ? `Join a friend's zoo · ${ver}` : "Join a friend's zoo";
         return (preact.h(SpecialModal, { rootClassName: classNames('JoinFriends_modal', props.rootClassName), headerIcon: ICON.people, header: literal('Join Friends'), subHeader: literal(subHeader), onClose: props.onClose },
-            preact.h(ScrollPane, { rootClassName: 'CoopMenu_scroll', contentClassName: 'CoopMenu_body', scrollBarPolicy: Policy.OnDemand, hasGlobalInput: true },
+            preact.h(ScrollPane, { rootClassName: 'CoopMenu_scroll', contentClassName: 'CoopMenu_body', scrollBarPolicy: Policy.OnDemand, hasGlobalInput: true, upInput: InputName.Right_Thumbstick_Up, downInput: InputName.Right_Thumbstick_Down },
                 status &&
                     preact.h(StatusPanel, { status, live: s.role === 'client' && s.phase === 'joined' },
                         preact.h(Button, { label: literal('Cancel'), modifiers: 'autoWidth white', onSelect: () => send('leave') })),
