@@ -43,6 +43,9 @@ local c_nNearM = 25.0
 local c_nScanPerFrame = 300
 local c_nWakeDur = 0.2
 local c_nSwapCooldown = 0.5
+-- A pool rebuild reads every visitor (13 ms for 1,129 in a Career zoo, live 2026-12-07); at 0.5 s it cost ~0.9 ms a
+-- frame there. Stale spots only pick a less near stand-in: the body is drawn at the host's pose either way.
+local c_nSwapPoolS = 5.0
 local c_nSnapM = 8.0
 local c_nAnimInterval = 0.5
 local c_nMaxCrowd = 100000
@@ -150,10 +153,11 @@ local ListVisitors = function(_tWorld)
   return tOut
 end
 
--- The visible body (nil when it is not loaded).
-local BodyOf = function(_tWorld, _nEnt)
+-- The visible body (nil when it is not loaded). _nKnown: the body found last frame, whose transform needs no new check
+-- (one engine call less per shown visitor and frame).
+local BodyOf = function(_tWorld, _nEnt, _nKnown)
   local bOk, nVis = pcall(_tWorld.guests.GetGuestVisualEntityID, _tWorld.guests, _nEnt)
-  if not bOk or type(nVis) ~= "number" or nVis == 0 or not _tWorld.transform:HasTransform(nVis) then
+  if not bOk or type(nVis) ~= "number" or nVis == 0 or (nVis ~= _nKnown and not _tWorld.transform:HasTransform(nVis)) then
     return nil
   end
   return nVis
@@ -423,7 +427,7 @@ end
 -- The engine sets its own clip only when the visitor's activity changes, so ours is repeated twice a second.
 local SetClip = function(_m, _nVis, _bMoving, _nSpeed)
   local nRate = _bMoving and math.max(0.6, math.min(1.6, Round(_nSpeed / c_nWalkMps * 5) / 5)) or 1.0
-  local sClip = _m.sPrefix .. (_bMoving and "$WalkBase" or "$StandBaseIdle01")
+  local sClip = _bMoving and _m.sWalk or _m.sStand
   if sClip ~= _m.sClip or nRate ~= _m.nRate or s.nClock >= _m.nAnimAt then
     api.animationcontrol.SetBaseAnimation(_nVis, sClip, nRate, false, 0.0, true)
     if sClip == _m.sClip and nRate ~= _m.nRate then
@@ -492,6 +496,7 @@ local Bind = function(_m, _tLocal)
   Release(_m, false)
   _m.nEnt = _tLocal.nEnt
   _m.sPrefix = c_tAge[_m.nAge] .. (_m.nGender == 1 and "F" or "M")
+  _m.sWalk, _m.sStand = _m.sPrefix .. "$WalkBase", _m.sPrefix .. "$StandBaseIdle01" -- built once, not every frame
   _m.sClip, _m.nRate, _m.nAnimAt, _m.nSimSpeed = nil, nil, 0, 0
   s.tBound[_tLocal.nEnt] = _m.h
 end
@@ -671,12 +676,20 @@ local TryHotSwap = function(_tWorld, _m)
     return nil
   end
   _m.nSwapAt = s.nClock + c_nSwapCooldown
-  if s.tSwapPool == nil or s.nClock - s.nSwapPoolAt >= c_nSwapCooldown then
+  if s.tSwapPool == nil or s.nClock - s.nSwapPoolAt >= c_nSwapPoolS then
     local tPool = {}
     for _, nEnt in ipairs(ListVisitors(_tWorld)) do
       if s.tBound[nEnt] == nil then
-        local t = Describe(_tWorld, nEnt)
-        if t ~= nil then
+        -- Only what the pick below reads (no name or heading: Describe costs twice as much); a body is checked at the pick.
+        local bOk, t = pcall(function()
+          local d = _tWorld.guests:GetGuestData(nEnt)
+          if c_tAge[d.nAge] == nil then
+            return nil
+          end
+          local p = _tWorld.transform:CalculateWorldTransform(nEnt):GetPos()
+          return {nEnt = nEnt, nAge = d.nAge, nGender = d.nGender == 1 and 1 or 0, x = p:GetX(), z = p:GetZ()}
+        end)
+        if bOk and t ~= nil then
           table.insert(tPool, t)
         end
       end
@@ -716,7 +729,7 @@ local Step = function(_tWorld, _m)
   if not _m.bReached then
     _m.trShow = nil
   end
-  local nVis = _m.nEnt ~= nil and BodyOf(_tWorld, _m.nEnt) or nil
+  local nVis = _m.nEnt ~= nil and BodyOf(_tWorld, _m.nEnt, _m.nVis) or nil
   if nVis == nil then
     _m.nVis = nil
     if _m.nEnt ~= nil then

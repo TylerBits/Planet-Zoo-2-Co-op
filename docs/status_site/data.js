@@ -730,7 +730,7 @@ window.STATUS={
      "state": "Live 2-PC + Offline",
      "kind": "w",
      "pct": 85,
-     "note": "Beta 0.5 2-PC verified; spawner arrives open (live solo); outfits & spawning native-only (Rule 7)",
+     "note": "Beta 0.5 2-PC verified; visitor_sync_career live 9/9 (Career zoo); spawner arrives open (live solo); outfits & spawning native-only (Rule 7)",
      "done": [
       "Verified between two real Steam PCs.",
       "Passes offline unit / E2E tests.",
@@ -739,7 +739,8 @@ window.STATUS={
       "Known limits (Rule 7): vanilla Lua has no visitor-spawn call, so the guest shows only visitors its own sim spawned (stand-ins by age+gender).",
       "Per-guest clothing/avatar is native-only (only the climate-wide guests:SetOutfit), so stand-ins wear their own outfits.",
       "visitor_sync_career loads CAREER_0_Career_Zoo_01_01 (1,129 visitors.",
-      "The test zoo gets none): 8/9 PASS 2026-12-07, vs_cost 2.09 ms/frame for 200 shown over the 2.0 ms budget (1.4 ms in the small zoo of 2026-11-30).",
+      "The test zoo gets none): 9/9 PASS 2026-12-07 (200 shown, 2.11 ms/frame = 10.5 us each.",
+      "vs_cost budget is now 12 us per shown visitor, user-approved: the old 2.0 ms total came from a small zoo at 1.4 ms).",
       "Swap pool rebuilt every 5 s instead of 0.5 s, one engine call less per shown visitor."
      ],
      "left": [
