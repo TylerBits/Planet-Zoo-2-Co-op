@@ -334,6 +334,23 @@ def main() -> int:
     assert hs_g.globals().clip(52)[0] == "AM$WalkBase", hs_g.globals().clip(52)
     assert near(hs_g.globals().shown(52)[0], 10.2, 0.03), hs_g.globals().shown(52)
 
+    # A stand-in stuck in a shop with nobody to swap to retries every 0.5 s, but the pool of free visitors (a read of
+    # every visitor: 13 ms for 1,129 in a Career zoo, live 2026-12-07) is rebuilt at most every 5 s.
+    hs_g.globals().add(53, 2, 1, "Female_00003", "00003", 200, 0)
+    hs_g.globals().add(54, 2, 1, "Female_00004", "00004", 210, 0)
+    hs_g.execute("""
+      dataCalls = 0
+      local g = api.world.GetWorldAPIs().guests
+      local f = g.GetGuestData
+      g.GetGuestData = function(...) dataCalls = dataCalls + 1 return f(...) end
+      visitors[52].novis = true
+    """)
+    hs_g.globals().tick(40)
+    assert hs_g.globals().V.GetEntity(1) == 52, "swapped to a visitor of another gender"
+    assert 1 <= hs_g.globals().dataCalls <= 4, f"swap pool rebuilt too often: {hs_g.globals().dataCalls} visitor reads in 4 s"
+    hs_g.execute("visitors[52].novis = nil")
+
+
     # Time-sliced crowd scan: 750 visitors must spread across 3 ticks (<= 300 scanned on tick 1) and deliver full roster
     ts_h, ts_g = peer("host"), peer("client")
     for i in range(1, 751):
