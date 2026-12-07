@@ -143,7 +143,7 @@ export class JoinFriendsCard extends preact.Component {
                     focusBarrier: Focus.Barrier.Input_Hover_Spatial,
                     header: literal('Co-op Mod Update Available'),
                     headerIcon: ICON.warning,
-                    primaryLabel: literal(`PZ2 Co-op ${formatModVersion(update)} is out (you have ${formatModVersion(s.version)}). Download it from Nexus Mods, and make sure your friends update too.`),
+                    primaryLabel: literal(`PZ2 Co-op ${formatModVersion(update)} is out (you have ${formatModVersion(s.version)}). Download it from Nexus Mods.`),
                     onMouseDownBackground: this.dismissUpdate,
                     onClose: this.dismissUpdate,
                     items: [
