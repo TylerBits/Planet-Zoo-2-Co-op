@@ -135,6 +135,9 @@ def test_flaky_means_same_build_mixed() -> None:
         run("build_water", True, "c1")
         run("build_water", False, "c1")
         run("build_water", True, "c1")
+        # A test-module fix (same mod code, new test hash) is a new build, not a flake.
+        run("mob_sync", False, "e1", test_hash="t1")
+        run("mob_sync", True, "e1", test_hash="t2")
         # Newest full run failed on a new build: failing, not flaky.
         run("players", True, "d1")
         run("players", False, "d2")
@@ -143,6 +146,7 @@ def test_flaky_means_same_build_mixed() -> None:
         assert plans["avatar_ui"]["full_runs"] == 6 and plans["avatar_ui"]["pass_rate"] == 50.0, plans["avatar_ui"]
         assert plans["build_water"]["flaky"] and not plans["build_water"]["failing"], plans["build_water"]
         assert plans["players"]["failing"] and not plans["players"]["flaky"], plans["players"]
+        assert not plans["mob_sync"]["flaky"] and not plans["mob_sync"]["failing"], plans["mob_sync"]
         status = al.one_line_status(tmp) or ""
         assert "flaky: build_water" in status and "avatar_ui" not in status and "failed: players" in status, status
     finally:

@@ -126,6 +126,7 @@ def record_live_run(
     signatures: list[tuple[str, int, int]] | None = None,
     crashes: list[str] | None = None,
     mod_hash: str | None = None,
+    test_hash: str | None = None,
 ) -> dict[str, Any]:
     rec: dict[str, Any] = {
         "ts": _utc_now(),
@@ -146,6 +147,7 @@ def record_live_run(
         "signatures": [{"sig": s, "count": int(n)} for s, n, _ in (signatures or [])],
         "crashes": list(crashes or []),
         "mod_hash": mod_hash,
+        "test_hash": test_hash,
     }
     append_jsonl(_history_path(root, LIVE_HISTORY_REL), rec)
     return rec
@@ -570,8 +572,11 @@ def analyze(root: pathlib.Path) -> dict[str, Any]:
         # and a failure on an older build says nothing about the current one.
         full = [r for r in rows if not r.get("case") and not r.get("hot")]
         recent = full[-RECENT_FULL_RUNS:]
-        newest_hash = full[-1].get("mod_hash") if full else None
-        newest = [r for r in full if newest_hash and r.get("mod_hash") == newest_hash]
+        # A build is mod code and test modules together (an at_*.lua fix is not part of mod_hash); runs recorded before
+        # test_hash existed have it as None.
+        build = lambda r: (r.get("mod_hash"), r.get("test_hash"))  # noqa: E731
+        newest_hash = build(full[-1]) if full and full[-1].get("mod_hash") else None
+        newest = [r for r in full if newest_hash and build(r) == newest_hash]
         retries = sum(int(r.get("retries") or 0) for r in rows)
 
         # Prefer plan_s (boot-independent test logic time) for regression checks; fall back to cold wall_s

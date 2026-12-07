@@ -680,6 +680,7 @@ def run_single_plan(
                 signatures=sigs,
                 crashes=[d.name for d in new_dumps],
                 mod_hash=mod_hash,
+                test_hash=(meta or {}).get("test_hash") or verify_gate.compute_test_hash(ROOT),
             )
             if all_ok:
                 autotest_learn.auto_learn_on_pass(ROOT, plan, mod_hash=mod_hash)
