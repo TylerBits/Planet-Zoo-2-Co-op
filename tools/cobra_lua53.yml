@@ -1,0 +1,34 @@
+---
+# Custom stripped Lua 5.3 standard library for Planet Zoo 2 (Cobra Engine) module() files.
+# Deliberately omits bare Lua 5.3 globals (pairs, ipairs, next, tostring, tonumber, type,
+# pcall, xpcall, error, assert, select, table, string, math, coroutine, os, io) so selene
+# flags any uncaptured standard global; Cobra modules must bind `local pairs = global.pairs`.
+globals:
+  global:
+    any: true
+  api:
+    any: true
+  module:
+    args:
+      - type: any
+        required: false
+  require:
+    args:
+      - type: string
+  tryrequire:
+    args:
+      - type: string
+  Mutators:
+    any: true
+  Vector3:
+    any: true
+  Vector2:
+    any: true
+  TransformQ:
+    any: true
+  Quaternion:
+    any: true
+  Matrix44:
+    any: true
+  Trace:
+    any: true

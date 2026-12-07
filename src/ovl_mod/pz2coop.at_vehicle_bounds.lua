@@ -406,6 +406,7 @@ local StepVBDrive = function()
       end
       vb.nVehicle = vb.nPendingVeh
       vb.nPendingVeh = nil
+      vb.tOldVeh = vb.tOldVeh or {}; vb.tOldVeh[vb.phase] = vb.nVehicle -- TEMP probe
       vb.nSpawnedPhase = vb.phase
       BaseUIMode.SetNewMode("DriveVehicle", {nVehicle = vb.nVehicle, bThirdPersonCamera = true})
       vb.nEnterAt = s.nStageTime
@@ -460,6 +461,62 @@ local StepVBDrive = function()
       end
     end
     vb.prevSpeedZ = vz
+    if (vb.phase == 4 or vb.phase == 6) and nElapsed > 0.3 and ((vb.tHit or {})[vb.phase] or 0) < 4 and (vb.prevSpd or 0) - spd > 1.0 and vz < vb.wallZ + 3.0 then -- TEMP probe: what did the car hit
+      vb.tHit = vb.tHit or {}; vb.tHit[vb.phase] = (vb.tHit[vb.phase] or 0) + 1
+      local tOut = {}
+      pcall(function()
+        local p = api.physics
+        local nPhys = api.entity.FindEntityByName("MainPhysicsWorld")
+        for _, k in ipairs({"Flag_Building", "Flag_Scenery", "Flag_NonStaticScenery", "Flag_Prop", "Flag_HabitatBoundary",
+            "Flag_Animal", "Flag_Car_OffTrack", "Flag_FirstPersonObstruction", "Flag_Facility", "Flag_Landscape", "Flag_Path"}) do
+          local tHits = type(p[k]) == "number" and p.IntersectSphere(nPhys, Vector3:new(vx, vy + 0.8, vz + 2.0), 1.6, p[k])
+          if type(tHits) == "table" then
+            for _, h in pairs(tHits) do
+              local nId = type(h) == "table" and (h.nEntityID or h.entityID) or h
+              if nId ~= vb.nVehicle then
+                local bN, sN = pcall(api.entity.GetName, nId)
+                tOut[#tOut + 1] = string.sub(k, 6) .. ":" .. tostring(nId) .. "=" .. tostring(bN and sN)
+              end
+            end
+          end
+        end
+      end)
+      Log(string.format("vb_hit[p%d] t=%.2f x=%.2f y=%.2f z=%.2f spd %.2f->%.2f %s", vb.phase, nElapsed, vx, vy, vz,
+        vb.prevSpd or 0, spd, #tOut > 0 and table.concat(tOut, " ") or "none"))
+    end
+    vb.prevSpd = spd
+    if (vb.phase == 4 or vb.phase == 6) and math.abs(vz - vb.wallZ) < 1.2 and ((vb.tFr or {})[vb.phase] or 0) < 60 then -- TEMP probe
+      vb.tFr = vb.tFr or {}; vb.tFr[vb.phase] = (vb.tFr[vb.phase] or 0) + 1
+      local tVS = require("PZ2Coop.Vehicles").GetState()
+      local nG = tVS and tVS.tAutoOpenGate and tVS.tAutoOpenGate.id
+      local sDoor = ""
+      if nG then
+        for _, sChild in ipairs({"GateModel", "DoorModel", "Model", "Door", "Gate"}) do
+          local bC, nChild = pcall(api.entity.FindEntityByName, sChild, nG)
+          local tC = bC and nChild and tWorld.transform:CalculateWorldTransform(nChild)
+          if tC then sDoor = sDoor .. string.format(" %s=%d y%.2f z%.2f", sChild, nChild, tC:GetPos():GetY(), tC:GetPos():GetZ()) end
+        end
+      end
+      local tOut = {}
+      if vy > vb.gy + 0.3 then
+        pcall(function()
+          local p = api.physics
+          local nPhys = api.entity.FindEntityByName("MainPhysicsWorld")
+          for _, k in ipairs({"Flag_Building", "Flag_Scenery", "Flag_NonStaticScenery", "Flag_Prop", "Flag_HabitatBoundary", "Flag_Facility"}) do
+            local tHits = type(p[k]) == "number" and p.IntersectSphere(nPhys, Vector3:new(vx, vy - 0.6, vz), 1.0, p[k])
+            if type(tHits) == "table" then
+              for _, h in pairs(tHits) do
+                local nId = type(h) == "table" and (h.nEntityID or h.entityID) or h
+                local bN, sN = pcall(api.entity.GetEntityName, nId)
+                tOut[#tOut + 1] = string.sub(k, 6) .. ":" .. tostring(nId) .. "=" .. tostring(bN and sN)
+              end
+            end
+          end
+        end)
+      end
+      Log(string.format("vb_fr[p%d] t=%.2f y=%.2f z=%.2f spd=%.2f gate=%s%s %s", vb.phase, nElapsed, vy, vz, spd, tostring(nG), sDoor,
+        table.concat(tOut, " ")))
+    end
     if vz > vb.wallZ + 0.5 then vb.bCrossedWall = true end
     if vb.phase == 9 then
       local nOut = vb.nBorderSign * ((vb.sBorderAxis == "x") and vx or vz)
@@ -475,6 +532,16 @@ local StepVBDrive = function()
       vb.nNextLog = (vb.nNextLog or 0) + 1.0
       Log(string.format("vb_drive[p%d] t=%.1f x=%.2f z=%.2f dist=%.2f spd=%.2f",
         vb.phase, nElapsed, vx, vz, vb.wallZ - vz, spd))
+      if vb.phase == 6 and vb.tOldVeh then -- TEMP probe: where are the parked buggies
+        for _, nP in ipairs({4, 5}) do
+          local nO = vb.tOldVeh[nP]
+          local tO = nO and tWorld.transform:CalculateWorldTransform(nO)
+          if tO then
+            local vO = tO:GetPos()
+            Log(string.format("vb_parked[p6] p%d x=%.2f z=%.2f", nP, vO:GetX(), vO:GetZ()))
+          end
+        end
+      end
     end
   end
 
