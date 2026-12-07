@@ -12,6 +12,7 @@ No installer (.exe / .bat): players distrust them and unsigned ones trip AV / Sm
   python tools/make_installer.py          # release zip: dist/PZ2Coop.zip (default 16-player / 4-builder DLL)
   python tools/make_installer.py --beta   # beta zip: dist/PZ2Coop-beta-<N>p.zip (2-16 players, solo test stripped)
 """
+import json
 import re
 import sys
 import zipfile
@@ -97,6 +98,16 @@ def main() -> int:
         z.writestr("PZ2Coop-README.txt", crlf(README))
     label = f"{players} players, max {builders} remote builder(s), solo test stripped"
     print(f"[make_installer] wrote {out} ({out.stat().st_size // 1024} KB; {label})")
+    if not beta:
+        # Update check manifest (src/proxy_dll/update_check.hpp): installs older than this see the main menu popup
+        # once it is on GitHub main. Push it only after the zip is live on Nexus.
+        m_ver = re.search(r'^local c_sModVersion = "([^"]+)"', (REPO / "src" / "ovl_mod" / "pz2coop.bridge.lua")
+                          .read_text(encoding="utf-8"), re.M)
+        if not m_ver:
+            sys.exit("[make_installer] c_sModVersion not found in pz2coop.bridge.lua")
+        manifest = REPO / "latest.json"
+        manifest.write_text(json.dumps({"version": m_ver.group(1)}) + "\n", encoding="utf-8")
+        print(f"[make_installer] wrote {manifest} (v{m_ver.group(1)}): upload the zip to Nexus, then commit + push it")
     return 0
 
 

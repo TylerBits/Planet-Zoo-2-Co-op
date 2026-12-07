@@ -49,6 +49,20 @@ Plan.Register = function(ctx)
     Record("cu_lobby_caps", t.nMaxPlayers == 16 and t.nMaxBuilders == 3 and Has('"maxPlayers":16') and Has('"maxBuilders":3'),
       "maxPlayers=" .. tostring(t.nMaxPlayers) .. " maxBuilders=" .. tostring(t.nMaxBuilders))
     s.cu = {sCode = t.sCode, bStreamer = t.bStreamer, bHudCode = t.bHudCode}
+    t.sLatestVersion = nil
+    Next("cu_update", "update_check")
+  end
+
+  -- Main menu update popup source: version.dll fetches latest.json and answers (a 404 answers "").
+  -- The popup itself stays hidden during autotests (latestVersion is not published).
+  local StepUpdate = function()
+    local t = Bridge.GetSession()
+    if t.sLatestVersion == nil and s.nStageTime < 15.0 then
+      return
+    end
+    Record("cu_update_check_answers", t.sLatestVersion ~= nil and not Has('"latestVersion"'),
+      "latest=" .. tostring(t.sLatestVersion) .. " local=" .. tostring(Bridge.GetModVersion()) ..
+      " published=" .. tostring(Has('"latestVersion"')))
     Select("hudcode:off")
     Next("cu_hidden", "streamer:on")
   end
@@ -199,6 +213,7 @@ Plan.Register = function(ctx)
 
   return {
     cu_start = StepStart,
+    cu_update = StepUpdate,
     cu_hidden = StepHidden,
     cu_shown = StepShown,
     cu_players = StepPlayers,

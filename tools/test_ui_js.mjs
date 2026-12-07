@@ -121,12 +121,13 @@ const helpersCode = [
     extractFn(coopSrc, 'hudResyncInfo'),
     extractFn(coopSrc, 'playersOf'),
     extractFn(joinSrc, 'joinPill'),
+    extractFn(joinSrc, 'isNewerVersion'),
     extractFn(wheelSrc, 'parseEmoteState'),
     extractFn(wheelSrc, 'polarSegmentIndex'),
-    'return { hudRoomCode, hudResyncInfo, playersOf, literal, formatModVersion, parseCoopState, isGuestWorld, coopMenuValue, statusOf, joinPill, parseEmoteState, polarSegmentIndex };',
+    'return { hudRoomCode, hudResyncInfo, playersOf, literal, formatModVersion, parseCoopState, isGuestWorld, coopMenuValue, statusOf, joinPill, isNewerVersion, parseEmoteState, polarSegmentIndex };',
 ].join('\n');
 
-const { hudRoomCode, hudResyncInfo, playersOf, literal, formatModVersion, parseCoopState, isGuestWorld, coopMenuValue, statusOf, joinPill, parseEmoteState, polarSegmentIndex } = new Function(helpersCode)();
+const { hudRoomCode, hudResyncInfo, playersOf, literal, formatModVersion, parseCoopState, isGuestWorld, coopMenuValue, statusOf, joinPill, isNewerVersion, parseEmoteState, polarSegmentIndex } = new Function(helpersCode)();
 
 // 3b. G5 guest Resync button: renderClient with a stub preact.h; press it, it asks the host once and rests 5 s.
 {
@@ -343,6 +344,16 @@ assert.equal(formatModVersion('0.5.0-beta.3'), 'v0.5.0-beta.3');
 assert.equal(formatModVersion('v0.5.0-beta.3'), 'v0.5.0-beta.3');
 assert.equal(formatModVersion('  '), '');
 assert.equal(formatModVersion(undefined), '');
+for (const [latest, current, want] of [
+    ['0.5.2', '0.5.1-beta.1', true], ['0.5.1', '0.5.1-beta.1', true], ['0.5.1-beta.2', '0.5.1-beta.1', true],
+    ['0.5.1-beta.10', '0.5.1-beta.9', true], ['1.0.0', '0.9.9', true], ['v0.6.0', '0.5.1', true],
+    ['0.5.1-beta.1', '0.5.1-beta.1', false], ['0.5.1-beta.1', '0.5.1', false], ['0.5.0', '0.5.1-beta.1', false],
+    ['0.5.1-beta', '0.5.1-beta.1', false], [undefined, '0.5.1', false], ['garbage', '0.5.1', false], ['0.6.0', undefined, false],
+]) {
+    assert.equal(isNewerVersion(latest, current), want, `isNewerVersion(${latest}, ${current})`);
+}
+assert.match(joinSrc, /send\('update_check'\)/, 'main menu card must ask for the update check');
+assert.match(joinSrc, /send\('open_update'\)/, 'update popup must open the Nexus page through version.dll');
 const streaming = { role: 'host', streamer: true, hudCode: true, code: 'PZ-abc123' };
 assert.equal(hudRoomCode(JSON.stringify(streaming)), 'PZ-abc123');
 for (const off of [{ streamer: false }, { hudCode: false }, { role: 'client' }, { code: undefined }]) {
