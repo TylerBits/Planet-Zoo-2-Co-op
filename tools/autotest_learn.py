@@ -39,6 +39,7 @@ MAX_HISTORY_RECORDS = 500
 MAX_AUTO_LEARNED = 120
 REGRESSION_RATIO = 1.30  # >30% slower than rolling median triggers a regression notice
 MIN_SAMPLES_FOR_ADAPTIVE = 3
+RECENT_FULL_RUNS = 10  # pass rate shown per plan: its last full cold runs
 MAX_HINT_CHARS = 120
 
 _LUA_FRAME_RE = re.compile(r"(pz2coop\.[A-Za-z0-9_]+\.lua|managers\.pz2coopmanager\.lua):(\d+)")
@@ -565,7 +566,12 @@ def analyze(root: pathlib.Path) -> dict[str, Any]:
     regressions: list[dict[str, Any]] = []
     for plan, rows in sorted(by_plan.items()):
         total = len(rows)
-        passes = sum(1 for r in rows if r.get("ok"))
+        # Flakiness is judged on full cold runs only: --case/--hot runs reproduce a bug before its fix and fail by design,
+        # and a failure on an older build says nothing about the current one.
+        full = [r for r in rows if not r.get("case") and not r.get("hot")]
+        recent = full[-RECENT_FULL_RUNS:]
+        newest_hash = full[-1].get("mod_hash") if full else None
+        newest = [r for r in full if newest_hash and r.get("mod_hash") == newest_hash]
         retries = sum(int(r.get("retries") or 0) for r in rows)
 
         # Prefer plan_s (boot-independent test logic time) for regression checks; fall back to cold wall_s
@@ -587,7 +593,10 @@ def analyze(root: pathlib.Path) -> dict[str, Any]:
         plan_stats.append({
             "plan": plan,
             "runs": total,
-            "pass_rate": round(100.0 * passes / total, 1) if total else 0.0,
+            "full_runs": len(recent),
+            "pass_rate": round(100.0 * sum(1 for r in recent if r.get("ok")) / len(recent), 1) if recent else 0.0,
+            "flaky": any(r.get("ok") for r in newest) and any(not r.get("ok") for r in newest),
+            "failing": bool(full) and not full[-1].get("ok"),
             "retries": retries,
             "plan_med_s": plan_med,
             "cold_med_s": cold_med,
@@ -632,9 +641,12 @@ def one_line_status(root: pathlib.Path) -> str | None:
         parts.append(f"slowdown {r['plan']} ({r['last_s']}s vs {r['median_s']}s {r['metric']})")
     if info["unrecorded_signatures"]:
         parts.append(f"{len(info['unrecorded_signatures'])} recurring error(s) without hint")
-    flaky = [p for p in info["plans"] if p["runs"] >= 3 and p["pass_rate"] < 80.0]
+    flaky = [p for p in info["plans"] if p["flaky"]]
     if flaky:
         parts.append("flaky: " + ",".join(f"{p['plan']}({p['pass_rate']:.0f}%)" for p in flaky[:2]))
+    failing = [p["plan"] for p in info["plans"] if p["failing"] and not p["flaky"]]
+    if failing:
+        parts.append("last full run failed: " + ",".join(failing[:3]))
     if not parts:
         return None
     return "learn: " + "; ".join(parts) + " (python tools/autotest_learn.py report)"
@@ -655,7 +667,7 @@ def format_report(root: pathlib.Path, optimize_only: bool = False) -> str:
                 cm = f"{p['cold_med_s']}s" if p["cold_med_s"] is not None else "n/a"
                 wm = f"{p['warm_med_s']}s" if p["warm_med_s"] is not None else "n/a"
                 lines.append(
-                    f"  {p['plan']:22s} runs={p['runs']:3d} pass={p['pass_rate']:5.1f}% "
+                    f"  {p['plan']:22s} runs={p['runs']:3d} pass={p['pass_rate']:5.1f}%/{p['full_runs']:2d} full "
                     f"plan={pm:6s} cold={cm:6s} warm={wm:6s} to={p['cold_timeout_s']}/{p['warm_timeout_s']}s"
                 )
         if info["slow_offline"]:
@@ -669,8 +681,10 @@ def format_report(root: pathlib.Path, optimize_only: bool = False) -> str:
     for sig, cnt in info["unrecorded_signatures"]:
         recs.append(f"[LEARN] Signature failed {cnt}x without hint: {sig[:80]}")
     for p in info["plans"]:
-        if p["runs"] >= 3 and p["pass_rate"] < 80.0:
-            recs.append(f"[FLAKY] {p['plan']} pass={p['pass_rate']}% ({p['runs']} runs, {p['retries']} retries)")
+        if p["flaky"]:
+            recs.append(f"[FLAKY] {p['plan']} passed and failed on the same build (last {p['full_runs']} full runs: {p['pass_rate']}%)")
+        elif p["failing"]:
+            recs.append(f"[FAILING] {p['plan']} last full cold run failed (last {p['full_runs']} full runs: {p['pass_rate']}%)")
         if p["runs"] >= MIN_SAMPLES_FOR_ADAPTIVE and p["plan_med_s"] and p["plan_med_s"] > 35.0:
             recs.append(f"[SLOW] {p['plan']} plan_s median={p['plan_med_s']}s — inspect sleeps or add --case targets")
 
