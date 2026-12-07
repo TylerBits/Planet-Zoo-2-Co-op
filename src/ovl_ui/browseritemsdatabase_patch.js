@@ -19,13 +19,12 @@ export function isPz2CoopResearchVehicleItem(uid, icon, label) {
         lowLabel.includes('vehiclestation') ||
         lowLabel.includes('vehicle station');
 }
-@@ replace const isCoreItem = DS.getValue(item, "isCoreItem") ?? true;
-            let isCoreItem = DS.getValue(item, "isCoreItem") ?? true;
-@@ after if (uid != undefined) {
-                if (isPz2CoopResearchVehicleItem(uid, icon, label)) {
-                    tags = Array.isArray(tags) ? tags.slice() : [];
-                    if (!tags.includes('MenuCategory_Facilities_Transport')) {
-                        tags.push('MenuCategory_Facilities_Transport');
-                    }
-                    isCoreItem = true;
-                }
+@@ after item.sortType = DS.getValue(item.context, "sortType") ?? 0;
+        if (isPz2CoopResearchVehicleItem(item.uid, item.icon, item.label || label)) {
+            const coopTags = Array.isArray(item.tags) ? item.tags.slice() : [];
+            if (!coopTags.includes('MenuCategory_Facilities_Transport')) {
+                coopTags.push('MenuCategory_Facilities_Transport');
+            }
+            item.tags = coopTags;
+            item.isCoreItem = true;
+        }

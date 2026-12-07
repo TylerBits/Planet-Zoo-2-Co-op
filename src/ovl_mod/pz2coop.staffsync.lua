@@ -65,6 +65,7 @@ local s = {
   tKnown = {}, -- entityID -> {sType, sSyncId, x, y, z (cm), bRemote}
   tBySyncId = {}, -- sSyncId -> entityID
   tPending = {}, -- entityID -> {nSince = clock, bCommitted = bool} (waiting for preview placement to finish)
+  tPreview = {}, -- entityID -> true (uncommitted StaffPlacementMode cursor preview ghosts; never emit/mirror/fire)
   tRemoteSpawns = {}, -- entityID -> true (entities currently being spawned by us)
   tSpawning = {}, -- entityID -> true (mid-load/suspended remote staff hidden from ResearchSync & Seats)
   tRecentRemote = {}, -- {sType, x, y, z, nTime}
@@ -224,8 +225,9 @@ local SeedExisting = function()
     local bFiredOk, bFired = pcall(function()
       return api.world.GetWorldAPIs().staff:WasStaffMemberFired(nEntityID)
     end)
-    -- Already walking out in the saved park: not ours to fire again.
-    if sType ~= nil and x ~= nil and not (bFiredOk and bFired == true) then
+    -- Already walking out in the saved park or an uncommitted preview ghost: not ours to seed.
+    if sType ~= nil and x ~= nil and not (bFiredOk and bFired == true) and not s.tPreview[nEntityID] and
+        s.tPending[nEntityID] == nil then
       RegisterKnown(nEntityID, sType, x, y, z, nil, false)
       nCount = nCount + 1
     end
@@ -234,11 +236,31 @@ local SeedExisting = function()
   Log("seeded " .. nCount .. " existing staff")
 end
 
--- ---- StaffPlacementMode._CommitStaffMember wrap ----------------------------------------------------------
--- Marks newly hired staff as committed immediately on click (supports multi-placement without exiting mode).
+-- ---- StaffPlacementMode._CommitStaffMember + TransitionIn wraps ------------------------------------------
+-- Marks newly hired staff as committed immediately on click (supports multi-placement without exiting mode)
+-- and explicitly tracks uncommitted cursor preview ghosts so they are never emitted or touched on cancel (NPC-02).
 local InstallPlacementWrap = function()
   local bOk, StaffPlacementMode = pcall(require, "Editors.Staff.StaffPlacementMode")
-  if not bOk or type(StaffPlacementMode) ~= "table" or rawget(StaffPlacementMode, "__PZ2CoopOriginalCommit") ~= nil then
+  if not bOk or type(StaffPlacementMode) ~= "table" then
+    return
+  end
+  if rawget(StaffPlacementMode, "__PZ2CoopOriginalTransitionIn") == nil and
+      type(StaffPlacementMode.TransitionIn) == "function" then
+    local fnOrigIn = StaffPlacementMode.TransitionIn
+    rawset(StaffPlacementMode, "__PZ2CoopOriginalTransitionIn", fnOrigIn)
+    StaffPlacementMode.TransitionIn = function(self, ...)
+      local r = fnOrigIn(self, ...)
+      if self.bCreateNew == true and self.staffEntityID ~= nil and not Bridge.IsApplying() then
+        local nId = self.staffEntityID
+        s.tPreview[nId] = true
+        if s.tKnown[nId] == nil and not s.tRemoteSpawns[nId] then
+          s.tPending[nId] = s.tPending[nId] or {nSince = s.nClock, bCommitted = false}
+        end
+      end
+      return r
+    end
+  end
+  if rawget(StaffPlacementMode, "__PZ2CoopOriginalCommit") ~= nil then
     return
   end
   local fnOriginal = StaffPlacementMode._CommitStaffMember
@@ -251,6 +273,7 @@ local InstallPlacementWrap = function()
     local bNew = self.bCreateNew == true
     local r = fnOriginal(self, _vFinalPos, ...)
     if bNew and nEntityID ~= nil then -- the player's tool: a remote hire never runs it
+      s.tPreview[nEntityID] = nil
       s.tPending[nEntityID] = {nSince = s.nClock, bCommitted = true}
     end
     return r
@@ -336,11 +359,17 @@ local OnStaffMessage = function(_tMessages)
       local nId = tMessage.staffEntityID
       if tMessage.bCreated then
         if not Bridge.IsApplying() and not s.tRemoteSpawns[nId] and s.tKnown[nId] == nil then
+          local sTool = BuildSync.GetTool()
+          if sTool == "StaffPlacement" or sTool == "StaffMovement" then
+            s.tPreview[nId] = true
+          end
           s.tPending[nId] = s.tPending[nId] or {nSince = s.nClock, bCommitted = false}
         end
       else
-        if s.tPending[nId] ~= nil then
-          s.tPending[nId] = nil -- cancelled preview ghost, never committed
+        local bWasPreview = s.tPreview[nId] == true
+        s.tPreview[nId] = nil
+        if s.tPending[nId] ~= nil or bWasPreview then
+          s.tPending[nId] = nil -- cancelled preview ghost, never committed (NPC-02)
         elseif not Bridge.IsApplying() then
           EmitFire(nId)
         else
@@ -566,7 +595,8 @@ end
 
 -- Fires one exact staff member here only (MobSync: the host does not have it); nothing is sent.
 local Job_RemoveLocal = function(_nEntityID)
-  if s.tKnown[_nEntityID] == nil or not IsStaffAlive(_nEntityID) then
+  if s.tKnown[_nEntityID] == nil or s.tPreview[_nEntityID] or s.tPending[_nEntityID] ~= nil or
+      not IsStaffAlive(_nEntityID) then
     return
   end
   local sSyncId = s.tKnown[_nEntityID].sSyncId
@@ -594,6 +624,7 @@ StaffSync.Install = function()
   s.tKnown = {}
   s.tBySyncId = {}
   s.tPending = {}
+  s.tPreview = {}
   s.tRemoteSpawns = {}
   s.tSpawning = {}
   s.tRecentRemote = {}
@@ -622,6 +653,7 @@ StaffSync.Uninstall = function()
   s.tKnown = {}
   s.tBySyncId = {}
   s.tPending = {}
+  s.tPreview = {}
   s.tRemoteSpawns = {}
   s.tSpawning = {}
 end
@@ -631,6 +663,7 @@ StaffSync.ResetSnapshot = function()
   s.tKnown = {}
   s.tBySyncId = {}
   s.tPending = {}
+  s.tPreview = {}
   s.tRemoteSpawns = {}
   s.tSpawning = {}
   s.tRecentRemote = {}
@@ -673,12 +706,14 @@ StaffSync.Update = function(_nDt, _bSending)
       end
     end
   end
-  local bInPlaceTool = BuildSync.GetTool() == "StaffMovement"
+  local sTool = BuildSync.GetTool()
+  local bInPlaceTool = sTool == "StaffMovement" or sTool == "StaffPlacement"
   local tReady = {}
   local tStale = {}
   for nEntityID, tPend in pairs(s.tPending) do
     local nAge = s.nClock - tPend.nSince
-    local bTimeOk = tPend.bCommitted or (not bInPlaceTool and nAge >= 0.25)
+    local bPreview = s.tPreview[nEntityID] == true
+    local bTimeOk = tPend.bCommitted or (not bPreview and not bInPlaceTool and nAge >= 0.25)
     if bTimeOk then
       local sx, sy, sz = StaffPosCm(nEntityID)
       -- Require a real non-origin world position; never emit uncommitted (0,0,0) preview ghosts.
@@ -687,16 +722,18 @@ StaffSync.Update = function(_nDt, _bSending)
       elseif nAge >= c_nPendingStaleTimeout then
         table.insert(tStale, nEntityID)
       end
-    elseif not tPend.bCommitted and nAge >= c_nPendingStaleTimeout and not bInPlaceTool then
+    elseif not tPend.bCommitted and not bInPlaceTool and (nAge >= c_nPendingStaleTimeout or not IsStaffAlive(nEntityID)) then
       table.insert(tStale, nEntityID)
     end
   end
   for _, nEntityID in ipairs(tStale) do
     s.tPending[nEntityID] = nil
+    s.tPreview[nEntityID] = nil
     Log("dropped stale pending staff hire " .. tostring(nEntityID))
   end
   for _, nEntityID in ipairs(tReady) do
     s.tPending[nEntityID] = nil
+    s.tPreview[nEntityID] = nil
     if s.tKnown[nEntityID] == nil and IsStaffAlive(nEntityID) then
       local bOk, sError = pcall(EmitHire, nEntityID)
       if not bOk then
@@ -708,6 +745,10 @@ end
 
 StaffSync.IsSpawning = function(_nEntityID)
   return s.tSpawning[_nEntityID] == true
+end
+
+StaffSync.IsPreviewOrSpawning = function(_nEntityID)
+  return s.tSpawning[_nEntityID] == true or s.tPreview[_nEntityID] == true or s.tPending[_nEntityID] ~= nil
 end
 
 -- A staff member still carried in the placement tool is not hired yet.

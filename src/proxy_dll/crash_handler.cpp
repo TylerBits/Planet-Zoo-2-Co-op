@@ -1,0 +1,735 @@
+#include "crash_handler.hpp"
+#include "diag_rotate.hpp"
+
+#include <windows.h>
+#include <shellapi.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <exception>
+#include <fstream>
+#include <sstream>
+
+namespace pz2 {
+
+namespace {
+
+constexpr std::size_t kRingCapacity = 120;
+constexpr std::size_t kRingLineMax = 256;
+constexpr std::size_t kMaxStackFrames = 32;
+constexpr std::size_t kMaxIssueUrlLen = 1800;
+
+struct CrashRing {
+    std::atomic_flag lock = ATOMIC_FLAG_INIT;
+    char lines[kRingCapacity][kRingLineMax]{};
+    std::size_t head = 0; // next write slot
+    std::size_t count = 0;
+};
+
+struct CrashContext {
+    std::atomic_flag lock = ATOMIC_FLAG_INIT;
+    wchar_t logDir[MAX_PATH]{};
+    char modVersion[48] = "unknown";
+    char gameMode[48] = "unknown";
+    char scenario[64] = "";
+    char coopRole[24] = "none";
+    int peerCount = 0;
+    char activeTool[64] = "";
+    char lastLuaError[512] = "";
+    char userName[128] = "";
+    char computerName[128] = "";
+};
+
+CrashRing g_ring;
+CrashContext g_ctx;
+LPTOP_LEVEL_EXCEPTION_FILTER g_prevFilter = nullptr;
+std::atomic<bool> g_installed{false};
+std::atomic<bool> g_crashing{false};
+
+void copyFixed(char* dst, std::size_t dstSize, std::string_view src) {
+    if (dstSize == 0) {
+        return;
+    }
+    const std::size_t n = std::min(src.size(), dstSize - 1);
+    if (n > 0) {
+        std::memcpy(dst, src.data(), n);
+    }
+    dst[n] = '\0';
+}
+
+bool acquireSpin(std::atomic_flag& flag, int maxSpins = 2000) {
+    for (int i = 0; i < maxSpins; ++i) {
+        if (!flag.test_and_set(std::memory_order_acquire)) {
+            return true;
+        }
+        YieldProcessor();
+    }
+    return false;
+}
+
+void releaseSpin(std::atomic_flag& flag) {
+    flag.clear(std::memory_order_release);
+}
+
+const char* exceptionCodeName(DWORD code) {
+    switch (code) {
+        case EXCEPTION_ACCESS_VIOLATION: return "EXCEPTION_ACCESS_VIOLATION";
+        case EXCEPTION_ARRAY_BOUNDS_EXCEEDED: return "EXCEPTION_ARRAY_BOUNDS_EXCEEDED";
+        case EXCEPTION_DATATYPE_MISALIGNMENT: return "EXCEPTION_DATATYPE_MISALIGNMENT";
+        case EXCEPTION_FLT_DIVIDE_BY_ZERO: return "EXCEPTION_FLT_DIVIDE_BY_ZERO";
+        case EXCEPTION_ILLEGAL_INSTRUCTION: return "EXCEPTION_ILLEGAL_INSTRUCTION";
+        case EXCEPTION_IN_PAGE_ERROR: return "EXCEPTION_IN_PAGE_ERROR";
+        case EXCEPTION_INT_DIVIDE_BY_ZERO: return "EXCEPTION_INT_DIVIDE_BY_ZERO";
+        case EXCEPTION_STACK_OVERFLOW: return "EXCEPTION_STACK_OVERFLOW";
+        case 0xE06D7363: return "CPP_EXCEPTION";
+        case 0x40000015: return "STATUS_FATAL_APP_EXIT";
+        default: return "EXCEPTION_UNKNOWN";
+    }
+}
+
+void resolveAddressRaw(const void* addr, char* outMod, std::size_t outModSize, std::uint64_t& outRva) {
+    copyFixed(outMod, outModSize, "unknown");
+    outRva = reinterpret_cast<std::uint64_t>(addr);
+    if (addr == nullptr) {
+        return;
+    }
+    HMODULE mod = nullptr;
+    if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCSTR>(addr), &mod) ||
+        mod == nullptr) {
+        return;
+    }
+    char path[MAX_PATH] = {};
+    const DWORD len = GetModuleFileNameA(mod, path, MAX_PATH);
+    if (len > 0 && len < MAX_PATH) {
+        const char* base = std::strrchr(path, '\\');
+        base = base ? base + 1 : path;
+        copyFixed(outMod, outModSize, base);
+    }
+    outRva = reinterpret_cast<std::uint64_t>(addr) - reinterpret_cast<std::uint64_t>(mod);
+}
+
+// Raw SEH-safe ASCII writer (no heap allocations, no CRT locks).
+struct RawWriter {
+    HANDLE h = INVALID_HANDLE_VALUE;
+    void write(const char* data, std::size_t len) const {
+        if (h == INVALID_HANDLE_VALUE || data == nullptr || len == 0) {
+            return;
+        }
+        DWORD written = 0;
+        WriteFile(h, data, static_cast<DWORD>(len), &written, nullptr);
+    }
+    void str(const char* s) const {
+        if (s != nullptr) {
+            write(s, std::strlen(s));
+        }
+    }
+    void line(const char* s) const {
+        str(s);
+        write("\r\n", 2);
+    }
+};
+
+// Minimal in-place scrubber safe inside SEH (replaces userName after Users\ or Users/ and exact computerName).
+void writeScrubbedRaw(const RawWriter& w, const char* text, const char* user, const char* pc) {
+    if (text == nullptr) {
+        return;
+    }
+    const std::size_t userLen = user ? std::strlen(user) : 0;
+    const std::size_t pcLen = pc ? std::strlen(pc) : 0;
+    const std::size_t len = std::strlen(text);
+    std::size_t i = 0;
+    while (i < len) {
+        if (userLen > 0 && i + userLen <= len && _strnicmp(text + i, user, userLen) == 0) {
+            // Only scrub userName when preceded by a path separator (avoid mangling unrelated words).
+            const bool pathBefore = (i > 0 && (text[i - 1] == '\\' || text[i - 1] == '/'));
+            const bool boundaryAfter =
+                (i + userLen == len || text[i + userLen] == '\\' || text[i + userLen] == '/' || text[i + userLen] == ' ');
+            if (pathBefore && boundaryAfter) {
+                w.str("<USER>");
+                i += userLen;
+                continue;
+            }
+        }
+        if (pcLen > 2 && i + pcLen <= len && _strnicmp(text + i, pc, pcLen) == 0) {
+            const bool beforeOk = (i == 0 || !std::isalnum(static_cast<unsigned char>(text[i - 1])));
+            const bool afterOk =
+                (i + pcLen == len || !std::isalnum(static_cast<unsigned char>(text[i + pcLen])));
+            if (beforeOk && afterOk) {
+                w.str("<PC>");
+                i += pcLen;
+                continue;
+            }
+        }
+        w.write(text + i, 1);
+        ++i;
+    }
+}
+
+void writeCrashFileRaw(DWORD code, const void* faultAddr, const CONTEXT* cpu, const char* reasonTag) {
+    if (g_crashing.exchange(true, std::memory_order_acq_rel)) {
+        return; // prevent recursive crash logging
+    }
+
+    // Build output path <logDir>\crash_YYYYMMDD_HHMMSS.log without heap allocation.
+    wchar_t dir[MAX_PATH] = {};
+    if (g_ctx.logDir[0] != L'\0') {
+        wcsncpy_s(dir, g_ctx.logDir, _TRUNCATE);
+    } else {
+        const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", dir, MAX_PATH);
+        if (n > 0 && n < MAX_PATH - 32) {
+            wcscat_s(dir, L"\\PZ2Coop");
+            CreateDirectoryW(dir, nullptr);
+            wcscat_s(dir, L"\\logs");
+            CreateDirectoryW(dir, nullptr);
+        } else {
+            return;
+        }
+    }
+
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    wchar_t filePath[MAX_PATH] = {};
+    std::swprintf(filePath, MAX_PATH, L"%ls\\crash_%04u%02u%02u_%02u%02u%02u.log", dir, st.wYear, st.wMonth, st.wDay,
+                  st.wHour, st.wMinute, st.wSecond);
+
+    HANDLE h = CreateFileW(filePath, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+                           nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    RawWriter w{h};
+
+    char buf[320] = {};
+    w.line("=== PZ2-Coop Crash Report ===");
+    std::snprintf(buf, sizeof(buf), "timestamp: %04u-%02u-%02u %02u:%02u:%02u", st.wYear, st.wMonth, st.wDay,
+                  st.wHour, st.wMinute, st.wSecond);
+    w.line(buf);
+
+    std::snprintf(buf, sizeof(buf), "trigger: %s", reasonTag ? reasonTag : "SEH");
+    w.line(buf);
+
+    char faultMod[128] = {};
+    std::uint64_t faultRva = 0;
+    resolveAddressRaw(faultAddr, faultMod, sizeof(faultMod), faultRva);
+    std::snprintf(buf, sizeof(buf), "exception: 0x%08lX (%s) at %s+0x%llX", static_cast<unsigned long>(code),
+                  exceptionCodeName(code), faultMod, static_cast<unsigned long long>(faultRva));
+    w.line(buf);
+
+    if (cpu != nullptr) {
+        std::snprintf(buf, sizeof(buf), "registers: RIP=0x%llX RSP=0x%llX RBP=0x%llX",
+                      static_cast<unsigned long long>(cpu->Rip), static_cast<unsigned long long>(cpu->Rsp),
+                      static_cast<unsigned long long>(cpu->Rbp));
+        w.line(buf);
+    }
+
+    std::snprintf(buf, sizeof(buf), "mod_version: %s", g_ctx.modVersion);
+    w.line(buf);
+    std::snprintf(buf, sizeof(buf), "game_mode: %s%s%s", g_ctx.gameMode, g_ctx.scenario[0] ? " scenario=" : "",
+                  g_ctx.scenario);
+    w.line(buf);
+    std::snprintf(buf, sizeof(buf), "coop_role: %s (peers=%d)", g_ctx.coopRole, g_ctx.peerCount);
+    w.line(buf);
+    if (g_ctx.activeTool[0] != '\0') {
+        std::snprintf(buf, sizeof(buf), "active_tool: %s", g_ctx.activeTool);
+        w.line(buf);
+    }
+    if (g_ctx.lastLuaError[0] != '\0') {
+        w.str("last_lua_error: ");
+        writeScrubbedRaw(w, g_ctx.lastLuaError, g_ctx.userName, g_ctx.computerName);
+        w.line("");
+    }
+
+    void* frames[kMaxStackFrames] = {};
+    const USHORT nFrames = RtlCaptureStackBackTrace(0, static_cast<DWORD>(kMaxStackFrames), frames, nullptr);
+    w.line("");
+    w.line("--- Stack Trace (module+RVA) ---");
+    for (USHORT i = 0; i < nFrames; ++i) {
+        char fMod[128] = {};
+        std::uint64_t fRva = 0;
+        resolveAddressRaw(frames[i], fMod, sizeof(fMod), fRva);
+        std::snprintf(buf, sizeof(buf), "  #%02u %s+0x%llX", static_cast<unsigned>(i), fMod,
+                      static_cast<unsigned long long>(fRva));
+        w.line(buf);
+    }
+
+    w.line("");
+    w.line("--- Recent Diagnostic Lines ---");
+    const std::size_t count = std::min(g_ring.count, kRingCapacity);
+    const std::size_t start = (g_ring.head + kRingCapacity - count) % kRingCapacity;
+    for (std::size_t i = 0; i < count; ++i) {
+        const char* line = g_ring.lines[(start + i) % kRingCapacity];
+        if (line[0] != '\0') {
+            writeScrubbedRaw(w, line, g_ctx.userName, g_ctx.computerName);
+            w.line("");
+        }
+    }
+
+    FlushFileBuffers(h);
+    CloseHandle(h);
+}
+
+LONG WINAPI unhandledExceptionFilter(EXCEPTION_POINTERS* ep) {
+    if (ep != nullptr && ep->ExceptionRecord != nullptr) {
+        writeCrashFileRaw(ep->ExceptionRecord->ExceptionCode, ep->ExceptionRecord->ExceptionAddress,
+                          ep->ContextRecord, "SetUnhandledExceptionFilter");
+    } else {
+        writeCrashFileRaw(0, nullptr, nullptr, "SetUnhandledExceptionFilter");
+    }
+    if (g_prevFilter != nullptr) {
+        return g_prevFilter(ep);
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+void invalidParameterHandler(const wchar_t*, const wchar_t*, const wchar_t*, unsigned int, uintptr_t) {
+    writeCrashFileRaw(0x40000015, nullptr, nullptr, "InvalidParameterHandler");
+}
+
+void terminateHandler() {
+    writeCrashFileRaw(0x40000015, nullptr, nullptr, "std::terminate");
+    std::abort();
+}
+
+void abortSignalHandler(int) {
+    writeCrashFileRaw(0x40000015, nullptr, nullptr, "SIGABRT");
+}
+
+void initEnvNamesOnce() {
+    static std::atomic<bool> done{false};
+    if (done.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+    char u[128] = {};
+    char pc[128] = {};
+    DWORD ul = GetEnvironmentVariableA("USERNAME", u, sizeof(u));
+    DWORD pl = GetEnvironmentVariableA("COMPUTERNAME", pc, sizeof(pc));
+    if (acquireSpin(g_ctx.lock)) {
+        if (ul > 0 && ul < sizeof(u)) {
+            copyFixed(g_ctx.userName, sizeof(g_ctx.userName), u);
+        }
+        if (pl > 0 && pl < sizeof(pc)) {
+            copyFixed(g_ctx.computerName, sizeof(g_ctx.computerName), pc);
+        }
+        releaseSpin(g_ctx.lock);
+    }
+}
+
+void setClipboardUnicode(std::string_view utf8) {
+    if (utf8.empty()) {
+        return;
+    }
+    const int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+    if (wlen <= 0) {
+        return;
+    }
+    if (!OpenClipboard(nullptr)) {
+        return;
+    }
+    EmptyClipboard();
+    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, static_cast<std::size_t>(wlen + 1) * sizeof(wchar_t));
+    if (mem != nullptr) {
+        auto* dst = static_cast<wchar_t*>(GlobalLock(mem));
+        if (dst != nullptr) {
+            MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), dst, wlen);
+            dst[wlen] = L'\0';
+            GlobalUnlock(mem);
+            if (SetClipboardData(CF_UNICODETEXT, mem) == nullptr) {
+                GlobalFree(mem);
+            }
+        } else {
+            GlobalFree(mem);
+        }
+    }
+    CloseClipboard();
+}
+
+std::vector<std::string> readTailLines(const std::filesystem::path& path, std::size_t maxLines) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        return {};
+    }
+    std::vector<std::string> all;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        if (all.size() >= 4096) {
+            all.erase(all.begin(), all.begin() + 2048);
+        }
+        all.push_back(std::move(line));
+    }
+    if (all.size() > maxLines) {
+        all.erase(all.begin(), all.end() - static_cast<std::ptrdiff_t>(maxLines));
+    }
+    return all;
+}
+
+} // namespace
+
+void installCrashHandler() {
+    if (g_installed.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+    initEnvNamesOnce();
+    g_prevFilter = SetUnhandledExceptionFilter(&unhandledExceptionFilter);
+    _set_invalid_parameter_handler(&invalidParameterHandler);
+    std::set_terminate(&terminateHandler);
+    std::signal(SIGABRT, &abortSignalHandler);
+}
+
+void recordDiagLineForCrash(std::string_view line) {
+    if (!acquireSpin(g_ring.lock, 500)) {
+        return; // never block caller if contending
+    }
+    copyFixed(g_ring.lines[g_ring.head], kRingLineMax, line);
+    g_ring.head = (g_ring.head + 1) % kRingCapacity;
+    if (g_ring.count < kRingCapacity) {
+        ++g_ring.count;
+    }
+    releaseSpin(g_ring.lock);
+}
+
+void setCrashContextLogDir(const std::filesystem::path& dir) {
+    initEnvNamesOnce();
+    const std::wstring w = dir.wstring();
+    if (acquireSpin(g_ctx.lock)) {
+        wcsncpy_s(g_ctx.logDir, w.c_str(), _TRUNCATE);
+        releaseSpin(g_ctx.lock);
+    }
+}
+
+void setCrashContextVersion(std::string_view version) {
+    if (version.empty()) return;
+    if (acquireSpin(g_ctx.lock)) {
+        copyFixed(g_ctx.modVersion, sizeof(g_ctx.modVersion), version);
+        releaseSpin(g_ctx.lock);
+    }
+}
+
+void setCrashContextMode(std::string_view mode, std::string_view scenario) {
+    if (acquireSpin(g_ctx.lock)) {
+        if (!mode.empty()) {
+            copyFixed(g_ctx.gameMode, sizeof(g_ctx.gameMode), mode);
+        }
+        copyFixed(g_ctx.scenario, sizeof(g_ctx.scenario), scenario);
+        releaseSpin(g_ctx.lock);
+    }
+}
+
+void setCrashContextRole(std::string_view role, int peerCount) {
+    if (acquireSpin(g_ctx.lock)) {
+        if (!role.empty()) {
+            copyFixed(g_ctx.coopRole, sizeof(g_ctx.coopRole), role);
+        }
+        g_ctx.peerCount = peerCount;
+        releaseSpin(g_ctx.lock);
+    }
+}
+
+void setCrashContextTool(std::string_view tool) {
+    if (acquireSpin(g_ctx.lock)) {
+        copyFixed(g_ctx.activeTool, sizeof(g_ctx.activeTool), tool);
+        releaseSpin(g_ctx.lock);
+    }
+}
+
+void setCrashContextLuaError(std::string_view error) {
+    if (acquireSpin(g_ctx.lock)) {
+        copyFixed(g_ctx.lastLuaError, sizeof(g_ctx.lastLuaError), error);
+        releaseSpin(g_ctx.lock);
+    }
+}
+
+std::string scrubSensitiveText(std::string_view text, std::string_view userName, std::string_view computerName,
+                               bool maskSteamIds) {
+    std::string out;
+    out.reserve(text.size());
+
+    auto equalsNoCase = [](std::string_view a, std::string_view b) {
+        if (a.size() != b.size()) return false;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            if (std::tolower(static_cast<unsigned char>(a[i])) != std::tolower(static_cast<unsigned char>(b[i]))) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    std::size_t i = 0;
+    while (i < text.size()) {
+        // 1. Scrub \Users\<any_username>\ or /Users/<any_username>/ paths (even if userName differs from env).
+        if (i + 7 < text.size() &&
+            (equalsNoCase(text.substr(i, 7), "\\users\\") || equalsNoCase(text.substr(i, 7), "/users/"))) {
+            const char sep = text[i];
+            out.append(text.substr(i, 7));
+            i += 7;
+            const std::size_t segStart = i;
+            while (i < text.size() && text[i] != '\\' && text[i] != '/' && text[i] != ' ' && text[i] != '"' &&
+                   text[i] != '\'' && text[i] != '\r' && text[i] != '\n') {
+                ++i;
+            }
+            const std::string_view seg = text.substr(segStart, i - segStart);
+            if (!seg.empty() && !equalsNoCase(seg, "public") && !equalsNoCase(seg, "default")) {
+                out += "<USER>";
+            } else {
+                out.append(seg);
+            }
+            (void)sep;
+            continue;
+        }
+        // 2. Scrub explicit userName when path-delimited.
+        if (!userName.empty() && i + userName.size() <= text.size() &&
+            equalsNoCase(text.substr(i, userName.size()), userName)) {
+            const bool beforeOk = (i > 0 && (text[i - 1] == '\\' || text[i - 1] == '/'));
+            const bool afterOk = (i + userName.size() == text.size() || text[i + userName.size()] == '\\' ||
+                                  text[i + userName.size()] == '/' || text[i + userName.size()] == ' ');
+            if (beforeOk && afterOk) {
+                out += "<USER>";
+                i += userName.size();
+                continue;
+            }
+        }
+        // 3. Scrub computer name on word boundaries.
+        if (computerName.size() > 2 && i + computerName.size() <= text.size() &&
+            equalsNoCase(text.substr(i, computerName.size()), computerName)) {
+            const bool beforeOk = (i == 0 || !std::isalnum(static_cast<unsigned char>(text[i - 1])));
+            const bool afterOk = (i + computerName.size() == text.size() ||
+                                  !std::isalnum(static_cast<unsigned char>(text[i + computerName.size()])));
+            if (beforeOk && afterOk) {
+                out += "<PC>";
+                i += computerName.size();
+                continue;
+            }
+        }
+        // 4. Optional Steam64 ID masking (17 digits starting with 7656119).
+        if (maskSteamIds && i + 17 <= text.size() && text.substr(i, 7) == "7656119") {
+            bool allDigits = true;
+            for (std::size_t k = 0; k < 17; ++k) {
+                if (!std::isdigit(static_cast<unsigned char>(text[i + k]))) {
+                    allDigits = false;
+                    break;
+                }
+            }
+            const bool beforeOk = (i == 0 || !std::isdigit(static_cast<unsigned char>(text[i - 1])));
+            const bool afterOk = (i + 17 == text.size() || !std::isdigit(static_cast<unsigned char>(text[i + 17])));
+            if (allDigits && beforeOk && afterOk) {
+                out += "<STEAM_ID>";
+                i += 17;
+                continue;
+            }
+        }
+        out.push_back(text[i]);
+        ++i;
+    }
+    return out;
+}
+
+std::string scrubCurrentEnvText(std::string_view text, bool maskSteamIds) {
+    initEnvNamesOnce();
+    return scrubSensitiveText(text, g_ctx.userName, g_ctx.computerName, maskSteamIds);
+}
+
+std::string urlEncode(std::string_view text) {
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(text.size() + text.size() / 4);
+    for (const unsigned char c : text) {
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+            c == '.' || c == '~') {
+            out.push_back(static_cast<char>(c));
+        } else if (c == ' ') {
+            out.push_back('+');
+        } else {
+            out.push_back('%');
+            out.push_back(kHex[(c >> 4) & 0xF]);
+            out.push_back(kHex[c & 0xF]);
+        }
+    }
+    return out;
+}
+
+std::string buildGitHubIssueUrl(std::string_view title, std::string_view body) {
+    const std::string prefix = std::string(kGitHubIssuesBaseUrl) + "?template=bug_report.md&title=" + urlEncode(title) +
+                               "&body=";
+    const std::string encodedBody = urlEncode(body);
+    if (prefix.size() + encodedBody.size() <= kMaxIssueUrlLen) {
+        return prefix + encodedBody;
+    }
+    const std::size_t budget = kMaxIssueUrlLen > prefix.size() ? kMaxIssueUrlLen - prefix.size() : 0;
+    std::size_t cut = std::min(budget, encodedBody.size());
+    // Avoid splitting a %XX escape sequence.
+    if (cut >= 1 && encodedBody[cut - 1] == '%') {
+        cut -= 1;
+    } else if (cut >= 2 && encodedBody[cut - 2] == '%') {
+        cut -= 2;
+    }
+    return prefix + encodedBody.substr(0, cut);
+}
+
+std::string formatCrashReport(const CrashReportInput& info) {
+    std::ostringstream os;
+    char hexBuf[128] = {};
+    os << "=== PZ2-Coop Crash Report ===\n";
+    std::snprintf(hexBuf, sizeof(hexBuf), "0x%08lX (%s) at %s+0x%llX",
+                  static_cast<unsigned long>(info.exceptionCode),
+                  info.exceptionName.empty() ? exceptionCodeName(info.exceptionCode) : info.exceptionName.c_str(),
+                  info.faultModule.empty() ? "unknown" : info.faultModule.c_str(),
+                  static_cast<unsigned long long>(info.faultRva));
+    os << "exception: " << hexBuf << "\n";
+    std::snprintf(hexBuf, sizeof(hexBuf), "RIP=0x%llX RSP=0x%llX RBP=0x%llX",
+                  static_cast<unsigned long long>(info.rip), static_cast<unsigned long long>(info.rsp),
+                  static_cast<unsigned long long>(info.rbp));
+    os << "registers: " << hexBuf << "\n";
+    os << "mod_version: " << (info.modVersion.empty() ? "unknown" : info.modVersion) << "\n";
+    os << "game_mode: " << (info.gameMode.empty() ? "unknown" : info.gameMode);
+    if (!info.scenario.empty()) {
+        os << " scenario=" << info.scenario;
+    }
+    os << "\ncoop_role: " << (info.coopRole.empty() ? "none" : info.coopRole) << " (peers=" << info.peerCount << ")\n";
+    if (!info.activeTool.empty()) {
+        os << "active_tool: " << info.activeTool << "\n";
+    }
+    if (!info.lastLuaError.empty()) {
+        os << "last_lua_error: " << info.lastLuaError << "\n";
+    }
+    if (!info.stack.empty()) {
+        os << "\n--- Stack Trace (module+RVA) ---\n";
+        for (std::size_t i = 0; i < info.stack.size(); ++i) {
+            std::snprintf(hexBuf, sizeof(hexBuf), "  #%02zu %s+0x%llX\n", i,
+                          info.stack[i].module.empty() ? "unknown" : info.stack[i].module.c_str(),
+                          static_cast<unsigned long long>(info.stack[i].rva));
+            os << hexBuf;
+        }
+    }
+    if (!info.recentDiag.empty()) {
+        os << "\n--- Recent Diagnostic Lines ---\n";
+        for (const std::string& line : info.recentDiag) {
+            os << line << "\n";
+        }
+    }
+    return os.str();
+}
+
+bool isSafeCrashLogName(std::string_view name) {
+    if (name.size() < 11 || name.size() > 40 || !name.starts_with("crash_") || !name.ends_with(".log")) {
+        return false;
+    }
+    for (std::size_t i = 6; i + 4 < name.size(); ++i) {
+        const char c = name[i];
+        if (!((c >= '0' && c <= '9') || c == '_')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool findLatestCrashLog(const std::filesystem::path& dir, std::string& outFileName, std::string& outSummary) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (dir.empty() || !fs::is_directory(dir, ec)) {
+        return false;
+    }
+    std::vector<fs::path> crashes;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        if (isSafeCrashLogName(name)) {
+            crashes.push_back(it->path());
+        }
+    }
+    if (crashes.empty()) {
+        return false;
+    }
+    std::sort(crashes.begin(), crashes.end());
+    const fs::path& newest = crashes.back();
+    outFileName = newest.filename().string();
+    outSummary = outFileName;
+    std::ifstream in(newest);
+    std::string line;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        if (line.starts_with("exception: ")) {
+            outSummary = scrubCurrentEnvText(line.substr(11), true);
+            break;
+        }
+    }
+    return true;
+}
+
+void openBugReportHelper(const std::filesystem::path& logDir) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    std::string crashName;
+    std::string crashSummary;
+    const bool hasCrash = findLatestCrashLog(logDir, crashName, crashSummary);
+    const fs::path targetLog = hasCrash ? (logDir / crashName) : (logDir / L"diag.log");
+
+    // 1. Build scrubbed summary and copy to clipboard.
+    std::ostringstream clip;
+    clip << "**PZ2-Coop Diagnostic Summary**\n"
+         << "- Mod version: " << g_ctx.modVersion << "\n"
+         << "- Mode: " << g_ctx.gameMode;
+    if (g_ctx.scenario[0] != '\0') {
+        clip << " (" << g_ctx.scenario << ")";
+    }
+    clip << "\n- Role: " << g_ctx.coopRole << " (peers: " << g_ctx.peerCount << ")\n";
+    if (hasCrash) {
+        clip << "- Crash: `" << crashName << "` — " << crashSummary << "\n";
+    }
+    if (g_ctx.lastLuaError[0] != '\0') {
+        clip << "- Last Lua error: `" << scrubCurrentEnvText(g_ctx.lastLuaError, true) << "`\n";
+    }
+    const auto tail = readTailLines(targetLog, 15);
+    if (!tail.empty()) {
+        clip << "\n```text\n";
+        for (const std::string& l : tail) {
+            clip << scrubCurrentEnvText(l, true) << "\n";
+        }
+        clip << "```\n";
+    }
+    const std::string summary = clip.str();
+    setClipboardUnicode(summary);
+
+    // 2. Open Explorer selecting the newest crash/diag log so the player can drag-drop it onto GitHub.
+    if (fs::exists(targetLog, ec)) {
+        const std::wstring arg = L"/select,\"" + targetLog.wstring() + L"\"";
+        ShellExecuteW(nullptr, L"open", L"explorer.exe", arg.c_str(), nullptr, SW_SHOWNORMAL);
+    } else if (!logDir.empty()) {
+        ShellExecuteW(nullptr, L"open", logDir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
+
+    // 3. Open pre-filled GitHub New Issue page in the user's default browser.
+    const std::string title = hasCrash ? (std::string("[Crash] ") + g_ctx.modVersion + " — " + crashSummary.substr(0, 64))
+                                       : (std::string("[Bug] ") + g_ctx.modVersion + " (" + g_ctx.gameMode + ")");
+    std::ostringstream body;
+    body << "### What happened?\n_(Describe what you and your friend were doing)_\n\n"
+         << "### Diagnostic Summary (full scrubbed summary copied to clipboard)\n"
+         << "- Mod version: `" << g_ctx.modVersion << "`\n"
+         << "- Game mode: `" << g_ctx.gameMode << "`\n"
+         << "- Co-op role: `" << g_ctx.coopRole << "` (peers: " << g_ctx.peerCount << ")\n";
+    if (hasCrash) {
+        body << "- Crash file: `" << crashName << "` (`" << crashSummary << "`)\n";
+    }
+    body << "\n### Attached Log File\n"
+         << "_Drag and drop `" << (hasCrash ? crashName : std::string("diag.log"))
+         << "` from the Explorer window that just opened._\n";
+
+    const std::string url = buildGitHubIssueUrl(title, body.str());
+    const int wlen = MultiByteToWideChar(CP_UTF8, 0, url.data(), static_cast<int>(url.size()), nullptr, 0);
+    if (wlen > 0) {
+        std::wstring wurl(static_cast<std::size_t>(wlen), L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, url.data(), static_cast<int>(url.size()), wurl.data(), wlen);
+        ShellExecuteW(nullptr, L"open", wurl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
+}
+
+} // namespace pz2

@@ -1,6 +1,7 @@
 #include "steam_p2p.hpp"
 
 #include "coop_prefs.hpp"
+#include "crash_handler.hpp"
 #include "diag.hpp"
 #include "file_bridge.hpp"
 #include "peer_hub.hpp"
@@ -886,6 +887,12 @@ private:
                 }
             }
             pz2::setVehicleSpeedMultiplier(mult);
+        } else if (cmd == "dismiss_crash") {
+            const std::string file = jsonGetString(json, "file");
+            if (isSafeCrashLogName(file) && prefs_.setOption("last_seen_crash", file)) {
+                savePrefs();
+            }
+            emitStatus();
         } else if (cmd == "autotest_drive") {
             pz2::setAutotestDriveThrottle(jsonGetString(json, "on") == "1");
         } else if (cmd == "host" || cmd == "join") {
@@ -1195,6 +1202,7 @@ private:
 
     void emitStatus() {
         const char* role = role_ == Role::Host ? "host" : role_ == Role::Client ? "client" : "none";
+        setCrashContextRole(role, static_cast<int>(hub_.count()));
         std::string json = std::string(R"({"event":"status","steam_ready":)") + (ready_ ? "true" : "false") +
                            R"(,"role":")" + role + R"(","connected":)" + (hub_.count() != 0 ? "true" : "false") +
                            R"(,"pending":)" + (pending_ != Pending::None ? "true" : "false") + R"(,"privacy":")" +
@@ -1224,6 +1232,12 @@ private:
         if (shown != nullptr && api_.GetConnectionRealTimeStatus &&
             api_.GetConnectionRealTimeStatus(api_.sockets, shown->conn, &rt, 0, nullptr) == steam::kResultOK) {
             json += R"(,"ping":)" + std::to_string(rt.ping);
+        }
+        std::string crashFile;
+        std::string crashSummary;
+        if (findLatestCrashLog(diagLogDir(), crashFile, crashSummary) && crashFile != prefs_.lastSeenCrash) {
+            json += R"(,"recent_crash":)" + jsonQuote(crashFile.c_str()) + R"(,"recent_crash_summary":)" +
+                    jsonQuote(crashSummary.c_str());
         }
         json += "}";
         emit(json);

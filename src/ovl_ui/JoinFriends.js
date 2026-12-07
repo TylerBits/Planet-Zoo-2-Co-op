@@ -90,8 +90,9 @@ export function isNewerVersion(latest, current) {
     return false;
 }
 
-// Version whose popup was closed: survives the card remounting each time the main menu comes back.
+// Version / crash notice whose popup was closed: survives the card remounting each time the main menu comes back.
 let dismissedUpdate = '';
+let dismissedCrash = '';
 
 export class JoinFriendsCard extends preact.Component {
     _dataHelper = new DataStoreHelper();
@@ -112,7 +113,8 @@ export class JoinFriendsCard extends preact.Component {
         const s = known ? parseCoopState(state.pz2coopState) : {};
         const pill = known ? joinPill(state.pz2coopState) : { text: 'Offline', live: false };
         const disconnectText = s.disconnectReason ? (ERRORS[s.disconnectReason] ?? `Disconnected from co-op (${s.disconnectReason}).`) : null;
-        const update = !disconnectText && !state.open && s.latestVersion !== dismissedUpdate && isNewerVersion(s.latestVersion, s.version) ? s.latestVersion : null;
+        const recentCrash = !disconnectText && !state.open && s.recentCrash && s.recentCrash !== dismissedCrash ? s.recentCrash : null;
+        const update = !disconnectText && !recentCrash && !state.open && s.latestVersion !== dismissedUpdate && isNewerVersion(s.latestVersion, s.version) ? s.latestVersion : null;
         return preact.h("div", { className: classNames('JoinFriends_card', { fill: props.fill }) },
             preact.h(ImageButton, { rootClassName: 'HomeButtons_button', showLabelCuts: true, modifiers: 'secondary leftAlign joinFriends HomeButtons autoHeightLabel mediumLabel', labelIcon: ICON.people, label: literal('Join Friends'), disabled: !known, onSelect: this.open, imageChildren: [
                     preact.h("div", { className: 'JoinFriends_glyph', key: 'glyph' },
@@ -136,6 +138,21 @@ export class JoinFriendsCard extends preact.Component {
                         { label: literal('OK'), modifiers: 'white', focusable: false, inputName: InputName.Select, onSelect: this.dismissDisconnect },
                     ],
                 }),
+            recentCrash &&
+                preact.h(DialogContainer, {
+                    controlContextName: 'UI_PZ2CoopCrashNotice',
+                    focusModulePriority: ProjectModuleFocusPriority.GameDialog,
+                    focusBarrier: Focus.Barrier.Input_Hover_Spatial,
+                    header: literal('Previous Co-op Session Crashed'),
+                    headerIcon: ICON.warning,
+                    primaryLabel: literal(`Saved crash log ${recentCrash}${s.recentCrashSummary ? ` (${s.recentCrashSummary})` : ''}. Click Report Bug to open your logs folder and a pre-filled GitHub issue (nothing is uploaded automatically).`),
+                    onMouseDownBackground: this.dismissCrash,
+                    onClose: this.dismissCrash,
+                    items: [
+                        { label: literal('Report Bug / Open Logs'), modifiers: 'white', focusable: false, inputName: InputName.Select, onSelect: this.reportCrash },
+                        { label: literal('Dismiss'), focusable: false, inputName: InputName.Cancel, onSelect: this.dismissCrash },
+                    ],
+                }),
             update &&
                 preact.h(DialogContainer, {
                     controlContextName: 'UI_PZ2CoopUpdateNotice',
@@ -157,6 +174,16 @@ export class JoinFriendsCard extends preact.Component {
     }
     dismissDisconnect = () => {
         send('dismiss_disconnect');
+    };
+    dismissCrash = () => {
+        const cur = parseCoopState(this.state.pz2coopState).recentCrash || '';
+        dismissedCrash = cur;
+        send('dismiss_crash', cur);
+        this.forceUpdate();
+    };
+    reportCrash = () => {
+        send('report_bug');
+        this.dismissCrash();
     };
     dismissUpdate = () => {
         dismissedUpdate = parseCoopState(this.state.pz2coopState).latestVersion;

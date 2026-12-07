@@ -1,5 +1,6 @@
 // Runtime checks for the pure logic in the proxy (run via `ctest` or directly).
 #include "coop_prefs.hpp"
+#include "crash_handler.hpp"
 #include "diag_rotate.hpp"
 #include "file_bridge.hpp"
 #include "peer_hub.hpp"
@@ -1083,7 +1084,76 @@ int main(int argc, char** argv) {
                   std::count(texts.begin(), texts.end(), "run 3") == 1 && std::count(texts.begin(), texts.end(), "run 1") == 1,
               "same-second runs archived side by side");
         check(read(dir / "diag.prev.log") == "run 3", "diag.prev.log is the latest run");
+        // Total size cap and crash log pruning.
+        const std::string big(4096, 'x');
+        for (int i = 0; i < 12; ++i) {
+            char name[40];
+            std::snprintf(name, sizeof(name), "crash_20261208_0000%02d.log", i);
+            put(name, big.c_str());
+        }
+        pz2::rotateDiagLog(dir, pz2::kDiagArchives, 20000);
+        std::size_t crashCount = 0;
+        std::uint64_t totalBytes = 0;
+        for (const auto& entry : fs::directory_iterator(dir, ec)) {
+            const std::string n = entry.path().filename().string();
+            if (n.starts_with("crash_") && n.ends_with(".log")) {
+                ++crashCount;
+            }
+            if ((n.starts_with("diag_") || n.starts_with("crash_")) && n.ends_with(".log")) {
+                totalBytes += entry.file_size(ec);
+            }
+        }
+        check(crashCount <= pz2::kCrashArchives && totalBytes <= 20000, "crash logs pruned and total dir size capped");
         fs::remove_all(dir, ec);
+    }
+
+    // Crash handler pure helpers: privacy scrubbing, crash report formatting, GitHub URL builder, crash discovery.
+    {
+        const std::string scrubbed = pz2::scrubSensitiveText(
+            R"(C:\Users\AliceSmith\AppData\Local\PZ2Coop on DESKTOP-ABC123 peer 76561198299268369 /Users/AliceSmith/log)",
+            "AliceSmith", "DESKTOP-ABC123", true);
+        check(scrubbed.find("AliceSmith") == std::string::npos, "scrub strips Windows username");
+        check(scrubbed.find("DESKTOP-ABC123") == std::string::npos, "scrub strips computer name");
+        check(scrubbed.find("76561198299268369") == std::string::npos, "scrub masks Steam64 ID when requested");
+        check(scrubbed.find("<USER>") != std::string::npos && scrubbed.find("<PC>") != std::string::npos &&
+                  scrubbed.find("<STEAM_ID>") != std::string::npos,
+              "scrub inserts safe placeholders");
+
+        pz2::CrashReportInput cr;
+        cr.exceptionCode = 0xC0000005;
+        cr.faultModule = "PlanetZoo2.exe";
+        cr.faultRva = 0x36DA7D;
+        cr.modVersion = "0.6.1";
+        cr.gameMode = "ScenarioCareer";
+        cr.scenario = "Career_Zoo_02_02";
+        cr.coopRole = "client";
+        cr.peerCount = 1;
+        cr.activeTool = "StaffPlacement";
+        cr.lastLuaError = "test lua stack";
+        cr.stack.push_back({"PlanetZoo2.exe", 0x36DA7D});
+        cr.stack.push_back({"version.dll", 0x1234});
+        cr.recentDiag.push_back("LOG test line");
+        const std::string report = pz2::formatCrashReport(cr);
+        check(report.find("0xC0000005") != std::string::npos &&
+                  report.find("PlanetZoo2.exe+0x36DA7D") != std::string::npos &&
+                  report.find("ScenarioCareer scenario=Career_Zoo_02_02") != std::string::npos &&
+                  report.find("last_lua_error: test lua stack") != std::string::npos,
+              "crash report formats exception, module+RVA, mode, and Lua error");
+
+        const std::string url = pz2::buildGitHubIssueUrl("[Crash] 0.6.1", std::string(4000, 'A'));
+        check(url.starts_with("https://github.com/TylerBits/Planet-Zoo-2-Co-op/issues/new?template=bug_report.md&"),
+              "GitHub issue URL points to public repo template");
+        check(url.size() <= 1800 && url.back() != '%', "GitHub issue URL bounded and does not split percent escapes");
+
+        check(pz2::isSafeCrashLogName("crash_20261208_093007.log"), "valid crash log filename accepted");
+        check(!pz2::isSafeCrashLogName("../crash_20261208_093007.log") && !pz2::isSafeCrashLogName("diag.log"),
+              "unsafe or non-crash filenames rejected");
+
+        pz2::CoopPrefs p;
+        check(p.setOption("last_seen_crash", "crash_20261208_093007.log"), "last_seen_crash option accepts valid name");
+        check(!p.setOption("last_seen_crash", "..\\evil.log"), "last_seen_crash rejects path traversal");
+        const pz2::CoopPrefs p2 = pz2::CoopPrefs::parse(p.serialize());
+        check(p2.lastSeenCrash == "crash_20261208_093007.log", "last_seen_crash round-trips through prefs");
     }
 
     std::printf("selftest: %d check(s) failed\n", g_failures);

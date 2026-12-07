@@ -15,6 +15,9 @@ local next = global.next
 local type = global.type
 local rawget = global.rawget
 local rawset = global.rawset
+local pcall = global.pcall
+local xpcall = global.xpcall
+local debug = global.debug
 
 -- Like vanilla modules, every global is captured above: module() replaces the environment.
 local Bridge = module(...)
@@ -24,7 +27,7 @@ local c_nVersion = 1
 local c_nRing = 8192
 local c_nHeader = 16
 local c_nTotal = c_nHeader + 2 * c_nRing
-local c_nSlotClaim, c_nSlotBeat, c_nSlotVersion = 5, 6, 7
+local c_nSlotClaim, c_nSlotBeat, c_nSlotVersion, c_nSlotUiOverlay = 5, 6, 7, 8
 local c_nSlotOutHead, c_nSlotOutTail, c_nSlotInHead, c_nSlotInTail = 9, 10, 11, 12
 local c_nOutData = c_nHeader + 1
 local c_nInData = c_nOutData + c_nRing
@@ -42,7 +45,7 @@ local c_nLoopLimit = 200
 local c_nPlayerList, c_nSaveBegin, c_nSaveLoading = 0x04, 0x05, 0x06
 local c_nHandshakeHello, c_nSaveChunkData, c_nSaveLoadCommit, c_nCursor, c_nLedgerSync, c_nPresenceAvatar, c_nVehiclePose =
   0x01, 0x02, 0x03, 0x10, 0x11, 0x12, 0x13
-local c_sModVersion = "0.6.0"
+local c_sModVersion = "0.6.1"
 -- Offline/local park modes supported in co-op. Franchise is strictly excluded (CLAUDE.md rules 6 & 8).
 local c_tAllowedModes = {
   Sandbox = true,
@@ -668,6 +671,66 @@ Bridge.GetModVersion = function()
   return c_sModVersion
 end
 
+-- Runs fn with debug.traceback (when available) and records any Lua error in version.dll's crash context.
+Bridge.Xpcall = function(_sTag, _fn, ...)
+  if type(_fn) ~= "function" then
+    return false, "not a function"
+  end
+  local sTag = tostring(_sTag or "lua")
+  local fnErr = function(_err)
+    local sErr = tostring(_err)
+    if type(debug) == "table" and type(debug.traceback) == "function" then
+      return debug.traceback(sErr, 2)
+    end
+    return sErr
+  end
+  local bOk, r1, r2, r3
+  if type(xpcall) == "function" then
+    local tArgs = {...}
+    bOk, r1, r2, r3 = xpcall(function()
+      return _fn(table.unpack(tArgs))
+    end, fnErr)
+  else
+    bOk, r1, r2, r3 = pcall(_fn, ...)
+  end
+  if not bOk then
+    local sMsg = string.gsub(tostring(r1), "[\r\n]+", " | ")
+    if #sMsg > 460 then
+      sMsg = string.sub(sMsg, 1, 460)
+    end
+    Bridge.Log("ERROR [" .. sTag .. "]: " .. sMsg)
+    Bridge.SendCommand("lua_error", {msg = sTag .. ": " .. sMsg})
+    return false, r1
+  end
+  return true, r1, r2, r3
+end
+
+-- Keeps version.dll's SEH crash handler informed of active mode, scenario, tool, and mod version (deduplicated).
+Bridge.SetCrashContext = function(_tCtx)
+  if type(_tCtx) ~= "table" then
+    return
+  end
+  s.tLastCrashCtx = s.tLastCrashCtx or {}
+  local tSend = {}
+  local bChanged = false
+  for _, k in ipairs({"ver", "mode", "scenario", "tool"}) do
+    local v = _tCtx[k]
+    if type(v) == "string" and s.tLastCrashCtx[k] ~= v then
+      s.tLastCrashCtx[k] = v
+      tSend[k] = v
+      bChanged = true
+    end
+  end
+  if bChanged then
+    Bridge.SendCommand("crash_ctx", tSend)
+  end
+end
+
+-- version.dll runtime UI overlay build status (slot 8): 0 = building / no DLL, 1 = ready, -1 = failed.
+Bridge.GetUiOverlayStatus = function()
+  return s.t ~= nil and (s.t[c_nSlotUiOverlay] or 0) or 0
+end
+
 Bridge.IsAllowedGameMode = function(_sMode)
   return type(_sMode) == "string" and c_tAllowedModes[_sMode] == true
 end
@@ -1154,6 +1217,8 @@ local TrackSession = function(_tEvent)
     tSession.bPending = _tEvent.pending == true
     tSession.nMaxPlayers = tonumber(_tEvent.max_players)
     tSession.nMaxBuilders = tonumber(_tEvent.max_builders)
+    tSession.sRecentCrash = type(_tEvent.recent_crash) == "string" and _tEvent.recent_crash ~= "" and _tEvent.recent_crash or nil
+    tSession.sRecentCrashSummary = type(_tEvent.recent_crash_summary) == "string" and _tEvent.recent_crash_summary or nil
   elseif sEvent == "prefs" then
     tSession.bStreamer = _tEvent.streamer == true
     tSession.bHudCode = _tEvent.hud_code == true
@@ -1600,11 +1665,11 @@ Bridge.Pump = function(_nDeltaTime)
       local tZoo = Session().tZoo or {nGot = 0, nTotal = 0, nBytes = 0}
       tZoo.bReceived = true
       Session().tZoo = tZoo
-      if s.fnHandler == nil and tMsg.sFile ~= nil and s.sRole == "client" then
+      if (s.fnHandler == nil or Bridge.IsStartScreenActive()) and tMsg.sFile ~= nil and s.sRole == "client" then
         s.sMenuLoad = tMsg.sFile
       end
     end
-    if s.fnHandler ~= nil and not bHold and not bRefused and tMsg.nType ~= c_nPlayerList then
+    if s.fnHandler ~= nil and not Bridge.IsStartScreenActive() and not bHold and not bRefused and tMsg.nType ~= c_nPlayerList then
       Dispatch(tMsg)
     end
   end

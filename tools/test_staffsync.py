@@ -229,6 +229,34 @@ calls = {}
 StaffSync.OnPacket({nType = 0x30, tData = {k = "staff", op = "hire", t = "Peep_Avatar", x = 0, y = 0, z = 0}})
 tick(5)
 assert(count("InstantiatePrefab") == 0 and has("invalid type Peep_Avatar"), "untrusted staff type was not rejected:\n" .. dump())
+
+-- 6) NPC-02 regression: StaffPlacement preview ghost must NEVER emit a duplicate hire before commit,
+--    and right-clicking to exit StaffPlacement (tool -> Select + bCreated=false) must emit zero hire/fire.
+local origGetTool = BuildSync.GetTool
+local curTool = "StaffPlacement"
+BuildSync.GetTool = function() return curTool end
+local nPktBefore = #packets
+staffEntities[301] = {type = "Vendor", pos = vec(23.4, 0, -11.2)}
+staffMsg(301, true)
+tick(40) -- 1.0 s while holding cursor preview in StaffPlacement
+assert(#packets == nPktBefore, "NPC-02: uncommitted StaffPlacement preview ghost emitted a hire!\n" .. dump())
+assert(StaffSync.IsPreviewOrSpawning(301), "preview ghost must report IsPreviewOrSpawning=true")
+-- Player clicks to place 301 -> _CommitStaffMember fires; PZ2 immediately spawns next cursor preview 302.
+StaffPlacementMode._CommitStaffMember({staffEntityID = 301, bCreateNew = true}, vec(23.4, 0, -11.2))
+staffEntities[302] = {type = "Vendor", pos = vec(24.0, 0, -11.5)}
+staffMsg(302, true)
+tick(40)
+assert(#packets == nPktBefore + 1 and packets[#packets].d.op == "hire" and packets[#packets].d.t == "Vendor",
+  "NPC-02: expected exactly 1 hire for committed staff (not 2 with next cursor preview):\n" .. dump())
+-- Player right-clicks to exit StaffPlacement -> tool switches to Select and preview 302 is destroyed.
+curTool = "Select"
+staffEntities[302] = nil
+staffMsg(302, false)
+tick(20)
+assert(#packets == nPktBefore + 1, "NPC-02: cancelling cursor preview 302 emitted spurious hire or fire!\n" .. dump())
+assert(not StaffSync.IsKnown(302) and not StaffSync.IsPreviewOrSpawning(302), "cancelled preview 302 stayed tracked")
+BuildSync.GetTool = origGetTool
+
 assert(not has("error") and not has("failed"), dump())
 return "ok: staff sync"
 """

@@ -70,6 +70,75 @@ Plan.Register = function(ctx)
     return nil
   end
 
+  local FindOnPathSpot = function(_tWorld)
+    local Vector3 = require("Vector3")
+    local IsOnPath = function(_x, _y, _z)
+      local bOk, bOn = pcall(api.crowdsimulation.IsPointOnPath, Vector3:new(_x, _y, _z))
+      return bOk and bOn == true
+    end
+    for _, nId in ipairs(AllStaff()) do
+      local sx, sy, sz = Pos(nId)
+      if sx ~= nil and IsOnPath(sx, sy, sz) then
+        return sx, sy, sz
+      end
+    end
+    local ScanAround = function(_cx, _cy, _cz, _nMaxR, _nStep)
+      for r = 0, _nMaxR, _nStep do
+        local nAngles = r == 0 and 1 or 8
+        for a = 0, nAngles - 1 do
+          local ang = a * (math.pi / 4)
+          local tx, tz = _cx + math.cos(ang) * r, _cz + math.sin(ang) * r
+          local ty = H.RaycastGroundY(tx, tz, _cy or 0)
+          if IsOnPath(tx, ty, tz) then
+            return tx, ty, tz
+          end
+          if _cy ~= nil and math.abs(ty - _cy) > 0.25 and IsOnPath(tx, _cy, tz) then
+            return tx, _cy, tz
+          end
+        end
+      end
+      return nil
+    end
+    local tAnchors = {}
+    if _tWorld.park ~= nil then
+      if _tWorld.park.GetParkEntrances ~= nil then
+        local bOk, tEnts = pcall(_tWorld.park.GetParkEntrances, _tWorld.park)
+        if bOk and type(tEnts) == "table" then
+          for _, nId in ipairs(tEnts) do
+            local ex, ey, ez = Pos(nId)
+            if ex ~= nil then table.insert(tAnchors, {ex, ey, ez}) end
+          end
+        end
+      end
+      if _tWorld.park.GetSpawnPoints ~= nil then
+        local bOk, tPts = pcall(_tWorld.park.GetSpawnPoints, _tWorld.park)
+        if bOk and type(tPts) == "table" then
+          for _, nId in ipairs(tPts) do
+            local ex, ey, ez = Pos(nId)
+            if ex ~= nil then table.insert(tAnchors, {ex, ey, ez}) end
+          end
+        end
+      end
+      if _tWorld.park.GetParkEntranceFocus ~= nil then
+        local bOk, vFocus = pcall(_tWorld.park.GetParkEntranceFocus, _tWorld.park)
+        if bOk and vFocus ~= nil then
+          local fx, fy, fz = vFocus:GetX(), vFocus:GetY(), vFocus:GetZ()
+          if type(fx) == "number" then table.insert(tAnchors, {fx, fy, fz}) end
+        end
+      end
+    end
+    for _, a in ipairs(tAnchors) do
+      local px, py, pz = ScanAround(a[1], a[2], a[3], 60, 2)
+      if px ~= nil then return px, py, pz end
+    end
+    local bCamOk, vCam = pcall(function() return _tWorld.CameraModeManager:GetPosYPRZoom() end)
+    if bCamOk and vCam ~= nil then
+      local px, py, pz = ScanAround(vCam:GetX(), vCam:GetY(), vCam:GetZ(), 80, 4)
+      if px ~= nil then return px, py, pz end
+    end
+    return nil
+  end
+
   local StepStaff = function()
     local as = s.as
     local tWorld = api.world.GetWorldAPIs()
@@ -85,18 +154,11 @@ Plan.Register = function(ctx)
       local vCam = tWorld.CameraModeManager:GetPosYPRZoom()
       local Vector3, TransformQ = require("Vector3"), require("TransformQ")
       -- Pick a local spawn spot whose +50 m loopback mirror lands on a valid path (Job_ApplyHire requires IsPointOnPath).
+      local sx, sy, sz = FindOnPathSpot(tWorld)
       local x, y, z = nil, nil, nil
-      for _, nId in ipairs(AllStaff()) do
-        local sx, sy, sz = Pos(nId)
-        if sx ~= nil then
-          local bOnOk, bOn = pcall(api.crowdsimulation.IsPointOnPath, Vector3:new(sx, sy, sz))
-          if bOnOk and bOn == true then
-            x, y, z = sx - c_nMirrorDxM, sy, sz
-            break
-          end
-        end
-      end
-      if x == nil then
+      if sx ~= nil then
+        x, y, z = sx - c_nMirrorDxM, sy, sz
+      else
         x, z = vCam:GetX() - 60, vCam:GetZ() + 20
         y = H.RaycastGroundY(x, z, 0)
       end
@@ -165,31 +227,8 @@ Plan.Register = function(ctx)
         local bOk, bOn = pcall(api.crowdsimulation.IsPointOnPath, Vector3:new(_x, _y, _z))
         return bOk and bOn == true
       end
-      -- Find a valid on-path position (prefer an existing staff member's spot, else scan around camera).
-      local px, py, pz = nil, nil, nil
-      for _, nId in ipairs(AllStaff()) do
-        local sx, sy, sz = Pos(nId)
-        if sx ~= nil and IsOnPath(sx, sy, sz) then
-          px, py, pz = sx, sy, sz
-          break
-        end
-      end
-      if px == nil then
-        local vCam = tWorld.CameraModeManager:GetPosYPRZoom()
-        local cx, cz = vCam:GetX(), vCam:GetZ()
-        for r = 0, 80, 4 do
-          for a = 0, 7 do
-            local ang = a * (math.pi / 4)
-            local tx, tz = cx + math.cos(ang) * r, cz + math.sin(ang) * r
-            local ty = H.RaycastGroundY(tx, tz, 0)
-            if IsOnPath(tx, ty, tz) then
-              px, py, pz = tx, ty, tz
-              break
-            end
-          end
-          if px ~= nil then break end
-        end
-      end
+      -- Find a valid on-path position (prefer an existing staff member's spot, else entrance / camera scan).
+      local px, py, pz = FindOnPathSpot(tWorld)
       -- Find a guaranteed off-path position (no path within 6 m radius either).
       local ox, oy, oz = 450, 0, 450
       if IsOnPath(ox, oy, oz) then

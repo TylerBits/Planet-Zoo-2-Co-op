@@ -1,5 +1,6 @@
 #include "ipc_bridge.hpp"
 
+#include "crash_handler.hpp"
 #include "diag.hpp"
 #include "file_bridge.hpp"
 #include "mem_bridge.hpp"
@@ -158,6 +159,30 @@ private:
             }
             if (cmd == "open_update") {
                 openUpdatePage();
+                return;
+            }
+            if (cmd == "report_bug") {
+                flushDiagLog();
+                openBugReportHelper(diagLogDir());
+                return;
+            }
+            if (cmd == "lua_error") {
+                const std::string err = jsonGetString(data, "msg");
+                if (!err.empty()) {
+                    setCrashContextLuaError(err);
+                    diagLog("lua ERROR: " + err);
+                    flushDiagLog();
+                }
+                return;
+            }
+            if (cmd == "crash_ctx") {
+                const std::string ver = jsonGetString(data, "ver");
+                const std::string mode = jsonGetString(data, "mode");
+                const std::string scen = jsonGetString(data, "scenario");
+                const std::string tool = jsonGetString(data, "tool");
+                if (!ver.empty()) setCrashContextVersion(ver);
+                if (!mode.empty() || !scen.empty()) setCrashContextMode(mode, scen);
+                if (!tool.empty()) setCrashContextTool(tool);
                 return;
             }
             if (cmd.empty()) {

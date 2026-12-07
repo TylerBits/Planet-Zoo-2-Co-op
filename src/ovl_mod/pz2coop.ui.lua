@@ -64,6 +64,14 @@ end
 -- ---- overlay -------------------------------------------------------------------------------------
 local UpdateOverlay = function()
   if s.sOverlay == "idle" then
+    local nUiStatus = Bridge.GetUiOverlayStatus and Bridge.GetUiOverlayStatus() or 1
+    if nUiStatus < 0 then
+      s.sOverlay = "failed"
+      Bridge.Log("ui overlay skipped: version.dll could not build PZ2CoopUI.ovl (co-op menus disabled)")
+      return
+    elseif nUiStatus == 0 then
+      return
+    end
     local bOk, sError = pcall(api.ui2.LoadOverlay, c_sOverlay, c_sOverlayPath)
     s.sOverlay = bOk and "loading" or "failed"
     Bridge.Log("ui overlay LoadOverlay " .. c_sOverlayPath .. ": " .. (bOk and "requested" or tostring(sError)))
@@ -406,6 +414,19 @@ local c_tCommands = {
   open_update = function()
     Bridge.SendCommand("open_update")
   end,
+  -- User-initiated bug/crash report helper (opens local logs folder, copies scrubbed summary, opens GitHub issue).
+  report_bug = function()
+    Bridge.SendCommand("report_bug")
+  end,
+  dismiss_crash = function(_sArg)
+    local tSession = Bridge.GetSession()
+    local sFile = (type(_sArg) == "string" and _sArg ~= "") and _sArg or tSession.sRecentCrash
+    tSession.sRecentCrash = nil
+    tSession.sRecentCrashSummary = nil
+    if type(sFile) == "string" and string.match(sFile, "^crash_[%d_]+%.log$") ~= nil then
+      Bridge.SendCommand("dismiss_crash", {file = sFile})
+    end
+  end,
   copy = function()
     local sCode = Bridge.GetSession().sCode
     if sCode ~= nil then
@@ -700,8 +721,10 @@ local BuildState = function()
     error = tSession.sError,
     version = Bridge.GetModVersion and Bridge.GetModVersion() or nil,
     versionMismatch = Bridge.GetVersionMismatch and Bridge.GetVersionMismatch() or nil,
-    -- Hidden during autotests so the popup never covers a scripted run.
+    -- Hidden during autotests so popups never cover a scripted run.
     latestVersion = rawget(global, "__PZ2CoopAutotestState") == nil and tSession.sLatestVersion or nil,
+    recentCrash = rawget(global, "__PZ2CoopAutotestState") == nil and tSession.sRecentCrash or nil,
+    recentCrashSummary = rawget(global, "__PZ2CoopAutotestState") == nil and tSession.sRecentCrashSummary or nil,
     friendsAvailable = tSession.bFriendsAvailable,
     friends = tFriends,
     dev = (function()

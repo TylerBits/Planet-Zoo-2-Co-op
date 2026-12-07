@@ -178,8 +178,9 @@ local ListStaff = function(_tWorld)
   local bOk, t = pcall(function() return _tWorld.staff:GetAllStaffEntities() end)
   for _, nEnt in ipairs(bOk and type(t) == "table" and t or {}) do
     -- Known = placed (no cursor ghosts); a fired one is walking out and belongs to nobody any more.
+    local bPreview = StaffSync.IsPreviewOrSpawning ~= nil and StaffSync.IsPreviewOrSpawning(nEnt)
     local bF, bFired = pcall(_tWorld.staff.WasStaffMemberFired, _tWorld.staff, nEnt)
-    if StaffSync.IsKnown(nEnt) and not (bF and bFired == true) then
+    if StaffSync.IsKnown(nEnt) and not bPreview and not (bF and bFired == true) then
       table.insert(tOut, nEnt)
     end
   end

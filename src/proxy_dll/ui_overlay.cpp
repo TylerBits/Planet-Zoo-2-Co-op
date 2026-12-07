@@ -28,6 +28,7 @@ constexpr char kSlotTag[] = "/*PZ2COOP_SLOT ";
 constexpr char kStampVersion[] = "pz2coop-ui-1";
 
 HANDLE g_buildDone = nullptr; // manual-reset event, set when the build thread has finished (ok or not)
+std::atomic<int> g_buildStatus{0}; // 0 = pending, 1 = ready, -1 = failed
 std::atomic<bool> g_waitLogged{false};
 
 using Bytes = std::vector<std::uint8_t>;
@@ -539,19 +540,26 @@ bool buildUiOverlay(const std::filesystem::path& gameDir, const std::filesystem:
 }
 
 void startUiOverlayBuild() {
+    g_buildStatus.store(0, std::memory_order_release);
     g_buildDone = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     std::thread([] {
         wchar_t path[MAX_PATH] = {};
         const DWORD len = GetModuleFileNameW(nullptr, path, MAX_PATH);
         const std::filesystem::path gameDir = std::filesystem::path(std::wstring(path, len)).parent_path();
         std::string error;
-        if (!buildUiOverlay(gameDir, gameDir / L"Win64" / L"ovldata" / L"PZ2Coop" / L"UI", true, error)) {
+        const bool ok = buildUiOverlay(gameDir, gameDir / L"Win64" / L"ovldata" / L"PZ2Coop" / L"UI", true, error);
+        g_buildStatus.store(ok ? 1 : -1, std::memory_order_release);
+        if (!ok) {
             diagLog("ui overlay: FAILED, co-op menus disabled: " + error);
         }
         if (g_buildDone != nullptr) {
             SetEvent(g_buildDone);
         }
     }).detach();
+}
+
+int uiOverlayStatus() {
+    return g_buildStatus.load(std::memory_order_acquire);
 }
 
 void waitForUiOverlayIfOurs(const wchar_t* path) {

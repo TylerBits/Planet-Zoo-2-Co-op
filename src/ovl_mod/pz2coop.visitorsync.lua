@@ -484,6 +484,9 @@ end
 
 local ApplyCap = function(_nTotal)
   local tManager = RatingManager()
+  if tManager == nil then
+    return
+  end
   if s.tCap == nil then
     local nCap, bUse = tManager:GetGuestCap()
     s.tCap = {nCap = nCap, bUse = bUse == true}

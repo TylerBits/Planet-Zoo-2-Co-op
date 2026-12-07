@@ -1,9 +1,11 @@
 #include "diag.hpp"
+#include "crash_handler.hpp"
 #include "diag_rotate.hpp"
 #include "spsc_queue.hpp"
 #include "ui_overlay.hpp"
 
 #include <windows.h>
+#include <shlobj.h>
 #include <share.h>
 
 #include <algorithm>
@@ -53,6 +55,10 @@ constexpr int kMaxPackLines = 2000;
 
 std::mutex g_logMutex;
 FILE* g_log = nullptr;
+std::filesystem::path g_logDir;
+std::uint64_t g_logBytes = 0;
+int g_unflushedLines = 0;
+ULONGLONG g_lastFlushTick = 0;
 int g_ovldataLines = 0;
 #ifdef PZ2COOP_DEV_DIAG
 int g_debugLines = 0;
@@ -60,24 +66,144 @@ int g_debugLines = 0;
 int g_packLines = 0;
 thread_local bool t_inHook = false;
 
+bool canWriteDir(const std::filesystem::path& dir) {
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (ec || !std::filesystem::is_directory(dir, ec)) {
+        return false;
+    }
+    const std::wstring probe = (dir / (L".pz2_probe_" + std::to_wstring(GetCurrentProcessId()))).wstring();
+    HANDLE h = CreateFileW(probe.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    CloseHandle(h);
+    return true;
+}
+
+std::filesystem::path resolveWritableLogDir() {
+    wchar_t path[MAX_PATH] = {};
+    const DWORD len = GetModuleFileNameW(nullptr, path, MAX_PATH);
+    if (len > 0 && len < MAX_PATH) {
+        const std::filesystem::path exeDir = std::filesystem::path(std::wstring(path, len)).parent_path();
+        const std::filesystem::path gameLogDir = exeDir / L"PZ2Coop";
+        if (canWriteDir(gameLogDir)) {
+            return gameLogDir;
+        }
+    }
+    // Fallback for non-elevated installs under Program Files (x86) or Controlled Folder Access:
+    // %LOCALAPPDATA%\PZ2Coop\logs is always user-writable.
+    PWSTR localAppData = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &localAppData)) && localAppData != nullptr) {
+        const std::filesystem::path fallback = std::filesystem::path(localAppData) / L"PZ2Coop" / L"logs";
+        CoTaskMemFree(localAppData);
+        if (canWriteDir(fallback)) {
+            return fallback;
+        }
+    }
+    return {};
+}
+
+std::string narrowUtf8(const wchar_t* s) {
+    if (s == nullptr || *s == L'\0') {
+        return {};
+    }
+    const int n = WideCharToMultiByte(CP_UTF8, 0, s, -1, nullptr, 0, nullptr, nullptr);
+    if (n <= 1) {
+        return {};
+    }
+    std::string out(static_cast<std::size_t>(n - 1), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, s, -1, out.data(), n, nullptr, nullptr);
+    return out;
+}
+
+bool shouldFlushImmediately(const wchar_t* text) {
+    if (text == nullptr) {
+        return true;
+    }
+    return std::wcsstr(text, L"ERROR") != nullptr || std::wcsstr(text, L"FAIL") != nullptr ||
+           std::wcsstr(text, L"WARN") != nullptr || std::wcsstr(text, L"CRASH") != nullptr ||
+           std::wcsstr(text, L"AUTOTEST") != nullptr || std::wcsstr(text, L"quitting") != nullptr ||
+           std::wcsstr(text, L"steam: event") != nullptr || std::wcsstr(text, L"ui overlay") != nullptr ||
+           std::wcsstr(text, L"mem bridge") != nullptr || std::wcsstr(text, L"error") != nullptr;
+}
+
+void openDiagFileLocked(bool writeBanner) {
+    if (g_logDir.empty()) {
+        g_logDir = resolveWritableLogDir();
+        if (g_logDir.empty()) {
+            return;
+        }
+        setCrashContextLogDir(g_logDir);
+    }
+    rotateDiagLog(g_logDir);
+    g_log = _wfsopen((g_logDir / L"diag.log").c_str(), L"w, ccs=UTF-8", _SH_DENYNO);
+    g_logBytes = 0;
+    g_unflushedLines = 0;
+    g_lastFlushTick = GetTickCount64();
+    if (g_log != nullptr && writeBanner) {
+        const wchar_t* buildKind =
+#ifdef PZ2COOP_DEV_DIAG
+            L"DevDiag";
+#else
+            L"Release";
+#endif
+        const std::string scrubbedDir = scrubCurrentEnvText(g_logDir.string(), false);
+        const bool hasInviteArg = std::wcsstr(GetCommandLineW(), L"+connect_lobby") != nullptr;
+        const std::string banner = std::string("session start: build=") +
+                                   (buildKind[0] == L'D' ? "DevDiag" : "Release") + " log_dir=" + scrubbedDir +
+                                   (hasInviteArg ? " cmdline=+connect_lobby" : "");
+        const int wlen = MultiByteToWideChar(CP_UTF8, 0, banner.data(), static_cast<int>(banner.size()), nullptr, 0);
+        std::wstring wbanner(wlen > 0 ? static_cast<std::size_t>(wlen) : 0, L'\0');
+        if (wlen > 0) {
+            MultiByteToWideChar(CP_UTF8, 0, banner.data(), static_cast<int>(banner.size()), wbanner.data(), wlen);
+        }
+        const int written = std::fwprintf(g_log, L"%lu LOG  %ls\n", GetTickCount(), wbanner.c_str());
+        if (written > 0) {
+            g_logBytes += static_cast<std::uint64_t>(written);
+        }
+        std::fflush(g_log);
+        recordDiagLineForCrash(banner);
+    }
+}
+
 // Our own CRT I/O goes through the CRT's imports, not the exe's patched table, so no recursion.
 void writeLine(const wchar_t* tag, const wchar_t* text) {
+    // Always record into the in-memory SEH ring buffer even if disk logging fails.
+    {
+        std::string utf8 = narrowUtf8(tag);
+        utf8.push_back(' ');
+        utf8 += narrowUtf8(text);
+        recordDiagLineForCrash(utf8);
+    }
     std::lock_guard lock(g_logMutex);
     if (g_log == nullptr) {
-        wchar_t path[MAX_PATH] = {};
-        const DWORD len = GetModuleFileNameW(nullptr, path, MAX_PATH);
-        std::wstring dir(path, len);
-        dir = dir.substr(0, dir.find_last_of(L"\\/") + 1) + L"PZ2Coop";
-        CreateDirectoryW(dir.c_str(), nullptr);
-        // Keep the previous run's log: a test is often only reported after the game was restarted.
-        rotateDiagLog(dir);
-        g_log = _wfsopen((dir + L"\\diag.log").c_str(), L"w, ccs=UTF-8", _SH_DENYNO);
+        openDiagFileLocked(true);
         if (g_log == nullptr) {
             return;
         }
     }
-    std::fwprintf(g_log, L"%lu %s %s\n", GetTickCount(), tag, text);
-    std::fflush(g_log);
+    if (g_logBytes >= kMaxDiagFileBytes) {
+        std::fflush(g_log);
+        std::fclose(g_log);
+        g_log = nullptr;
+        openDiagFileLocked(false);
+        if (g_log == nullptr) {
+            return;
+        }
+    }
+    const int written = std::fwprintf(g_log, L"%lu %ls %ls\n", GetTickCount(), tag, text);
+    if (written > 0) {
+        g_logBytes += static_cast<std::uint64_t>(written);
+    }
+    ++g_unflushedLines;
+    const ULONGLONG now = GetTickCount64();
+    if (g_unflushedLines >= 32 || now - g_lastFlushTick >= 250 || shouldFlushImmediately(text)) {
+        std::fflush(g_log);
+        g_unflushedLines = 0;
+        g_lastFlushTick = now;
+    }
 }
 
 bool containsNoCase(const wchar_t* haystack, const wchar_t* needle) {
@@ -325,6 +451,26 @@ void scanForLuaMarkers() {
 
 void diagLog(std::string_view text) {
     writeLine(L"LOG ", widen(std::string(text).c_str()).c_str());
+}
+
+void flushDiagLog() {
+    std::lock_guard lock(g_logMutex);
+    if (g_log != nullptr) {
+        std::fflush(g_log);
+        g_unflushedLines = 0;
+        g_lastFlushTick = GetTickCount64();
+    }
+}
+
+std::filesystem::path diagLogDir() {
+    std::lock_guard lock(g_logMutex);
+    if (g_logDir.empty()) {
+        g_logDir = resolveWritableLogDir();
+        if (!g_logDir.empty()) {
+            setCrashContextLogDir(g_logDir);
+        }
+    }
+    return g_logDir;
 }
 
 void patchExeImport(const char* dll, const char* function, void* hook, void*& original) {
