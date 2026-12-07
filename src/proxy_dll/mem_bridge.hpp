@@ -41,6 +41,18 @@ struct MagicHit {
 };
 MagicHit findMemMagic(const std::uint8_t* data, std::size_t size);
 
+inline constexpr auto kFastDiscoveryInterval = std::chrono::milliseconds(250);
+inline constexpr auto kFastDiscoveryWindow = std::chrono::seconds(30);
+inline constexpr auto kDiscoveryInterval = std::chrono::seconds(5);
+
+// Startup scans run quickly until Lua's bridge table is first adopted (UI-01), then back off to 5 s.
+constexpr std::chrono::milliseconds discoveryInterval(bool everAdopted, std::chrono::steady_clock::duration elapsed) {
+    if (!everAdopted && elapsed < kFastDiscoveryWindow) {
+        return kFastDiscoveryInterval;
+    }
+    return std::chrono::duration_cast<std::chrono::milliseconds>(kDiscoveryInterval);
+}
+
 class MemBridge {
 public:
     using Clock = std::chrono::steady_clock;
@@ -63,6 +75,9 @@ private:
     std::int64_t inHead_ = 0;
     std::int64_t lastBeat_ = 0;
     bool verified_ = false;
+    bool everAdopted_ = false;
+    bool wasScanning_ = false;
+    Clock::time_point firstPoll_{};
     Clock::time_point lastBeatChange_{};
     Clock::time_point nextDiscovery_{};
     std::string rxPartial_;

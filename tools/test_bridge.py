@@ -144,6 +144,43 @@ for k = 0, #sIn // 8 - 1 do
 end
 local tRx = Bridge.Receive()
 assert(#tRx == 2 and tRx[1].nType == 33 and tRx[1].nSender == 3 and tRx[2].nSender == 0, "sender not parsed")
+-- ANI-02: guest-initiated RequestHostResync drops local pre-resync edits, echoed own fence edits, and pre-base edits.
+state.sRole = "client"
+state.bPeerConnected = true
+state.bLoopback = false
+state.tHeldIn = nil
+state.tOutLines = {}
+pump(packet(4, {self = 1, list = {{slot = 0, role = "host", id = "9", name = "H"}, {slot = 1, role = "builder", id = "8", name = "G"},
+  {slot = 2, role = "builder", id = "7", name = "P2"}}}))
+local nResyncCallbacks = 0
+Bridge.SetResyncRequestListener(function() nResyncCallbacks = nResyncCallbacks + 1 end)
+local tResyncOld, tResyncNew = {}, {}
+Bridge.SetHandler(function(m) table.insert(tResyncOld, m) end)
+Bridge.RequestHostResync()
+assert(nResyncCallbacks == 1 and Bridge.IsGuestResyncPending(), "guest resync listener or pending flag missed")
+assert(Bridge.SendPacket(0x22, nil, {k = "fence", x0 = 0, z0 = 0, x1 = 10, z1 = 10}) == false,
+  "local pre-resync fence edit was not suppressed while resync pending")
+local function fromPkt(nSender, nType, tData, sFile)
+  return {sKind = "packet", nSender = nSender, nType = nType, tData = tData or {}, sFile = sFile}
+end
+pump(
+  fromPkt(0, 5, {}), -- SAVE_BEGIN
+  fromPkt(1, 0x22, {k = "fence", q = 4, tag = "own_pre_resync"}), -- echoed own fence edit before commit
+  fromPkt(2, 0x22, {k = "fence", q = 2, tag = "p2_pre_base"}), -- peer 2 edit already in snapshot
+  fromPkt(2, 0x22, {k = "fence", q = 3, tag = "p2_post_base"}), -- peer 2 edit after snapshot
+  fromPkt(0, 3, {}, "rx_save.bin"), -- SAVE_LOAD_COMMIT
+  fromPkt(0, 0x12, {k = "session", op = "base", slot = 1, b = {0, 4, 2}}), -- base covers p1<=4, p2<=2
+  fromPkt(1, 0x22, {k = "fence", q = 5, tag = "own_late_echo"}) -- late echoed own edit arriving before reload
+)
+Bridge.SetHandler(nil)
+Bridge.SetHandler(function(m) table.insert(tResyncNew, m) end)
+pump()
+assert(#tResyncNew == 1 and tResyncNew[1].tData.tag == "p2_post_base",
+  "ANI-02: expected only p2_post_base after resync reload, got " .. #tResyncNew)
+assert(not Bridge.IsGuestResyncPending(), "guest resync pending flag did not clear after reload")
+assert(Bridge.SendPacket(0x22, nil, {k = "fence", x0 = 0, z0 = 0, x1 = 5, z1 = 5}) == true,
+  "guest could not send edits after resync completed")
+Bridge.SetResyncRequestListener(nil)
 return "ok: " .. N .. " lines (" .. #text .. " bytes) through a 65536 byte ring"
 """
 

@@ -155,6 +155,7 @@ export const ERRORS = {
     download_stalled: 'Zoo download stalled. Try joining again.',
     save_send_failed: "Couldn't read the zoo save file to send to your friend.",
     zoo_transfer_failed: "The host's zoo didn't arrive complete. Leave and join again.",
+    zoo_load_failed: "The host's zoo didn't start loading. Try joining again.",
     listen_socket_failed: 'Connection failed. Try again.',
     no_response: 'No answer from the co-op service. Try again, or restart the game if it keeps happening.',
 };
@@ -206,6 +207,9 @@ export function coopMenuValue(json) {
     if (s.role === 'client') {
         if (s.phase === 'download' && s.zooTotal > 0) {
             return literal(`Downloading ${Math.floor((100 * s.zooGot) / s.zooTotal)}%`);
+        }
+        if (s.phase === 'loading') {
+            return literal('Loading');
         }
         return literal(s.phase === 'joined' ? 'Connected' : 'Joining');
     }
@@ -360,6 +364,9 @@ export function statusOf(s) {
             const pct = s.zooTotal > 0 ? Math.floor((100 * s.zooGot) / s.zooTotal) : 0;
             const mb = ((s.zooBytes || 0) / 1048576).toFixed(1);
             return { text: `Step 3 of 3: downloading ${host}'s zoo... ${pct}% (${mb} MB)${secs}`, icon: ICON.people, waiting: true, slow };
+        }
+        if (s.phase === 'loading') {
+            return { text: `Loading ${host}'s zoo...${secs}`, icon: ICON.people, waiting: true, slow };
         }
         const viewer = (s.players || []).some((p) => p.me && p.role === 'viewer');
         return { text: `Connected to ${host}'s zoo${viewer ? ' as a guest' : ''}${ping}`, icon: ICON.people };

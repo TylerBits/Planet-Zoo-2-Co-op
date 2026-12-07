@@ -383,6 +383,7 @@ assert.deepEqual(parseCoopState(''), {});
 assert.deepEqual(parseCoopState('{bad'), {});
 assert.equal(coopMenuValue(JSON.stringify({ role: 'host', connected: true })), '[STRING_LITERAL:Value=|Playing|]');
 assert.equal(coopMenuValue(JSON.stringify({ role: 'client', phase: 'download', zooGot: 5, zooTotal: 10 })), '[STRING_LITERAL:Value=|Downloading 50%|]');
+assert.equal(coopMenuValue(JSON.stringify({ role: 'client', phase: 'loading' })), '[STRING_LITERAL:Value=|Loading|]');
 assert.equal(coopMenuValue(JSON.stringify({ role: 'none', allowed: false })), '[STRING_LITERAL:Value=|Not available|]');
 assert.equal(isGuestWorld(JSON.stringify({ role: 'host', guestWorld: false })), false);
 assert.equal(isGuestWorld(JSON.stringify({ role: 'client', guestWorld: false })), true);
@@ -392,6 +393,9 @@ assert.equal(isGuestWorld(''), false);
 const stDownload = statusOf({ role: 'client', phase: 'download', partner: 'Alex', zooGot: 4, zooTotal: 8, zooBytes: 2097152, phaseSecs: 12 });
 assert.match(stDownload.text, /Step 3 of 3.*50%.*2\.0 MB.*12 s/);
 assert.equal(stDownload.slow, false);
+const stLoading = statusOf({ role: 'client', phase: 'loading', partner: 'Alex', phaseSecs: 4 });
+assert.match(stLoading.text, /Loading Alex's zoo.*4 s/);
+assert.equal(stLoading.waiting, true);
 assert.equal(statusOf({ role: 'client', phase: 'joining', phaseSecs: 65 }).slow, true);
 
 const stHostSave = statusOf({ role: 'host', connected: true, hostJoin: { name: 'Sam', stage: 'saving', secs: 4 } });

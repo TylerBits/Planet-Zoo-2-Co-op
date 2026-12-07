@@ -230,6 +230,16 @@ session.tZoo = {nGot = 3, nTotal = 10, bReceived = false}
 tick(0.3)
 assert(state.phase == "download" and state.zooGot == 3 and state.zooTotal == 10, "download not shown")
 session.tZoo.bReceived = true
+menu = true
+tick(0.3)
+assert(state.phase == "loading" and state.phaseSecs ~= nil, "NET-03: menu received zoo must show loading phase, got " .. tostring(state.phase))
+-- 15 s stall on StartScreenEnvironment triggers zoo_load_failed + leave (NET-03)
+sent = {}
+for _ = 1, 16 do tick() end
+assert(state.error == "zoo_load_failed" and count("leave") == 1,
+  "NET-03: stalled menu load did not error/leave: err=" .. tostring(state.error) .. " leaves=" .. count("leave"))
+session.sError = nil
+menu = false
 tick(0.3)
 assert(state.phase == "joined" and state.phaseSecs == nil, "joined still ticking")
 role, connected, session.tZoo = "none", false, nil
