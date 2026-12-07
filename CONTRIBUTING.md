@@ -1,6 +1,6 @@
 # Contributing to PZ2-Coop
 
-Unofficial, open-source co-op mod for Planet Zoo 2. Not affiliated with Frontier Developments.
+Unofficial, public-source co-op mod for Planet Zoo 2. Not affiliated with Frontier Developments.
 
 ## Hard rules (PRs breaking these are closed)
 1. **Zero Frontier assets.** No `.ovl`, `.ppuipkg`, decompiled/extracted Lua, JS, CSS, textures or fonts from the game.
@@ -14,8 +14,11 @@ Unofficial, open-source co-op mod for Planet Zoo 2. Not affiliated with Frontier
 6. **Honest status.** Don't mark a feature as working in docs unless it has been verified in game.
 
 ## Licensing and disclosure
-- By opening a PR you license your contribution under the repository license and allow its redistribution on
-  GitHub and Nexus Mods.
+- Contribute through pull requests to this repository. The maintainer tests every PR before merging; only the
+  author and the authorized team publish builds (GitHub releases, Nexus Mods). Don't re-upload the mod or a modified
+  copy anywhere ([`LICENSE`](LICENSE)).
+- By opening a PR you grant the licensor the contribution license in [`LICENSE`](LICENSE) ("Contribution terms"),
+  which lets your change ship in official releases.
 - PR description must state whether AI tools were used and which (tool + model), or "none".
 
 ## Build and test
