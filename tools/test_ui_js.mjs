@@ -35,6 +35,7 @@ assert.match(coopSrc, /oskTitle:\s*'Room code'/, 'CoopMenu room code input must 
 assert.match(coopSrc, /createExtendedUIControlContext/, 'CoopMenu must create extended UI control context for controllers');
 assert.match(coopSrc, /requestRadialDisable/, 'CoopMenu must disable radial menu while open');
 assert.match(coopSrc, /hasGlobalInput:\s*true/, 'CoopMenu ScrollPane must enable controller scrolling');
+assert.match(coopSrc, /downInput:\s*InputName\.Right_Thumbstick_Down/, 'CoopMenu ScrollPane must map the right stick (ScrollPane has no default scroll inputs)');
 assert.match(coopSrc, /defaultFocus:\s*true/, 'CoopMenu must set defaultFocus for controllers');
 assert.match(coopSrc, /viewfriend/, 'CoopMenu must expose Jump camera (viewfriend)');
 assert.match(coopSrc, /returnentrance/, 'CoopMenu must expose Return to Entrance / Unstuck (returnentrance)');
@@ -49,6 +50,7 @@ assert.match(joinSrc, /InputName\.Cancel/, 'JoinFriendsModal must handle Cancel 
 assert.match(joinSrc, /createExtendedUIControlContext/, 'JoinFriendsModal must create extended UI control context for controllers');
 assert.match(joinSrc, /requestRadialDisable/, 'JoinFriendsModal must disable radial menu while open');
 assert.match(joinSrc, /hasGlobalInput:\s*true/, 'JoinFriendsModal ScrollPane must enable controller scrolling');
+assert.match(joinSrc, /downInput:\s*InputName\.Right_Thumbstick_Down/, 'JoinFriendsModal ScrollPane must map the right stick (ScrollPane has no default scroll inputs)');
 assert.match(joinSrc, /defaultFocus:\s*true/, 'JoinFriendsModal must set defaultFocus for controllers');
 assert.match(joinSrc, /Focus\.Barrier\.Input_Hover_Spatial/, 'JoinFriendsModal must set focusBarrier');
 assert.match(pausePatch, /Focus\.Barrier\.Input_Hover_Spatial/, 'PauseMenu CoopMenu layer must set focusBarrier');

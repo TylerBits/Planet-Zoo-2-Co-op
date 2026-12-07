@@ -533,7 +533,7 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
                 preact.h(Tab, { modifiers: 'autoSize', label: literal('Settings'), icon: ICON.settings })),
             onClose: props.onClose,
         },
-            preact.h(ScrollPane, { rootClassName: 'CoopMenu_scroll', contentClassName: 'CoopMenu_body', scrollBarPolicy: Policy.OnDemand, hasGlobalInput: true },
+            preact.h(ScrollPane, { rootClassName: 'CoopMenu_scroll', contentClassName: 'CoopMenu_body', scrollBarPolicy: Policy.OnDemand, hasGlobalInput: true, upInput: InputName.Right_Thumbstick_Up, downInput: InputName.Right_Thumbstick_Down },
                 !onSettings && preact.h(StatusPanel, { status, live: inSession && s.connected }, status.waiting && s.role !== 'host' &&
                     preact.h(Button, { label: literal('Cancel'), modifiers: 'autoWidth white', onSelect: () => this.send('leave') })),
                 !onSettings && status.slow &&
