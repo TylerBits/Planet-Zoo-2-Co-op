@@ -514,6 +514,8 @@ local InstallFrontendHook = function()
     end, s)
     s.bMenuListenerAdded = bAdded == true
     Bridge.Log("main menu co-op listener: " .. (bAdded and "added" or tostring(sError)))
+    -- The Join Friends card mounts before this listener exists, so its own update_check is lost on first boot.
+    Bridge.SendCommand("update_check")
     return fnOriginal(self, ...)
   end
   Bridge.Log("main menu hook installed")
