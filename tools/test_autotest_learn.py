@@ -119,6 +119,36 @@ def test_regression_uses_plan_s_and_silent_when_healthy() -> None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_flaky_means_same_build_mixed() -> None:
+    tmp = _tmp_root()
+    try:
+        def run(plan: str, ok: bool, h: str, **kw) -> None:
+            al.record_live_run(tmp, plan=plan, ok=ok, wall_s=60.0, plan_s=20.0, mod_hash=h, **kw)
+
+        # Old builds failed, hot case runs failed (reproduce-first), the current build passes: not flaky.
+        for h in ("a1", "a2", "a3"):
+            run("avatar_ui", False, h)
+        run("avatar_ui", False, "b1", hot=True, case="holdr_open")
+        for _ in range(3):
+            run("avatar_ui", True, "b1")
+        # Same build passed and failed: flaky.
+        run("build_water", True, "c1")
+        run("build_water", False, "c1")
+        run("build_water", True, "c1")
+        # Newest full run failed on a new build: failing, not flaky.
+        run("players", True, "d1")
+        run("players", False, "d2")
+        plans = {p["plan"]: p for p in al.analyze(tmp)["plans"]}
+        assert not plans["avatar_ui"]["flaky"] and not plans["avatar_ui"]["failing"], plans["avatar_ui"]
+        assert plans["avatar_ui"]["full_runs"] == 6 and plans["avatar_ui"]["pass_rate"] == 50.0, plans["avatar_ui"]
+        assert plans["build_water"]["flaky"] and not plans["build_water"]["failing"], plans["build_water"]
+        assert plans["players"]["failing"] and not plans["players"]["flaky"], plans["players"]
+        status = al.one_line_status(tmp) or ""
+        assert "flaky: build_water" in status and "avatar_ui" not in status and "failed: players" in status, status
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def test_source_location_resolver_and_fast_selection() -> None:
     tmp = _tmp_root()
     try:
@@ -166,6 +196,7 @@ def main() -> int:
         test_auto_learn_and_capped_hints,
         test_regression_uses_plan_s_and_silent_when_healthy,
         test_source_location_resolver_and_fast_selection,
+        test_flaky_means_same_build_mixed,
     ]
     for fn in tests:
         fn()
