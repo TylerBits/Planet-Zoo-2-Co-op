@@ -81,4 +81,4 @@ python tools/build_ovl_mod.py --uninstall
 
 Copyright (C) 2026 TylerBits
 
-This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version (`GPL-3.0-or-later`). It is distributed WITHOUT ANY WARRANTY. See [`LICENSE`](LICENSE) for the full text.
+Public source, not open source: licensed under the [PolyForm Strict License 1.0.0](https://polyformproject.org/licenses/strict/1.0.0) with added permissions for contributors. You may read, build and play it for noncommercial use and send changes as pull requests to this repository. You may not re-upload or distribute it, changed or unchanged (including on Nexus Mods or other mod sites); official builds come only from the author or the authorized team. Provided WITHOUT ANY WARRANTY. See [`LICENSE`](LICENSE) for the full terms.
