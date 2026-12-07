@@ -581,7 +581,7 @@ PZ2CoopManager._SendHandshakeHello = function(self)
     scenario = self.sScenarioCode,
     diff = self.sGameDifficulty,
     wild = self.bIsWildArea == true,
-    ver = Bridge.GetModVersion and Bridge.GetModVersion() or "0.5.1-beta.1",
+    ver = Bridge.GetModVersion and Bridge.GetModVersion() or "0.6.0",
   })
 end
 
