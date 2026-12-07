@@ -970,7 +970,7 @@ Actions.StartSeat = function(_sKind, _nX, _nY, _nZ, _nYaw, _nRootEnt, _sResName,
     end
   end
   if tSlot == nil then
-    Log("refused sit at " .. tostring(sKind) .. ": all seats occupied")
+    Log("refused sit at " .. tostring(sKind) .. ": all seats occupied or obstructed")
     return false
   end
 

@@ -43,6 +43,24 @@ window.STATUS={
      "fullstate": "Live 2-PC"
     },
     {
+     "feature": "Main-menu update popup (Nexus)",
+     "state": "Live Solo",
+     "kind": "b",
+     "pct": 90,
+     "note": "GitHub latest.json check (coop_ui live); popup layout needs user check",
+     "done": [
+      "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
+      "coop_ui live solo proves the round trip."
+     ],
+     "left": [
+      "Confirm between two real Steam PCs.",
+      "Version.dll fetches latest.json from the public GitHub repo (Nexus page hidden, API needs a key).",
+      "Popup layout + \"Open Nexus Mods\" need a user check once a newer manifest is pushed."
+     ],
+     "full": "Main-menu update popup (Nexus)",
+     "fullstate": "Live Solo"
+    },
+    {
      "feature": "Franchise lockout, Guest SaveGuard, join/leave toasts",
      "state": "Live 2-PC",
      "kind": "w",
@@ -261,21 +279,21 @@ window.STATUS={
     },
     {
      "feature": "Controller / Steam Deck menu focus",
-     "state": "Offline Only",
-     "kind": "s",
-     "pct": 70,
-     "note": "Physical gamepad untested",
+     "state": "Live Solo / Offline",
+     "kind": "b",
+     "pct": 85,
+     "note": "Gamepad buttons & focus work (user); right-stick scroll coded (offline)",
      "done": [
+      "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
       "Passes offline unit / E2E tests.",
-      "Headless JS tested."
+      "Physical gamepad: all buttons & focus work (user-confirmed)."
      ],
      "left": [
       "Confirm between two real Steam PCs.",
-      "Verify in the live game (not verified in game yet).",
-      "Physical gamepad untested."
+      "Right-stick menu scrolling coded (offline only, not verified in game)."
      ],
      "full": "Controller / Steam Deck menu focus support",
-     "fullstate": "Offline Only"
+     "fullstate": "Live Solo / Offline"
     }
    ]
   },
@@ -861,14 +879,16 @@ window.STATUS={
      "state": "Live Solo (partial)",
      "kind": "b",
      "pct": 75,
-     "note": "BUG-05 mirrored-NPC occupancy passed live solo; pose checks & 2-PC pending",
+     "note": "BUG-05 mirrored-NPC occupancy passed live solo; obstructed seats skipped (offline only); pose checks & 2-PC pending",
      "done": [
-      "Verified in retail PlanetZoo2.exe via tools/test_live_game.py."
+      "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
+      "A table placed over a chair) is skipped in Explore (vertical ray seat +1.5 m to +0.25 m, seat's own colliders ignored)."
      ],
      "left": [
       "Confirm between two real Steam PCs.",
       "Not shipping in v1.0 as-is: blocked, planned or cut.",
       "BUG-05 mirrored-NPC occupancy fix verified live solo (seat_occ_player_blocks, seat_occ_npc_blocks, seat_occ_mirrored_visuals PASS).",
+      "2026-12-07 (offline only, NOT verified in game): a seat covered by another object's collider (e.g.",
       "Remaining seats plan pose/stage checks & 2-PC confirmation pending."
      ],
      "full": "World seating (benches, picnic/restaurant tables, animal talk bleachers, chairs + NPC/player occupancy — pz2coop.seats.lua)",
@@ -997,7 +1017,7 @@ window.STATUS={
       "Confirm between two real Steam PCs.",
       "Not shipping in v1.0 as-is: blocked, planned or cut."
      ],
-     "full": "Raising lobby cap to 3–4 players (Steps 5–6 of FOUR_PLAYER_PLAN.md)",
+     "full": "Raising lobby cap to 3–4 players (post-1.0 roadmap)",
      "fullstate": "Deferred / Post-1.0"
     }
    ]

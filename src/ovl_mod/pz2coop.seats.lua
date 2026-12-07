@@ -45,6 +45,11 @@ local c_nNpcRosterInterval = 2.0
 local c_nNpcPosInterval    = 0.15
 local c_nMaxSeatProbeIndex = 32
 
+-- Obstruction probe band above the seat point (another object's collider here blocks sitting).
+local c_nObstructMinDyM   = 0.25
+local c_nObstructMaxDyM   = 1.5
+local c_nObstructCacheSec = 1.0
+
 -- Calibrated single-seat local anchors for the 6 decorative SimpleScenery chairs/stools (0 Bench_Seat* children).
 -- Each entry defines the equivalent Bench_Seat anchor in part-local space before applying NPC bench forward offset:
 --   lx, ly, lz: anchor position in part-local coordinates
@@ -70,6 +75,8 @@ local s = {
   nNpcSnapY = nil,
   nNpcSnapZ = nil,
   nNpcSnapR = 0,
+  tObstructCache = {},   -- [PoseKey(seat)] = {nAt, bBlocked}
+  nObstructCacheN = 0,
 }
 
 local WrapAngle = function(_n)
@@ -527,6 +534,69 @@ local PointOccupiesSlot = function(_tSlot, _ox, _oy, _oz, _nRadiusSq)
   return false
 end
 
+-- True when _nEnt is _nRootEnt or one of its child colliders (a table's own top must not block its own seats).
+local IsOwnEntity = function(_trApi, _nEnt, _nRootEnt)
+  local nCur = _nEnt
+  for _ = 1, 8 do
+    if nCur == nil then
+      return false
+    end
+    if nCur == _nRootEnt then
+      return true
+    end
+    local bPar, nPar = pcall(_trApi.GetParent, _trApi, nCur)
+    if not bPar or nPar == nil or nPar == nCur then
+      return false
+    end
+    nCur = nPar
+  end
+  return false
+end
+
+-- True when another object's collider (e.g. a table placed over a chair) fills the space a seated body needs:
+-- a vertical ray from seat +1.5 m down to seat +0.25 m at the seat point and the anchor hits anything that is not
+-- part of the seat's own root entity. Uses the WalkingCamera collision flags so "blocked" matches what the
+-- walking player collides with. Results cached for c_nObstructCacheSec per seat point.
+Seats.IsSlotObstructed = function(_tWorld, _tSlot, _nRootEnt)
+  if _tWorld == nil or _tWorld.transform == nil or _tSlot == nil or _nRootEnt == nil or
+    api == nil or api.physics == nil or api.physics.RayCast == nil then
+    return false
+  end
+  local sKey = PoseKey(_tSlot.seatX, _tSlot.seatY, _tSlot.seatZ, 0)
+  local nNow = NowSeconds()
+  local tC = s.tObstructCache[sKey]
+  if tC ~= nil and nNow - tC.nAt < c_nObstructCacheSec then
+    return tC.bBlocked
+  end
+  local bOk, bBlocked = pcall(function()
+    local p = api.physics
+    local nPhys = api.entity.FindEntityByName("MainPhysicsWorld")
+    if nPhys == nil then
+      return false
+    end
+    local nFlags = require("Components.Cameras.WalkingCamera").GetCollisionFlags(true)
+    local nTop, nBottom = _tSlot.seatY + c_nObstructMaxDyM, _tSlot.seatY + c_nObstructMinDyM
+    for _, tP in ipairs({{_tSlot.seatX, _tSlot.seatZ}, {_tSlot.anchorX or _tSlot.seatX, _tSlot.anchorZ or _tSlot.seatZ}}) do
+      local tHits = p.RayCast(nPhys, Vector3:new(tP[1], nTop, tP[2]), Vector3:new(tP[1], nBottom, tP[2]), nFlags, 8)
+      for _, h in ipairs(type(tHits) == "table" and tHits or {}) do
+        if type(h) == "table" and not IsOwnEntity(_tWorld.transform, h.nEntityID, _nRootEnt) then
+          return true
+        end
+      end
+    end
+    return false
+  end)
+  bBlocked = bOk and bBlocked == true
+  if s.nObstructCacheN >= 512 then
+    s.tObstructCache, s.nObstructCacheN = {}, 0
+  end
+  if s.tObstructCache[sKey] == nil then
+    s.nObstructCacheN = s.nObstructCacheN + 1
+  end
+  s.tObstructCache[sKey] = {nAt = nNow, bBlocked = bBlocked}
+  return bBlocked
+end
+
 -- Returns (bOccupied, sReason) if any remote player or NPC currently occupies _tSlot.
 Seats.IsSlotOccupied = function(_tSlot, _tFriends, _tNpcs, _nIgnorePeerSlot)
   if _tSlot == nil then
@@ -571,7 +641,7 @@ Seats.PickBestFreeSeat = function(_tWorld, _nRootEnt, _sKind, _sResName, _nPartI
   local nFree = 0
   for _, tSlot in ipairs(tSlots) do
     local bDyOk = _bIgnorePlayerDy == true or _py == nil or math.abs(tSlot.seatY - _py) <= c_nMaxSeatDyFromPlayer
-    if bDyOk and not Seats.IsSlotOccupied(tSlot, _tFriends, tNpcs) then
+    if bDyOk and not Seats.IsSlotOccupied(tSlot, _tFriends, tNpcs) and not Seats.IsSlotObstructed(_tWorld, tSlot, _nRootEnt) then
       nFree = nFree + 1
       local d2 = 0
       if _px ~= nil and _pz ~= nil then
@@ -601,6 +671,7 @@ Seats.ClearCache = function()
   s.tNpcSnapshot = {}
   s.nNpcSnapClock = -999
   s.nNpcSnapX, s.nNpcSnapY, s.nNpcSnapZ, s.nNpcSnapR = nil, nil, nil, 0
+  s.tObstructCache, s.nObstructCacheN = {}, 0
 end
 
 Seats.GetDecorativeChairTable = function()
