@@ -15,6 +15,7 @@ local ipairs = global.ipairs
 local next = global.next
 local table = global.table
 local require = global.require
+local rawget = global.rawget
 local coroutine = global.coroutine
 local Bridge = require("PZ2Coop.Bridge")
 local H = require("PZ2Coop.AT_Helpers")
@@ -584,6 +585,96 @@ Plan.Register = function(ctx)
       tM.v2.tSeats[1] = nil
       tM.v1.tRemotePose, tM.v1.tSmoothPose = nil, nil
       tM.v2.tRemotePose, tM.v2.tSmoothPose = nil, nil
+      SetStage("vc_solo_dup")
+    end
+  end
+
+  -- Phase 2C (VEH-05 + VEH-06): with >=2 outposts alive and local player on foot (legacy s.tFriendDriver == nil),
+  -- peer 1 drives outpost 1 solo using a 3.0 m offset vid (> old 25 cm limit):
+  --   1) offset vid resolves to v1 cleanly without crosstalk onto v2;
+  --   2) strictly 1 driver visual is visible (SeatDriver rig ready, Presence tFriendBody hidden);
+  --   3) on exit (seat=0), driver rig is removed and tFriendBody restores visibly on foot.
+  local StepSoloDup = function()
+    local vc = s.vc
+    local V = Vehicles()
+    local P = Presence()
+    local tM = vc.tMulti
+    if tM == nil or tM.v1 == nil or tM.v2 == nil then
+      Record("veh_solo_driver_no_dup", false, "skipped: multi-outpost vehicles unavailable")
+      SetStage("vc_place")
+      return
+    end
+    local SendSeatNonLoopback = function(_nSlot, _nSeat, _sVid)
+      local fnOrig = Bridge.IsLoopback
+      Bridge.IsLoopback = function() return false end
+      pcall(V.OnPacket, {nType = c_nEventPacket, nSender = _nSlot, tData = {k = "vehicle", op = "seat", seat = _nSeat, vid = _sVid}})
+      Bridge.IsLoopback = fnOrig
+    end
+    local sd = vc.tSoloDup
+    if sd == nil then
+      sd = {sPhase = "drive", nAt = s.nStageTime}
+      local tLook = P.GetFriendAvatarData(0)
+      if tLook ~= nil then
+        P.OnPacket({nType = 0x12, nSender = 1, tData = tLook})
+      end
+      sd.x1, sd.y1, sd.z1, sd.yaw1 = VehPose(tM.v1.nVehicle)
+      sd.x2, sd.y2, sd.z2 = VehPose(tM.v2.nVehicle)
+      sd.sOffsetVid = string.format("%d,%d,%d",
+        math.floor((tM.v1.sx or sd.x1) * 100 + 300.5),
+        math.floor((tM.v1.sy or sd.y1) * 100 + 0.5),
+        math.floor((tM.v1.sz or sd.z1) * 100 + 0.5))
+      SendSeatNonLoopback(1, 1, sd.sOffsetVid)
+      vc.tSoloDup = sd
+      Log("vc_solo_dup: sent offset seat=1 vid=" .. tostring(sd.sOffsetVid) .. " (actual=" .. tostring(tM.v1.sVid) .. ")")
+    end
+    if sd.sPhase == "drive" then
+      local nT = s.nStageTime - sd.nAt
+      local nStep = math.min(2.5, nT * 2.5)
+      P.OnPacket({nType = 0x10, nSender = 1, tData = {
+        cx = sd.x1 + nStep, cy = sd.y1 + 1.55, cz = sd.z1,
+        px = sd.x1 + nStep, py = sd.y1, pz = sd.z1, yaw = sd.yaw1, pitch = 0, m = 1,
+      }})
+      V.OnPacket({nType = c_nPosePacket, nSender = 1, tData = {
+        k = "vpose", vid = sd.sOffsetVid, x = sd.x1 + nStep, y = sd.y1, z = sd.z1,
+        yaw = sd.yaw1, pitch = 0, roll = 0, spd = 3, steer = 0.25,
+      }})
+      local tFD = V.GetFriendDriverForVehicle(tM.v1.nVehicle)
+      local bRigReady = tFD ~= nil and tFD.nAvatar ~= nil and tFD.co == nil
+      local tFB = P.GetFriendBody(1)
+      local bBodyBuilt = tFB ~= nil and tFB.nAvatar ~= nil
+      local cx1 = VehPose(tM.v1.nVehicle)
+      local nMoved1 = cx1 ~= nil and math.abs(cx1 - sd.x1) or 0
+      if (bRigReady and bBodyBuilt and nMoved1 >= 1.5 and nT >= 1.5) or nT >= 12.0 then
+        local cx2, _, cz2 = VehPose(tM.v2.nVehicle)
+        local nMoved2 = (cx2 ~= nil and cz2 ~= nil) and math.sqrt((cx2 - sd.x2) ^ 2 + (cz2 - sd.z2) ^ 2) or 99
+        sd.bRigReady = bRigReady
+        sd.bBodyHidden = tFB ~= nil and tFB.bHidden == true
+        sd.nVisCount = V.CountVisibleDriverVisuals(tM.v1.nVehicle, 1)
+        sd.nMoved1 = nMoved1
+        sd.nMoved2 = nMoved2
+        SendSeatNonLoopback(1, 0, sd.sOffsetVid)
+        sd.sPhase = "exit"
+        sd.nAt = s.nStageTime
+      end
+      return
+    end
+    local nExitT = s.nStageTime - sd.nAt
+    P.OnPacket({nType = 0x10, nSender = 1, tData = {
+      cx = sd.x1 + 3.0, cy = sd.y1 + 1.55, cz = sd.z1 + 3.0,
+      px = sd.x1 + 3.0, py = sd.y1, pz = sd.z1 + 3.0, yaw = 0, pitch = 0, m = 1,
+    }})
+    local tFDAfter = V.GetFriendDriverForVehicle(tM.v1.nVehicle)
+    local tFBAfter = P.GetFriendBody(1)
+    local bRestored = tFDAfter == nil and tFBAfter ~= nil and tFBAfter.nAvatar ~= nil and
+      tFBAfter.nVehicleParent == nil and tFBAfter.bHidden ~= true
+    if (bRestored and nExitT >= 0.8) or nExitT >= 10.0 then
+      local bOk = sd.bRigReady == true and sd.bBodyHidden == true and sd.nVisCount == 1 and
+        (sd.nMoved1 or 0) >= 1.2 and (sd.nMoved2 or 99) < 0.3 and bRestored
+      Record("veh_solo_driver_no_dup", bOk,
+        string.format("rig=%s bodyHidden=%s visCount=%s offsetMoved=%.2fm v2Moved=%.2fm restoredOnExit=%s",
+          tostring(sd.bRigReady), tostring(sd.bBodyHidden), tostring(sd.nVisCount),
+          sd.nMoved1 or -1, sd.nMoved2 or -1, tostring(bRestored)))
+      V.OnPeerDisconnected(1)
       SetStage("vc_place")
     end
   end
@@ -744,6 +835,117 @@ Plan.Register = function(ctx)
         string.format("committed=%s liveNewVehicles=%d (want true, 1; refusal reasons in diag.log)", tostring(r.bCan), nNew))
       Record("veh_no_preview_vid", r.sPhase == "done" and nPrev == 0,
         string.format("vids registered while only the preview stood=%d (want 0) phase=%s", nPrev, tostring(r.sPhase)))
+      SetStage("vc_drift_cam")
+    end
+  end
+
+  -- Phase 2C (VEH-08): 2.5x speed high-speed turning/drift 3P camera bounds + 1P/3P toggle preservation.
+  local StepDriftCam = function()
+    local vc = s.vc
+    local tWorld = api.world.GetWorldAPIs()
+    local Vector3 = require("Vector3")
+    local Quaternion = require("Quaternion")
+    local TransformQ = require("TransformQ")
+    local tPrefs = Bridge.GetPrefs()
+    local dc = vc.tDriftCam
+    if dc == nil then
+      dc = {
+        sPhase = "enter",
+        nAt = s.nStageTime,
+        nOldSpeed = tonumber(tPrefs.veh_speed) or 100,
+        nMaxCamDist = 0,
+        nMaxVelX = 0,
+        nMaxVelZ = 0,
+        nYaw = 0,
+      }
+      tPrefs.veh_speed = 250
+      local x, y, z, yaw = VehPose(vc.nVeh)
+      dc.x0, dc.y0, dc.z0, dc.yaw0 = x, y, z, yaw or 0
+      dc.nYaw = dc.yaw0
+      require("Editors.Shared.BaseUIMode").SetNewMode("DriveVehicle", {nVehicle = vc.nVeh, nSeat = 1, bThirdPersonCamera = true})
+      vc.tDriftCam = dc
+      return
+    end
+    local cmm = tWorld.CameraModeManager
+    local sCamMode = cmm and cmm.GetCurrentModeName and cmm:GetCurrentModeName() or nil
+    if dc.sPhase == "enter" then
+      if (sCamMode == "ThirdPersonVehicle" and s.nStageTime - dc.nAt >= 0.4) or s.nStageTime - dc.nAt >= 6.0 then
+        dc.sPhase = "drift"
+        dc.nAt = s.nStageTime
+        dc.bSpiked = false
+      end
+      return
+    end
+    if dc.sPhase == "drift" then
+      local nT = s.nStageTime - dc.nAt
+      local tEnt = cmm and cmm.GetMainCameraEntityData and cmm:GetMainCameraEntityData() or nil
+      local tModeData = tEnt and tEnt.tModeData or nil
+      -- Rotate vehicle rapidly (2.2 rad/s drift turn) and inject extreme 2.5x lateral+forward drift velocity.
+      dc.nYaw = dc.yaw0 + nT * 2.2
+      if dc.x0 ~= nil then
+        pcall(tWorld.transform.SetTransform, tWorld.transform, vc.nVeh,
+          TransformQ.FromOrPos(Quaternion.FromYawPitchRoll(Vector3:new(dc.nYaw, 0, 0)), Vector3:new(dc.x0, dc.y0, dc.z0)))
+      end
+      if tModeData ~= nil and not dc.bSpiked then
+        dc.bSpiked = true
+        tModeData.vVehicleVelocity = Vector3:new(-45.0, 0.0, 48.0)
+      end
+      if tModeData ~= nil and tModeData.vVehicleVelocity ~= nil and nT >= 0.15 then
+        local vv = tModeData.vVehicleVelocity
+        dc.nMaxVelX = math.max(dc.nMaxVelX, math.abs(vv:GetX()))
+        dc.nMaxVelZ = math.max(dc.nMaxVelZ, math.abs(vv:GetZ()))
+      end
+      if cmm ~= nil and cmm.GetPosYPRZoom ~= nil and dc.x0 ~= nil and nT >= 0.15 then
+        local vCam = cmm:GetPosYPRZoom()
+        if vCam ~= nil then
+          local d = math.sqrt((vCam:GetX() - dc.x0) ^ 2 + (vCam:GetY() - (dc.y0 + 1.75)) ^ 2 + (vCam:GetZ() - dc.z0) ^ 2)
+          if d > dc.nMaxCamDist then
+            dc.nMaxCamDist = d
+          end
+        end
+      end
+      if nT >= 1.2 then
+        if tModeData ~= nil and type(tModeData.nVehicleYaw) == "number" then
+          local trV = tWorld.transform:CalculateWorldTransform(vc.nVeh)
+          local vF = trV and trV:GetF() or nil
+          if vF ~= nil then
+            local nTargetYaw = -math.atan(vF:X(), vF:Z())
+            dc.nYawLag = math.abs(((nTargetYaw - tModeData.nVehicleYaw) + math.pi) % (2 * math.pi) - math.pi)
+          end
+        end
+        -- Verify 1P/3P camera toggle still works cleanly.
+        local st = Vehicles().GetState()
+        if st.tDriveModeSelf ~= nil and st.tDriveModeSelf.SwitchCamera ~= nil then
+          pcall(st.tDriveModeSelf.SwitchCamera, st.tDriveModeSelf, false)
+        end
+        dc.sPhase = "toggle1p"
+        dc.nAt = s.nStageTime
+      end
+      return
+    end
+    if dc.sPhase == "toggle1p" then
+      if sCamMode == "Vehicle" or s.nStageTime - dc.nAt >= 2.0 then
+        dc.bSaw1P = (sCamMode == "Vehicle")
+        local st = Vehicles().GetState()
+        if st.tDriveModeSelf ~= nil and st.tDriveModeSelf.SwitchCamera ~= nil then
+          pcall(st.tDriveModeSelf.SwitchCamera, st.tDriveModeSelf, true)
+        end
+        dc.sPhase = "toggle3p"
+        dc.nAt = s.nStageTime
+      end
+      return
+    end
+    if sCamMode == "ThirdPersonVehicle" or s.nStageTime - dc.nAt >= 2.0 then
+      local bSaw3P = (sCamMode == "ThirdPersonVehicle")
+      tPrefs.veh_speed = dc.nOldSpeed
+      local bWrapped = rawget(require("Components.Cameras.ThirdPersonVehicleCamera"), "__PZ2CoopVehOrigTPAdvance") ~= nil
+      local bOk = bWrapped and dc.nMaxCamDist > 2.0 and dc.nMaxCamDist <= 7.2 and
+        dc.nMaxVelX <= 12.1 and dc.nMaxVelZ <= 22.1 and
+        (dc.nYawLag or 99) < 0.75 and dc.bSaw1P == true and bSaw3P == true
+      Record("veh_drift_cam_bounds", bOk,
+        string.format("wrapped=%s maxCamDist=%.2fm(<=7.2) maxVel=(%.1f,%.1f) yawLag=%.2frad 1P=%s 3P=%s",
+          tostring(bWrapped), dc.nMaxCamDist, dc.nMaxVelX, dc.nMaxVelZ, dc.nYawLag or -1,
+          tostring(dc.bSaw1P), tostring(bSaw3P)))
       SetStage("vc_cleanup")
     end
   end
@@ -970,8 +1172,10 @@ Plan.Register = function(ctx)
     vc_camera = StepCamera,
     vc_exit = StepExit,
     vc_multi = StepMulti,
+    vc_solo_dup = StepSoloDup,
     vc_place = StepPlace,
     vc_outpost_raw = StepOutpostRaw,
+    vc_drift_cam = StepDriftCam,
     vc_cleanup = StepCleanup,
     vc_speed = StepSpeed,
     vc_guest = StepGuest,

@@ -39,6 +39,7 @@ local function makeVec(x, y, z)
     Z = function(self) return self._z end,
     WithY = function(self, ny) return makeVec(self._x, ny, self._z) end,
     WithZ = function(self, nz) return makeVec(self._x, self._y, nz) end,
+    WithX = function(self, nx) return makeVec(nx, self._y, self._z) end,
   }
   setmetatable(v, {
     __add = function(a, b) return makeVec(a._x + b._x, a._y + b._y, a._z + b._z) end,
@@ -120,6 +121,9 @@ local promptData = {
 local activeCamMode = "Walking"
 local modelHideRefCount = {}
 
+local spawnPointForVeh = {}
+local vehLocalVel = makeVec(0, 0, 0)
+local testPrefs = {veh_speed = 100, veh_free_roam = true}
 local tWorldAPIs = {
   ModeHelperComponent = {GetCurrentModeName = function() return uiMode end},
   FirstPersonInteraction = {tEntities = fpiEntities},
@@ -134,6 +138,11 @@ local tWorldAPIs = {
           vehPose.yaw, vehPose.pitch, vehPose.roll = tr.q:GetX(), tr.q:GetY(), tr.q:GetZ()
         end
         refreshTransforms()
+      elseif entityTransforms[id] ~= nil and tr and tr.v then
+        local yw = (tr.q and tr.q.GetX) and tr.q:GetX() or 0
+        local pt = (tr.q and tr.q.GetY) and tr.q:GetY() or 0
+        local rl = (tr.q and tr.q.GetZ) and tr.q:GetZ() or 0
+        entityTransforms[id] = makeTransform(tr.v:GetX(), tr.v:GetY(), tr.v:GetZ(), yw, pt, rl)
       end
     end,
     SetPosition = function() end,
@@ -149,6 +158,8 @@ local tWorldAPIs = {
     GetVehicleSpeed = function() return vehSpeed end,
     GetSteeringWheel = function() return vehSteer end,
     GetVehicleFromSpawnPoint = function() return vehId end,
+    GetSpawnPoint = function(_, id) return spawnPointForVeh[id] end,
+    GetCarCurrentLocalVelocity = function() return vehLocalVel end,
   },
   model = {
     SetHidden = function(_, id, b)
@@ -263,6 +274,7 @@ local Bridge = {
   GetRole = function() return role end,
   IsPeerConnected = function() return bPeerConnected end,
   IsLoopback = function() return bLoopback end,
+  GetPrefs = function() return testPrefs end,
   GetSession = function() return {sSelf = "Alex", sPartner = "Sam", sPartnerId = "99"} end,
   SendPacket = function(n, f, d) table.insert(packets, {n = n, f = f, d = d}) end,
 }
@@ -302,6 +314,22 @@ local DriveVehicleUIMode = {
 local VehicleCamera = {
   Advance = function(tData) call("OrigVehicleCameraAdvance", tData) end,
   StabilizeBaseTransform = function(tData) call("StabilizeBaseTransform", tData) end,
+}
+
+local ThirdPersonVehicleCamera = {
+  Advance = function(tData, tWorld, nUnscaledDt, nDt)
+    call("OrigThirdPersonVehicleCameraAdvance", tData)
+    local vRaw = tWorld.vehicles:GetCarCurrentLocalVelocity(tData.nVehicle)
+    local vScaled = vRaw:WithX(-2 * vRaw:GetX())
+    local cur = tData.vVehicleVelocity or makeVec(0, 0, 0)
+    local k = math.min(1, 1.5 * (nUnscaledDt or 0.016))
+    tData.vVehicleVelocity = makeVec(
+      cur:GetX() + (vScaled:GetX() - cur:GetX()) * k,
+      cur:GetY() + (vScaled:GetY() - cur:GetY()) * k,
+      cur:GetZ() + (vScaled:GetZ() - cur:GetZ()) * k
+    )
+    tData._lastSeenVel = vRaw
+  end,
 }
 
 local PhotoUIMode = {
@@ -350,6 +378,7 @@ local stubs = {
   ["Editors.Shared.BaseUIMode"] = BaseUIMode,
   ["Editors.Vehicle.DriveVehicleUIMode"] = DriveVehicleUIMode,
   ["Components.Cameras.VehicleCamera"] = VehicleCamera,
+  ["Components.Cameras.ThirdPersonVehicleCamera"] = ThirdPersonVehicleCamera,
   ["Components.Cameras.CameraLogic"] = CameraLogic,
   ["Components.Cameras.CameraUtils"] = CameraUtils,
   ["Components.Cameras.WalkingCamera"] = {
@@ -1040,6 +1069,163 @@ do
   assert(Vehicles.IsNpcPassThrough(p, 1, 0, 0, 0, 1, 0, 10) == false, "a wall in the path keeps the chassis solid")
   npcBodies, solidHits, p.SphereSweep = {}, {}, nil
   vst.nVehPhysEnt = savedPhys
+end
+
+-- Phase 2C: VEH-05 (slight outpost offset, moved outpost re-key, pending seat replay, multi-outpost non-crosstalk)
+do
+  local vst = Vehicles.GetState()
+  Vehicles.Reset()
+  local vehA, spA = 1700, 1701
+  local vehB, spB = 1800, 1801
+  local seatA, seatB = 1702, 1802
+  local savedFind = api.entity.FindEntityByName
+  api.entity.FindEntityByName = function(name, parent)
+    if name == "SeatDriver" and parent == vehA then return seatA end
+    if name == "SeatDriver" and parent == vehB then return seatB end
+    return savedFind(name, parent)
+  end
+  fpiEntities[vehId] = nil
+  entityTransforms[vehA] = makeTransform(100, 0, 100, 0, 0, 0)
+  entityTransforms[spA] = makeTransform(100, 0, 100, 0, 0, 0)
+  entityTransforms[seatA] = makeTransform(99.58, 0.54, 100.12, 0, 0, 0)
+  spawnPointForVeh[vehA] = spA
+  fpiEntities[vehA] = {sType = "Vehicle", nParentEntityID = vehA}
+  Vehicles.Update(1.1, true)
+  local recA = Vehicles.GetVehicles()["10000,0,10000"]
+  assert(recA ~= nil and recA.nVehicle == vehA, "VEH-05 setup: outpost A must register at 10000,0,10000")
+
+  -- 1) Slight outpost offset (3.5 m drift > old 25 cm tolerance): 0x12 seat + 0x13 vpose must still resolve to A.
+  Vehicles.OnPacket({nType = 0x12, nSender = 1, tData = {k = "vehicle", op = "seat", seat = 1, vid = "10350,0,10000"}})
+  assert(recA.tSeats[1] ~= nil and recA.tSeats[1].peer == 1,
+    "VEH-05: 3.5 m offset outpost vid must still bind seat=1 to nearest unclaimed vehicle A")
+  Vehicles.OnPacket({nType = 0x13, nSender = 1, tData = {
+    k = "vpose", vid = "10350,0,10000", x = 104, y = 0, z = 101, yaw = 0.2, pitch = 0, roll = 0, spd = 5, steer = 0.1,
+  }})
+  assert(recA.tRemotePose ~= nil and approx(recA.tRemotePose.x, 104, 0.01),
+    "VEH-05: 3.5 m offset vid must deliver 0x13 vpose to vehicle A")
+
+  -- 2) Moved outpost (same entity ID, spawn point moved +30 m along X): RefreshVehicles must re-key A cleanly.
+  Vehicles.OnPacket({nType = 0x12, nSender = 1, tData = {k = "vehicle", op = "seat", seat = 0, vid = "10350,0,10000"}})
+  entityTransforms[spA] = makeTransform(130, 0, 100, 0, 0, 0)
+  entityTransforms[vehA] = makeTransform(130, 0, 100, 0, 0, 0)
+  Vehicles.Update(1.1, true)
+  assert(Vehicles.GetVehicles()["10000,0,10000"] == nil and Vehicles.GetVehicles()["13000,0,10000"] ~= nil,
+    "VEH-05: moved outpost must re-key existing vehicle record from 10000,0,10000 to 13000,0,10000")
+
+  -- 3) Pending 0x12 seat arriving BEFORE outpost B spawns: must NOT hijack A (40 m away) and must bind when B spawns.
+  Vehicles.OnPacket({nType = 0x12, nSender = 2, tData = {k = "vehicle", op = "seat", seat = 1, vid = "17000,0,10000"}})
+  assert(Vehicles.GetVehicles()["13000,0,10000"].tSeats[1] == nil,
+    "VEH-05: out-of-range vid (40 m away) must NEVER crosstalk onto outpost A")
+  entityTransforms[vehB] = makeTransform(170, 0, 100, 0, 0, 0)
+  entityTransforms[spB] = makeTransform(170, 0, 100, 0, 0, 0)
+  entityTransforms[seatB] = makeTransform(169.58, 0.54, 100.12, 0, 0, 0)
+  spawnPointForVeh[vehB] = spB
+  fpiEntities[vehB] = {sType = "Vehicle", nParentEntityID = vehB}
+  Vehicles.Update(1.1, true)
+  local recB = Vehicles.GetVehicles()["17000,0,10000"]
+  assert(recB ~= nil and recB.tSeats[1] ~= nil and recB.tSeats[1].peer == 2,
+    "VEH-05: buffered seat=1 must auto-bind once newly placed outpost B finishes spawning")
+
+  -- 4) Multi-outpost non-crosstalk: A is at 130, B is at 170 (driven by peer 2).
+  --    Unrelated far vid at 250 must not touch A or B; slight offset near B (172) moves B only, not A.
+  Vehicles.OnPacket({nType = 0x13, nSender = 3, tData = {
+    k = "vpose", vid = "25000,0,10000", x = 250, y = 0, z = 100, yaw = 0, pitch = 0, roll = 0, spd = 5, steer = 0,
+  }})
+  assert(Vehicles.GetVehicles()["13000,0,10000"].tRemotePose == nil, "VEH-05: far unmatched vid must not hijack A")
+  Vehicles.OnPacket({nType = 0x13, nSender = 2, tData = {
+    k = "vpose", vid = "17200,0,10000", x = 175, y = 0, z = 102, yaw = 0, pitch = 0, roll = 0, spd = 5, steer = 0,
+  }})
+  assert(recB.tRemotePose ~= nil and approx(recB.tRemotePose.x, 175, 0.01) and
+    Vehicles.GetVehicles()["13000,0,10000"].tRemotePose == nil,
+    "VEH-05: offset pose for B must drive B only without crosstalk to A")
+
+  -- Phase 2C: VEH-06 (multi-vehicle solo driver duplication guard: strictly 1 visible driver visual)
+  -- Two outposts exist and local player is on foot (GetActiveVehicleRecord() == nil, so legacy s.tFriendDriver == nil!).
+  pState.tPlayers[2] = pState.tPlayers[2] or {nSlot = 2}
+  pState.tPlayers[2].tFriendAvatarData = {group = "TMA", parts = {}}
+  pState.tPlayers[2].tFriendBody = {nAvatar = 9200, bHidden = false, tAnim = {}}
+  -- Step enough ticks for recB.tFriendDriver coroutine to spawn and finish.
+  Vehicles.Update(0.05, true)
+  Vehicles.Update(0.05, true)
+  Vehicles.Update(0.05, true)
+  assert(recB.tFriendDriver ~= nil and recB.tFriendDriver.nAvatar ~= nil and recB.tFriendDriver.co == nil,
+    "VEH-06: per-vehicle friend driver rig must finish building on vehicle B")
+  assert(pState.tPlayers[2].tVehicleFriendOverride ~= nil and pState.tPlayers[2].tVehicleFriendOverride.bHidden == true,
+    "VEH-06: multi-vehicle SeatDriver rig MUST hide Presence tFriendBody (bHidden=true) to prevent 2 duplicate drivers")
+  assert(pState.tPlayers[2].tFriendBody.bHidden == true,
+    "VEH-06: Presence.SetVehicleFriendOverride must immediately hide tFriendBody on the same frame")
+  assert(Vehicles.CountVisibleDriverVisuals(vehB, 2) == 1,
+    "VEH-06: strictly 1 driver visual must be visible while peer drives solo")
+
+  -- Passenger swap (seat 1 -> seat 2): driver rig destroyed, tFriendBody unhidden for passenger seat.
+  Vehicles.OnPacket({nType = 0x12, nSender = 2, tData = {k = "vehicle", op = "seat", seat = 2, vid = "17000,0,10000"}})
+  Vehicles.Update(0.05, true)
+  assert(recB.tFriendDriver == nil, "VEH-06: swapping to passenger seat must destroy driver rig")
+  assert(pState.tPlayers[2].tVehicleFriendOverride ~= nil and pState.tPlayers[2].tVehicleFriendOverride.bHidden == false,
+    "VEH-06: passenger seat must keep tFriendBody visible (bHidden=false)")
+  assert(pState.tPlayers[2].tFriendBody.bHidden == false,
+    "VEH-06: tFriendBody must unhide cleanly on swap to passenger seat")
+
+  -- Exit vehicle (seat 0): override cleared cleanly.
+  Vehicles.OnPacket({nType = 0x12, nSender = 2, tData = {k = "vehicle", op = "seat", seat = 0, vid = "17000,0,10000"}})
+  Vehicles.Update(0.05, true)
+  assert(pState.tPlayers[2].tVehicleFriendOverride == nil, "VEH-06: exit must clear vehicle friend override")
+
+  -- Cleanup VEH-05/06 fixtures
+  fpiEntities[vehA], fpiEntities[vehB] = nil, nil
+  spawnPointForVeh[vehA], spawnPointForVeh[vehB] = nil, nil
+  entityTransforms[vehA], entityTransforms[spA], entityTransforms[seatA] = nil, nil, nil
+  entityTransforms[vehB], entityTransforms[spB], entityTransforms[seatB] = nil, nil, nil
+  fpiEntities[vehId] = {sType = "Vehicle", nParentEntityID = vehId}
+  api.entity.FindEntityByName = savedFind
+  Vehicles.Reset()
+end
+
+-- Phase 2C: VEH-08 (high-speed drift 3P camera stabilization)
+do
+  -- Pure velocity clamp: normal speed unchanged; 2.5x drift velocity bounded cleanly.
+  local cx, cy, cz = Vehicles.ClampThirdPersonCamVelocity(3.0, 0.5, 15.0)
+  assert(approx(cx, 3.0, 1e-4) and approx(cy, 0.5, 1e-4) and approx(cz, 15.0, 1e-4),
+    "VEH-08: normal 100% velocity must pass through unchanged")
+  local dx, dy, dz = Vehicles.ClampThirdPersonCamVelocity(25.0, 12.0, 48.0)
+  assert(approx(dx, 6.0, 1e-4) and approx(dy, 6.0, 1e-4) and approx(dz, 22.0, 1e-4),
+    "VEH-08: extreme positive drift velocity must clamp cleanly")
+  local nx, ny, nz = Vehicles.ClampThirdPersonCamVelocity(-25.0, -12.0, -30.0)
+  assert(approx(nx, -6.0, 1e-4) and approx(ny, -6.0, 1e-4) and approx(nz, -12.0, 1e-4),
+    "VEH-08: extreme negative drift velocity must clamp cleanly")
+
+  -- Pure yaw & vertical stabilization: at 2.5x speed, yaw catches up faster and vertical lag is capped.
+  local y1, v1 = Vehicles.ComputeThirdPersonCamStabilize(0.0, 1.0, 0.0, 0.5, 1.0, 0.05)
+  assert(approx(y1, 0.0, 1e-4) and approx(v1, 0.0, 1e-4),
+    "VEH-08: 1.0x speed must not add extra yaw/vertical step")
+  local y2, v2 = Vehicles.ComputeThirdPersonCamStabilize(0.0, 1.0, 0.0, 5.0, 2.5, 0.05)
+  assert(y2 > 0.15 and math.abs(v2 - 5.0) <= 1.26,
+    "VEH-08: 2.5x speed must pre-advance yaw and clamp vertical lag within 1.25 m")
+
+  -- Wrapped ThirdPersonVehicleCamera.Advance under 2.5x extreme drift:
+  testPrefs.veh_speed = 250
+  vehLocalVel = makeVec(24.0, 0.0, 45.0)
+  entityTransforms[vehId] = makeTransform(100, 0, 100, 0.8, 0, 0)
+  local tpData = {
+    nVehicle = vehId,
+    bFreeYaw = false,
+    bFreeOrbit = false,
+    nVehicleYaw = 0.0,
+    nSmoothedCentreY = -5.0,
+    vVehicleVelocity = makeVec(-40.0, 0.0, 45.0),
+    tFinal = {},
+  }
+  for _ = 1, 20 do
+    ThirdPersonVehicleCamera.Advance(tpData, tWorldAPIs, 0.05, 0.05)
+  end
+  assert(math.abs(tpData.vVehicleVelocity:GetX()) <= 12.01 and tpData.vVehicleVelocity:GetZ() <= 22.01,
+    "VEH-08: wrapped 3P camera velocity must stay bounded during 2.5x drift")
+  assert(math.abs(tpData._lastSeenVel:GetX()) <= 6.01 and tpData._lastSeenVel:GetZ() <= 22.01,
+    "VEH-08: local velocity fed to ThirdPersonVehicleCamera must be clamped")
+  assert(math.abs(tpData.nSmoothedCentreY - 1.75) <= 1.26,
+    "VEH-08: vertical follow lag must stay clamped during 2.5x driving")
+  testPrefs.veh_speed = 100
+  vehLocalVel = makeVec(0, 0, 0)
 end
 
 print("ok: 4-seat research vehicle tests passed")

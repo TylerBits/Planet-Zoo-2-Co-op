@@ -59,6 +59,16 @@ local c_nRecallForwardDist = 4.5   -- metres in front of player when recalling v
 local c_nSwapCooldown = 0.30       -- seconds debounce so holding/bouncing Q never cycles multiple seats
 local c_nLightsCooldown = 0.25     -- seconds debounce on L headlight toggle
 local c_nDriverAvatarTimeout = 15.0
+local c_nVidTightDist = 2.0        -- metres: tight spawn-point match for slight outpost landing/rotation drift
+local c_nVidFallbackMaxDist = 15.0 -- metres: bounded nearest-unclaimed spatial fallback (zero raw Entity ID)
+local c_nMissRefreshCooldown = 0.5 -- seconds throttle on 0x13 miss-triggered RefreshVehicles scans
+local c_nPendingSeatTTL = 10.0     -- seconds to hold unmatched 0x12 seat events while a new outpost spawns
+local c_nTpCamMaxLatVel = 6.0      -- m/s local X clamp before vanilla -2x multiplier (keeps drift lookahead <= 1.2 m)
+local c_nTpCamMaxVertVel = 6.0     -- m/s local Y clamp for 3P camera lookahead
+local c_nTpCamMaxFwdVel = 22.0     -- m/s local +Z clamp (matches vanilla top speed so 2.5x never detaches orbit)
+local c_nTpCamMaxRevVel = 12.0     -- m/s local -Z clamp
+local c_nTpCamExtraRate = 3.0      -- extra yaw/vertical follow rate per +1.0x speed above 100%
+local c_nTpCamMaxVertLag = 1.25    -- metres: max vertical follow lag allowed during high-speed driving
 local c_sSitClip = "$OnRideSitIdle" -- verified in Guests.ovl across AF, AM, TF, and TM
 local c_tDriverHeadParts = {"Head", "Hair", "Beard", "Accessory"}
 
@@ -146,6 +156,10 @@ if s == nil then
     tPendingCmd = nil,        -- deferred UI commands ({cmd, arg}) executed safely on Update
     nVehicleScanTimer = 0,
     bHasVehicle = false,
+    tPendingRemoteSeats = {}, -- [nSlot] = {seat, vid, rxAt} buffered while newly placed/moved outpost spawns
+    tVidFallbackLogged = {},  -- [sRemoteVid] = sMatchedVid (log fallback resolution once)
+    tVidMissLogged = {},      -- [sRemoteVid] = clock (log unmatched vid once per cooldown)
+    nLastMissRefreshAt = -10.0,
     bAppliedFreeRoam = nil,   -- last veh_free_roam state pushed to vehicle_patch.cpp
     nAppliedSpeedPct = nil,   -- last veh_speed percentage pushed to vehicle_patch.cpp
   }
@@ -668,12 +682,13 @@ local ParseVidCoords = function(_sVid)
 end
 
 -- Deterministic zero-ID spatial key (cm) anchored to the vehicle's owning VehicleSpawnPoint.
+-- Returns (sVid, sx, sy, sz, bFromSpawnPoint).
 local VehicleKey = function(_tWorld, _nVeh)
   if _nVeh == nil then
     return nil
   end
   EnsureMultiTables()
-  local bOk, sVid, vx, vy, vz = pcall(function()
+  local bOk, sVid, vx, vy, vz, bFromSpawn = pcall(function()
     local tWorld = _tWorld or WorldAPIs()
     if tWorld == nil or tWorld.transform == nil then
       return nil
@@ -689,28 +704,73 @@ local VehicleKey = function(_tWorld, _nVeh)
       local tr = tWorld.transform:CalculateWorldTransform(nAnchor)
       local x, y, z = ReadVec3(tr and (tr.GetPos and tr:GetPos() or tr:Pos()))
       if x ~= nil then
-        return QuantizeVid(x, y, z), x, y, z
+        return QuantizeVid(x, y, z), x, y, z, true
       end
     end
     -- Fallback when GetSpawnPoint is unavailable: reuse cached key or quantize initial vehicle transform.
     if s.tEntToVid[_nVeh] ~= nil then
       local sCached = s.tEntToVid[_nVeh]
       local tV = s.tVehicles[sCached]
-      return sCached, tV and tV.sx or nil, tV and tV.sy or nil, tV and tV.sz or nil
+      return sCached, tV and tV.sx or nil, tV and tV.sy or nil, tV and tV.sz or nil, tV and tV.bFromSpawn == true
     end
     if tWorld.transform:HasTransform(_nVeh) == true then
       local tr = tWorld.transform:CalculateWorldTransform(_nVeh)
       local x, y, z = ReadVec3(tr and (tr.GetPos and tr:GetPos() or tr:Pos()))
       if x ~= nil then
-        return QuantizeVid(x, y, z), x, y, z
+        return QuantizeVid(x, y, z), x, y, z, false
       end
     end
     return nil
   end)
   if bOk and sVid ~= nil then
-    return sVid, vx, vy, vz
+    return sVid, vx, vy, vz, bFromSpawn == true
   end
-  return s.tEntToVid[_nVeh]
+  local sCached = s.tEntToVid[_nVeh]
+  local tV = sCached ~= nil and s.tVehicles[sCached] or nil
+  return sCached, tV and tV.sx or nil, tV and tV.sy or nil, tV and tV.sz or nil, tV and tV.bFromSpawn == true
+end
+
+local RekeyVehicleRecord = function(_tV, _sNewVid, _sx, _sy, _sz, _bFromSpawn)
+  if _tV == nil or type(_sNewVid) ~= "string" or _sNewVid == "" then
+    return _tV
+  end
+  local sOldVid = _tV.sVid
+  if sOldVid == _sNewVid then
+    if _sx ~= nil then
+      _tV.sx, _tV.sy, _tV.sz = _sx, _sy, _sz
+    end
+    if _bFromSpawn then
+      _tV.bFromSpawn = true
+    end
+    return _tV
+  end
+  local tExisting = s.tVehicles[_sNewVid]
+  if tExisting ~= nil and tExisting ~= _tV and IsValidVehicleEntity(tExisting.nVehicle) then
+    -- Another live vehicle already owns _sNewVid; keep existing key intact.
+    return _tV
+  end
+  if sOldVid ~= nil and s.tVehicles[sOldVid] == _tV then
+    s.tVehicles[sOldVid] = nil
+  end
+  _tV.sVid = _sNewVid
+  if _sx ~= nil then
+    _tV.sx, _tV.sy, _tV.sz = _sx, _sy, _sz
+  end
+  if _bFromSpawn ~= nil then
+    _tV.bFromSpawn = _bFromSpawn == true
+  end
+  s.tVehicles[_sNewVid] = _tV
+  if _tV.nVehicle ~= nil then
+    s.tEntToVid[_tV.nVehicle] = _sNewVid
+  end
+  if s.sLocalVid == sOldVid then
+    s.sLocalVid = _sNewVid
+  end
+  if s.sLastLocalVid == sOldVid then
+    s.sLastLocalVid = _sNewVid
+  end
+  Log("vehicle re-keyed " .. tostring(sOldVid) .. " -> " .. tostring(_sNewVid))
+  return _tV
 end
 
 local EnsureVehicleRecord = function(_nVeh, _tWorld)
@@ -722,9 +782,19 @@ local EnsureVehicleRecord = function(_nVeh, _tWorld)
   if sExisting ~= nil and s.tVehicles[sExisting] ~= nil then
     local tV = s.tVehicles[sExisting]
     tV.nVehicle = _nVeh
+    -- Re-check authoritative VehicleSpawnPoint transform so moved outposts or fallback keys re-key cleanly (VEH-05).
+    local sVid, sx, sy, sz, bFromSpawn = VehicleKey(_tWorld, _nVeh)
+    if bFromSpawn and sVid ~= nil then
+      if sVid ~= sExisting then
+        RekeyVehicleRecord(tV, sVid, sx, sy, sz, true)
+      elseif sx ~= nil then
+        tV.sx, tV.sy, tV.sz = sx, sy, sz
+        tV.bFromSpawn = true
+      end
+    end
     return tV
   end
-  local sVid, sx, sy, sz = VehicleKey(_tWorld, _nVeh)
+  local sVid, sx, sy, sz, bFromSpawn = VehicleKey(_tWorld, _nVeh)
   if sVid == nil then
     return nil
   end
@@ -736,6 +806,7 @@ local EnsureVehicleRecord = function(_nVeh, _tWorld)
       sx = sx,
       sy = sy,
       sz = sz,
+      bFromSpawn = bFromSpawn == true,
       tSeats = {},
       tRemotePose = nil,
       tSmoothPose = nil,
@@ -754,33 +825,167 @@ local EnsureVehicleRecord = function(_nVeh, _tWorld)
     if sx ~= nil then
       tV.sx, tV.sy, tV.sz = sx, sy, sz
     end
+    if bFromSpawn then
+      tV.bFromSpawn = true
+    end
   end
   s.tEntToVid[_nVeh] = sVid
   s.bHasVehicle = true
   return tV
 end
 
-local ResolveVehicleByVid = function(_sVid)
+local IsVehicleClaimedByOther = function(_tV, _nSenderSlot)
+  if _tV == nil then
+    return false
+  end
+  if s.nLocalSeat == 1 and s.sLocalVid == _tV.sVid then
+    return true
+  end
+  local tDriver = _tV.tSeats[1]
+  if tDriver ~= nil and tDriver.peer ~= "local" and _nSenderSlot ~= nil and tDriver.peer ~= _nSenderSlot then
+    return true
+  end
+  return false
+end
+
+local ReadVehicleLivePos = function(_tV)
+  if _tV == nil then
+    return nil
+  end
+  if _tV.nVehicle ~= nil then
+    local bOk, x, y, z = pcall(function()
+      local tWorld = WorldAPIs()
+      if tWorld == nil or tWorld.transform == nil or tWorld.transform:HasTransform(_tV.nVehicle) ~= true then
+        return nil
+      end
+      local tr = tWorld.transform:CalculateWorldTransform(_tV.nVehicle)
+      return ReadVec3(tr and (tr.GetPos and tr:GetPos() or tr:Pos()))
+    end)
+    if bOk and x ~= nil then
+      return x, y, z
+    end
+  end
+  return _tV.sx, _tV.sy, _tV.sz
+end
+
+local LogVidFallbackOnce = function(_sVid, _tV, _nDist)
+  if type(s.tVidFallbackLogged) ~= "table" then
+    s.tVidFallbackLogged = {}
+  end
+  if _tV ~= nil and s.tVidFallbackLogged[_sVid] ~= _tV.sVid then
+    s.tVidFallbackLogged[_sVid] = _tV.sVid
+    Log(string.format("vehicle_key_fallback: vid=%s -> matched %s (dist=%.2fm)",
+      tostring(_sVid), tostring(_tV.sVid), _nDist or -1))
+  end
+end
+
+local LogVidMissOnce = function(_sVid, _sKind)
+  if type(_sVid) ~= "string" or _sVid == "" then
+    return
+  end
+  if type(s.tVidMissLogged) ~= "table" then
+    s.tVidMissLogged = {}
+  end
+  local nNow = s.nClock or 0
+  local nPrev = s.tVidMissLogged[_sVid]
+  if nPrev ~= nil and nNow - nPrev < 5.0 then
+    return
+  end
+  s.tVidMissLogged[_sVid] = nNow
+  local tKnown = {}
+  for sK in pairs(s.tVehicles or {}) do
+    tKnown[#tKnown + 1] = sK
+  end
+  Log(string.format("vehicle_key_miss (%s): vid=%s known=[%s]",
+    tostring(_sKind), tostring(_sVid), table.concat(tKnown, "; ")))
+end
+
+local ResolveVehicleByVid = function(_sVid, _nSenderSlot, _nPoseX, _nPoseY, _nPoseZ)
   EnsureMultiTables()
   if type(_sVid) == "string" and _sVid ~= "" then
+    -- 1. Exact quantized VehicleSpawnPoint key match.
     if s.tVehicles[_sVid] ~= nil then
       return s.tVehicles[_sVid]
     end
-    -- Tolerance <= 25 cm for float rounding differences between Host and Client spawn transforms.
     local tx, ty, tz = ParseVidCoords(_sVid)
+    local bHasPose = IsFinite(_nPoseX) and IsFinite(_nPoseY) and IsFinite(_nPoseZ)
+    -- 2. Tight spawn-point tolerance (<= 2.0 m) for float / rotation / terrain landing drift.
     if tx ~= nil then
-      local tBest, nBestD2 = nil, 0.25 * 0.25
+      local tBestUnclaimed, nBestUnclaimedD2 = nil, c_nVidTightDist * c_nVidTightDist
+      local tBestAny, nBestAnyD2 = nil, c_nVidTightDist * c_nVidTightDist
       for _, tV in pairs(s.tVehicles) do
         if tV.sx ~= nil then
           local dx, dy, dz = tV.sx - tx, tV.sy - ty, tV.sz - tz
           local d2 = dx * dx + dy * dy + dz * dz
-          if d2 <= nBestD2 then
-            nBestD2 = d2
+          if d2 <= nBestAnyD2 then
+            nBestAnyD2 = d2
+            tBestAny = tV
+          end
+          if not IsVehicleClaimedByOther(tV, _nSenderSlot) and d2 <= nBestUnclaimedD2 then
+            nBestUnclaimedD2 = d2
+            tBestUnclaimed = tV
+          end
+        end
+      end
+      local tHit = tBestUnclaimed or tBestAny
+      if tHit ~= nil then
+        local nHitD2 = (tHit == tBestUnclaimed) and nBestUnclaimedD2 or nBestAnyD2
+        if nHitD2 > 0.25 * 0.25 then
+          LogVidFallbackOnce(_sVid, tHit, math.sqrt(nHitD2))
+        end
+        return tHit
+      end
+    end
+    -- 3. If sender is already driving a vehicle within fallback range of the incoming vid or pose, keep tracking it.
+    if _nSenderSlot ~= nil then
+      local nMaxD2 = c_nVidFallbackMaxDist * c_nVidFallbackMaxDist
+      for _, tV in pairs(s.tVehicles) do
+        if tV.tSeats[1] ~= nil and tV.tSeats[1].peer == _nSenderSlot and
+          not (s.nLocalSeat == 1 and s.sLocalVid == tV.sVid) then
+          local nBestD2 = math.huge
+          if tx ~= nil and tV.sx ~= nil then
+            local dx, dy, dz = tV.sx - tx, tV.sy - ty, tV.sz - tz
+            nBestD2 = math.min(nBestD2, dx * dx + dy * dy + dz * dz)
+          end
+          if bHasPose then
+            local vx, vy, vz = ReadVehicleLivePos(tV)
+            if vx ~= nil then
+              local dx, dy, dz = vx - _nPoseX, vy - _nPoseY, vz - _nPoseZ
+              nBestD2 = math.min(nBestD2, dx * dx + dy * dy + dz * dz)
+            end
+          end
+          if nBestD2 <= nMaxD2 then
+            LogVidFallbackOnce(_sVid, tV, math.sqrt(nBestD2))
+            return tV
+          end
+        end
+      end
+    end
+    -- 4. Bounded nearest-unclaimed spatial fallback (<= 15.0 m, never by raw Entity ID, multi-outpost safe).
+    if tx ~= nil or bHasPose then
+      local tBest, nBestD2 = nil, c_nVidFallbackMaxDist * c_nVidFallbackMaxDist
+      for _, tV in pairs(s.tVehicles) do
+        if not IsVehicleClaimedByOther(tV, _nSenderSlot) then
+          local nCandD2 = math.huge
+          if tx ~= nil and tV.sx ~= nil then
+            local dx, dy, dz = tV.sx - tx, tV.sy - ty, tV.sz - tz
+            nCandD2 = math.min(nCandD2, dx * dx + dy * dy + dz * dz)
+          end
+          if bHasPose then
+            local vx, vy, vz = ReadVehicleLivePos(tV)
+            if vx ~= nil then
+              local dx, dy, dz = vx - _nPoseX, vy - _nPoseY, vz - _nPoseZ
+              nCandD2 = math.min(nCandD2, dx * dx + dy * dy + dz * dz)
+            end
+          end
+          if nCandD2 <= nBestD2 then
+            nBestD2 = nCandD2
             tBest = tV
           end
         end
       end
       if tBest ~= nil then
+        LogVidFallbackOnce(_sVid, tBest, math.sqrt(nBestD2))
         return tBest
       end
     end
@@ -798,6 +1003,25 @@ local ResolveVehicleByVid = function(_sVid)
 end
 
 local DestroyFriendDriver = nil -- forward declaration for pruning destroyed outposts/vehicles
+local ApplyRemoteSeatClaim = nil -- forward declaration for draining pending remote seats after RefreshVehicles
+
+local DrainPendingRemoteSeats = function()
+  if type(s.tPendingRemoteSeats) ~= "table" or next(s.tPendingRemoteSeats) == nil or ApplyRemoteSeatClaim == nil then
+    return
+  end
+  local nNow = s.nClock or 0
+  for nSlot, tPend in pairs(s.tPendingRemoteSeats) do
+    if nNow - (tPend.rxAt or 0) > c_nPendingSeatTTL then
+      s.tPendingRemoteSeats[nSlot] = nil
+    else
+      local tV = ResolveVehicleByVid(tPend.vid, nSlot)
+      if tV ~= nil then
+        s.tPendingRemoteSeats[nSlot] = nil
+        ApplyRemoteSeatClaim(nSlot, tPend.seat, tV, false)
+      end
+    end
+  end
+end
 
 local RefreshVehicles = function(_tWorld)
   EnsureMultiTables()
@@ -839,8 +1063,11 @@ local RefreshVehicles = function(_tWorld)
     end
     -- An outpost ghost (the player's held item or a friend's previewed placement) carries a short-lived buggy at
     -- each spot it passes; new vehicles are only taken once no change list is previewed (the next 1 s scan).
-    local bOkPrev, bPreviewing = pcall(api.undo.IsPreviewingChangeList)
-    bPreviewing = bOkPrev and bPreviewing == true
+    local bPreviewing = false
+    if api.undo ~= nil and api.undo.IsPreviewingChangeList ~= nil then
+      local bOkPrev, bPrev = pcall(api.undo.IsPreviewingChangeList)
+      bPreviewing = bOkPrev and bPrev == true
+    end
     for nVeh in pairs(tFound) do
       if not bPreviewing or s.tEntToVid[nVeh] ~= nil then
         EnsureVehicleRecord(nVeh, tWorld)
@@ -903,6 +1130,7 @@ local RefreshVehicles = function(_tWorld)
   s.nVehicle = nFirst
   s.bHasVehicle = next(s.tVehicles) ~= nil
   SyncActiveVehicleAliases()
+  DrainPendingRemoteSeats()
   return nFirst
 end
 
@@ -1843,7 +2071,7 @@ local SyncOwnPassengerAvatar = function(_nVehicle)
   end)
 end
 
-local SyncOneFriendVehicleAvatar = function(_nVehicle, _nSlot, nFriendSeat)
+local SyncOneFriendVehicleAvatar = function(_tV, _nVehicle, _nSlot, nFriendSeat)
   pcall(function()
     local tWorld = WorldAPIs()
     local trVeh = tWorld and tWorld.transform and tWorld.transform:CalculateWorldTransform(_nVehicle)
@@ -1861,9 +2089,11 @@ local SyncOneFriendVehicleAvatar = function(_nVehicle, _nSlot, nFriendSeat)
       return
     end
     local nVehYaw, nVehPitch, nVehRoll = ExtractTransformYPR(trVeh)
-    -- A friend driving is drawn by the motion-graph driver rig (StepFriendDriver) once it is built.
-    local tFD = s.tFriendDriver
-    local bRigShown = nFriendSeat == 1 and tFD ~= nil and tFD.nVehicle == _nVehicle and tFD.nAvatar ~= nil and tFD.co == nil
+    -- VEH-06: look up THIS vehicle's per-vehicle driver rig (never rely solely on legacy single-vehicle s.tFriendDriver)
+    -- and suppress Presence's tFriendBody whenever SeatDriver's rig owns this seat (both while building and once ready).
+    local tFD = (_tV ~= nil and _tV.tFriendDriver) or s.tFriendDriver
+    local bRigOwned = nFriendSeat == 1 and tFD ~= nil and tFD.nVehicle == _nVehicle and
+      (tFD.nAvatar ~= nil or tFD.co ~= nil)
     Presence.SetVehicleFriendOverride({
       nVehicle = _nVehicle,
       lx = tLoc.x, ly = tLoc.y, lz = tLoc.z,
@@ -1871,7 +2101,7 @@ local SyncOneFriendVehicleAvatar = function(_nVehicle, _nSlot, nFriendSeat)
       yaw = nVehYaw, pitch = nVehPitch, roll = nVehRoll,
       seat = nFriendSeat,
       clip = c_sSitClip,
-      bHidden = bRigShown,
+      bHidden = bRigOwned,
     }, _nSlot)
   end)
 end
@@ -1890,7 +2120,7 @@ local SyncFriendVehicleAvatar = function(_nVehicle)
         local tOcc = tV.tSeats[i]
         if tOcc ~= nil and tOcc.peer ~= "local" then
           tSeated[tOcc.peer] = true
-          SyncOneFriendVehicleAvatar(tV.nVehicle, tOcc.peer, i)
+          SyncOneFriendVehicleAvatar(tV, tV.nVehicle, tOcc.peer, i)
         end
       end
     end
@@ -1900,7 +2130,7 @@ local SyncFriendVehicleAvatar = function(_nVehicle)
       local tOcc = s.tSeats[i]
       if tOcc ~= nil and tOcc.peer ~= "local" then
         tSeated[tOcc.peer] = true
-        SyncOneFriendVehicleAvatar(_nVehicle, tOcc.peer, i)
+        SyncOneFriendVehicleAvatar(nil, _nVehicle, tOcc.peer, i)
       end
     end
   end
@@ -2184,14 +2414,15 @@ local StepFriendDriver = function(_nDt, _tV)
   end
   local nVehicle = _tV.nVehicle
   local bFriendDrives = nVehicle ~= nil and _tV.tSeats[1] ~= nil and _tV.tSeats[1].peer ~= "local"
+  local nDriverPeer = bFriendDrives and _tV.tSeats[1].peer or nil
   local tLook = bFriendDrives and Presence.GetFriendAvatarData ~= nil and
-    Presence.GetFriendAvatarData(_tV.tSeats[1].peer) or nil
+    Presence.GetFriendAvatarData(nDriverPeer) or nil
   if not bFriendDrives or tLook == nil then
     DestroyFriendDriver(_tV, _tV.tFriendDriver ~= nil and "friend left driver seat" or nil)
     return
   end
   local tFD = _tV.tFriendDriver
-  if tFD ~= nil and (tFD.nVehicle ~= nVehicle or tFD.tLook ~= tLook) then
+  if tFD ~= nil and (tFD.nVehicle ~= nVehicle or tFD.tLook ~= tLook or tFD.nPeer ~= nDriverPeer) then
     DestroyFriendDriver(_tV, "vehicle or friend look changed")
     tFD = nil
   end
@@ -2219,7 +2450,7 @@ local StepFriendDriver = function(_nDt, _tV)
       _tV.nFriendDriverRetryAt = (s.nClock or 0) + 5.0
       return
     end
-    tFD = {nVehicle = nVehicle, nHolder = nHolder, nAvatar = nil, nAge = 0, nSteer = 0, tLook = tLook}
+    tFD = {nVehicle = nVehicle, nPeer = nDriverPeer, nHolder = nHolder, nAvatar = nil, nAge = 0, nSteer = 0, tLook = tLook}
     tFD.co = coroutine.create(function()
       while not api.entity.HaveRequestsCompleted(token) do
         coroutine.yield()
@@ -3007,21 +3238,148 @@ local PlaceCabinCamera = function(VehicleCamera, _tData, _tWorldAPIs)
   end)
 end
 
-local InstallVehicleCameraWrap = function()
-  local bOk, VehicleCamera = pcall(require, "Components.Cameras.VehicleCamera")
-  if not bOk or type(VehicleCamera) ~= "table" or rawget(VehicleCamera, "__PZ2CoopVehOrigAdvance") ~= nil then
+-- VEH-08 pure helpers: bound 3P camera velocity lookahead & scale follow stiffness during high-speed drifting.
+Vehicles.ClampThirdPersonCamVelocity = function(_vx, _vy, _vz)
+  local vx = IsFinite(_vx) and Clamp(_vx, -c_nTpCamMaxLatVel, c_nTpCamMaxLatVel) or 0
+  local vy = IsFinite(_vy) and Clamp(_vy, -c_nTpCamMaxVertVel, c_nTpCamMaxVertVel) or 0
+  local vz = IsFinite(_vz) and Clamp(_vz, -c_nTpCamMaxRevVel, c_nTpCamMaxFwdVel) or 0
+  return vx, vy, vz
+end
+
+Vehicles.ComputeThirdPersonCamStabilize = function(_nCurYaw, _nVehYaw, _nCurSmoothY, _nTargetY, _nSpeedMult, _nDt)
+  local nMult = IsFinite(_nSpeedMult) and _nSpeedMult or 1.0
+  local nDt = (IsFinite(_nDt) and _nDt > 0) and math.min(_nDt, 0.1) or (1 / 60)
+  local nExtra = math.max(0, nMult - 1.0) * c_nTpCamExtraRate
+  local nOutYaw = _nCurYaw
+  if IsFinite(_nCurYaw) and IsFinite(_nVehYaw) and nExtra > 0 then
+    local nDiff = WrapAngle(_nVehYaw - _nCurYaw)
+    local k = 1 - math.exp(-nExtra * nDt)
+    nOutYaw = WrapAngle(_nCurYaw + nDiff * k)
+  end
+  local nOutY = _nCurSmoothY
+  if IsFinite(_nCurSmoothY) and IsFinite(_nTargetY) and nExtra > 0 then
+    local k = 1 - math.exp(-nExtra * nDt)
+    nOutY = _nCurSmoothY + (_nTargetY - _nCurSmoothY) * k
+    nOutY = _nTargetY + Clamp(nOutY - _nTargetY, -c_nTpCamMaxVertLag, c_nTpCamMaxVertLag)
+  end
+  return nOutYaw, nOutY
+end
+
+local ClampTpCamSmoothedVel = function(_tData)
+  if _tData == nil or _tData.vVehicleVelocity == nil then
     return
   end
-  local fnOrigAdv = VehicleCamera.Advance
-  rawset(VehicleCamera, "__PZ2CoopVehOrigAdvance", fnOrigAdv)
-  VehicleCamera.Advance = function(_tData, _tWorldAPIs, _nUnscaledDt, _nDt)
-    fnOrigAdv(_tData, _tWorldAPIs, _nUnscaledDt, _nDt)
-    local tCam = s.tCabinCam or {}
-    tCam.VehicleCamera, tCam.tData, tCam.tWorldAPIs, tCam.nAt = VehicleCamera, _tData, _tWorldAPIs, s.nClock or 0
-    s.tCabinCam = tCam
-    PlaceCabinCamera(VehicleCamera, _tData, _tWorldAPIs)
+  local vx, vy, vz = ReadVec3(_tData.vVehicleVelocity)
+  if vx == nil then
+    return
   end
-  Log("VehicleCamera wrapped (per-seat 1P cabin camera + 0.25s glide)")
+  local cx = Clamp(vx, -c_nTpCamMaxLatVel * 2, c_nTpCamMaxLatVel * 2)
+  local cy = Clamp(vy, -c_nTpCamMaxVertVel, c_nTpCamMaxVertVel)
+  local cz = Clamp(vz, -c_nTpCamMaxRevVel, c_nTpCamMaxFwdVel)
+  if cx ~= vx or cy ~= vy or cz ~= vz then
+    _tData.vVehicleVelocity = Vector3:new(cx, cy, cz)
+  end
+end
+
+local InstallThirdPersonVehicleCameraWrap = function()
+  local bOk, ThirdPersonVehicleCamera = pcall(require, "Components.Cameras.ThirdPersonVehicleCamera")
+  if not bOk or type(ThirdPersonVehicleCamera) ~= "table" or
+    rawget(ThirdPersonVehicleCamera, "__PZ2CoopVehOrigTPAdvance") ~= nil then
+    return
+  end
+  local fnOrigAdv = ThirdPersonVehicleCamera.Advance
+  if type(fnOrigAdv) ~= "function" then
+    return
+  end
+  rawset(ThirdPersonVehicleCamera, "__PZ2CoopVehOrigTPAdvance", fnOrigAdv)
+  local tRealVeh = nil
+  local tVehProxy = setmetatable({
+    GetCarCurrentLocalVelocity = function(_, _nVeh)
+      local vRaw = tRealVeh:GetCarCurrentLocalVelocity(_nVeh)
+      local vx, vy, vz = ReadVec3(vRaw)
+      if vx == nil then
+        return vRaw
+      end
+      local cx, cy, cz = Vehicles.ClampThirdPersonCamVelocity(vx, vy, vz)
+      if cx == vx and cy == vy and cz == vz then
+        return vRaw
+      end
+      return Vector3:new(cx, cy, cz)
+    end,
+    GetVehicleSpeed = function(_, _nVeh)
+      return tRealVeh:GetVehicleSpeed(_nVeh)
+    end,
+  }, {
+    __index = function(_, _k)
+      local v = tRealVeh[_k]
+      if type(v) == "function" then
+        return function(_, ...)
+          return v(tRealVeh, ...)
+        end
+      end
+      return v
+    end,
+  })
+  local tRealWorld = nil
+  local tWorldProxy = setmetatable({vehicles = tVehProxy}, {
+    __index = function(_, _k)
+      return tRealWorld[_k]
+    end,
+  })
+  ThirdPersonVehicleCamera.Advance = function(_tData, _tWorldAPIs, _nUnscaledDt, _nDt)
+    if not s.bInstalled or _tData == nil or _tData.nVehicle == nil or _tWorldAPIs == nil or
+      _tWorldAPIs.vehicles == nil or _tData.tTransition ~= nil or _tData.tBlendFromMapAnimation ~= nil then
+      return fnOrigAdv(_tData, _tWorldAPIs, _nUnscaledDt, _nDt)
+    end
+    local nSpeedMult = SpeedPct() / 100.0
+    local nDt = (type(_nUnscaledDt) == "number" and _nUnscaledDt > 0) and math.min(_nUnscaledDt, 0.1) or (1 / 60)
+    pcall(function()
+      ClampTpCamSmoothedVel(_tData)
+      if nSpeedMult > 1.001 and not _tData.bFreeYaw and not _tData.bFreeOrbit and
+        _tWorldAPIs.transform ~= nil and _tWorldAPIs.transform:HasTransform(_tData.nVehicle) == true then
+        local tr = _tWorldAPIs.transform:CalculateWorldTransform(_tData.nVehicle)
+        local vF = tr and tr.GetF and tr:GetF() or nil
+        local fx, _, fz = ReadVec3(vF)
+        local nVehYaw = (fx ~= nil and fz ~= nil) and (-math.atan(fx, fz)) or nil
+        local vPos = tr and (tr.ToWorldPos and tr:ToWorldPos(Vector3:new(0, 1.75, 0)) or (tr.GetPos and tr:GetPos())) or nil
+        local _, nTargetY = ReadVec3(vPos)
+        local nNextYaw, nNextY = Vehicles.ComputeThirdPersonCamStabilize(
+          _tData.nVehicleYaw, nVehYaw, _tData.nSmoothedCentreY, nTargetY, nSpeedMult, nDt)
+        if nNextYaw ~= nil then
+          _tData.nVehicleYaw = nNextYaw
+        end
+        if nNextY ~= nil then
+          _tData.nSmoothedCentreY = nNextY
+        end
+      end
+    end)
+    tRealWorld = _tWorldAPIs
+    tRealVeh = _tWorldAPIs.vehicles
+    local bCallOk = pcall(fnOrigAdv, _tData, tWorldProxy, _nUnscaledDt, _nDt)
+    tRealWorld, tRealVeh = nil, nil
+    if not bCallOk then
+      return fnOrigAdv(_tData, _tWorldAPIs, _nUnscaledDt, _nDt)
+    end
+    pcall(ClampTpCamSmoothedVel, _tData)
+  end
+  Log("ThirdPersonVehicleCamera wrapped (VEH-08 high-speed drift velocity clamp + yaw/vertical stiffness)")
+end
+
+local InstallVehicleCameraWrap = function()
+  local bOk, VehicleCamera = pcall(require, "Components.Cameras.VehicleCamera")
+  if bOk and type(VehicleCamera) == "table" and rawget(VehicleCamera, "__PZ2CoopVehOrigAdvance") == nil then
+    local fnOrigAdv = VehicleCamera.Advance
+    rawset(VehicleCamera, "__PZ2CoopVehOrigAdvance", fnOrigAdv)
+    VehicleCamera.Advance = function(_tData, _tWorldAPIs, _nUnscaledDt, _nDt)
+      fnOrigAdv(_tData, _tWorldAPIs, _nUnscaledDt, _nDt)
+      local tCam = s.tCabinCam or {}
+      tCam.VehicleCamera, tCam.tData, tCam.tWorldAPIs, tCam.nAt = VehicleCamera, _tData, _tWorldAPIs, s.nClock or 0
+      s.tCabinCam = tCam
+      PlaceCabinCamera(VehicleCamera, _tData, _tWorldAPIs)
+    end
+    Log("VehicleCamera wrapped (per-seat 1P cabin camera + 0.25s glide)")
+  end
+  InstallThirdPersonVehicleCameraWrap()
 end
 
 -- Wraps PhotoUIMode so entering Photo Mode (F) from a passenger seat returns cleanly to that same seat.
@@ -3383,6 +3741,10 @@ Vehicles.Uninstall = function()
   s.tVehicles = {}
   s.tEntToVid = {}
   s.tSeats = {}
+  s.tPendingRemoteSeats = {}
+  s.tVidFallbackLogged = {}
+  s.tVidMissLogged = {}
+  s.nLastMissRefreshAt = -10.0
   s.tDriveModeSelf = nil
   s.tCabinCam = nil
   s.tDriverAvatarBuild = nil
@@ -3411,6 +3773,11 @@ Vehicles.Reset = function()
   s.sLastLocalVid = nil
   s.tVehicles = {}
   s.tEntToVid = {}
+  s.tPendingRemoteSeats = {}
+  s.tVidFallbackLogged = {}
+  s.tVidMissLogged = {}
+  s.nLastMissRefreshAt = -10.0
+  s.nVehicleScanTimer = 0
   s.bHasVehicle = false
   s.nLocalSeat = nil
   s.nPendingEnterSeat = nil
@@ -3464,6 +3831,13 @@ end
 -- _nSlot: the player who left; nil = the session ended.
 Vehicles.OnPeerDisconnected = function(_nSlot)
   EnsureMultiTables()
+  if type(s.tPendingRemoteSeats) == "table" then
+    if _nSlot == nil then
+      s.tPendingRemoteSeats = {}
+    else
+      s.tPendingRemoteSeats[_nSlot] = nil
+    end
+  end
   local bAnyDriverLeft = _nSlot == nil
   for _, tV in pairs(s.tVehicles) do
     local bDriverLeft = _nSlot == nil
@@ -3603,6 +3977,31 @@ Vehicles.Update = function(_nDt, _bActive)
   SyncActiveVehicleAliases(bSyncPose)
 end
 
+ApplyRemoteSeatClaim = function(_nSlot, _nSeat, _tV, _bLegacyFallback)
+  local sName = Bridge.GetPlayerName ~= nil and Bridge.GetPlayerName(_nSlot) or "Friend"
+  -- If a player claimed the seat we're in on THIS SAME vehicle (simultaneous race), the higher slot yields.
+  local nSelf = nil
+  if Bridge.GetPlayers ~= nil then
+    local _, nListed = Bridge.GetPlayers()
+    nSelf = nListed
+  end
+  local bSameVeh = _bLegacyFallback or (_tV ~= nil and s.sLocalVid == _tV.sVid)
+  local tSeats = _tV ~= nil and _tV.tSeats or s.tSeats
+  local bYield = Bridge.GetRole() == "client" and (nSelf == nil or nSelf > _nSlot)
+  local bKeep = bSameVeh and s.nLocalSeat == _nSeat and not bYield
+  if bSameVeh and s.nLocalSeat == _nSeat and bYield then
+    local nNext = Vehicles.NextAvailableSeat(s.nLocalSeat, tSeats, "local")
+    if nNext ~= nil then
+      Vehicles.SwapToSeat(nNext)
+    end
+  end
+  if not bKeep then -- the other side yields and announces its next seat
+    AssignPeerToSeat(_nSlot, _nSeat, sName, _tV)
+  end
+  Log("friend entered vehicle " .. tostring(_tV and _tV.sVid or "legacy") .. " seat " .. tostring(_nSeat) ..
+    " (" .. c_tSeatDefs[_nSeat].label .. ")")
+end
+
 Vehicles.OnPacket = function(_tMsg)
   if type(_tMsg) ~= "table" or type(_tMsg.tData) ~= "table" then
     return false
@@ -3616,20 +4015,26 @@ Vehicles.OnPacket = function(_tMsg)
     if tPose == nil then
       return true
     end
-    local tV = ResolveVehicleByVid(tPose.vid)
+    local nSender = _tMsg.nSender or 0
+    local tV = ResolveVehicleByVid(tPose.vid, nSender, tPose.x, tPose.y, tPose.z)
     if tV == nil then
-      RefreshVehicles()
-      tV = ResolveVehicleByVid(tPose.vid)
+      local nNow = s.nClock or 0
+      if nNow - (s.nLastMissRefreshAt or -10) >= c_nMissRefreshCooldown then
+        s.nLastMissRefreshAt = nNow
+        RefreshVehicles()
+        tV = ResolveVehicleByVid(tPose.vid, nSender, tPose.x, tPose.y, tPose.z)
+      end
     end
     if tV == nil then
       if next(s.tVehicles) ~= nil or tPose.vid ~= nil then
+        LogVidMissOnce(tPose.vid, "vpose")
         return true
       end
       if s.nLocalSeat == 1 then
         return true
       end
       local tDriver = s.tSeats[1]
-      if tDriver ~= nil and tDriver.peer ~= "local" and tDriver.peer ~= (_tMsg.nSender or 0) then
+      if tDriver ~= nil and tDriver.peer ~= "local" and tDriver.peer ~= nSender then
         return true
       end
       tPose.rxAt = s.nClock or 0
@@ -3641,8 +4046,16 @@ Vehicles.OnPacket = function(_tMsg)
       return true
     end
     local tDriver = tV.tSeats[1]
-    if tDriver ~= nil and tDriver.peer ~= "local" and tDriver.peer ~= (_tMsg.nSender or 0) then
+    if tDriver ~= nil and tDriver.peer ~= "local" and tDriver.peer ~= nSender then
       return true -- only the driver moves the vehicle
+    end
+    -- If a pending seat=1 from this driver arrived before the outpost spawned, bind it now.
+    if tDriver == nil and not Bridge.IsLoopback() and type(s.tPendingRemoteSeats) == "table" then
+      local tPend = s.tPendingRemoteSeats[nSender]
+      if tPend ~= nil and tPend.seat == 1 and (s.nClock or 0) - (tPend.rxAt or 0) <= c_nPendingSeatTTL then
+        s.tPendingRemoteSeats[nSender] = nil
+        ApplyRemoteSeatClaim(nSender, 1, tV, false)
+      end
     end
     tPose.rxAt = s.nClock or 0
     tV.tRemotePose = tPose
@@ -3667,16 +4080,19 @@ Vehicles.OnPacket = function(_tMsg)
     if Bridge.IsLoopback() and (tEv.op == "seat" or tEv.op == "seats") then
       return true
     end
-    local tV = ResolveVehicleByVid(tEv.vid)
-    if tV == nil then
+    local nSlot = _tMsg.nSender or 0
+    local tV = ResolveVehicleByVid(tEv.vid, nSlot, tEv.x, tEv.y, tEv.z)
+    if tV == nil and tEv.op ~= "seats" and not (tEv.op == "seat" and tEv.seat == 0) then
       RefreshVehicles()
-      tV = ResolveVehicleByVid(tEv.vid)
+      tV = ResolveVehicleByVid(tEv.vid, nSlot, tEv.x, tEv.y, tEv.z)
     end
     local bLegacyFallback = tV == nil and next(s.tVehicles) == nil and tEv.vid == nil
     local nVeh = tV ~= nil and tV.nVehicle or nil
-    local nSlot = _tMsg.nSender or 0
     if tEv.op == "seat" or tEv.op == "seats" then
       if tEv.op == "seats" or tEv.seat == 0 then
+        if type(s.tPendingRemoteSeats) == "table" then
+          s.tPendingRemoteSeats[nSlot] = nil
+        end
         local bWasDriver = (s.tSeats[1] ~= nil and s.tSeats[1].peer == nSlot)
         ClearPeerFromSeats(nSlot)
         if bWasDriver then
@@ -3691,28 +4107,17 @@ Vehicles.OnPacket = function(_tMsg)
           Vehicles.OnPeerConnected()
         end
       elseif tV ~= nil or bLegacyFallback then
-        local sName = Bridge.GetPlayerName ~= nil and Bridge.GetPlayerName(nSlot) or "Friend"
-        -- If a player claimed the seat we're in on THIS SAME vehicle (simultaneous race), the higher slot yields.
-        local nSelf = nil
-        if Bridge.GetPlayers ~= nil then
-          local _, nListed = Bridge.GetPlayers()
-          nSelf = nListed
+        if type(s.tPendingRemoteSeats) == "table" then
+          s.tPendingRemoteSeats[nSlot] = nil
         end
-        local bSameVeh = bLegacyFallback or (s.sLocalVid == tV.sVid)
-        local tSeats = tV ~= nil and tV.tSeats or s.tSeats
-        local bYield = Bridge.GetRole() == "client" and (nSelf == nil or nSelf > nSlot)
-        local bKeep = bSameVeh and s.nLocalSeat == tEv.seat and not bYield
-        if bSameVeh and s.nLocalSeat == tEv.seat and bYield then
-          local nNext = Vehicles.NextAvailableSeat(s.nLocalSeat, tSeats, "local")
-          if nNext ~= nil then
-            Vehicles.SwapToSeat(nNext)
-          end
+        ApplyRemoteSeatClaim(nSlot, tEv.seat, tV, bLegacyFallback)
+      else
+        -- Outpost may still be committing on receiver: buffer seat claim so RefreshVehicles binds it once spawned.
+        if type(s.tPendingRemoteSeats) ~= "table" then
+          s.tPendingRemoteSeats = {}
         end
-        if not bKeep then -- the other side yields and announces its next seat
-          AssignPeerToSeat(nSlot, tEv.seat, sName, tV)
-        end
-        Log("friend entered vehicle " .. tostring(tV and tV.sVid or "legacy") .. " seat " .. tostring(tEv.seat) ..
-          " (" .. c_tSeatDefs[tEv.seat].label .. ")")
+        s.tPendingRemoteSeats[nSlot] = {seat = tEv.seat, vid = tEv.vid, rxAt = s.nClock or 0}
+        LogVidMissOnce(tEv.vid, "seat")
       end
     elseif tEv.op == "lights" then
       local tSeats = tV ~= nil and tV.tSeats or (bLegacyFallback and s.tSeats or nil)
@@ -3795,6 +4200,33 @@ Vehicles.IsSlotInAnyVehicle = function(_nSlot)
     end
   end
   return false
+end
+
+Vehicles.GetFriendDriverForVehicle = function(_nVehicle)
+  EnsureMultiTables()
+  if _nVehicle ~= nil then
+    local sVid = s.tEntToVid[_nVehicle]
+    local tV = sVid ~= nil and s.tVehicles[sVid] or nil
+    if tV ~= nil then
+      return tV.tFriendDriver
+    end
+  end
+  return s.tFriendDriver
+end
+
+-- Returns how many visible remote driver visuals currently exist for (_nVehicle, _nSlot):
+-- SeatDriver motion-graph rig (0 or 1) + visible Presence tFriendBody (0 or 1). Must be 1 while driving solo (VEH-06).
+Vehicles.CountVisibleDriverVisuals = function(_nVehicle, _nSlot)
+  local nCount = 0
+  local tFD = Vehicles.GetFriendDriverForVehicle(_nVehicle)
+  if tFD ~= nil and tFD.nVehicle == _nVehicle and tFD.nAvatar ~= nil and tFD.co == nil then
+    nCount = nCount + 1
+  end
+  local tFB = Presence.GetFriendBody ~= nil and Presence.GetFriendBody(_nSlot) or nil
+  if tFB ~= nil and tFB.nAvatar ~= nil and tFB.bHidden ~= true then
+    nCount = nCount + 1
+  end
+  return nCount
 end
 
 Vehicles.GetState = function()
