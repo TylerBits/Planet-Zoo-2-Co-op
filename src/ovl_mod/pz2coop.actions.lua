@@ -511,15 +511,20 @@ local CancelSeatImmediate = function(_bNoSend)
   if s.tActiveSeat == nil then
     return
   end
-  local bWasCommitted = s.tActiveSeat.phase ~= "approaching"
+  local tOld = s.tActiveSeat
+  local bWasCommitted = tOld.phase ~= "approaching"
   s.tActiveSeat = nil
-  Presence.SetSeatOverride(nil)
+  if Presence.CompleteSeatExit ~= nil and type(tOld.x) == "number" and type(tOld.y) == "number" and type(tOld.z) == "number" then
+    Presence.CompleteSeatExit(tOld.x, tOld.y, tOld.z, tOld.yaw)
+  else
+    Presence.SetSeatOverride(nil)
+  end
   local tBody = Presence.GetOwnBody()
   if tBody ~= nil and tBody.tAnim ~= nil and tBody.nAvatar ~= nil then
     Avatar.ClearBaseOverride(tBody.tAnim, tBody.nAvatar, 0.18)
   end
   if bWasCommitted and not _bNoSend then
-    SendAction({op = "clear"})
+    SendAction({op = "clear", x = Cm(tOld.x), y = Cm(tOld.y), z = Cm(tOld.z)})
   end
 end
 
@@ -533,17 +538,24 @@ local BeginSeatExit = function(_tSeat, _bNoSend)
   local sExitClip = tInt and tInt.exit or "$SitBenchOut"
   _tSeat.phase = "exiting"
   _tSeat.nPhaseTime = 0
+  _tSeat.nExitProgress = 0
   _tSeat.nWalkSpeed = 0
   _tSeat.nYawRate = 0
   _tSeat.exitStartX, _tSeat.exitStartY, _tSeat.exitStartZ = _tSeat.x, _tSeat.y, _tSeat.z
   _tSeat.exitStartEye = _tSeat.eyeHeight or _tSeat.sitEyeHeight or 1.15
+  if Presence.SampleGroundY ~= nil and type(_tSeat.entryX) == "number" and type(_tSeat.entryY) == "number" and type(_tSeat.entryZ) == "number" then
+    local nGroundY = Presence.SampleGroundY(_tSeat.entryX, _tSeat.entryY, _tSeat.entryZ, 0.60, 0.80)
+    if nGroundY ~= nil and math.abs(nGroundY - _tSeat.entryY) <= 0.60 then
+      _tSeat.entryY = nGroundY
+    end
+  end
   _tSeat.nExitDur = ClipDuration(sExitClip, sGroup, 1.50)
   if tBody ~= nil and tBody.tAnim ~= nil and tBody.nAvatar ~= nil and sExitClip ~= nil then
     Avatar.CancelOneShot(tBody.tAnim, tBody.nAvatar)
     Avatar.SetBaseOverride(tBody.tAnim, tBody.nAvatar, sExitClip, 0.15)
   end
   if not _bNoSend then
-    SendAction({op = "clear"})
+    SendAction({op = "clear", x = Cm(_tSeat.entryX or _tSeat.x), y = Cm(_tSeat.entryY or _tSeat.y), z = Cm(_tSeat.entryZ or _tSeat.z)})
   end
   Log("standing up from " .. tostring(_tSeat.kind))
 end
@@ -800,14 +812,24 @@ local StepOwnSeat = function(_nDt, _bMovePressed, _bActionPressed)
       tSeat.nExitDur = ClipDuration(sExitClip, tBody.tAnim.sGroup, tSeat.nExitDur)
     end
     local nDur = tSeat.nExitDur or 1.50
-    local u = Smoothstep(tSeat.nPhaseTime / math.max(0.25, nDur * 0.85))
+    local nEndAt = math.max(0.20, nDur - 0.12)
+    local nBlendDur = math.max(0.15, math.min(nDur * 0.85, nEndAt))
+    local u = Smoothstep(tSeat.nPhaseTime / nBlendDur)
+    tSeat.nExitProgress = u
     tSeat.x = tSeat.exitStartX + (tSeat.entryX - tSeat.exitStartX) * u
     tSeat.y = tSeat.exitStartY + (tSeat.entryY - tSeat.exitStartY) * u
     tSeat.z = tSeat.exitStartZ + (tSeat.entryZ - tSeat.exitStartZ) * u
     tSeat.eyeHeight = tSeat.exitStartEye + (c_nStandEyeHeight - tSeat.exitStartEye) * u
-    if tSeat.nPhaseTime >= math.max(0.20, nDur - 0.12) then
+    if tSeat.nPhaseTime >= nEndAt then
+      tSeat.x, tSeat.y, tSeat.z = tSeat.entryX, tSeat.entryY, tSeat.entryZ
+      tSeat.eyeHeight = c_nStandEyeHeight
+      tSeat.nExitProgress = 1
       s.tActiveSeat = nil
-      Presence.SetSeatOverride(nil)
+      if Presence.CompleteSeatExit ~= nil then
+        Presence.CompleteSeatExit(tSeat.entryX, tSeat.entryY, tSeat.entryZ, tSeat.yaw)
+      else
+        Presence.SetSeatOverride(nil)
+      end
       if tBody ~= nil and tBody.tAnim ~= nil and tBody.nAvatar ~= nil then
         Avatar.ClearBaseOverride(tBody.tAnim, tBody.nAvatar, 0.18)
       end
@@ -839,7 +861,15 @@ local StepOneFriendSeat = function(_nDt, _nSlot, _tFriend)
     end
   elseif tF.phase == "exiting" then
     local nDur = tF.nExitDur or ClipDuration(tInt and tInt.exit, sGroup, 1.50)
-    if tF.nPhaseTime >= math.max(0.20, nDur - 0.12) then
+    local nEndAt = math.max(0.20, nDur - 0.12)
+    if type(tF.exitStartX) == "number" and type(tF.entryX) == "number" then
+      local nBlendDur = math.max(0.15, math.min(nDur * 0.85, nEndAt))
+      local u = Smoothstep(tF.nPhaseTime / nBlendDur)
+      tF.x = tF.exitStartX + (tF.entryX - tF.exitStartX) * u
+      tF.y = tF.exitStartY + (tF.entryY - tF.exitStartY) * u
+      tF.z = tF.exitStartZ + (tF.entryZ - tF.exitStartZ) * u
+    end
+    if tF.nPhaseTime >= nEndAt then
       _tFriend.tSeat = nil
       Presence.SetFriendSeatOverride(nil, _nSlot)
       if tBody ~= nil and tBody.tAnim ~= nil and tBody.nAvatar ~= nil then
@@ -2592,6 +2622,19 @@ local ApplyFriendAction = function(_tData, _nSlot)
       tBody ~= nil and tBody.tAnim ~= nil and tBody.nAvatar ~= nil then
       tOld.phase = "exiting"
       tOld.nPhaseTime = 0
+      tOld.exitStartX, tOld.exitStartY, tOld.exitStartZ = tOld.x, tOld.y, tOld.z
+      local ex = type(_tData.x) == "number" and _tData.x == _tData.x and (_tData.x * 0.01) or nil
+      local ey = type(_tData.y) == "number" and _tData.y == _tData.y and (_tData.y * 0.01) or nil
+      local ez = type(_tData.z) == "number" and _tData.z == _tData.z and (_tData.z * 0.01) or nil
+      if ex ~= nil and ey ~= nil and ez ~= nil and
+        ((ex - tOld.x) ^ 2 + (ey - tOld.y) ^ 2 + (ez - tOld.z) ^ 2) <= 9.0 then
+        tOld.entryX, tOld.entryY, tOld.entryZ = ex, ey, ez
+      else
+        local nYaw = tOld.yaw or 0
+        tOld.entryX = tOld.x + math.sin(nYaw) * 0.45
+        tOld.entryY = tOld.y
+        tOld.entryZ = tOld.z + math.cos(nYaw) * 0.45
+      end
       tOld.nExitDur = ClipDuration(tInt.exit, tBody.tAnim.sGroup, 1.50)
       Avatar.CancelOneShot(tBody.tAnim, tBody.nAvatar)
       Avatar.SetBaseOverride(tBody.tAnim, tBody.nAvatar, tInt.exit, 0.15)

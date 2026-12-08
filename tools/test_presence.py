@@ -1757,6 +1757,121 @@ do
   Presence.Update(0.1, false)
   assert(not Presence.HasFriend() and labels.data == nil, "all players must go when the session ends")
 end
+
+-- Phase 3A: FEAT-01 (MaxStepUpM + hostflags unified htags/wspd/sth), AVA-03 (PushLabels recovery),
+-- AVA-06 (no blind (0,0,0) origin warp when entrance APIs empty), AVA-07 (atomic seat stand-up handoff).
+do
+  -- FEAT-01: MaxStepUpM defaults to 0.32 m, follows host step_height (clamped 0.20..1.00 m), falls back to local pref.
+  __PZ2CoopBridgeState.sRole = "none"
+  __PZ2CoopBridgeState.bLoopback = false
+  __PZ2CoopBridgeState.nHostStepHeight = nil
+  Bridge.GetPrefs().step_height = 32
+  assert(math.abs(Presence.MaxStepUpM() - 0.32) < 1e-6, "default MaxStepUpM must be 0.32 m")
+  Bridge.GetPrefs().step_height = 76
+  assert(math.abs(Presence.MaxStepUpM() - 0.76) < 1e-6, "local step_height pref must apply")
+  __PZ2CoopBridgeState.sRole = "client"
+  __PZ2CoopBridgeState.nHostStepHeight = 88
+  assert(math.abs(Presence.MaxStepUpM() - 0.88) < 1e-6, "host step_height must override local pref for client")
+  __PZ2CoopBridgeState.nHostStepHeight = 250
+  assert(math.abs(Presence.MaxStepUpM() - 1.00) < 1e-6, "MaxStepUpM must clamp high to 1.00 m")
+  __PZ2CoopBridgeState.nHostStepHeight = 5
+  assert(math.abs(Presence.MaxStepUpM() - 0.20) < 1e-6, "MaxStepUpM must clamp low to 0.20 m")
+  __PZ2CoopBridgeState.nHostStepHeight = nil
+  Bridge.GetPrefs().step_height = 32
+
+  -- AVA-05 / FEAT-01: hostflags sends unified `htags`, `wspd`, `sth` keys immediately when FlushHostFlags() is called.
+  local sentHostFlags = nil
+  local origSend = Bridge.SendPacket
+  Bridge.SendPacket = function(nType, sFile, tData)
+    if type(tData) == "table" and tData.k == "session" and tData.op == "hostflags" then
+      sentHostFlags = tData
+    end
+    return origSend(nType, sFile, tData)
+  end
+  __PZ2CoopBridgeState.sRole = "host"
+  __PZ2CoopBridgeState.bLoopback = true
+  Bridge.GetPrefs().host_hide_tags = true
+  Bridge.GetPrefs().walk_speed = 180
+  Bridge.GetPrefs().step_height = 68
+  Presence.FlushHostFlags()
+  Presence.Update(0.05, true)
+  assert(sentHostFlags ~= nil and sentHostFlags.htags == true and sentHostFlags.tags == nil and
+    sentHostFlags.wspd == 180 and sentHostFlags.sth == 68,
+    "hostflags must broadcast unified htags/wspd/sth keys immediately")
+  Bridge.GetPrefs().host_hide_tags = false
+  Bridge.GetPrefs().walk_speed = 100
+  Bridge.GetPrefs().step_height = 32
+  Bridge.SendPacket = origSend
+
+  -- AVA-03: PushLabels recovers deterministically after UI mode switch or widget table replacement.
+  __PZ2CoopBridgeState.sRole = "client"
+  __PZ2CoopBridgeState.bLoopback = false
+  __PZ2CoopBridgeState.bHostHideTags = false
+  local savedConn = Bridge.IsPeerConnected
+  Bridge.IsPeerConnected = function() return true end
+  __PZ2CoopBridgeState.tPlayers = {[0] = {sId = "h", sName = "Host", sRole = "host"}, [1] = {sId = "me", sName = "Me", sRole = "builder"}}
+  __PZ2CoopBridgeState.nSelfSlot = 1
+  Presence.OnPacket({nType = 0x10, nSender = 0, tData = {cx = 20, cy = 1.5, cz = 20, px = 20, py = 0, pz = 20, yaw = 0, m = 1}})
+  uiMode = "Select"
+  Presence.Update(0.1, true)
+  assert(labels.data ~= nil and #labels.data == 1, "initial friend name label must be pushed")
+  -- Simulate engine wiping billboard label data on tool/mode switch without notifying our mux
+  labels.data = nil
+  uiMode = "WalkingCamera"
+  Presence.Update(0.1, true)
+  assert(labels.data ~= nil and #labels.data == 1, "AVA-03: name label must recover immediately on UI mode change")
+  -- Simulate silent widget drop while idle -> recovers on 1.0s heartbeat
+  labels.data = nil
+  Presence.Update(1.1, true)
+  assert(labels.data ~= nil and #labels.data == 1, "AVA-03: name label must recover on 1.0s heartbeat")
+  Bridge.IsPeerConnected = savedConn
+  Presence.Update(0.1, false)
+
+  -- AVA-06: GetEntranceSpawnPose / TeleportToEntrance never warps blindly to (0, 0, 0) on empty Sandbox maps.
+  Presence.Reset()
+  local savedPark, savedResearch = tWorldAPIs.park, tWorldAPIs.research
+  local savedSpatial = tWorldAPIs.spatial
+  tWorldAPIs.park = {
+    GetSpawnPoints = function() return {} end,
+    GetParkEntrances = function() return {} end,
+    GetParkEntranceFocus = function() return nil end,
+  }
+  tWorldAPIs.research = {GetResearchOutpost = function() return nil end}
+  tWorldAPIs.spatial = nil
+  local vEmpty, _ = Presence.GetEntranceSpawnPose()
+  assert(vEmpty == nil, "AVA-06: GetEntranceSpawnPose must return nil instead of (0,0,0) when no entrance/path/peer exists")
+  local bEntOk, _ = Presence.TeleportToEntrance()
+  assert(bEntOk == false, "AVA-06: TeleportToEntrance must refuse blind origin warp when nothing exists")
+  -- Falls back to last explored valid path position when entrance APIs are empty!
+  __PZ2CoopPresenceState.tLastValidPathPos = {x = 142, y = 2, z = -88}
+  local vFallback = Presence.GetEntranceSpawnPose()
+  assert(vFallback ~= nil and math.abs(vFallback:GetX() - 142) < 0.01 and math.abs(vFallback:GetZ() - (-88)) < 0.01,
+    "AVA-06: must fall back to last valid explored path position instead of (0,0,0)")
+  __PZ2CoopPresenceState.tLastValidPathPos = nil
+  tWorldAPIs.park, tWorldAPIs.research, tWorldAPIs.spatial = savedPark, savedResearch, savedSpatial
+
+  -- AVA-07: CompleteSeatExit atomically clears tSeatOverride, arms handoff + prop grace, and seeds WalkingCamera
+  -- & 3P follow to the exact standing pose with zero backward snap.
+  Presence.SetThirdPerson(true)
+  Presence.SetSeatOverride({x = 10, y = 0, z = 10, yaw = 0, eyeHeight = 1.15, phase = "exiting", nExitProgress = 0.9})
+  Presence.CompleteSeatExit(12.5, 1.0, 14.2, 0.5)
+  assert(__PZ2CoopPresenceState.tSeatOverride == nil, "AVA-07: CompleteSeatExit must clear tSeatOverride")
+  assert(__PZ2CoopPresenceState.tSeatExitHandoff ~= nil, "AVA-07: CompleteSeatExit must arm tSeatExitHandoff")
+  assert(__PZ2CoopPresenceState.nSeatExitGraceUntil ~= nil, "AVA-07: CompleteSeatExit must arm prop exit grace")
+  walkingData.tFinal.vCameraPos = vec(10, 1.55, 10)
+  walkingData.tDelta = {vDisplace = vec(-2, 0, -2), vDispNonCursor = vec(-1, 0, -1), vDispHint = vec(0, 0, 0)}
+  WalkingCamera.Advance(walkingData, tWorldAPIs, 0.05)
+  assert(__PZ2CoopPresenceState.tSeatExitHandoff == nil, "AVA-07: handoff must be consumed on first WalkingCamera.Advance")
+  assert(math.abs(walkingData.tFinal.vCameraPos:GetX() - 12.5) < 0.01 and
+    math.abs(walkingData.tFinal.vCameraPos:GetZ() - 14.2) < 0.01,
+    "AVA-07: WalkingCamera must seed to exact stand-up X/Z on handoff frame")
+  assert(walkingData.tDelta.vDisplace:GetX() == 0 and walkingData.tDelta.vDispNonCursor:GetX() == 0,
+    "AVA-07: WalkingCamera residual displacement must be zeroed on handoff frame")
+  assert(__PZ2CoopPresenceState.tFollow ~= nil and
+    math.abs(__PZ2CoopPresenceState.tFollow.x - 12.5) < 0.01 and
+    math.abs(__PZ2CoopPresenceState.tFollow.z - 14.2) < 0.01,
+    "AVA-07: 3P follow must seed to exact stand-up X/Z with zero spring-back")
+end
 return "ok: presence"
 """
 

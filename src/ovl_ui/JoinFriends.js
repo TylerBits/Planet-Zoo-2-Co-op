@@ -26,7 +26,7 @@ import { Button } from '/js/project/components/Button.js';
 import { DialogContainer } from '/js/project/components/Dialog.js';
 import { InputField } from '/js/project/components/InputField.js';
 import { LoadingSpinner } from '/js/project/components/LoadingSpinner.js';
-import { literal, formatModVersion, parseCoopState, statusOf, ERRORS, CoopAvatar, StatusPanel, Notice, SectionHeader, Empty } from '/js/project/modules/PZ2Coop/CoopMenu.js';
+import { literal, formatModVersion, parseCoopState, statusOf, ERRORS, CoopAvatar, StatusPanel, Notice, SectionHeader, Empty, scrollFocusedIntoView } from '/js/project/modules/PZ2Coop/CoopMenu.js';
 loadCSS('project/components/PZ2Coop/JoinFriends');
 
 const ICON = {
@@ -90,12 +90,28 @@ export function isNewerVersion(latest, current) {
     return false;
 }
 
+// NET-02: auto-open JoinFriendsModal when a Steam invite / background join enters an active join phase.
+const JOIN_AUTO_OPEN_PHASES = { connecting: true, joining: true, waitzoo: true, download: true, loading: true };
+
+export function shouldAutoOpenJoinModal(json, prevOpen, dismissedJoin) {
+    const s = parseCoopState(json);
+    const active = (s.role === 'client' || s.busy === true) && Boolean(JOIN_AUTO_OPEN_PHASES[s.phase]);
+    if (!active) {
+        return { active: false, open: Boolean(prevOpen), dismissedJoin: false };
+    }
+    if (prevOpen || dismissedJoin) {
+        return { active: true, open: Boolean(prevOpen), dismissedJoin: Boolean(dismissedJoin) };
+    }
+    return { active: true, open: true, dismissedJoin: false };
+}
+
 // Version / crash notice whose popup was closed: survives the card remounting each time the main menu comes back.
 let dismissedUpdate = '';
 let dismissedCrash = '';
 
 export class JoinFriendsCard extends preact.Component {
     _dataHelper = new DataStoreHelper();
+    _dismissedJoin = false;
     state = { open: false };
     componentWillMount() {
         bindDSPropsToState(this, UI_CONTEXT, this._dataHelper, 'pz2coopState');
@@ -103,9 +119,22 @@ export class JoinFriendsCard extends preact.Component {
         send('watch', 'on');
         send('update_check');
     }
+    componentDidMount() {
+        this.syncAutoOpen();
+    }
+    componentDidUpdate() {
+        this.syncAutoOpen();
+    }
     componentWillUnmount() {
         this._dataHelper.clear();
         send('watch', 'off');
+    }
+    syncAutoOpen() {
+        const next = shouldAutoOpenJoinModal(this.state.pz2coopState, this.state.open, this._dismissedJoin);
+        this._dismissedJoin = next.dismissedJoin;
+        if (next.open !== this.state.open) {
+            this.setState({ open: next.open });
+        }
     }
     render(props, state) {
         // Nothing published yet = the mod's Lua side isn't running: show the card, but disabled.
@@ -194,9 +223,12 @@ export class JoinFriendsCard extends preact.Component {
         this.dismissUpdate();
     };
     open = () => {
+        this._dismissedJoin = false;
         this.setState({ open: true });
     };
     close = () => {
+        const cur = shouldAutoOpenJoinModal(this.state.pz2coopState, true, false);
+        this._dismissedJoin = cur.active;
         this.setState({ open: false });
     };
 }
@@ -205,20 +237,29 @@ export const JoinFriendsModal = Focusable.decorate(class JoinFriendsModal extend
     _timer = undefined;
     _componentName = 'UI_PZ2JoinFriendsModal';
     _radialRequestName = Symbol('UI_PZ2JoinFriendsModal');
+    _scrollPane = null;
     state = { joinCode: '', search: '', joiningLobby: undefined, refreshedAt: 0 };
     componentWillMount() {
         Input.createExtendedUIControlContext(this._componentName, ControlContextPriority.SaveLoadMenu, true, () => {
             Input.getControlContext(this._componentName)?.enable();
         });
         RadialMenuAccess.requestRadialDisable(this._radialRequestName);
+        Focus.onChange?.add?.(this.onFocusChange);
         send('open');
     }
     componentWillUnmount() {
         clearTimeout(this._timer);
+        Focus.onChange?.remove?.(this.onFocusChange);
         Input.getControlContext(this._componentName)?.destroy();
         RadialMenuAccess.clearRadialDisable(this._radialRequestName);
         send('close');
     }
+    onScrollPaneRef = (ref) => {
+        this._scrollPane = ref ? (ref._component || ref) : null;
+    };
+    onFocusChange = (e) => {
+        scrollFocusedIntoView(this._scrollPane, e && e.currentFocusKey);
+    };
     // Esc closes the popup only (as My Saves does); our focus barrier keeps it from the main menu.
     handleInput(e) {
         if (e.inputName == InputName.Cancel && e.button && e.button.isPressed() && this.props.onClose) {
@@ -235,7 +276,7 @@ export const JoinFriendsModal = Focusable.decorate(class JoinFriendsModal extend
         const ver = formatModVersion(s.version);
         const subHeader = ver ? `Join a friend's zoo · ${ver}` : "Join a friend's zoo";
         return (preact.h(SpecialModal, { rootClassName: classNames('JoinFriends_modal', props.rootClassName), headerIcon: ICON.people, header: literal('Join Friends'), subHeader: literal(subHeader), onClose: props.onClose },
-            preact.h(ScrollPane, { rootClassName: 'CoopMenu_scroll', contentClassName: 'CoopMenu_body', scrollBarPolicy: Policy.OnDemand, hasGlobalInput: true, upInput: InputName.Right_Thumbstick_Up, downInput: InputName.Right_Thumbstick_Down },
+            preact.h(ScrollPane, { rootClassName: 'CoopMenu_scroll', contentClassName: 'CoopMenu_body', scrollBarPolicy: Policy.OnDemand, hasGlobalInput: true, upInput: InputName.Right_Thumbstick_Up, downInput: InputName.Right_Thumbstick_Down, ref: this.onScrollPaneRef },
                 status &&
                     preact.h(StatusPanel, { status, live: s.role === 'client' && s.phase === 'joined' },
                         preact.h(Button, { label: literal('Cancel'), modifiers: 'autoWidth white', onSelect: () => send('leave') })),

@@ -976,6 +976,50 @@ do
   Actions.Reset()
 end
 
+-- 12) AVA-07: Chair stand-up calls CompleteSeatExit with exact entry pose and sends exit coordinates so friend
+--     smoothly blends from seat to entry without snapping back.
+do
+  Actions.Reset()
+  Actions.Install()
+  local handoff = nil
+  local origComplete = Presence.CompleteSeatExit
+  Presence.CompleteSeatExit = function(x, y, z, yaw)
+    handoff = {x = x, y = y, z = z, yaw = yaw}
+    Presence.SetSeatOverride(nil)
+  end
+  packets = {}
+  -- Put local player directly into seated state on a bench
+  aState.tActiveSeat = {
+    kind = "bench", phase = "seated", nPhaseTime = 1.0,
+    x = 10, y = 0, z = 12, yaw = 0, eyeHeight = 1.15, sitEyeHeight = 1.15,
+    seatX = 10, seatY = 0, seatZ = 12, seatYaw = 0,
+    entryX = 10, entryY = 0, entryZ = 12.6,
+  }
+  Presence.SetSeatOverride(aState.tActiveSeat)
+  Actions.StandUp(false)
+  assert(aState.tActiveSeat ~= nil and aState.tActiveSeat.phase == "exiting", "StandUp must enter exiting phase")
+  local clearPkt = packets[#packets]
+  assert(clearPkt ~= nil and clearPkt.d.op == "clear" and clearPkt.d.x == 1000 and clearPkt.d.z == 1260,
+    "AVA-07: StandUp clear packet must include entry coordinates in cm")
+  for _ = 1, 20 do Actions.Update(0.1, true) end
+  assert(aState.tActiveSeat == nil and handoff ~= nil and
+    math.abs(handoff.x - 10) < 0.01 and math.abs(handoff.z - 12.6) < 0.01,
+    "AVA-07: finishing stand-up must invoke CompleteSeatExit at exact entry pose")
+
+  -- Remote peer sit -> clear with exit coords smoothly blends friend override position during exiting
+  Actions.OnPacket({nType = 0x12, tData = {k = "action", op = "sit", id = "bench", x = 1000, y = 0, z = 1200, yaw = 0}})
+  for _ = 1, 20 do Actions.Update(0.1, true) end
+  Actions.OnPacket({nType = 0x12, tData = {k = "action", op = "clear", x = 1000, y = 0, z = 1260}})
+  Actions.Update(0.5, true)
+  local fSeat = aState.tFriends[0] and aState.tFriends[0].tSeat
+  assert(fSeat ~= nil and fSeat.phase == "exiting" and fSeat.z > 12.01 and fSeat.z < 12.60,
+    "AVA-07: remote friend must smoothly interpolate toward exit spot during stand-up, got z=" .. tostring(fSeat and fSeat.z))
+  for _ = 1, 15 do Actions.Update(0.1, true) end
+  assert(aState.tFriends[0].tSeat == nil, "remote friend seat must clear cleanly at end of stand-up")
+  Presence.CompleteSeatExit = origComplete
+  Actions.Reset()
+end
+
 return "ok: AAA locomotion & player actions"
 """
 

@@ -582,6 +582,14 @@ Bridge.IsGuestResyncPending = function()
   return s.bGuestResyncPending == true
 end
 
+Bridge.IsTransferring = function()
+  return s.bTransfer == true
+end
+
+Bridge.IsLoading = function()
+  return s.bLoading == true
+end
+
 -- Guest Co-op menu "Resync": asks the host for the join-time snapshot. Solo test: it loops back to this host.
 -- Drops queued local pre-resync edits and suppresses outgoing zoo edits until the snapshot reloads (ANI-02).
 Bridge.RequestHostResync = function()
@@ -630,6 +638,14 @@ end
 Bridge.GetHostWalkSpeed = function()
   if s.sRole == "client" or s.bLoopback then
     return s.nHostWalkSpeed
+  end
+  return nil
+end
+
+-- FEAT-01: the host's on-foot step height (cm, 20..100); nil = this player's own setting.
+Bridge.GetHostStepHeightCm = function()
+  if s.sRole == "client" or s.bLoopback then
+    return s.nHostStepHeight
   end
   return nil
 end
@@ -1103,6 +1119,7 @@ local DefaultPrefs = function()
     veh_free_roam = true,
     veh_auto_gates = true,
     walk_speed = 100,
+    step_height = 32,
     cam_view = "last",
     cam_shoulder = "right",
     sprint_fov = true,
@@ -1247,6 +1264,7 @@ local TrackSession = function(_tEvent)
     s.nHostVehSpeed = nil
     s.bHostHideTags = nil
     s.nHostWalkSpeed = nil
+    s.nHostStepHeight = nil
     tSession.sPartner = nil
     tSession.nPing = nil
     tSession.tZoo = nil
@@ -1262,6 +1280,7 @@ local TrackSession = function(_tEvent)
     s.nHostVehSpeed = nil
     s.bHostHideTags = nil
     s.nHostWalkSpeed = nil
+    s.nHostStepHeight = nil
     s.sRole = "none"
     s.tVersionMismatch = nil
     s.sHostMode = nil
@@ -1298,6 +1317,10 @@ local TrackSession = function(_tEvent)
     if _tEvent.veh_free_roam ~= nil then p.veh_free_roam = _tEvent.veh_free_roam == true end
     if _tEvent.veh_auto_gates ~= nil then p.veh_auto_gates = _tEvent.veh_auto_gates == true end
     if type(_tEvent.walk_speed) == "number" then p.walk_speed = _tEvent.walk_speed end
+    if type(_tEvent.step_height) == "number" and _tEvent.step_height == _tEvent.step_height and
+        _tEvent.step_height ~= math.huge and _tEvent.step_height ~= -math.huge then
+      p.step_height = math.max(20, math.min(100, math.floor(_tEvent.step_height + 0.5)))
+    end
     if type(_tEvent.cam_view) == "string" then p.cam_view = _tEvent.cam_view end
     if type(_tEvent.cam_shoulder) == "string" then p.cam_shoulder = _tEvent.cam_shoulder end
     if _tEvent.sprint_fov ~= nil then p.sprint_fov = _tEvent.sprint_fov == true end
@@ -1736,6 +1759,22 @@ Bridge.Pump = function(_nDeltaTime)
       elseif s.tVersionMismatch ~= nil then
         s.tVersionMismatch[tMsg.nSender or 0] = nil
       end
+      -- AVA-04 / AVA-05 / FEAT-01: accept initial host room flags straight from HandshakeHello.
+      if ((s.sRole == "client" and (tMsg.nSender == nil or tMsg.nSender == 0)) or s.bLoopback) then
+        local nHw = type(tMsg.tData.wspd) == "number" and tMsg.tData.wspd == tMsg.tData.wspd and
+          tMsg.tData.wspd ~= math.huge and tMsg.tData.wspd ~= -math.huge and math.floor(tMsg.tData.wspd + 0.5) or nil
+        if nHw ~= nil and nHw >= 50 and nHw <= 250 then
+          s.nHostWalkSpeed = nHw
+        end
+        if type(tMsg.tData.htags) == "boolean" then
+          s.bHostHideTags = tMsg.tData.htags
+        end
+        local nHs = type(tMsg.tData.sth) == "number" and tMsg.tData.sth == tMsg.tData.sth and
+          tMsg.tData.sth ~= math.huge and tMsg.tData.sth ~= -math.huge and math.floor(tMsg.tData.sth + 0.5) or nil
+        if nHs ~= nil then
+          s.nHostStepHeight = math.max(20, math.min(100, nHs))
+        end
+      end
     elseif tMsg.nType == c_nPresenceAvatar and type(tMsg.tData) == "table" and tMsg.tData.k == nil and type(tMsg.tData.group) == "string" then
       -- Cache the peer's avatar look across environment transitions (main menu join, park load, resync)
       -- so the host's player model is never lost while the guest is loading the zoo.
@@ -1746,27 +1785,56 @@ Bridge.Pump = function(_nDeltaTime)
       if s.sRole == "client" and tMsg.tData.slot == s.nSelfSlot then
         Bridge.RaiseBase(tMsg.tData.b)
       end
+      -- AVA-04: room-wide host flags apply to clients even if "base" arrives before s.nSelfSlot is populated.
+      local bApplyRoomFlags = (s.sRole == "client" and (tMsg.nSender == nil or tMsg.nSender == 0) and
+        (s.nSelfSlot == nil or tMsg.tData.slot == nil or tMsg.tData.slot == s.nSelfSlot)) or s.bLoopback
       -- The host's vehicle speed multiplier travels with its snapshot (join and Resync).
-      local nVspd = type(tMsg.tData.vspd) == "number" and math.floor(tMsg.tData.vspd + 0.5) or nil
-      if nVspd ~= nil and nVspd >= 50 and nVspd <= 250 and
-          ((s.sRole == "client" and tMsg.tData.slot == s.nSelfSlot) or s.bLoopback) then
+      local nVspd = type(tMsg.tData.vspd) == "number" and tMsg.tData.vspd == tMsg.tData.vspd and
+        tMsg.tData.vspd ~= math.huge and tMsg.tData.vspd ~= -math.huge and math.floor(tMsg.tData.vspd + 0.5) or nil
+      if nVspd ~= nil and nVspd >= 50 and nVspd <= 250 and bApplyRoomFlags then
         s.nHostVehSpeed = nVspd
       end
-      -- Host room flags (name tags hidden, walk speed): the same as "hostflags", from the snapshot's first frame.
-      local nWspd = type(tMsg.tData.wspd) == "number" and math.floor(tMsg.tData.wspd + 0.5) or nil
-      if nWspd ~= nil and nWspd >= 50 and nWspd <= 250 and
-          ((s.sRole == "client" and tMsg.tData.slot == s.nSelfSlot) or s.bLoopback) then
-        s.nHostWalkSpeed = nWspd
-        s.bHostHideTags = tMsg.tData.htags == true
-        s.nBaseFlags = (s.nBaseFlags or 0) + 1
+      -- Host room flags (name tags hidden, walk speed, step height): unified with "hostflags" from frame 1.
+      local nWspd = type(tMsg.tData.wspd) == "number" and tMsg.tData.wspd == tMsg.tData.wspd and
+        tMsg.tData.wspd ~= math.huge and tMsg.tData.wspd ~= -math.huge and math.floor(tMsg.tData.wspd + 0.5) or nil
+      local nSth = type(tMsg.tData.sth) == "number" and tMsg.tData.sth == tMsg.tData.sth and
+        tMsg.tData.sth ~= math.huge and tMsg.tData.sth ~= -math.huge and math.floor(tMsg.tData.sth + 0.5) or nil
+      if bApplyRoomFlags then
+        local bAppliedAny = false
+        if nWspd ~= nil and nWspd >= 50 and nWspd <= 250 then
+          s.nHostWalkSpeed = nWspd
+          bAppliedAny = true
+        end
+        if type(tMsg.tData.htags) == "boolean" then
+          s.bHostHideTags = tMsg.tData.htags
+          bAppliedAny = true
+        end
+        if nSth ~= nil then
+          s.nHostStepHeight = math.max(20, math.min(100, nSth))
+          bAppliedAny = true
+        end
+        if bAppliedAny then
+          s.nBaseFlags = (s.nBaseFlags or 0) + 1
+        end
       end
     elseif tMsg.nType == c_nPresenceAvatar and type(tMsg.tData) == "table" and tMsg.tData.k == "session" and
         tMsg.tData.op == "hostflags" then
-      -- P2-2: the host's room-wide switches, re-sent every second (only the host sends them, see IsAllowedFromSender).
+      -- P2-2 / AVA-04 / AVA-05 / FEAT-01: the host's room-wide switches (only host sends them; unified htags key).
       if s.sRole == "client" or s.bLoopback then
-        s.bHostHideTags = tMsg.tData.tags == true
-        local n = type(tMsg.tData.wspd) == "number" and math.floor(tMsg.tData.wspd + 0.5) or nil
+        local bPrevTags, nPrevWspd, nPrevSth = s.bHostHideTags, s.nHostWalkSpeed, s.nHostStepHeight
+        s.bHostHideTags = tMsg.tData.htags == true
+        local n = type(tMsg.tData.wspd) == "number" and tMsg.tData.wspd == tMsg.tData.wspd and
+          tMsg.tData.wspd ~= math.huge and tMsg.tData.wspd ~= -math.huge and math.floor(tMsg.tData.wspd + 0.5) or nil
         s.nHostWalkSpeed = n ~= nil and n >= 50 and n <= 250 and n or nil
+        local nSth = type(tMsg.tData.sth) == "number" and tMsg.tData.sth == tMsg.tData.sth and
+          tMsg.tData.sth ~= math.huge and tMsg.tData.sth ~= -math.huge and math.floor(tMsg.tData.sth + 0.5) or nil
+        if nSth ~= nil then
+          s.nHostStepHeight = math.max(20, math.min(100, nSth))
+        end
+        if s.bHostHideTags ~= bPrevTags or s.nHostWalkSpeed ~= nPrevWspd or s.nHostStepHeight ~= nPrevSth then
+          Bridge.Log("hostflags applied: htags=" .. tostring(s.bHostHideTags) ..
+            " wspd=" .. tostring(s.nHostWalkSpeed) .. " sth=" .. tostring(s.nHostStepHeight))
+        end
       end
     elseif tMsg.nType == c_nSaveLoadCommit and (s.sRole == "client" or s.bLoopback) then
       OnSaveArrived()

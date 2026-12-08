@@ -127,14 +127,16 @@ window.STATUS={
      "feature": "Lobby hosting, room codes (PZ-xxxxxx), UI join",
      "state": "Live 2-PC",
      "kind": "w",
-     "pct": 95,
-     "note": "Room-code & Join Friends work in Beta 0.5 2-PC; BUG-03 fix coded (Steam Rich Presence \"connect\" + join callbacks, offline only — needs 2-PC Steam invite check)",
+     "pct": 96,
+     "note": "Room-code & Join Friends work in Beta 0.5 2-PC; BUG-03 fix coded (Steam Rich Presence \"connect\" + join callbacks)",
      "done": [
       "Verified between two real Steam PCs.",
-      "Room-code & Join Friends work in Beta 0.5 2-PC."
+      "Room-code & Join Friends work in Beta 0.5 2-PC.",
+      "Phase 3A (NET-02) flushes Publish() immediately on StartScreen sInviteLobby auto-join and auto-opens JoinFriendsModal cleanly with manual dismiss/cancel support (offline test_ui_js/test_ui_commands + cold live coop_ui PASS."
      ],
      "left": [
-      "BUG-03 fix coded (Steam Rich Presence \"connect\" + join callbacks, offline only — needs 2-PC Steam invite check)."
+      "BUG-03 fix coded (Steam Rich Presence \"connect\" + join callbacks).",
+      "Needs 2-PC Steam invite check)."
      ],
      "full": "Lobby hosting, room codes (PZ-xxxxxx), UI join",
      "fullstate": "Live 2-PC"
@@ -183,20 +185,21 @@ window.STATUS={
      "feature": "Join step progress, 0x01 mode/version mismatch, Host Resync Zoo & Guest Resync zoo",
      "state": "Live Solo / Offline",
      "kind": "b",
-     "pct": 88,
+     "pct": 91,
      "note": "BUG-04 Host join progress (send_progress, guest_loading) & IMP-05 join timeout pass live solo (join_hold: jh_host_join_stages, jh_waitzoo_timeout)",
      "done": [
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
       "Passes offline unit / E2E tests.",
       "G5 guest Resync button asks the host for the join-time snapshot (save + vehicle speed multiplier + ledger), host throttles 1 per 5 s per guest (guest_resync 12/12 live solo verified).",
       "Phase 2A (ANI-02) drops queued pre-resync BuildSync/RegionSync edits, suppresses outgoing edits during guest resync, and prunes pre-base / echoed pre-resync held edits before first frame (test_bridge/test_two_peer_e2e/test_four_peer_e2e + live solo guest_resync/join_hold/mirror_place PASS).",
-      "P2-1: the guest button is Resync zoo (starts at once) and a HUD popup shows live download % outside the menu (offline test_ui_js only, layout NOT checked in game).",
-      "gr_drift now drifts a host-missing guest edit that only the snapshot clears (gr_host_missing_cleared), vehicle speed self-heals in 1 s (gr_vspd_autoheal), and the base packet carries the host's name-tag and walk-speed flags from the first frame (gr_base_flags, live solo)."
+      "Phase 3A (UI-02) exposes hudVisible() in pausemenumodule_patch.js so the HUD resync banner renders automatically without pressing Esc across waitzoo, download (live %), and loading and clears once loaded (test_ui_js/test_ui_commands + cold live coop_ui/guest_resync PASS.",
+      "gr_drift now drifts a host-missing guest edit that only the snapshot clears (gr_host_missing_cleared), vehicle speed self-heals in 1 s (gr_vspd_autoheal), and the base packet carries the host's name-tag, walk-speed, and step-height flags from the first frame (gr_base_flags, live solo)."
      ],
      "left": [
       "Confirm between two real Steam PCs.",
       "BUG-04 Host join progress (send_progress, guest_loading) & IMP-05 join timeout pass live solo (join_hold: jh_host_join_stages, jh_waitzoo_timeout).",
       "Cancel / disconnect banner offline only.",
+      "2-PC visual check pending).",
       "Mismatch & 2-PC habitat Resync need 2-PC check."
      ],
      "full": "Join step progress, 0x01 mode/version mismatch, Host Resync Zoo & Guest Resync zoo",
@@ -217,8 +220,8 @@ window.STATUS={
      "done": [
       "Verified between two real Steam PCs.",
       "Verified in Beta 0.5 2-PC (Jump to Friend, Walk-Beside & Teleport work).",
-      "#5: hold R 0.7 s in Explore returns to the nearest path deck within 128 m (8/32/128 m path search, nav-mesh checked, off the railing, skipping spots blocked by solid bodies or deep water) or the park entrance, landing in the path middle (width probed, capped 3.5 m in from the edge, edge samples kept 1 m off path corners) and preferring an open spot (no body within 1.2 m, no Flag_Building roof above) over a nearer walled/roofed one when at most 16 m farther.",
-      "A tap does nothing (avatar_ui explore_hold_r_to_path, explore_tap_r_ignored, explore_hold_r_clear, explore_hold_r_centered, explore_hold_r_open, live solo).",
+      "#5 + Phase 3A (AVA-06): hold R 0.7 s in Explore searches paths up to 600 m (8/32/128/300/600 m path search, nav-mesh checked, off the railing, skipping spots blocked by solid bodies or deep water) before falling back to park entrance, last explored valid path, or active peer (never blindly warping to (0, 0, 0) origin), landing in the path middle (width probed, capped 3.5 m in from the edge, edge samples kept 1 m off path corners) and preferring an open spot (no body within 1.2 m, no Flag_Building roof above) over a nearer walled/roofed one when at most 16 m farther.",
+      "A tap does nothing (avatar_ui explore_hold_r_to_path, explore_tap_r_ignored, explore_hold_r_clear, explore_hold_r_centered, explore_hold_r_open, players pl_guest_entrance_spawn, live solo + test_presence offline).",
       "The native on-foot controls bar lists R (hold) Nearest Path on mouse & keyboard (explore_hold_r_prompt, live solo."
      ],
      "left": [
@@ -251,18 +254,18 @@ window.STATUS={
      "feature": "Streamer mode (hide/show room code) & persistent coop_prefs.txt",
      "state": "Live Solo",
      "kind": "b",
-     "pct": 90,
-     "note": "Passed solo (coop_ui); P2-3: guests/builders see only their own client settings (host speeds and room rules hidden",
+     "pct": 94,
+     "note": "Passed solo (coop_ui); P2-3 + Phase 3A (AVA-04, AVA-05, FEAT-01): guests/builders see only their own client settings (host speeds, step height, and room rules...",
      "done": [
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
       "Passed solo (coop_ui).",
-      "P2-3: guests/builders see only their own client settings (host speeds and room rules hidden.",
-      "Crowd limit and animal/staff sync stay visible to everyone under This PC: Performance, since they only limit what that PC mirrors.",
-      "test_ui_js), host walk speed syncs to everyone like vehicle speed (avatar_ui walk_speed_from_host PASS)."
+      "P2-3 + Phase 3A (AVA-04, AVA-05, FEAT-01): guests/builders see only their own client settings (host speeds, step height, and room rules hidden.",
+      "Crowd limit and animal/staff sync stay visible to everyone under This PC: Performance, test_ui_js).",
+      "Host-controlled On-foot step height (0.20 m–1.00 m, default 0.32 m), walk speed, and unified htags hide-names sync via HandshakeHello + base (even before nSelfSlot) + immediate hostflags on join/toggle (pz2coop_selftest/test_bridge/test_presence/test_ui_commands + cold live avatar_ui walk_speed_from_host/label_host_hide_all, guest_resync gr_base_flags, coop_ui PASS."
      ],
      "left": [
       "Confirm between two real Steam PCs.",
-      "Needs 2-PC check."
+      "Needs 2-PC check)."
      ],
      "full": "Streamer mode (hide/show room code) & persistent coop_prefs.txt",
      "fullstate": "Live Solo"
@@ -293,16 +296,17 @@ window.STATUS={
      "feature": "Controller / Steam Deck menu focus support",
      "state": "Live Solo / Offline",
      "kind": "b",
-     "pct": 85,
-     "note": "Physical gamepad: all buttons & focus work (user-confirmed); right-stick menu scrolling coded (offline only, not verified in game)",
+     "pct": 92,
+     "note": "Physical gamepad: all buttons & focus work (user-confirmed)",
      "done": [
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
       "Passes offline unit / E2E tests.",
-      "Physical gamepad: all buttons & focus work (user-confirmed)."
+      "Physical gamepad: all buttons & focus work (user-confirmed).",
+      "Phase 3A adds automatic D-pad / left-stick focus scrolling across first/middle/last rows (Focus.onChange -> scrollFocusedIntoView) in both CoopMenu and JoinFriendsModal while preserving right-stick scrolling (offline test_ui_js PASS."
      ],
      "left": [
       "Confirm between two real Steam PCs.",
-      "Right-stick menu scrolling coded (offline only, not verified in game)."
+      "In-game gamepad eye-check pending)."
      ],
      "full": "Controller / Steam Deck menu focus support",
      "fullstate": "Live Solo / Offline"
@@ -828,24 +832,23 @@ window.STATUS={
      "fullstate": "Live 2-PC"
     },
     {
-     "feature": "Third-person explore on foot, animated avatars & overhead name tags (AVA-03)",
+     "feature": "Third-person explore on foot, animated avatars & overhead name tags",
      "state": "Live 2-PC / Solo",
      "kind": "w",
-     "pct": 94,
+     "pct": 96,
      "note": "Explore/Guest mode & avatars work 2-PC; BUG-06 name-tag flicker & hover-exit tooltip cleanup verified live solo (avatar_ui PASS)",
      "done": [
       "Verified between two real Steam PCs.",
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
       "Explore/Guest mode & avatars work 2-PC.",
-      "P1-C: a tag dropped when the engine rebuilt the label context (resync) now redraws (guest_resync gr_nametag_context_rebuild PASS) and player tags keep their slot when vanilla fills the 64-label atlas (avatar_ui label_atlas_keeps_player_tag PASS).",
-      "P2-2 host setting Hide name tags for everyone overrides each player's own setting, re-sent every second (label_host_hide_all PASS."
+      "P1-C + Phase 3A (AVA-03, AVA-05): PushLabels recovers deterministically after widget rebuilds, UI mode changes, avatar rebuilds, or 1 s heartbeat (guest_resync gr_nametag_after_resync/gr_nametag_context_rebuild, avatar_ui label_atlas_keeps_player_tag/widget_label_mux_no_flicker, players pl_label_per_player/pl_crowd_12p PASS).",
+      "Unified htags host Hide name tags for everyone, initial walk speed (AVA-04), and host-authoritative On-foot step height (FEAT-01, 0.20 m–1.00 m, default 0.32 m) sync via HandshakeHello + base + hostflags (label_host_hide_all, walk_speed_from_host, gr_base_flags PASS solo."
      ],
      "left": [
       "BUG-06 name-tag flicker & hover-exit tooltip cleanup verified live solo (avatar_ui PASS).",
-      "Disconnect reset offline only).",
-      "AVA-03 name re-request & 2-PC check pending."
+      "2-PC check pending)."
      ],
-     "full": "Third-person explore on foot, animated avatars & overhead name tags (AVA-03)",
+     "full": "Third-person explore on foot, animated avatars & overhead name tags (AVA-03, AVA-04, AVA-05, FEAT-01)",
      "fullstate": "Live 2-PC / Solo"
     },
     {
@@ -901,17 +904,17 @@ window.STATUS={
      "feature": "World seating",
      "state": "Live Solo (partial)",
      "kind": "o",
-     "pct": 75,
+     "pct": 80,
      "note": "BUG-05 mirrored-NPC occupancy fix verified live solo (seat_occ_player_blocks, seat_occ_npc_blocks, seat_occ_mirrored_visuals PASS)",
      "done": [
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
-      "A table placed over a chair) is skipped in Explore (vertical ray seat +1.5 m to +0.25 m, seat's own colliders ignored)."
+      "Phase 3A (AVA-07) fixes stand-up rubberband via atomic Presence.CompleteSeatExit camera/follow handoff, seated WASD suppression, 0.30 s Flag_Prop exit grace, 1P eye-forward fade, and smooth remote stand-up interpolation (test_actions/test_presence + cold live players pl_seat_one_player PASS)."
      ],
      "left": [
       "Confirm between two real Steam PCs.",
       "Not shipping in v1.0 as-is: blocked, planned or cut.",
       "BUG-05 mirrored-NPC occupancy fix verified live solo (seat_occ_player_blocks, seat_occ_npc_blocks, seat_occ_mirrored_visuals PASS).",
-      "2026-12-07 (offline only, NOT verified in game): a seat covered by another object's collider (e.g.",
+      "2026-12-07 (offline only, NOT verified in game): a seat covered by another object's collider is skipped in Explore.",
       "Remaining seats plan pose/stage checks & 2-PC confirmation pending."
      ],
      "full": "World seating (benches, picnic/restaurant tables, animal talk bleachers, chairs + NPC/player occupancy — pz2coop.seats.lua)",

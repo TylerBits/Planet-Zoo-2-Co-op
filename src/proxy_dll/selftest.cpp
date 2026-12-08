@@ -82,6 +82,17 @@ int main(int argc, char** argv) {
                   !pz2::CoopPrefs::parse(pz2::CoopPrefs().serialize()).hostHideTags,
               "host_hide_tags round-trip");
 
+        // FEAT-01: host-controlled on-foot step height (20..100 cm, default 32 cm) persists, clamps, and resets cleanly.
+        pz2::CoopPrefs step;
+        check(step.stepHeightCm == 32 && step.serialize().find("step_height") == std::string::npos, "step_height defaults to 32 cm");
+        check(step.setOption("step_height", "64") && step.stepHeightCm == 64, "step_height accepts valid cm");
+        check(pz2::CoopPrefs::parse(step.serialize()).stepHeightCm == 64, "step_height round-trips through prefs");
+        check(step.setOption("step_height", "5") && step.stepHeightCm == 20, "step_height clamps low to 20 cm");
+        check(step.setOption("step_height", "999") && step.stepHeightCm == 100, "step_height clamps high to 100 cm");
+        check(!step.setOption("step_height", "abc") && step.stepHeightCm == 100, "step_height rejects non-integer");
+        step.resetSettings();
+        check(step.stepHeightCm == 32, "resetSettings restores step_height to 32 cm");
+
         // Role on joining: explicit builder/viewer overrides persist across reload and override defaultRole (NET-04).
         pz2::CoopPrefs roles;
         check(!roles.joinsAsBuilder(5, false) && roles.joinsAsBuilder(5, true), "strangers join as guests, friends as builders");

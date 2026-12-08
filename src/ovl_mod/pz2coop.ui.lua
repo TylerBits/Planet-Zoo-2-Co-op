@@ -223,8 +223,15 @@ local ApplySetting = function(_sArg)
     end
   elseif sKey == "veh_speed" or sKey == "walk_speed" then
     local n = tonumber(sVal)
-    if n ~= nil then
+    if n ~= nil and n == n and n ~= math.huge and n ~= -math.huge then
       n = math.max(50, math.min(250, math.floor(n / 5 + 0.5) * 5))
+      tPrefs[sKey] = n
+      sWire = tostring(n)
+    end
+  elseif sKey == "step_height" then
+    local n = tonumber(sVal)
+    if n ~= nil and n == n and n ~= math.huge and n ~= -math.huge then
+      n = math.max(20, math.min(100, math.floor(n + 0.5)))
       tPrefs[sKey] = n
       sWire = tostring(n)
     end
@@ -601,13 +608,16 @@ end
 local JoinPhase = function(_tSession, _sRole, _bBusy)
   local tZoo = _tSession.tZoo
   if _sRole == "client" then
+    local bTransfer = Bridge.IsTransferring ~= nil and Bridge.IsTransferring() or false
+    local bResyncReq = Bridge.IsGuestResyncPending ~= nil and Bridge.IsGuestResyncPending() or false
+    local bLoading = Bridge.IsLoading ~= nil and Bridge.IsLoading() or false
     if not Bridge.IsPeerConnected() then
       return "joining"
-    elseif tZoo == nil then
-      return "waitzoo"
-    elseif not tZoo.bReceived then
+    elseif tZoo ~= nil and not tZoo.bReceived then
       return "download"
-    elseif Bridge.IsStartScreenActive and Bridge.IsStartScreenActive() then
+    elseif bTransfer or bResyncReq or tZoo == nil then
+      return "waitzoo"
+    elseif (Bridge.IsStartScreenActive and Bridge.IsStartScreenActive()) or bLoading then
       return "loading"
     end
     return "joined"
@@ -684,7 +694,8 @@ local BuildState = function()
     s.nPhaseSince = s.nClock
     s.bMenuLoadTimedOut = false
     Bridge.Log("co-op phase: " .. sPhase)
-  elseif sPhase == "loading" and not s.bMenuLoadTimedOut and s.nClock - s.nPhaseSince > c_nMenuLoadTimeout then
+  elseif sPhase == "loading" and Bridge.IsStartScreenActive and Bridge.IsStartScreenActive() and
+      not s.bMenuLoadTimedOut and s.nClock - s.nPhaseSince > c_nMenuLoadTimeout then
     s.bMenuLoadTimedOut = true
     tSession.sError = "zoo_load_failed"
     Bridge.Log("menu join: host zoo did not start loading within " .. c_nMenuLoadTimeout .. " s, leaving session")
@@ -833,6 +844,7 @@ UI.Update = function(_nDeltaTime)
       Bridge.GetSession().sError = nil
       s.bBusy = true
       s.nBusySince = s.nClock
+      s.nPublishTimer = 0
       Bridge.SendCommand("join", {lobby = sInviteLobby})
     end
   end

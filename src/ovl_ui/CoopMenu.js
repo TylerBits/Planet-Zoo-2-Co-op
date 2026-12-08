@@ -67,6 +67,7 @@ const DEFAULT_PREFS = {
     veh_free_roam: true,
     veh_auto_gates: true,
     walk_speed: 100,
+    step_height: 32,
     cam_view: 'last',
     cam_shoulder: 'right',
     sprint_fov: true,
@@ -222,15 +223,110 @@ export function hudRoomCode(json) {
     return s.role === 'host' && s.streamer === true && s.hudCode === true && s.code ? s.code : '';
 }
 
-// Resync / zoo download popup for the in-game HUD (P2-1): null unless the host's zoo is arriving.
+// Resync / zoo download banner for the in-game HUD (UI-02): shows during waitzoo, download, and loading.
 export function hudResyncInfo(json) {
     const s = parseCoopState(json);
-    if (s.role !== 'client' || !s.connected || s.phase !== 'download') {
+    if (s.role !== 'client' || !s.connected) {
         return null;
     }
-    const pct = s.zooTotal > 0 ? Math.floor((100 * s.zooGot) / s.zooTotal) : 0;
-    const mb = ((s.zooBytes || 0) / 1048576).toFixed(1);
-    return { text: `${s.guestWorld ? 'Resyncing zoo' : 'Downloading host zoo'}... ${pct}% (${mb} MB)`, pct };
+    const host = s.partner || 'Host';
+    const secs = typeof s.phaseSecs === 'number' && s.phaseSecs > 0 ? ` (${s.phaseSecs} s)` : '';
+    if (s.phase === 'waitzoo') {
+        return {
+            text: s.guestWorld
+                ? `Resyncing zoo — waiting for ${host} to save snapshot...${secs}`
+                : `Waiting for ${host} to send zoo...${secs}`,
+            pct: 0,
+            indeterminate: true,
+        };
+    }
+    if (s.phase === 'download') {
+        const pct = s.zooTotal > 0 ? Math.floor((100 * s.zooGot) / s.zooTotal) : 0;
+        const mb = ((s.zooBytes || 0) / 1048576).toFixed(1);
+        return { text: `${s.guestWorld ? 'Resyncing zoo' : 'Downloading host zoo'}... ${pct}% (${mb} MB)`, pct, indeterminate: false };
+    }
+    if (s.phase === 'loading') {
+        return {
+            text: s.guestWorld ? `Reloading ${host}'s zoo...${secs}` : `Loading ${host}'s zoo...${secs}`,
+            pct: 100,
+            indeterminate: false,
+        };
+    }
+    return null;
+}
+
+// True whenever any in-world co-op HUD element (resync banner, streamer room code, or ping pill) must render.
+export function hudVisible(json) {
+    return hudRoomCode(json) !== '' || hudPingInfo(json) !== null || hudResyncInfo(json) !== null;
+}
+
+// Keep D-pad / left-stick focused items inside the visible ScrollPane viewport without clipping first/last rows.
+export function scrollFocusedIntoView(scrollPane, focusKey, focusApi) {
+    if (!scrollPane || !scrollPane._content || !focusKey) {
+        return false;
+    }
+    const fApi = focusApi || Focus;
+    let el = typeof scrollPane.getFocusedDescendant === 'function'
+        ? scrollPane.getFocusedDescendant(focusKey)
+        : null;
+    if (!el && fApi && typeof fApi.getParentFocusKey === 'function' && typeof fApi.getFocusableBase === 'function') {
+        const paneKey = scrollPane.props && scrollPane.props.focusKey;
+        let cur = focusKey;
+        let inside = false;
+        while (cur) {
+            if (cur === paneKey) {
+                inside = true;
+                break;
+            }
+            cur = fApi.getParentFocusKey(cur);
+        }
+        if (inside) {
+            el = fApi.getFocusableBase(focusKey);
+        }
+    }
+    if (!el || typeof el.getBoundingClientRect !== 'function') {
+        return false;
+    }
+    const maxScroll = Number(scrollPane.state && scrollPane.state.maxScroll) || 0;
+    if (maxScroll <= 0) {
+        return false;
+    }
+    const curScroll = Number(scrollPane.state && scrollPane.state.scroll) || 0;
+    const elBounds = el.getBoundingClientRect();
+    const paneBounds = scrollPane._content.getBoundingClientRect();
+    if (!elBounds || !paneBounds || paneBounds.height <= 0) {
+        return false;
+    }
+    const elTopInContent = curScroll + (elBounds.top - paneBounds.top);
+    const elBottomInContent = curScroll + (elBounds.bottom - paneBounds.top);
+    const contentHeight = paneBounds.height + maxScroll;
+    const margin = Math.min(48, Math.max(16, Math.round(paneBounds.height * 0.12)));
+    const edgeSnap = Math.min(140, Math.round(paneBounds.height * 0.25));
+    let target = curScroll;
+    if (elTopInContent <= edgeSnap) {
+        target = 0;
+    }
+    else if (contentHeight - elBottomInContent <= edgeSnap) {
+        target = maxScroll;
+    }
+    else if (elBounds.top < paneBounds.top + margin) {
+        target = curScroll + (elBounds.top - (paneBounds.top + margin));
+    }
+    else if (elBounds.bottom > paneBounds.bottom - margin) {
+        target = curScroll + (elBounds.bottom - (paneBounds.bottom - margin));
+    }
+    else {
+        return false;
+    }
+    target = Math.max(0, Math.min(maxScroll, Math.round(target)));
+    if (target === curScroll) {
+        return false;
+    }
+    if (typeof scrollPane.scrollTo === 'function') {
+        scrollPane.scrollTo(target);
+        return true;
+    }
+    return false;
 }
 
 // Connection ping pill for the in-game HUD, '' when disabled or not connected.
@@ -429,9 +525,14 @@ export class RoomCodeHud extends preact.Component {
         return preact.h("div", { className: 'CoopHud_root' },
             resync !== null &&
                 preact.h("div", { className: 'CoopHud_resync' },
-                    preact.h("div", { className: 'CoopHud_resyncText' }, resync.text),
+                    preact.h("div", { className: 'CoopHud_resyncRow' },
+                        resync.indeterminate && preact.h(LoadingSpinner, { rootClassName: 'CoopHud_resyncSpinner', modifiers: 'show white' }),
+                        preact.h("div", { className: 'CoopHud_resyncText' }, resync.text)),
                     preact.h("div", { className: 'CoopHud_resyncBar' },
-                        preact.h("div", { className: 'CoopHud_resyncFill', style: { width: `${resync.pct}%` } }))),
+                        preact.h("div", {
+                            className: classNames('CoopHud_resyncFill', { indeterminate: resync.indeterminate }),
+                            style: resync.indeterminate ? undefined : { width: `${resync.pct}%` },
+                        }))),
             code !== '' &&
                 preact.h(StatItem, { modifiers: 'small', bgModifiers: 'land', icon: ICON.people, label: literal('Room code'), value: literal(code) }),
             ping !== null &&
@@ -448,6 +549,7 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
     _componentName = 'UI_PZ2CoopMenu';
     _radialRequestName = Symbol('UI_PZ2CoopMenu');
     _tabsFK = Symbol('CoopMenu:Tabs');
+    _scrollPane = null;
     state = { tab: 0, joinCode: '', search: '', privacyChoice: undefined, privacyAt: 0, invitedNow: {}, copiedAt: 0, resyncedAt: {}, roleChoice: {}, prefChoice: {}, confirm: undefined, bansOpen: false };
     componentWillMount() {
         bindDSPropsToState(this, UI_CONTEXT, this._dataHelper, 'pz2coopState');
@@ -456,15 +558,23 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
             Input.getControlContext(this._componentName)?.enable();
         });
         RadialMenuAccess.requestRadialDisable(this._radialRequestName);
+        Focus.onChange?.add?.(this.onFocusChange);
         sendEvent('PauseMenu_UI_Select', 'pz2coop_open');
     }
     componentWillUnmount() {
         clearTimeout(this._timer);
         this._dataHelper.clear();
+        Focus.onChange?.remove?.(this.onFocusChange);
         Input.getControlContext(this._componentName)?.destroy();
         RadialMenuAccess.clearRadialDisable(this._radialRequestName);
         sendEvent('PauseMenu_UI_Select', 'pz2coop_close');
     }
+    onScrollPaneRef = (ref) => {
+        this._scrollPane = ref ? (ref._component || ref) : null;
+    };
+    onFocusChange = (e) => {
+        scrollFocusedIntoView(this._scrollPane, e && e.currentFocusKey);
+    };
     // Esc only closes this screen (the session keeps running). Our focus barrier stops input from
     // reaching PauseMenuModule, so Cancel is handled here as retail SaveLoadMenu does.
     handleInput(e) {
@@ -514,6 +624,7 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
     }
     onChangeTab = (tabIndex) => {
         this.setState({ tab: tabIndex });
+        this._scrollPane?.scrollToTop?.();
     };
     render(props, state) {
         const s = parseCoopState(state.pz2coopState);
@@ -540,7 +651,7 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
                 preact.h(Tab, { modifiers: 'autoSize', label: literal('Settings'), icon: ICON.settings })),
             onClose: props.onClose,
         },
-            preact.h(ScrollPane, { rootClassName: 'CoopMenu_scroll', contentClassName: 'CoopMenu_body', scrollBarPolicy: Policy.OnDemand, hasGlobalInput: true, upInput: InputName.Right_Thumbstick_Up, downInput: InputName.Right_Thumbstick_Down },
+            preact.h(ScrollPane, { rootClassName: 'CoopMenu_scroll', contentClassName: 'CoopMenu_body', scrollBarPolicy: Policy.OnDemand, hasGlobalInput: true, upInput: InputName.Right_Thumbstick_Up, downInput: InputName.Right_Thumbstick_Down, ref: this.onScrollPaneRef },
                 !onSettings && preact.h(StatusPanel, { status, live: inSession && s.connected }, status.waiting && s.role !== 'host' &&
                     preact.h(Button, { label: literal('Cancel'), modifiers: 'autoWidth white', onSelect: () => this.send('leave') })),
                 !onSettings && status.slow &&
@@ -829,6 +940,7 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
     }
     renderSettings(s) {
         const formatSpeed = (v) => literal(`${(Number(v) / 100).toFixed(2)}x`);
+        const formatStepHeight = (v) => literal(`${(Number(v) / 100).toFixed(2)} m`);
         const stepper = (key, label, tooltip) => {
             const opts = STEPPER_OPTIONS[key];
             const cur = this.prefValue(s, key);
@@ -877,15 +989,36 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
                 }
             },
         });
+        const stepHeightSlider = (key, label, tooltip) => preact.h(SliderListItem, {
+            key,
+            label: literal(label),
+            tooltip: tooltip ? literal(tooltip) : undefined,
+            modifiers: 'wideSlide',
+            min: 20,
+            max: 100,
+            step: 4,
+            snap: 4,
+            showArrows: false,
+            editable: false,
+            value: Number(this.prefValue(s, key)),
+            formatter: formatStepHeight,
+            onChange: (val) => {
+                const rounded = Math.max(20, Math.min(100, Math.round(Number(val) / 4) * 4));
+                if (rounded !== Number(this.prefValue(s, key))) {
+                    this.setSetting(key, rounded);
+                }
+            },
+        });
         // P2-3: a guest or builder sees only settings for its own client; speeds and room rules follow the host.
         const host = s.role !== 'client';
         return preact.h("div", { className: 'CoopMenu_settings' },
-            !host && preact.h(Notice, { text: "Vehicle and walking speed and name-tag rules follow the host's settings." }),
+            !host && preact.h(Notice, { text: "Vehicle, walking speed, step height, and name-tag rules follow the host's settings." }),
             preact.h(InnerPanel, { rootClassName: 'CoopMenu_settingsGroup', modifiers: 'mediumSpacing', headerText: literal('Vehicles and Movement') },
                 host && speedSlider('veh_speed', 'Vehicle speed', 'Scales Research Vehicle forward and reverse driving speed (0.50x to 2.50x). Wall collisions stay active.'),
                 checkbox('veh_free_roam', 'Free-roam driving', 'Disables lookahead auto-brake and habitat keep-out zones while keeping real physical wall collisions intact.'),
                 checkbox('veh_auto_gates', 'Auto-open gates while driving', 'Automatically opens guest, safari, and habitat gates as you drive up to them.'),
-                host && speedSlider('walk_speed', 'On-foot walk / sprint speed', 'Scales walking and sprinting speed on foot for everyone in rooms you host (0.50x to 2.50x).')),
+                host && speedSlider('walk_speed', 'On-foot walk / sprint speed', 'Scales walking and sprinting speed on foot for everyone in rooms you host (0.50x to 2.50x).'),
+                host && stepHeightSlider('step_height', 'On-foot step height', 'Maximum ledge height players can step up onto while exploring on foot in rooms you host (0.20 m to 1.00 m; default 0.32 m).')),
             preact.h(InnerPanel, { rootClassName: 'CoopMenu_settingsGroup', modifiers: 'mediumSpacing', headerText: literal('Camera and Comfort') },
                 stepper('cam_view', 'Default on-foot camera', 'Choose whether Explore on Foot starts in first person, third person, or remembers your last view.'),
                 stepper('cam_shoulder', 'Third-person framing', 'Positions the third-person on-foot camera over your right shoulder, centered, or left shoulder.'),

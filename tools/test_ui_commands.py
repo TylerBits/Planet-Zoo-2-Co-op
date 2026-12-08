@@ -26,6 +26,7 @@ UI_SOURCE = (ROOT / "src" / "ovl_mod" / "pz2coop.ui.lua").read_text(encoding="ut
 HARNESS = r"""
 sent, logs, store, overlay, vehicleSyncs, hudEvents = {}, {}, {}, {}, {}, {}
 role, synced, menu, connected, loopback, prefs, uiOverlayStatus = "none", true, true, false, false, {}, 0
+transferring, resyncPending, loading = false, false, false
 inviteLobby, menuLoad, loadOk, emotes = nil, nil, true, {}
 session = {tFriends = {}, tInvited = {}, tAvatars = {}}
 Bridge = {
@@ -47,6 +48,9 @@ Bridge = {
   GetPrefs = function() return prefs end,
   ResetPrefsLocal = function() prefs = {} end,
   IsPeerConnected = function() return connected end,
+  IsTransferring = function() return transferring end,
+  IsGuestResyncPending = function() return resyncPending end,
+  IsLoading = function() return loading end,
   IsLoopback = function() return loopback end,
   SetLoopback = function(b) loopback = b end,
   RequestTestJoin = function() table.insert(sent, "testjoin") end,
@@ -321,6 +325,48 @@ session.sRecentCrash = "crash_20261208_093007.log"
 cmd("dismiss_crash:crash_20261208_093007.log")
 assert(last() == "dismiss_crash file=crash_20261208_093007.log" and session.sRecentCrash == nil,
   "dismiss_crash did not clear session and forward safe filename")
+
+-- 12) FEAT-01: step_height setting validation & clamping (20..100 cm)
+sent = {}
+cmd("setting:step_height=64")
+assert(prefs.step_height == 64 and last() == "prefs step_height=64", "step_height valid cm failed")
+cmd("setting:step_height=5")
+assert(prefs.step_height == 20 and last() == "prefs step_height=20", "step_height low clamp failed")
+cmd("setting:step_height=999")
+assert(prefs.step_height == 100 and last() == "prefs step_height=100", "step_height high clamp failed")
+sent = {}
+cmd("setting:step_height=abc")
+assert(#sent == 0 and prefs.step_height == 100, "invalid step_height must be ignored")
+
+-- 13) UI-02: in-world resync transitions waitzoo -> download -> loading -> joined without StartScreen load timeout
+role, connected, menu = "client", true, false
+session.tZoo = {nGot = 10, nTotal = 10, nBytes = 1024, bReceived = true}
+transferring, resyncPending, loading = false, false, false
+tick(0.5)
+assert(state.phase == "joined", "expected joined before resync, got " .. tostring(state.phase))
+resyncPending = true
+tick(0.5)
+assert(state.phase == "waitzoo", "expected waitzoo while guest resync pending, got " .. tostring(state.phase))
+resyncPending, transferring = false, true
+tick(0.5)
+assert(state.phase == "waitzoo", "expected waitzoo while host saving snapshot, got " .. tostring(state.phase))
+session.tZoo = {nGot = 3, nTotal = 10, nBytes = 300, bReceived = false}
+tick(0.5)
+assert(state.phase == "download", "expected download while chunks arrive, got " .. tostring(state.phase))
+session.tZoo.bReceived = true
+transferring, loading = false, true
+sent = {}
+for _ = 1, 20 do tick(1.0) end
+assert(state.phase == "loading" and count("leave") == 0, "in-world loading must stay loading and never trigger menu timeout")
+loading = false
+tick(0.5)
+assert(state.phase == "joined", "expected joined after reload completes, got " .. tostring(state.phase))
+
+-- 14) NET-02: invite auto-join publishes connecting phase immediately on the same tick
+role, connected, menu, inviteLobby = "none", false, true, "888"
+_G.__PZ2CoopUIState.nPublishTimer = 10.0
+tick(0.016)
+assert(state.phase == "connecting" and state.busy == true, "NET-02: invite auto-join must publish connecting phase immediately")
 return "ok: ui commands"
 """
 

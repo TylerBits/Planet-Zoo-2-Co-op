@@ -303,16 +303,38 @@
   font-size: 1.1111111111rem;
 }
 
+.CoopHud_resyncRow {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+}
+
+.CoopHud_resyncRow > * + * {
+  margin-left: 0.4444444444rem;
+}
+
+.CoopHud_resyncSpinner {
+  flex: 0 0 auto;
+  width: 1.1111111111rem;
+  height: 1.1111111111rem;
+}
+
 .CoopHud_resyncBar {
   width: 16.6666666667rem;
   height: 0.4444444444rem;
   margin-top: 0.3333333333rem;
   border-radius: 0.2222222222rem;
   background-color: rgba(255, 255, 255, 0.25);
+  overflow: hidden;
 }
 
 .CoopHud_resyncFill {
   height: 100%;
   border-radius: 0.2222222222rem;
   background-color: #8fc742;
+}
+
+.CoopHud_resyncFill.indeterminate {
+  width: 35%;
+  opacity: 0.8;
 }
