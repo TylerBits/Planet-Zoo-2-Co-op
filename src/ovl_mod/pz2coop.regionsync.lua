@@ -1503,9 +1503,12 @@ local MeasurePathDy = function(_r, _tOld, _nBy0, _sRoute)
     return nil
   end
   local tNew = nil
-  for _, tPair in ipairs(QueryHits(ExpandY(_r, 25), s.tFlags.path)) do
+  for _, tPair in ipairs(QueryHits(ExpandY(_r, Logic.c_nPathMeasureExpandYM), s.tFlags.path)) do
     if not _tOld[tPair.nRaw] then
-      tNew = BoxUnion(tNew, ShapeBox(tPair.nRaw))
+      local tBox = ShapeBox(tPair.nRaw)
+      if Logic.PathMeasureHitFits(tBox, _r) then
+        tNew = BoxUnion(tNew, tBox)
+      end
     end
   end
   if tNew == nil then
@@ -1520,12 +1523,22 @@ end
 -- The preview drift check cannot see where path pieces really land: it read 0 cm while the commit put them
 -- a fixed, blueprint-specific offset off (+26 / -83 cm, autotest mirror_place 2026-11-27). So measure after
 -- the commit and re-place once with the target shifted by that offset; it is constant, so one pass lands it.
+-- Clamped to Logic.c_nMaxPathHeightFixCm and echo-suppressed over the unioned Y band so an unrelated lower chunk
+-- can never trigger a runaway upward ping-pong loop (BLD-08).
 local CorrectPathHeight = function(_sFile, _tData, _nDy)
-  if _nDy == nil or math.abs(_nDy) <= c_nDriftToleranceCm or _tData.bReseat or _tData.by0 == nil then
+  if _nDy ~= nil and not _tData.bReseat and _tData.by0 ~= nil and math.abs(_nDy) > Logic.c_nMaxPathHeightFixCm then
+    Log(string.format("path height offset %d cm exceeds sanity clamp (%d cm): skipping re-place",
+      _nDy, Logic.c_nMaxPathHeightFixCm))
     return
   end
+  if not Logic.ShouldCorrectPathHeight(_nDy, c_nDriftToleranceCm, _tData.bReseat, _tData.by0) then
+    return
+  end
+  local rOrig = Shift(RegionFromData(_tData), (_tData.ox or 0) / 100)
+  local rUnion = Logic.ShiftedRegionY(rOrig, _nDy)
+  IgnoreArea(rUnion, c_nIgnoreAfterApply + 2.0, true)
   local tAgain = setmetatable({bReseat = true, nTargetBy0 = _tData.by0, by0 = _tData.by0 - _nDy, cy = (_tData.cy or 0) - _nDy,
-    kdy = (_tData.kdy or 0) - _nDy},
+    kdy = (_tData.kdy or 0) - _nDy, tIgnoreY = {y0 = rUnion.y0, y1 = rUnion.y1}},
     {__index = _tData})
   Log("path landed " .. _nDy .. " cm off its target: re-placing once with the offset corrected")
   local nDx = _tData.ox or 0
@@ -1536,10 +1549,13 @@ end
 Job_ApplyPath = function(_sFile, _tData)
   local tWorldAPIs = api.world.GetWorldAPIs()
   local r = Shift(RegionFromData(_tData), (_tData.ox or 0) / 100)
-  ForgetHistory(s.tPathHistory, r)
+  local rQuery = _tData.tIgnoreY ~= nil and {x0 = r.x0, x1 = r.x1, z0 = r.z0, z1 = r.z1,
+    y0 = math.min(r.y0, _tData.tIgnoreY.y0), y1 = math.max(r.y1, _tData.tIgnoreY.y1)} or r
+  local bReseat = _tData.bReseat == true
+  ForgetHistory(s.tPathHistory, rQuery)
   BuildSync.Breadcrumb("apply path region " .. RegionText(r) .. ": query own chunks")
-  local ms, tOldChunks = QueryPathChunks(r, r)
-  local tOld = RawSet(r, s.tFlags.path)
+  local ms, tOldChunks = QueryPathChunks(rQuery, rQuery)
+  local tOld = RawSet(rQuery, s.tFlags.path)
   local gBefore = SampleGround(r)
   if (_tData.n or 0) > 0 then
     RememberGround(gBefore)
@@ -1548,7 +1564,7 @@ Job_ApplyPath = function(_sFile, _tData)
   -- 174 cells stayed up to 10 cm low through every pass, live 2026-11-30). The pass after the place fixes cuts.
   Yielding_ConformGround(r, _tData)
   -- PZ2COOP_FORCE_EDITOR (autotest only): take the editor route with the tool open but no live preview.
-  local bForce = global.rawget(global, "PZ2COOP_FORCE_EDITOR") == true and not _tData.bReseat
+  local bForce = global.rawget(global, "PZ2COOP_FORCE_EDITOR") == true and not bReseat
   if not BuildSync.IsUndoFree() or bForce then
     -- The path tool holds a preview while open: hand the change to the active editor (the route remote
     -- buildings use) so the friend's path shows now, not after the player closes the tool.
@@ -1575,7 +1591,7 @@ Job_ApplyPath = function(_sFile, _tData)
       BuildSync.RequestRetry()
       return
     end
-    IgnoreArea(r)
+    IgnoreArea(rQuery, nil, bReseat)
     if bDone and #tOldChunks > 0 then
       Yielding_RestoreGround(r, gBefore)
     end
@@ -1584,7 +1600,7 @@ Job_ApplyPath = function(_sFile, _tData)
     end
     -- This route has no drift check: measure, and (variant d) re-seat through our own change list once the
     -- player's tool frees the undo system.
-    local nDy = bDone and MeasurePathDy(r, tOld, _tData.nTargetBy0 or (tTarget and tTarget.by0), _tData.bReseat and "corrected-editor" or "editor") or nil
+    local nDy = bDone and MeasurePathDy(r, tOld, _tData.nTargetBy0 or (tTarget and tTarget.by0), bReseat and "corrected-editor" or "editor") or nil
     CorrectPathHeight(_sFile, _tData, nDy)
     if bDone then
       BuildSync.Count("applied path region")
@@ -1618,7 +1634,7 @@ Job_ApplyPath = function(_sFile, _tData)
   if bCommitted == nil then
     return
   end
-  IgnoreArea(r)
+  IgnoreArea(rQuery, nil, bReseat)
   if bCommitted and #tOldChunks > 0 then
     Yielding_RestoreGround(r, gBefore)
   end
@@ -1626,7 +1642,7 @@ Job_ApplyPath = function(_sFile, _tData)
     Yielding_ConformGround(r, _tData, true)
   end
   if bCommitted and type(_tData.cx) == "number" then
-    CorrectPathHeight(_sFile, _tData, MeasurePathDy(r, tOld, _tData.nTargetBy0 or _tData.by0, _tData.bReseat and "corrected" or "own"))
+    CorrectPathHeight(_sFile, _tData, MeasurePathDy(r, tOld, _tData.nTargetBy0 or _tData.by0, bReseat and "corrected" or "own"))
   end
   if bCommitted then
     BuildSync.Count("applied path region")

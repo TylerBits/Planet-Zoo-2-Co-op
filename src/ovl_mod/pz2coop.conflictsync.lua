@@ -81,12 +81,15 @@ local EntryOf = function(_nType, _d)
     end
     return tArea ~= nil and {sKind = "ground", tArea = tArea, y0 = IsNum(y) and y or nil, y1 = IsNum(y) and y or nil} or nil
   elseif _nType == c_nPlaceObject and _d.k == "gmove" and IsNum(_d.x) and IsNum(_d.y) and IsNum(_d.z) then
-    return {sKind = "move", mv = _d.mv, sName = _d.n, tFrom = {x = _d.x, y = _d.y, z = _d.z},
+    return {sKind = "move", mv = _d.mv, sName = _d.n, m = IsNum(_d.m) and _d.m or nil,
+      tFrom = {x = _d.x, y = _d.y, z = _d.z},
       tTo = IsNum(_d.nx) and {x = _d.nx, y = _d.ny, z = _d.nz} or nil, bGmove = true}
   elseif _nType == c_nDeleteSpatial and IsNum(_d.mv) and IsNum(_d.x) and IsNum(_d.y) and IsNum(_d.z) then
-    return {sKind = "move", mv = _d.mv, sName = _d.n, tFrom = {x = _d.x, y = _d.y, z = _d.z}}
+    return {sKind = "move", mv = _d.mv, sName = _d.n, m = IsNum(_d.m) and _d.m or nil,
+      tFrom = {x = _d.x, y = _d.y, z = _d.z}}
   elseif _nType == c_nDeleteSpatial and IsNum(_d.x) and IsNum(_d.y) and IsNum(_d.z) then
-    return {sKind = "delete", sName = _d.n, tFrom = {x = _d.x, y = _d.y, z = _d.z}}
+    return {sKind = "delete", sName = _d.n, m = IsNum(_d.m) and _d.m or nil,
+      tFrom = {x = _d.x, y = _d.y, z = _d.z}}
   end
   return nil
 end
@@ -100,6 +103,9 @@ local Conflicts = function(_tOld, _tNew)
   if (_tOld.sKind == "move" or _tOld.sKind == "delete") and (_tNew.sKind == "move" or _tNew.sKind == "delete") then
     if _tOld.sKind == "delete" and _tNew.sKind == "delete" then
       return false -- concurrent delete of the same object converges cleanly
+    end
+    if _tOld.sName == nil and _tNew.sName == nil and _tOld.m ~= nil and _tNew.m ~= nil and _tOld.m ~= _tNew.m then
+      return false -- distinct building groups with different member counts
     end
     return _tOld.sName == _tNew.sName and SameSpot(_tOld.tFrom, _tNew.tFrom)
   end
@@ -167,7 +173,7 @@ ConflictSync.OnEdit = function(_nSlot, _nType, _d)
   if Bridge.GetRole() ~= "host" or Bridge.IsLoopback() or type(_d) ~= "table" or not IsNum(_d.q) then
     return
   end
-  if _nType == c_nPlaceObject and IsNum(_d.mv) then
+  if _nType == c_nPlaceObject and _d.k ~= "gmove" and IsNum(_d.mv) then
     local sKey = _nSlot .. ":" .. tostring(_d.mv)
     if s.tLosers[sKey] then
       s.tLosers[sKey] = nil

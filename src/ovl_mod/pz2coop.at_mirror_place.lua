@@ -77,6 +77,13 @@ local c_tMPCases = {
   -- and Ctrl+Y. Spot -3: mp_terrain_undo leaves no walls there (30 m beside spot -5's ring, region detection merged
   -- both rings into one pieces send, cold run 2026-12-06).
   {sName = "mp_fence_undo", sKind = "aqgate", bUndo = true, nSpot = -3},
+  -- BLD-10 & BLD-11: rotated terrain-modifying aviary habitat premade (HAB_Afri_Avian_L, ID 11104) commits cleanly
+  -- on the mirror (no bTerrainEditFailed vanish) and lands at the exact rotated habitat coordinates.
+  -- yaw = 1.5708 (90 deg) orients the ~44 m narrow axis along X so original and +50 m mirror do not collide.
+  {sName = "mp_rotated_aviary_premade", sKind = "rotbp", bPremade = true, tPremadeIDs = {11104}, nYaw = 1.5708,
+    nRadiusM = 36, bSplitMidX = true, bGroundSnap = true, nSpot = -1, nDxM = -110},
+  -- BLD-09: scaled premade blueprint (1.4x) syncs uniform scale cleanly to the mirror (both positions and part scales).
+  {sName = "mp_scaled_premade", sKind = "rotbp", bPremade = true, nScale = 1.4, nYaw = 0.65, nSpot = -2, nDxM = -110},
 }
 local c_nPersistS = 10.0
 
@@ -1004,7 +1011,15 @@ local SceneryNear = function(_x, _y, _z, _nR)
       0, 8000) or {}) do
     local bOk, v = pcall(function() return tW.transform:CalculateWorldTransform(e):GetPos() end)
     if bOk and v ~= nil then
-      table.insert(tOut, {v:GetX() * 100, v:GetY() * 100, v:GetZ() * 100})
+      local nSc = 1.0
+      pcall(function()
+        local pid = tW.scenery_puppets and tW.scenery_puppets:EntityIDToPlacementID(e) or nil
+        local tSc = pid ~= nil and tW.scenery and tW.scenery:GetPartScaleData(pid) or nil
+        if type(tSc) == "table" and type(tSc.nScale) == "number" then
+          nSc = tSc.nScale
+        end
+      end)
+      table.insert(tOut, {v:GetX() * 100, v:GetY() * 100, v:GetZ() * 100, nSc})
     end
   end
   return tOut
@@ -1146,6 +1161,7 @@ local StepSpawnerToggleCase = function(_c)
 end
 
 local c_tRotPremades = {107, 118, 121} -- SO restaurant, SO building, SO decorative (build_queue's fallbacks)
+local c_tScalePremades = {121, 118, 107, 1, 2, 3, 4, 5, 10, 11, 12, 15, 20, 25, 30, 40, 50, 60, 70, 80, 90, 100}
 
 -- The player's premade commit exactly as BlueprintPlacementMode does it (CreateNew origin set-up, check hook, commit,
 -- placed hook); true when it landed.
@@ -1157,6 +1173,13 @@ local CommitRotatedPremade = function(_c, _nID)
   local undo, tW = api.undo, api.world.GetWorldAPIs()
   local bFile, sFile = pcall(Mode._GetBlueprintFileFromDatabase, nil, _nID)
   local h = tW.editors:CreateUndoOperationsHierarchy()
+  pcall(function()
+    h:SetPerformTerrainModificationsModifyVolumes(false)
+    local op = h:GetTerrainEditOperation()
+    tW.gameterrain:SetTerrainEditOpCollisionFlags(op, false, false, false, false, false,
+      tW.gameterrain.CheckLakesMode_Off or 0, false)
+    tW.gameterrain:SetTerrainEditOpGridRenderingEnabled(op, false)
+  end)
   local LSM = api.game.GetEnvironment():RequireInterface("Interfaces.IParkLoadSaveManager")
   if not bFile or type(sFile) ~= "string" or not LSM:LoadBlueprintFromFile(sFile) then
     return false
@@ -1166,21 +1189,64 @@ local CommitRotatedPremade = function(_c, _nID)
   end
   local mo = h:CreateCompositeObject({})
   h:AddBlueprintToCompositeObject(mo)
-  pcall(function() mo:DecayCompositeAlignmentType(mo.CompositeAlignmentType_ItemAligned) end)
+  if _c.tCase.nScale ~= nil then
+    local bCanSc = false
+    pcall(function() bCanSc = mo.CanScale ~= nil and mo:CanScale() == true end)
+    if not bCanSc then
+      return false
+    end
+  end
+  local bHabGate = false
+  pcall(function() bHabGate = mo.ContainsHabitatBoundary ~= nil and mo:ContainsHabitatBoundary() == true end)
+  pcall(function()
+    local nAlign = (bHabGate and mo.CompositeAlignmentType_HabitatGate) or mo.CompositeAlignmentType_ItemAligned
+    if nAlign ~= nil then
+      mo:DecayCompositeAlignmentType(nAlign)
+    end
+  end)
   pcall(SceneryUtils.SetInitialBoundingBoxPlacement, mo)
   mo:SetCompositeOriginToOBBCentre()
   pcall(function() mo:AlignCompositeRotation() end)
-  mo:SetTransform(TransformQ.FromOrPos(Quaternion.FromYawPitchRoll(Vector3:new(c_nRotYaw, 0, 0)),
-    Vector3:new(_c.tAt.x / 100, _c.tAt.y / 100, _c.tAt.z / 100)), {})
+  local nYaw = _c.tCase.nYaw or c_nRotYaw
+  local nPlaceY = _c.tAt.y / 100
+  if _c.tCase.bGroundSnap then
+    pcall(function()
+      local vCtl = mo:GetControlPoint(Vector3:new(0, -1, 0))
+      local vCur = mo:GetPosition()
+      if vCtl ~= nil and vCur ~= nil then
+        -- Add +6 m clearance when terrain-sinking aviaries reach below the flat zoo's shallow bedrock.
+        nPlaceY = _c.y + (vCur:GetY() - vCtl:GetY()) + (_c.tCase.nLiftM or 0)
+        _c.tAt.y = math.floor(nPlaceY * 100 + 0.5)
+      end
+    end)
+  end
+  local qOr = Quaternion.FromYawPitchRoll(Vector3:new(nYaw, 0, 0))
+  mo:SetTransform(TransformQ.FromOrPos(qOr, Vector3:new(_c.tAt.x / 100, nPlaceY, _c.tAt.z / 100)), {})
+  if _c.tCase.nScale ~= nil then
+    pcall(function() mo:SetScale(_c.tCase.nScale, {}) end)
+  end
   local busy, preview = undo.PreviewChangeList(h:GetFullUndoChangeList())
   while not undo.IsOperationComplete(busy) do
     coroutine.yield()
   end
+  pcall(function()
+    if h.SetCanCommitResultModifyVolumes ~= nil then h:SetCanCommitResultModifyVolumes(true) end
+  end)
+  -- Match SingleFeatureUndoablePlacementModeBase._Preview: update transform on the live preview before commit check.
+  mo:SetTransform(TransformQ.FromOrPos(qOr, Vector3:new(_c.tAt.x / 100, nPlaceY, _c.tAt.z / 100)), {})
   BuildSync.VanillaPlacementCommitStep(h, mo)
   local bCan = undo.CanCommitPreview(preview)
   while bCan == nil do
     coroutine.yield()
     bCan = undo.CanCommitPreview(preview)
+  end
+  if not bCan then
+    local bR, tR = pcall(undo.GetCommitFailReasons, preview)
+    local tNames = {}
+    for k, v in pairs(bR and type(tR) == "table" and tR or {}) do
+      if v then table.insert(tNames, tostring(k)) end
+    end
+    Log(_c.sName .. ": local commit refused for " .. _nID .. " reasons=" .. table.concat(tNames, ","))
   end
   if bCan then
     BuildSync.NotePremadeCommit({blueprintID = _nID}, mo)
@@ -1199,20 +1265,22 @@ end
 local StartRotatedCase = function(_c, _nX, _nY, _nZ)
   local Vector3, TransformQ, Quaternion = require("Vector3"), require("TransformQ"), require("Quaternion")
   local BuildSync = require("PZ2Coop.BuildSync")
-  _c.tAt = {x = _nX, y = _nY + (s.mp.nAqHalfCm or 867), z = _nZ}
+  local nX = _nX + (_c.tCase.nDxM or 0) * 100
+  _c.tAt = {x = nX, y = _nY + (s.mp.nAqHalfCm or 867), z = _nZ}
   _c.nGroups0, _c.nSent0 = AppliedGroups(), Stat("sent group=(%d+)")
   _c.nPre0, _c.nPreApplied0 = Stat("sent premade=(%d+)"), Stat("applied premade=(%d+)")
   Bridge.SetLoopback(true)
   if _c.tCase.bPremade then
-    _c.tAt.y = _nY + 300
+    _c.tAt.y = _nY + (_c.tCase.nYOffCm or 300)
+    local tCandidates = _c.tCase.tPremadeIDs or (_c.tCase.nScale ~= nil and c_tScalePremades or c_tRotPremades)
     BuildSync.QueueJob(function()
-      for _, nID in ipairs(c_tRotPremades) do
+      for _, nID in ipairs(tCandidates) do
         local bRun, bOk = pcall(CommitRotatedPremade, _c, nID)
         if bRun and bOk then
           _c.nPremade, _c.sPlaced = nID, "true"
           return
         end
-        Log("mp_rotated_premade: blueprint " .. nID .. " ran=" .. tostring(bRun) .. " " .. tostring(bOk))
+        Log(_c.sName .. ": blueprint " .. nID .. " ran=" .. tostring(bRun) .. " " .. tostring(bOk))
       end
       _c.sPlaced = "no premade landed"
     end)
@@ -1275,24 +1343,45 @@ local StepRotatedCase = function(_c)
   local tCopy = GroupParts(_c.tAt.x + c_nMirrorDxM * 100, _c.tAt.y, _c.tAt.z)
   if _c.tCase.bPremade then
     local x, y, z = _c.tAt.x / 100, _c.tAt.y / 100, _c.tAt.z / 100
-    tOrig, tCopy = SceneryNear(x, y, z, 24), SceneryNear(x + c_nMirrorDxM, y, z, 24)
+    local nRad = _c.tCase.nRadiusM or 24
+    tOrig, tCopy = SceneryNear(x, y, z, nRad), SceneryNear(x + c_nMirrorDxM, y, z, nRad)
+    if _c.tCase.bSplitMidX then
+      local nMidCm = _c.tAt.x + c_nMirrorDxM * 50
+      local FilterSide = function(_t, _bRight)
+        local tOut = {}
+        for _, p in ipairs(_t) do
+          if (_bRight and p[1] >= nMidCm) or (not _bRight and p[1] < nMidCm) then
+            table.insert(tOut, p)
+          end
+        end
+        return tOut
+      end
+      tOrig, tCopy = FilterSide(tOrig, false), FilterSide(tCopy, true)
+    end
   end
-  -- Each original part, shifted east, to its nearest copy part; the worst miss and the mean miss.
-  local nWorst, nSum = 0, 0
+  -- Each original part, shifted east, to its nearest copy part; the worst miss, mean miss, and worst scale miss.
+  local nWorst, nSum, nWorstSc, nMaxSc = 0, 0, 0, 0
   for _, a in ipairs(tOrig) do
-    local nBest = math.huge
+    local nBest, nBestScDiff = math.huge, 0
     for _, b in ipairs(tCopy) do
       local dx, dy, dz = a[1] + c_nMirrorDxM * 100 - b[1], a[2] - b[2], a[3] - b[3]
-      nBest = math.min(nBest, dx * dx + dy * dy + dz * dz)
+      local d2 = dx * dx + dy * dy + dz * dz
+      if d2 < nBest then
+        nBest = d2
+        nBestScDiff = math.abs((a[4] or 1) - (b[4] or 1))
+      end
     end
     nBest = math.sqrt(nBest)
     nWorst, nSum = math.max(nWorst, nBest), nSum + nBest
+    nWorstSc = math.max(nWorstSc, nBestScDiff)
+    nMaxSc = math.max(nMaxSc, a[4] or 1)
   end
   local nMean = #tOrig > 0 and nSum / #tOrig or -1
-  FinishMPCase(_c.sPlaced == "true" and #tOrig > 0 and #tCopy == #tOrig and nWorst <= c_nRotTolCm,
-    string.format("placed=%s premade=%s sentPremade=%d sent=%d applied=%s parts=%d copy=%d worstMissCm=%.1f meanMissCm=%.1f tol=%d t=%.1fs",
+  local bScaleOk = _c.tCase.nScale == nil or (nWorstSc <= 0.03 and nMaxSc > 1.05)
+  FinishMPCase(_c.sPlaced == "true" and #tOrig > 0 and #tCopy == #tOrig and nWorst <= c_nRotTolCm and bScaleOk,
+    string.format("placed=%s premade=%s sentPremade=%d sent=%d applied=%s parts=%d copy=%d worstMissCm=%.1f meanMissCm=%.1f maxSc=%.2f scDiff=%.3f tol=%d t=%.1fs",
       tostring(_c.sPlaced), tostring(_c.nPremade), Stat("sent premade=(%d+)") - _c.nPre0, Stat("sent group=(%d+)") - _c.nSent0,
-      tostring(bApplied), #tOrig, #tCopy, nWorst, nMean,
+      tostring(bApplied), #tOrig, #tCopy, nWorst, nMean, nMaxSc, nWorstSc,
       c_nRotTolCm, _c.nT))
 end
 

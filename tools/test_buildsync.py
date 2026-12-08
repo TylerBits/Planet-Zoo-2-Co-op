@@ -152,7 +152,11 @@ local stubs = {
   ["Editors.Blueprint.BlueprintPlacementMode"] = {
     Init = function() end, Shutdown = function() end, OnTryCommitCheck = function() end,
     OnFailedCommit = function() end, FeaturePlaced = function() end,
-    _GetBlueprintFileFromDatabase = function(_, id) return id == 42 and "Blueprints/Aviary42.bp" or nil end,
+    _GetBlueprintFileFromDatabase = function(_, id)
+      if id == 42 then return "Blueprints/Aviary42.bp" end
+      if id == 11104 then return "/run/Blueprints/Habitats/HAB_Afri_Avian_L.blueprint" end
+      return nil
+    end,
   },
   ["Editors.Scenery.Utils.SceneryUtils"] = {SetInitialBoundingBoxPlacement = function() end},
 }
@@ -480,6 +484,175 @@ assert(editorRuns == nRunsBefore + 1, "3 coalesced single-part packets should ru
 -- Undo blueprint file pinning: a pinned clip file is skipped by NextClipFile
 BuildSync.JournalRegion("path", {tPinnedFiles = {"clip_1.bin", "clip_2.bin"}})
 assert(BuildSync.IsFilePinned("clip_1.bin") == true and BuildSync.IsFilePinned("clip_99.bin") == false, "file pinning check failed")
+-- BLD-05a: Active MultiFeatureMove must hold remote jobs (calling RequestUndoOperation cancels vanilla Move preview & rubberbands!)
+for _ = 1, 20 do BuildSync.Update(0.1, true) end
+parts[930] = {name = "Bench_Move", pos = vec(50, 2, 50)}
+receivers.MsgType_PlacementPartCommittedMessage({{nPlacementPartID = 930}})
+BuildSync.Update(0.1, true)
+local hMove = tWorldAPIs.editors:CreateUndoOperationsHierarchy()
+hMove:EditExistingPart(930) -- local player picks up bench 930 in MultiFeatureMove
+editMode.sSubMode = "Move"
+previewing = true
+local nRunsDuringMove0 = editorRuns
+BuildSync.OnPacket({nType = 0x20, nSender = 1, tData = {k = "p", n = "Lamp_Nearby", x = 5500, y = 200, z = 5000, yaw = 0, pitch = 0, roll = 0}})
+for _ = 1, 10 do BuildSync.Update(0.1, true) end
+assert(editorRuns == nRunsDuringMove0,
+  "BLD-05: remote job injected RequestUndoOperation during active Move preview (would cancel move and rubberband!)")
+-- Local player commits the move to (52, 2, 50)
+previewing = false
+editMode.sSubMode = nil
+parts[930].pos = vec(52, 2, 50)
+local nPktBeforeMoveCommit = #packets
+receivers.MsgType_PlacementPartCommittedMessage({{nPlacementPartID = 930}})
+BuildSync.Update(0.1, true)
+local bSawDel, bSawPlace = false, false
+for i = nPktBeforeMoveCommit + 1, #packets do
+  local pkt = packets[i]
+  if pkt.n == 0x21 and pkt.d.n == "Bench_Move" and pkt.d.mv ~= nil then bSawDel = true end
+  if pkt.n == 0x20 and pkt.d.n == "Bench_Move" and pkt.d.mv ~= nil and pkt.d.x == 5200 then bSawPlace = true end
+end
+assert(bSawDel and bSawPlace, "BLD-05: local move delete+place was lost after holding remote job")
+for _ = 1, 20 do BuildSync.Update(0.1, true) end
+assert(editorRuns > nRunsDuringMove0, "BLD-05: queued remote job did not run after local move finished")
+-- BLD-05b: Just-committed local move during remote grace window & overlapping remote area must NOT be swallowed as remote
+parts[931] = {name = "Canopy_Move", pos = vec(60, 2, 60)}
+receivers.MsgType_PlacementPartCommittedMessage({{nPlacementPartID = 931}})
+BuildSync.Update(0.1, true)
+for _ = 1, 10 do BuildSync.Update(0.1, true) end
+-- Peer builds 3 m away -> finishes and opens nRemoteGraceUntil + tRemoteAreas covering (60, 60)
+BuildSync.OnPacket({nType = 0x20, nSender = 1, tData = {k = "p", n = "Bush_Peer", x = 6300, y = 200, z = 6000, yaw = 0, pitch = 0, roll = 0}})
+BuildSync.Update(0.05, true)
+BuildSync.Update(0.05, true)
+-- Local player had picked up 931 (NotePre recorded) and commits move to (62, 2, 60) within remote grace window
+local hMove2 = tWorldAPIs.editors:CreateUndoOperationsHierarchy()
+hMove2:EditExistingPart(931)
+parts[931].pos = vec(62, 2, 60)
+local nPktBeforeGrace = #packets
+receivers.MsgType_PlacementPartCommittedMessage({{nPlacementPartID = 931}})
+BuildSync.Update(0.05, true)
+local bGraceDel, bGracePlace = false, false
+for i = nPktBeforeGrace + 1, #packets do
+  local pkt = packets[i]
+  if pkt.n == 0x21 and pkt.d.n == "Canopy_Move" and pkt.d.mv ~= nil then bGraceDel = true end
+  if pkt.n == 0x20 and pkt.d.n == "Canopy_Move" and pkt.d.mv ~= nil and pkt.d.x == 6200 then bGracePlace = true end
+end
+assert(bGraceDel and bGracePlace, "BLD-05: local move committed during remote grace window was swallowed as remote!")
+-- BLD-09, BLD-10, BLD-11: Premade blueprint scaling, habitat gate alignment, control-box offset, & bTerrainEditFailed fallback
+for _ = 1, 15 do BuildSync.Update(0.1, true) end
+local premadeLog = {align = nil, scale = nil, transform = nil, collisionArgs = nil}
+local origCreateComp = hierarchyMT.CreateCompositeObject
+local fakeContainsHabitat = true
+local fakePreBoxOffset = {x = 0, y = 0, z = 0}
+hierarchyMT.CreateCompositeObject = function()
+  local mo = origCreateComp()
+  mo.CompositeAlignmentType_HabitatGate = 7
+  mo.ContainsHabitatBoundary = function() return fakeContainsHabitat end
+  mo.DecayCompositeAlignmentType = function(_, nAlign) premadeLog.align = nAlign end
+  mo.CanScale = function() return true end
+  mo.SetScale = function(_, sc) premadeLog.scale = sc end
+  local curPos = vec(0, 0, 0)
+  mo.SetTransform = function(_, t)
+    lastTransform = t
+    premadeLog.transform = t
+    curPos = t.pos
+  end
+  mo.GetControlPoint = function(_, vDir)
+    return vec(curPos:GetX() + fakePreBoxOffset.x + vDir:GetX() * 5,
+      curPos:GetY() + fakePreBoxOffset.y + vDir:GetY() * 2,
+      curPos:GetZ() + fakePreBoxOffset.z + vDir:GetZ() * 5)
+  end
+  return mo
+end
+local origSetColl = tWorldAPIs.gameterrain.SetTerrainEditOpCollisionFlags
+tWorldAPIs.gameterrain.SetTerrainEditOpCollisionFlags = function(_, op, ...)
+  premadeLog.collisionArgs = {...}
+  return origSetColl(_, op, ...)
+end
+local nPktPre0 = #packets
+local senderMo = {
+  GetTransform = function()
+    return {
+      GetPosition = function() return vec(80, 1, 90) end,
+      GetOrientation = function() return {ToYawPitchRoll = function() return vec(1.57, 0, 0) end} end,
+    }
+  end,
+  GetScale = function() return 1.6 end,
+  GetFlattenTerrainToggleState = function() return 2 end,
+  GetControlPoint = function(_, vDir)
+    return vec(82 + vDir:GetX() * 5, 1 + vDir:GetY() * 2, 91 + vDir:GetZ() * 5)
+  end,
+}
+BuildSync.NotePremadeCommit({blueprintID = 11104}, senderMo)
+BuildSync.SendPremade()
+local bpPkt = packets[#packets].d
+assert(bpPkt.k == "bp" and bpPkt.id == 11104, "premade packet not emitted")
+assert(bpPkt.sc == 1600, "BLD-09: premade packet missing uniform scale sc=1600 (got " .. tostring(bpPkt.sc) .. ")")
+assert(bpPkt.dcx == 200 and bpPkt.dcz == 100, "BLD-10: premade packet missing control-box offset dcx/dcz")
+-- Apply premade with first commit failing bTerrainEditFailed -> must fall back immediately without flatten and succeed!
+local origCanCommit, origFailReasons = api.undo.CanCommitPreview, api.undo.GetCommitFailReasons
+local nBpTries = 0
+api.undo.CanCommitPreview = function()
+  nBpTries = nBpTries + 1
+  return nBpTries >= 2
+end
+api.undo.GetCommitFailReasons = function()
+  return nBpTries == 1 and {bTerrainEditFailed = true} or {}
+end
+fakePreBoxOffset = {x = 0, y = 0, z = 0} -- simulate 2 m X / 1 m Z pivot mismatch -> must shift +2m X, +1m Z
+BuildSync.OnPacket({nType = 0x20, nSender = 1, tData = bpPkt})
+for _ = 1, 15 do BuildSync.Update(0.1, true) end
+api.undo.CanCommitPreview, api.undo.GetCommitFailReasons = origCanCommit, origFailReasons
+hierarchyMT.CreateCompositeObject = origCreateComp
+tWorldAPIs.gameterrain.SetTerrainEditOpCollisionFlags = origSetColl
+assert(premadeLog.align == 7, "BLD-10: habitat premade did not use CompositeAlignmentType_HabitatGate (got " .. tostring(premadeLog.align) .. ")")
+assert(premadeLog.scale ~= nil and math.abs(premadeLog.scale - 1.6) < 0.001,
+  "BLD-09: premade receiver did not apply SetScale(1.6) (got " .. tostring(premadeLog.scale) .. ")")
+assert(premadeLog.transform ~= nil and math.abs(premadeLog.transform.pos:GetX() - 82) < 0.05 and
+  math.abs(premadeLog.transform.pos:GetZ() - 91) < 0.05,
+  "BLD-10: premade receiver did not correct control-box offset before commit")
+assert(nBpTries == 2 and terrainAction == 0 and terrainEdits == false,
+  "BLD-11: bTerrainEditFailed did not fall back immediately to TerrainActionType_None (tries=" .. nBpTries .. " action=" .. tostring(terrainAction) .. ")")
+assert(premadeLog.collisionArgs ~= nil and premadeLog.collisionArgs[1] == false,
+  "BLD-11: premade did not relax terrain edit collision flags")
+-- BLD-09b: Existing group scaled in place (even with small AABB delta <= 15 cm) must NOT be misclassified as pure gmove!
+local origCalcAABB = tWorldAPIs.scenery_group.CalculateBuildingGroupAABB
+local origTryGroup = tWorldAPIs.scenery_group.TryGetBuildingGroupForPart
+local origGetMembers = tWorldAPIs.scenery_group.GetGroupMembers
+local origGetScale = tWorldAPIs.scenery.GetPartScaleData
+local grpScale = 1.0
+local grpHalf = 0.5
+tWorldAPIs.scenery_group.TryGetBuildingGroupForPart = function(_, pid) return pid == 940 and 700 or origTryGroup(_, pid) end
+tWorldAPIs.scenery_group.GetGroupMembers = function(_, gid) return gid == 700 and {940} or nil end
+tWorldAPIs.scenery_group.CalculateBuildingGroupAABB = function(_, gid)
+  if gid == 700 then return vec(100 - grpHalf, 0, 100 - grpHalf), vec(100 + grpHalf, 2 * grpHalf, 100 + grpHalf) end
+  return origCalcAABB(_, gid)
+end
+tWorldAPIs.scenery.GetPartScaleData = function(_, pid)
+  if pid == 940 then return {nScale = grpScale} end
+  return origGetScale(_, pid)
+end
+parts[940] = {name = "Wall_GroupScale", pos = vec(100, 0, 100)}
+receivers.MsgType_PlacementPartCommittedMessage({{nPlacementPartID = 940}})
+for _ = 1, 15 do BuildSync.Update(0.1, true) end
+local hScGrp = tWorldAPIs.editors:CreateUndoOperationsHierarchy()
+hScGrp:EditExistingPart(940)
+grpScale = 1.1 -- small 10% scale: AABB delta is only 10 cm (<= 15 cm drift tol!), Y centre shifts 5 cm
+grpHalf = 0.55
+local nPktBeforeGrpScale = #packets
+receivers.MsgType_PlacementPartCommittedMessage({{nPlacementPartID = 940}})
+for _ = 1, 15 do BuildSync.Update(0.1, true) end
+tWorldAPIs.scenery_group.CalculateBuildingGroupAABB = origCalcAABB
+tWorldAPIs.scenery_group.TryGetBuildingGroupForPart = origTryGroup
+tWorldAPIs.scenery_group.GetGroupMembers = origGetMembers
+tWorldAPIs.scenery.GetPartScaleData = origGetScale
+local bSentGmove, bSentBpResave = false, false
+for i = nPktBeforeGrpScale + 1, #packets do
+  local pkt = packets[i]
+  if pkt.n == 0x20 and pkt.d.k == "gmove" then bSentGmove = true end
+  if pkt.n == 0x20 and pkt.f ~= nil then bSentBpResave = true end
+end
+assert(not bSentGmove and bSentBpResave,
+  "BLD-09: scaled building group was sent as translation-only gmove instead of re-saving scaled blueprint!")
 assert(not has("job failed"), "a job failed:\n" .. table.concat(log, "\n"))
 return "ok: " .. BuildSync.Summary()
 """

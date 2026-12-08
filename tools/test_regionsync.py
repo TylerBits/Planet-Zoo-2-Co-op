@@ -62,7 +62,20 @@ for _, o in ipairs({post21, post22, panel31}) do o.GetAllData = function(self) r
 local queryResult = {}
 local tWorldAPIs = {
   spatial = {Flag_Path = FLAG_PATH, Flag_HabitatBoundary = FLAG_FENCE,
-    CylinderQuery = function(_, b, t, r, flag) call("CylinderQuery", flag, b:GetX()) return queryResult[flag] or {} end,
+    CylinderQuery = function(_, b, t, r, flag)
+      call("CylinderQuery", flag, b:GetX(), b:GetY(), t:GetY())
+      local list = queryResult[flag] or {}
+      if not filterCylinderY then return list end
+      local y0, y1 = b:GetY(), t:GetY()
+      local out = {}
+      for _, e in ipairs(list) do
+        local bx = boxes[e]
+        if bx == nil or (bx[2]:GetY() >= y0 and bx[1]:GetY() <= y1) then
+          table.insert(out, e)
+        end
+      end
+      return out
+    end,
     GetShapeAABB = function(_, e) if boxes[e] then return boxes[e][1], boxes[e][2] end end},
   -- path hits resolve to a parent that is NOT a chunk (as in retail): the raw hit must be used
   PlayerInteractionHandler = {HasParentEntityID = function() return false end,
@@ -414,6 +427,61 @@ assert(#packets == nPk and has("premade blueprint sent whole, not sent as region
 spatial(FLAG_PATH, 9, 13) -- window over: edits are sent again
 tick(25)
 assert(#packets == nPk + 1 and packets[#packets].d.k == "path", "edit after the premade window not sent:\n" .. dump())
+-- 8) BLD-08 regression: elevated path (y=27.21 m) above an unrelated lower ground chunk (y=0.38 m, dy=-2683 cm)
+-- must NOT catch the lower chunk, must NOT climb +26.83 m, and must NOT ping-pong / re-emit a path packet.
+local Logic = _G.__PZ2CoopRegionSyncLogic
+assert(Logic.ShouldCorrectPathHeight(-2683, 15, false, 2721) == false, "BLD-08: sanity clamp must reject dy=-2683")
+assert(Logic.ShouldCorrectPathHeight(-80, 15, false, 2721) == true, "BLD-08: sane dy=-80 must be allowed")
+assert(Logic.ShouldCorrectPathHeight(-80, 15, true, 2721) == false, "BLD-08: reseat must never re-trigger")
+calls = {}
+local nPktBeforeElev = #packets
+boxes[201] = {vec(135, 0.38, -165), vec(145, 0.60, -155)} -- pre-existing unrelated ground chunk 26.83 m below
+boxes[202] = {vec(135, 27.21, -165), vec(145, 27.50, -155)} -- newly placed elevated path (appears on commit)
+filterCylinderY = true
+queryResult[FLAG_PATH] = {201}
+local savedCommit = api.undo.CommitPreview
+api.undo.CommitPreview = function()
+  if onCommitSpawn then
+    table.insert(queryResult[FLAG_PATH], onCommitSpawn)
+    onCommitSpawn = nil
+  end
+  return savedCommit()
+end
+onCommitSpawn = 202
+local elevPkt = {k = "path", n = 1, wp = 1, x0 = 13160, x1 = 17900, y0 = 2670, y1 = 4130, z0 = -17140, z1 = -12710,
+  cx = 15500, cy = 2750, cz = -14900, by0 = 2721}
+RegionSync.OnPacket({nType = 0x22, sFile = "/run/PZ2Coop/rx_elev.bin", tData = elevPkt})
+tick(30)
+filterCylinderY = false
+assert(count("LoadBlueprintFromFile") == 1,
+  "BLD-08: elevated path above lower ground chunk triggered runaway re-place (loads=" .. count("LoadBlueprintFromFile") .. "):\n" .. dump())
+assert(RegionSync.TakeLastPathDy() == 0,
+  "BLD-08: MeasurePathDy caught unrelated lower chunk instead of elevated path")
+-- Even with an unfiltered query returning the lower chunk as "new", PathMeasureHitFits rejects it (outside +-3m Y).
+calls = {}
+boxes[203] = {vec(135, 0.38, -165), vec(145, 0.60, -155)}
+queryResult[FLAG_PATH] = {}
+onCommitSpawn = 203
+RegionSync.OnPacket({nType = 0x22, sFile = "/run/PZ2Coop/rx_elev2.bin", tData = elevPkt})
+tick(30)
+assert(count("LoadBlueprintFromFile") == 1,
+  "BLD-08: lower chunk outside +-3m band triggered re-place (loads=" .. count("LoadBlueprintFromFile") .. "):\n" .. dump())
+-- Legitimate height correction (dy = -80 cm): re-places ONCE, and spatial change at the shifted Y (+80 cm) is ignored (zero echo).
+calls = {}
+nPktBeforeElev = #packets
+boxes[204] = {vec(135, 26.41, -165), vec(145, 26.80, -155)} -- landed 80 cm low
+queryResult[FLAG_PATH] = {}
+onCommitSpawn = 204
+RegionSync.OnPacket({nType = 0x22, sFile = "/run/PZ2Coop/rx_elev3.bin", tData = elevPkt})
+tick(30)
+api.undo.CommitPreview = savedCommit
+assert(count("LoadBlueprintFromFile") == 2,
+  "BLD-08: legitimate -80 cm offset should re-place once (loads=" .. count("LoadBlueprintFromFile") .. "):\n" .. dump())
+-- Spatial event at the shifted Y (+80 cm above original y1=41.3 -> 42.1) must be ignored by expanded IgnoreArea.
+receivers.MsgType_SpatialVolumeChangedMessage[1]({{sType = "SpatialDatabase", nFlags = FLAG_PATH,
+  vAABBMin = vec(135, 41.5, -165), vAABBMax = vec(145, 42.2, -155)}})
+tick(30)
+assert(#packets == nPktBeforeElev, "BLD-08: reseated path echoed back as a new local path edit:\n" .. dump())
 assert(not has("job failed") and not has("error"), dump())
 return "ok: " .. BuildSync.Summary()
 """
