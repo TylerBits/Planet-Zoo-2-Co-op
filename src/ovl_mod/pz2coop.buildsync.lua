@@ -63,8 +63,14 @@ local c_nAfterLocalCommit = 1.0 -- seconds a remote editor change waits after th
 local c_nClipSlots = 512
 local c_nJournalLimit = 100
 local c_nPartBatchMin = 4 -- >= this many neighbouring loose parts in one settle travel as one k = "pb" batch packet
-local c_nPartBatchMax = 16 -- max loose parts per batched packet or coalesced editor operation
-local c_nPartBatchMaxSpanCm = 2500 -- 25 m: batch only neighbouring parts so unrelated areas are never blocked (Task 5.2)
+local c_nPartBatchMax = 64 -- max loose parts per wire k = "pb" packet (bounded by 64 KB mem_bridge ring, PERF-02)
+local c_nPartWireBytesMax = 20000 -- approximate JSON byte budget per wire k = "pb" packet (PERF-02)
+local c_nPartApplyBatchMax = 256 -- max loose parts coalesced into one receiver ModeOperation commit (PERF-02)
+local c_nPartFallbackChunk = 16 -- intermediate fallback chunk size if Cobra refuses a large batch (PERF-02)
+local c_nPartBatchMaxSpanCm = 2500 -- 25 m: keep sparse unrelated parts separate so distant edits never block each other
+local c_nPartStampMaxSpanCm = 12000 -- 120 m: nature stamps (>= 8 parts or brush tool) and incoming pb batches span wider (PERF-02)
+local c_nPartOutDebounce = 0.22 -- s: coalesce rapid loose-part brush commits before sending (PERF-02)
+local c_nPartOutMaxHold = 0.60 -- s: max hold before flushing an active brush stroke (PERF-02)
 local c_nMaxRemoteEdits = 256 -- recent remote edit footprints kept to block clobbering a partner's edit on Ctrl+Z
 local c_nMaxFlexiChannels = 16
 local c_bYieldBreadcrumbs = rawget(global, "PZ2COOP_DEV_BREADCRUMBS") == true
@@ -159,6 +165,11 @@ local s = {
   worker = nil,
   fnOnLocalChange = nil,
   fnSettleListener = nil, -- RegionSync: told on every settle (a local commit or undo/redo finished)
+  fnPremadeListener = nil, -- RegionSync: told before/after a local premade blueprint commits (BLD-12)
+  fnUndoFlushListener = nil, -- RegionSync: flushes pending path/premade-path buffers before Ctrl+Z runs (BLD-12)
+  tOutPartPlaces = {}, -- buffered outgoing loose-part placements during rapid brush/nature strokes (PERF-02)
+  nOutPartFlushAt = nil,
+  nOutPartFirstAt = nil,
   -- Own-undo per player (co-op only): every local action is journaled as reversible ops; Ctrl+Z/Ctrl+Y replay
   -- their inverse as normal synced edits, so the partner's actions are never undone.
   tUndo = {}, -- journal entries, newest last: {ops = {...}} or {sRegion = "path"|"fence"}
@@ -898,24 +909,82 @@ local PackDeletePartItem = function(_obj, _tKey, _nMv)
     r = c_nSearchRadiusMm, mv = _nMv, p = tNet and 1 or nil, k = "p", n = _tKey.sName}
 end
 
+local EstimatePartBytes = function(_tItem)
+  local nBytes = 140 + (type(_tItem.n) == "string" and #_tItem.n or 0)
+  if type(_tItem.fc) == "table" then
+    nBytes = nBytes + #_tItem.fc * 16
+  end
+  if type(_tItem.tn) == "string" then
+    nBytes = nBytes + #_tItem.tn + 24
+  end
+  return nBytes
+end
+
+local IsBrushTool = function(_sTool)
+  local sLow = string.lower(tostring(_sTool or ""))
+  return string.find(sLow, "brush", 1, true) ~= nil or string.find(sLow, "scatter", 1, true) ~= nil
+end
+
 local SendPartBatch = function(_nPacketType, _tItems)
-  for nStart = 1, #_tItems, c_nPartBatchMax do
-    local nEnd = math.min(#_tItems, nStart + c_nPartBatchMax - 1)
+  local nTotal = #_tItems
+  if nTotal == 0 then
+    return
+  end
+  local nStart = 1
+  local nChunks = 0
+  while nStart <= nTotal do
     local tChunk = Arr()
     local x0, x1, y0, y1, z0, z1
-    for i = nStart, nEnd do
+    local nBytes = 96
+    local i = nStart
+    while i <= nTotal and #tChunk < c_nPartBatchMax do
       local tItem = _tItems[i]
+      local nItemBytes = EstimatePartBytes(tItem)
+      if #tChunk > 0 and nBytes + nItemBytes > c_nPartWireBytesMax then
+        break
+      end
       table.insert(tChunk, tItem)
+      nBytes = nBytes + nItemBytes
       x0, x1 = math.min(x0 or tItem.x, tItem.x), math.max(x1 or tItem.x, tItem.x)
       y0, y1 = math.min(y0 or tItem.y, tItem.y), math.max(y1 or tItem.y, tItem.y)
       z0, z1 = math.min(z0 or tItem.z, tItem.z), math.max(z1 or tItem.z, tItem.z)
+      i = i + 1
     end
+    nStart = i
+    nChunks = nChunks + 1
     Count(_nPacketType == c_nPlaceObject and "sent part batch" or "sent part delete batch")
     Bridge.SendPacket(_nPacketType, nil, {
       k = "pb", parts = tChunk,
       x = math.floor((x0 + x1) / 2 + 0.5), y = math.floor((y0 + y1) / 2 + 0.5), z = math.floor((z0 + z1) / 2 + 0.5),
       ex = math.max(50, x1 - x0), ez = math.max(50, z1 - z0), r = c_nSearchRadiusMm,
     })
+  end
+  Bridge.Log("build sync: local " .. (_nPacketType == c_nPlaceObject and "place" or "delete") .. " part batch (" ..
+    nTotal .. " parts in " .. nChunks .. " pkt) [tool " .. s.sTool .. "]")
+end
+
+local FlushOutPartPlaces = function()
+  local tPending = s.tOutPartPlaces
+  if #tPending == 0 then
+    s.nOutPartFlushAt = nil
+    s.nOutPartFirstAt = nil
+    return
+  end
+  s.tOutPartPlaces = {}
+  s.nOutPartFlushAt = nil
+  s.nOutPartFirstAt = nil
+  if #tPending >= c_nPartBatchMin then
+    local tItems = {}
+    for _, tRec in ipairs(tPending) do
+      table.insert(tItems, tRec.tItem)
+    end
+    SendPartBatch(c_nPlaceObject, tItems)
+  else
+    for _, tRec in ipairs(tPending) do
+      Bridge.Log("build sync: local place " .. Label(tRec.obj, tRec.tKey) .. " at " .. tRec.tKey.sSig ..
+        " [tool " .. s.sTool .. "]")
+      SendPlacePart(tRec.obj, tRec.tKey, nil)
+    end
   end
 end
 
@@ -1077,13 +1146,16 @@ local Emit = function(_sWhat, _obj, _tKey, _bSending, _nMv, _tBatch)
       return true
     end
   end
-  Bridge.Log("build sync: local " .. _sWhat .. " " .. Label(_obj, _tKey) .. " at " .. _tKey.sSig ..
-    " [tool " .. s.sTool .. "]" .. (_bSending and "" or " (not in session, not sent)"))
+  local bPart = IsPart(_obj)
+  local bQuietBatch = _bSending and bPart and _tBatch ~= nil and _nMv == nil
+  if not bQuietBatch then
+    Bridge.Log("build sync: local " .. _sWhat .. " " .. Label(_obj, _tKey) .. " at " .. _tKey.sSig ..
+      " [tool " .. s.sTool .. "]" .. (_bSending and "" or " (not in session, not sent)"))
+  end
   ForgetRemote(_sWhat == "place" and "delete" or "place", _tKey)
   if not _bSending then
     return false
   end
-  local bPart = IsPart(_obj)
   local op = {sKind = bPart and "part" or "group", sWhat = _sWhat, tKey = _tKey,
     sFile = (not bPart) and s.tGroupFile[_obj] or nil, mv = _nMv, b = Bridge.GetBase()}
   table.insert(s.tPendingOps, op)
@@ -1245,6 +1317,7 @@ local ProcessSettled = function(_bSending, _bLocal)
   -- Objects built by a replayed remote action: remember their key, never emit them.
   -- Never swallow an object that has a local pre-image (s.tPre[obj]), which belongs to a concurrent local move (BLD-05).
   local tRemoteObjs = {}
+  local nRemoteLoose = 0
   for _, nPartID in ipairs(s.tRemoteTouched) do
     local obj = ObjOfPart(nPartID)
     if obj ~= nil and s.tPre[obj] ~= nil then
@@ -1265,7 +1338,14 @@ local ProcessSettled = function(_bSending, _bLocal)
         s.nLastLandedCm = Cm(DistCm(tKey, s.tPendingNetKey.x, s.tPendingNetKey.y, s.tPendingNetKey.z) / 100)
         sOff = string.format(", landed %d cm from target", s.nLastLandedCm)
       end
-      Bridge.Log("build sync: " .. Label(obj, tKey) .. " came from the remote player, not sent back" .. sOff)
+      if IsPart(obj) then
+        nRemoteLoose = nRemoteLoose + 1
+        if nRemoteLoose <= 4 then
+          Bridge.Log("build sync: " .. Label(obj, tKey) .. " came from the remote player, not sent back" .. sOff)
+        end
+      else
+        Bridge.Log("build sync: " .. Label(obj, tKey) .. " came from the remote player, not sent back" .. sOff)
+      end
       -- Fallback if a remote group on the editor route still landed off its target (> c_nDriftToleranceCm).
       local tPend = s.tPendingNetKey
       if not IsPart(obj) and tKey ~= nil and tPend ~= nil and tPend.sFile ~= nil and not tPend.bCorrected and
@@ -1286,6 +1366,9 @@ local ProcessSettled = function(_bSending, _bLocal)
         QueueRemote(function() Job_ApplyDelete(tDel, true) end, false, true, AreaAround(tDel.x, tDel.z, tDel.r / 10), true)
       end
     end
+  end
+  if nRemoteLoose > 4 then
+    Bridge.Log("build sync: " .. nRemoteLoose .. " loose parts came from the remote player, not sent back")
   end
   s.tRemoteTouched = {}
   if next(tRemoteObjs) ~= nil then
@@ -1401,7 +1484,8 @@ local BatchFitsSpan = function(_tRecs)
     x0, x1 = math.min(x0 or p.x, p.x), math.max(x1 or p.x, p.x)
     z0, z1 = math.min(z0 or p.z, p.z), math.max(z1 or p.z, p.z)
   end
-  return (x1 - x0) <= c_nPartBatchMaxSpanCm and (z1 - z0) <= c_nPartBatchMaxSpanCm
+  local nMaxSpan = (#_tRecs >= 8 or IsBrushTool(s.sTool)) and c_nPartStampMaxSpanCm or c_nPartBatchMaxSpanCm
+  return (x1 - x0) <= nMaxSpan and (z1 - z0) <= nMaxSpan
 end
 
   if BatchFitsSpan(tBatch.deletes) then
@@ -1412,11 +1496,22 @@ end
     SendPartBatch(c_nDeleteSpatial, tItems)
   else
     for _, tRec in ipairs(tBatch.deletes) do
+      Bridge.Log("build sync: local delete " .. Label(tRec.obj, tRec.tKey) .. " at " .. tRec.tKey.sSig ..
+        " [tool " .. s.sTool .. "]")
       Count("sent part delete")
       Bridge.SendPacket(c_nDeleteSpatial, nil, tRec.tItem)
     end
   end
-  if BatchFitsSpan(tBatch.places) then
+  if #tBatch.places > 0 and (IsBrushTool(s.sTool) or #s.tOutPartPlaces > 0) then
+    for _, tRec in ipairs(tBatch.places) do
+      table.insert(s.tOutPartPlaces, tRec)
+    end
+    s.nOutPartFirstAt = s.nOutPartFirstAt or s.nClock
+    s.nOutPartFlushAt = s.nClock + c_nPartOutDebounce
+    if #s.tOutPartPlaces >= c_nPartApplyBatchMax then
+      FlushOutPartPlaces()
+    end
+  elseif BatchFitsSpan(tBatch.places) then
     local tItems = {}
     for _, tRec in ipairs(tBatch.places) do
       table.insert(tItems, tRec.tItem)
@@ -1424,6 +1519,8 @@ end
     SendPartBatch(c_nPlaceObject, tItems)
   else
     for _, tRec in ipairs(tBatch.places) do
+      Bridge.Log("build sync: local place " .. Label(tRec.obj, tRec.tKey) .. " at " .. tRec.tKey.sSig ..
+        " [tool " .. s.sTool .. "]")
       SendPlacePart(tRec.obj, tRec.tKey, nil)
     end
   end
@@ -1742,11 +1839,16 @@ local Job_ApplyPremade = function(_tData)
       local vPos = Vector3:new(_tData.x / 100, _tData.y / 100, _tData.z / 100)
       local qOr = Quaternion.FromYawPitchRoll(Vector3:new(_tData.yaw, _tData.pitch, _tData.roll))
       moveObject:SetTransform(TransformQ.FromOrPos(qOr, vPos), {})
-      -- Uniform blueprint scale in thousandths (BLD-09).
+      -- Uniform blueprint scale in thousandths (BLD-09). Skip SetScale if the loaded blueprint already matches.
       if IsNum(_tData.sc) and _tData.sc ~= 1000 and moveObject.SetScale ~= nil then
         local nScale = math.max(10, math.min(_tData.sc, 100000)) / 1000
         pcall(function()
-          if moveObject.CanScale == nil or moveObject:CanScale() ~= false then
+          local bCurOk, nCur = false, nil
+          if moveObject.GetScale ~= nil then
+            bCurOk, nCur = pcall(moveObject.GetScale, moveObject)
+          end
+          if (not bCurOk or type(nCur) ~= "number" or math.abs(nCur - nScale) > 0.001) and
+              (moveObject.CanScale == nil or moveObject:CanScale() ~= false) then
             moveObject:SetScale(nScale, {})
           end
         end)
@@ -2184,7 +2286,8 @@ local Job_ApplyPlacePart = function(_tData)
 end
 
 -- Places a batch of loose parts in one editor RequestUndoOperation; falls back 1-by-1 if refused (Task 5.2).
-local Job_ApplyPlacePartBatch = function(_tParts, _bReplay)
+local Job_ApplyPlacePartBatch
+Job_ApplyPlacePartBatch = function(_tParts, _bReplay)
   local tTodo = {}
   for _, tP in ipairs(_tParts) do
     if type(tP) == "table" and type(tP.n) == "string" and IsNum(tP.x) and IsNum(tP.y) and IsNum(tP.z) and
@@ -2213,6 +2316,20 @@ local Job_ApplyPlacePartBatch = function(_tParts, _bReplay)
     return
   end
   if not bDone then
+    if #tTodo > c_nPartFallbackChunk then
+      Bridge.Log("build sync: part batch (" .. #tTodo .. ") refused, splitting into " .. c_nPartFallbackChunk .. "-part chunks")
+      for nEnd = #tTodo, 1, -c_nPartFallbackChunk do
+        local nStart = math.max(1, nEnd - c_nPartFallbackChunk + 1)
+        local tSub = {}
+        local tSubArea = nil
+        for i = nStart, nEnd do
+          table.insert(tSub, tTodo[i])
+          tSubArea = UnionArea(tSubArea, DeleteArea(tTodo[i]))
+        end
+        QueueRemote(function() Job_ApplyPlacePartBatch(tSub, _bReplay) end, false, true, tSubArea, true, true)
+      end
+      return
+    end
     Bridge.Log("build sync: part batch (" .. #tTodo .. ") refused, falling back 1-by-1")
     for i = #tTodo, 1, -1 do
       local tP = tTodo[i]
@@ -2315,18 +2432,23 @@ local AddSpatialCandidates = function(_tCandidates, _bPart, _xCm, _yCm, _zCm, _n
   end
 end
 
--- Buildings and loose parts around a point (DriftSync): {sName ("" = building), x, y, z (cm)}. Yields.
+-- Buildings and loose parts around a point (DriftSync): {sName ("" = building), x, y, z (cm)}, bTruncated. Yields.
 local c_nListMaxHits, c_nListPerFrame = 4096, 12 -- 60 cost about 24 ms a frame (live 2026-12-01)
 local Yielding_ListNear = function(_xCm, _yCm, _zCm, _nRadiusCm)
   local tOut, tSeen = {}, {}
   local tWorld = api.world.GetWorldAPIs()
   local spatial, puppets = tWorld.spatial, tWorld.scenery_puppets
   if spatial == nil or puppets == nil or puppets.EntityIDToPlacementID == nil then
-    return tOut
+    return tOut, false
   end
   local bOk, tHits = pcall(spatial.SphereQuery, spatial, Vector3:new(_xCm / 100, _yCm / 100, _zCm / 100), _nRadiusCm / 100,
     SceneryFlags(spatial), 0, c_nListMaxHits)
-  for i, nHit in ipairs(bOk and type(tHits) == "table" and tHits or {}) do
+  local tList = bOk and type(tHits) == "table" and tHits or {}
+  -- Truncated spatial queries return arbitrary subsets on Host vs Guest (441-515 false-positive diffs/cell, PERF-01).
+  if #tList >= c_nListMaxHits then
+    return tOut, true
+  end
+  for i, nHit in ipairs(tList) do
     local bP, nPartID = pcall(puppets.EntityIDToPlacementID, puppets, nHit)
     if not (bP and type(nPartID) == "number") then
       local bParent, nParent = pcall(function() return tWorld.transform:GetParent(nHit) end)
@@ -2346,7 +2468,7 @@ local Yielding_ListNear = function(_xCm, _yCm, _zCm, _nRadiusCm)
       coroutine.yield()
     end
   end
-  return tOut
+  return tOut, false
 end
 
 -- A group delete names the sender's box size and member count (SendDelete). Only a group of that size and count is
@@ -2515,7 +2637,8 @@ Job_ApplyDelete = function(_tData, _bMayMiss)
 end
 
 -- Deletes a batch of loose parts in one editor RequestUndoOperation; falls back 1-by-1 if refused (Task 5.2).
-local Job_ApplyDeletePartBatch = function(_tParts, _bReplay)
+local Job_ApplyDeletePartBatch
+Job_ApplyDeletePartBatch = function(_tParts, _bReplay)
   local tTargets = {}
   local tMisses = {}
   -- Each part once: deletes of stacked parts at one spot all found the same nearest part, and a destroy composite
@@ -2576,6 +2699,20 @@ local Job_ApplyDeletePartBatch = function(_tParts, _bReplay)
       s.tFail = {sWhy = "removal", bFinal = true}
     end
   else
+    if #tTargets > c_nPartFallbackChunk then
+      Bridge.Log("build sync: part delete batch (" .. #tTargets .. ") refused, splitting into " .. c_nPartFallbackChunk .. "-part chunks")
+      for nEnd = #tTargets, 1, -c_nPartFallbackChunk do
+        local nStart = math.max(1, nEnd - c_nPartFallbackChunk + 1)
+        local tSub = {}
+        local tSubArea = nil
+        for i = nStart, nEnd do
+          table.insert(tSub, tTargets[i].tData)
+          tSubArea = UnionArea(tSubArea, DeleteArea(tTargets[i].tData))
+        end
+        QueueRemote(function() Job_ApplyDeletePartBatch(tSub, _bReplay) end, false, true, tSubArea, true, true)
+      end
+      return
+    end
     Bridge.Log("build sync: part delete batch (" .. #tTargets .. ") refused, falling back 1-by-1")
     for i = #tTargets, 1, -1 do
       local tP = tTargets[i].tData
@@ -2976,6 +3113,13 @@ end
 -- Called instead of the game's undo/redo while co-op is on. Returns true when handled here; false lets the
 -- game's own undo run (path/fence edits, whose previous state only the game's undo history holds).
 BuildSync.HandleUndoRedo = function(_bUndo)
+  FlushOutPartPlaces()
+  -- If a path or scenery-set path edit just settled and is still waiting in RegionSync's accumulator,
+  -- flush it immediately and chain this Ctrl+Z right behind its capture job so it undoes the path (BLD-12).
+  if _bUndo and s.fnUndoFlushListener ~= nil and s.fnUndoFlushListener() then
+    BuildSync.QueueJob(function() BuildSync.HandleUndoRedo(true) end)
+    return true
+  end
   local tFrom, tTo = s.tUndo, s.tRedo
   if not _bUndo then
     tFrom, tTo = s.tRedo, s.tUndo
@@ -3017,7 +3161,13 @@ BuildSync.HandleUndoRedo = function(_bUndo)
     Bridge.Log("undo: cannot " .. sWhat .. " that " .. tEntry.sRegion .. " edit (the partner built since)")
     return true
   end
+  if _bUndo and tEntry.fnFollowUp ~= nil then
+    tEntry.fnFollowUp(true)
+  end
   local nDone, nSkipped = ReplayEntry(tEntry, _bUndo)
+  if not _bUndo and tEntry.fnFollowUp ~= nil then
+    tEntry.fnFollowUp(false)
+  end
   tEntry.nRemoteSeq = s.nEditSeq
   table.insert(tTo, tEntry)
   Count(sWhat)
@@ -3043,23 +3193,56 @@ BuildSync.JournalRegion = function(_sKind, _tEntry)
 end
 
 -- An edit's automatic follow-up joins that edit's own undo step: an aquarium fills itself once its walls close,
--- and as a step of its own Ctrl+Z took the water first, or the walls' undo left it standing and Ctrl+Y could not
--- rebuild around it (bDisruptsLakePlacement, live mp_fence_undo 2026-12-06). Undo removes the follow-up before the
--- edit, redo redoes it after. false: the last step is not an overlapping _sKind edit; the caller journals its own.
-BuildSync.JournalFollowUp = function(_sKind, _tArea, _fnReplay)
+-- or a scenery set / premade stamps embedded path chunks (BLD-12). When _sKind is nil, matches an overlapping
+-- scenery ops entry (or any region entry with fnReplay). Undo removes the follow-up before the edit, redo redoes
+-- it after. _tPinnedFiles (optional) pins blueprint files on that journal entry so the clip ring never reuses them.
+BuildSync.JournalFollowUp = function(_sKind, _tArea, _fnReplay, _tPinnedFiles)
   local tLast = s.tUndo[#s.tUndo]
-  if tLast == nil or tLast.sRegion ~= _sKind or tLast.fnReplay == nil or _tArea == nil or tLast.tArea == nil or
-      not AreasTouch(tLast.tArea, _tArea) then
+  if tLast == nil or _tArea == nil or tLast.tArea == nil then
     return false
   end
-  local fnEdit = tLast.fnReplay
-  tLast.fnReplay = function(_bUndo)
-    if _bUndo then
-      _fnReplay(true)
-      fnEdit(true)
-    else
-      fnEdit(false)
-      _fnReplay(false)
+  local bRegionMatch = _sKind ~= nil and tLast.sRegion == _sKind and tLast.fnReplay ~= nil
+  local bOpsMatch = _sKind == nil and type(tLast.ops) == "table" and #tLast.ops > 0
+  local bAnyRegion = _sKind == nil and tLast.fnReplay ~= nil
+  if not (bRegionMatch or bOpsMatch or bAnyRegion) then
+    return false
+  end
+  local tExpanded = _sKind == nil and
+    {x0 = tLast.tArea.x0 - 400, x1 = tLast.tArea.x1 + 400, z0 = tLast.tArea.z0 - 400, z1 = tLast.tArea.z1 + 400} or
+    tLast.tArea
+  if not AreasTouch(tExpanded, _tArea) then
+    return false
+  end
+  tLast.tArea = UnionArea(tLast.tArea, _tArea)
+  if type(_tPinnedFiles) == "table" then
+    tLast.tPinnedFiles = tLast.tPinnedFiles or {}
+    for _, sPin in ipairs(_tPinnedFiles) do
+      if sPin ~= nil then
+        table.insert(tLast.tPinnedFiles, sPin)
+      end
+    end
+  end
+  if bOpsMatch then
+    local fnPrev = tLast.fnFollowUp
+    tLast.fnFollowUp = function(_bUndo)
+      if _bUndo then
+        _fnReplay(true)
+        if fnPrev ~= nil then fnPrev(true) end
+      else
+        if fnPrev ~= nil then fnPrev(false) end
+        _fnReplay(false)
+      end
+    end
+  else
+    local fnEdit = tLast.fnReplay
+    tLast.fnReplay = function(_bUndo)
+      if _bUndo then
+        _fnReplay(true)
+        fnEdit(true)
+      else
+        fnEdit(false)
+        _fnReplay(false)
+      end
     end
   end
   return true
@@ -3127,6 +3310,12 @@ BuildSync.OnPacket = function(_tMsg)
     local tArea = PlaceArea(tData)
     NoteRemoteEdit(tArea, tData.x, tData.y, tData.z, nil, bFromPeer)
     QueueRemote(function() Job_ApplyPlacePartBatch(tData.parts, bReplay) end, false, true, tArea, false, true)
+    local tQueued = s.tJobs[#s.tJobs]
+    if tQueued ~= nil then
+      tQueued.sPartBatchOp = "place"
+      tQueued.tPartList = tData.parts
+      tQueued.bPartReplay = bReplay
+    end
     return true
   end
   if _tMsg.nType == c_nPlaceObject and _tMsg.tData and _tMsg.tData.k == "p" and type(_tMsg.tData.n) == "string" then
@@ -3164,6 +3353,12 @@ BuildSync.OnPacket = function(_tMsg)
     local tArea = PlaceArea(tData)
     NoteRemoteEdit(tArea, tData.x, tData.y, tData.z, nil, bFromPeer)
     QueueRemote(function() Job_ApplyDeletePartBatch(tData.parts, bReplay) end, false, true, tArea, false, true)
+    local tQueued = s.tJobs[#s.tJobs]
+    if tQueued ~= nil then
+      tQueued.sPartBatchOp = "delete"
+      tQueued.tPartList = tData.parts
+      tQueued.bPartReplay = bReplay
+    end
     return true
   end
   if _tMsg.nType == c_nDeleteSpatial then
@@ -3224,37 +3419,6 @@ local OnHabitatBoundaryUpdated = function(_tMessages)
   end
 end
 
--- Path/terrain/water volumes: the payload layout is unknown, so every numeric field whose name mentions
--- an entity is tried as a save-selection entity.
-local OnSpatialVolumeChanged = function(_tMessages)
-  if type(_tMessages) ~= "table" or Bridge.IsApplying() then
-    return
-  end
-  for _, tMessage in pairs(_tMessages) do
-    if type(tMessage) == "table" then
-      local sType = tostring(tMessage.sType)
-      Count("volume " .. sType)
-      local tEntities = {}
-      for k, v in pairs(tMessage) do
-        if type(v) == "number" and string.find(string.lower(tostring(k)), "entity", 1, true) then
-          table.insert(tEntities, v)
-        end
-      end
-      if #tEntities > 0 then
-        QueueSaveProof("volume_" .. sType, "volume " .. sType .. " entities " .. table.concat(tEntities, ","),
-          function(_selection)
-            for _, nEntity in ipairs(tEntities) do
-              _selection:AddEntityID(nEntity)
-            end
-          end)
-      elseif (s.tProofs["volume_" .. sType] or 0) == 0 then
-        s.tProofs["volume_" .. sType] = c_nProofLimit
-        Bridge.Log("build sync: volume change " .. sType .. " has no entity field to save (see probe line)")
-      end
-    end
-  end
-end
-
 -- ---- lifecycle -----------------------------------------------------------------------------------
 -- A different park was loaded into the same environment: object IDs and keys no longer apply.
 BuildSync.ResetSnapshot = function()
@@ -3281,6 +3445,9 @@ BuildSync.ResetSnapshot = function()
   s.tRedo = {}
   s.tPendingOps = {}
   s.tGroupFile = {}
+  s.tOutPartPlaces = {}
+  s.nOutPartFlushAt = nil
+  s.nOutPartFirstAt = nil
 end
 
 -- Autotest (--warm / --case): drop what an earlier test case left behind (queued jobs, echo keys, the co-op
@@ -3293,6 +3460,9 @@ BuildSync.ResetTransient = function()
   s.tUndo = {}
   s.tRedo = {}
   s.nUndoRedoTimer = nil
+  s.tOutPartPlaces = {}
+  s.nOutPartFlushAt = nil
+  s.nOutPartFirstAt = nil
   return nDropped
 end
 
@@ -3402,12 +3572,8 @@ BuildSync.Install = function(_fnOnLocalChange)
       Bridge.Log("build sync: habitat recorder error: " .. tostring(sError))
     end
   end)
-  Register("MsgType_SpatialVolumeChangedMessage", function(_tMessages)
-    local bOk, sError = pcall(OnSpatialVolumeChanged, _tMessages)
-    if not bOk then
-      Bridge.Log("build sync: volume recorder error: " .. tostring(sError))
-    end
-  end)
+  -- PERF-01: MsgType_SpatialVolumeChangedMessage fires ~1,400/s from moving entities; RegionSync handles path/fence
+  -- flags with an O(1) bitmask early-out, so BuildSync no longer attaches the legacy save-proof probe listener here.
 end
 
 BuildSync.Uninstall = function()
@@ -3595,7 +3761,7 @@ BuildSync.Count = Count
 -- No remote job waits or runs, and no own commit is still to be processed.
 BuildSync.IsIdle = function()
   return s.worker == nil and #s.tJobs == 0 and #s.tTouched == 0 and #s.tRemoteTouched == 0 and #s.tCommitTokens == 0 and
-    s.nUndoRedoTimer == nil
+    #s.tOutPartPlaces == 0 and s.nUndoRedoTimer == nil
 end
 BuildSync.RequestRetry = function()
   s.bRetry = true
@@ -3605,6 +3771,15 @@ BuildSync.GetTool = function()
 end
 BuildSync.SetSettleListener = function(_fn)
   s.fnSettleListener = _fn
+end
+BuildSync.SetPremadeListener = function(_fn)
+  s.fnPremadeListener = _fn
+end
+BuildSync.SetUndoFlushListener = function(_fn)
+  s.fnUndoFlushListener = _fn
+end
+BuildSync.IsPremadeRemote = function()
+  return s.bPremadeRemote == true
 end
 BuildSync.SetExternalBusyCheck = function(_fn)
   s.fnExternalBusy = _fn
@@ -3718,6 +3893,9 @@ BuildSync.NotePremadeCommit = function(_tGameBlueprint, _cMoveObject)
   s.bPremadeRemote = false
   OpenPremade(_cMoveObject, t.x, t.z)
   t.ex, t.ez = s.tPremadeBox.x1 - s.tPremadeBox.x0, s.tPremadeBox.z1 - s.tPremadeBox.z0
+  if s.fnPremadeListener ~= nil then
+    pcall(s.fnPremadeListener, "before", s.tPremadeBox, t)
+  end
 end
 
 -- BlueprintPlacementMode.FeaturePlaced: the commit went through, send the whole blueprint once.
@@ -3729,13 +3907,16 @@ BuildSync.SendPremade = function()
   end
   s.nPremadeFrom = s.nClock
   s.nPremadeUntil = math.max(s.nPremadeUntil, s.nClock + c_nPremadeQuiet)
+  if s.fnPremadeListener ~= nil then
+    pcall(s.fnPremadeListener, "committed", s.tPremadeBox, t)
+  end
   if not s.bSending then
     Bridge.Log("build sync: local premade blueprint " .. t.id .. " placed (not in session, not sent)")
     return
   end
   Count("sent premade")
   Bridge.Log("build sync: local premade blueprint " .. t.id .. " placed at " .. t.x .. "," .. t.y .. "," .. t.z ..
-    " yaw " .. t.yaw .. ", sent whole")
+    " yaw " .. t.yaw .. (t.sc ~= nil and (" sc " .. t.sc) or "") .. ", sent whole")
   Bridge.SendPacket(c_nPlaceObject, nil, t)
 end
 
@@ -3804,20 +3985,36 @@ BuildSync.Update = function(_nDeltaTime, _bSending)
   HookBlueprintMode()
   HookToolTracker()
   HookUndoKeys()
+  -- Flush debounced brush loose-part bursts on idle gap, max-hold cap, or tool switch (PERF-02).
+  if #s.tOutPartPlaces > 0 and (
+      (s.nOutPartFlushAt ~= nil and s.nClock >= s.nOutPartFlushAt) or
+      (s.nOutPartFirstAt ~= nil and s.nClock - s.nOutPartFirstAt >= c_nPartOutMaxHold) or
+      not IsBrushTool(s.sTool)) then
+    FlushOutPartPlaces()
+  end
   -- Run queued jobs one at a time in a coroutine (blueprint save/load and commits yield).
   if s.worker == nil then
     local nNext = NextRunnableJob()
     if nNext ~= nil then
       local tJob = table.remove(s.tJobs, nNext)
-      -- Coalesce consecutive non-conflicting single-part place/delete jobs into one editor operation (Task 5.2).
-      if tJob.sPartBatchOp ~= nil and tJob.tPartData ~= nil then
+      -- Coalesce consecutive non-conflicting loose-part place/delete jobs (both single k="p" and batched k="pb")
+      -- into one editor operation up to c_nPartApplyBatchMax parts (PERF-02).
+      if tJob.sPartBatchOp ~= nil and (tJob.tPartData ~= nil or tJob.tPartList ~= nil) then
         local sOp = tJob.sPartBatchOp
-        local tParts = {tJob.tPartData}
+        local tParts = {}
+        local bMerged = false
+        if tJob.tPartList ~= nil then
+          for _, tP in ipairs(tJob.tPartList) do
+            table.insert(tParts, tP)
+          end
+        else
+          table.insert(tParts, tJob.tPartData)
+        end
         local bAnyReplay = tJob.bPartReplay == true
         local tBatchArea = tJob.tArea
         local tSkippedAreas = {}
         local k = nNext
-        while k <= #s.tJobs and #tParts < c_nPartBatchMax do
+        while k <= #s.tJobs and #tParts < c_nPartApplyBatchMax do
           local tCand = s.tJobs[k]
           local bDelayed = tCand.nNotBefore ~= nil and s.nClock < tCand.nNotBefore
           local bBlocked = false
@@ -3829,14 +4026,24 @@ BuildSync.Update = function(_nDeltaTime, _bSending)
               end
             end
           end
+          local nCandCount = tCand.tPartList ~= nil and #tCand.tPartList or (tCand.tPartData ~= nil and 1 or 0)
           local tCandArea = UnionArea(tBatchArea, tCand.tArea)
+          local nMaxSpan = (tJob.tPartList ~= nil or tCand.tPartList ~= nil) and c_nPartStampMaxSpanCm or c_nPartBatchMaxSpanCm
           local bNearby = tCandArea == nil or
-            ((tCandArea.x1 - tCandArea.x0) <= c_nPartBatchMaxSpanCm and (tCandArea.z1 - tCandArea.z0) <= c_nPartBatchMaxSpanCm)
-          if not bDelayed and not bBlocked and bNearby and tCand.sPartBatchOp == sOp and tCand.tPartData ~= nil and
-              tCand.bPartReplay == bAnyReplay then
+            ((tCandArea.x1 - tCandArea.x0) <= nMaxSpan and (tCandArea.z1 - tCandArea.z0) <= nMaxSpan)
+          if not bDelayed and not bBlocked and bNearby and nCandCount > 0 and
+              (#tParts + nCandCount <= c_nPartApplyBatchMax) and
+              tCand.sPartBatchOp == sOp and tCand.bPartReplay == bAnyReplay then
             table.remove(s.tJobs, k)
-            table.insert(tParts, tCand.tPartData)
+            if tCand.tPartList ~= nil then
+              for _, tP in ipairs(tCand.tPartList) do
+                table.insert(tParts, tP)
+              end
+            else
+              table.insert(tParts, tCand.tPartData)
+            end
             tBatchArea = tCandArea
+            bMerged = true
           else
             if tCand.tArea == nil then
               break
@@ -3845,7 +4052,7 @@ BuildSync.Update = function(_nDeltaTime, _bSending)
             k = k + 1
           end
         end
-        if #tParts >= 2 then
+        if bMerged and #tParts >= 2 then
           tJob.tArea = tBatchArea
           tJob.fn = function()
             s.bRetry = false

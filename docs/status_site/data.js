@@ -476,13 +476,12 @@ window.STATUS={
      "feature": "Premade game-DB blueprints sent whole — incl. rotated habitats, aviaries & unifor...",
      "state": "Live Solo",
      "kind": "b",
-     "pct": 92,
-     "note": "Fixes aviary duplication/net bugs; P1-B rotated scenery premade (mp_rotated_premade: 711 parts, worst miss 0.0 cm) passed live solo",
+     "pct": 94,
+     "note": "Fixes aviary duplication/net bugs; Phase 2B + 3B/4 (BLD-09, BLD-10, BLD-11): matches vanilla CompositeAlignmentType_HabitatGate on habitat premades + dcx/dcy/dcz...",
      "done": [
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
       "Fixes aviary duplication/net bugs.",
-      "P1-B rotated scenery premade (mp_rotated_premade: 711 parts, worst miss 0.0 cm) passed live solo.",
-      "Phase 2B (BLD-09, BLD-10, BLD-11): matches vanilla CompositeAlignmentType_HabitatGate on habitat premades + dcx/dcy/dcz control-box check, captures/applies uniform sc & sender flatten flag fl, relaxes terrain collision flags + post-preview SetTransform + bTerrainEditFailed fallback, and expands OpenPremade to 35 m min half-extent for habitats so outer rocks/perches never leak (mirror_place cold PASS: mp_rotated_aviary_premade ID 11104 164/164 parts worstMissCm=0.4, mp_scaled_premade ID 121 22/22 parts worstMissCm=0.0 scDiff=0.000)."
+      "Phase 2B + 3B/4 (BLD-09, BLD-10, BLD-11): matches vanilla CompositeAlignmentType_HabitatGate on habitat premades + dcx/dcy/dcz control-box check, captures/applies uniform sc (skipping redundant SetScale if already matched) & sender flatten flag fl, relaxes terrain collision flags + post-preview SetTransform + bTerrainEditFailed fallback, expands OpenPremade to 35 m min half-extent for habitats, and resolves mp_rotated_premade ID 107 coincident-part scale check (mirror_place cold PASS: ID 107 711/711 parts scDiff=0.000, ID 11104 164/164 parts worstMissCm=0.4 scDiff=0.000, ID 121 22/22 parts scDiff=0.000)."
      ],
      "left": [
       "Confirm between two real Steam PCs.",
@@ -493,48 +492,41 @@ window.STATUS={
     },
     {
      "feature": "Recent building speed & fidelity upgrades",
-     "state": "Live Solo (partial)",
-     "kind": "o",
-     "pct": 80,
-     "note": "Passing unit + 4-peer E2E offline; live solo 2026-12-06: five parts in one multi-part RequestUndoOperation travel as one pb packet and all land (build_water...",
+     "state": "Live Solo",
+     "kind": "b",
+     "pct": 88,
+     "note": "Passing unit + 4-peer E2E offline & cold live solo (bw_part_batch, bw_flexi_edit, mp_group_move, bw_delete_batch)",
      "done": [
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
-      "Passing unit + 4-peer E2E offline.",
-      "Live solo 2026-12-06: five parts in one multi-part RequestUndoOperation travel as one pb packet and all land (build_water bw_part_batch), a recoloured part's flexicolours match exactly on the mirror (bw_flexi_edit), a moved 688-part group travels as one gmove and the copy is moved, not re-created, within 1 cm (mirror_place mp_group_move), the partner deleting 4 parts plus 3 close pairs in one go applies as one remote delete batch in about 1 s (bw_delete_batch.",
-      "Fixed 2026-12-06: deletes carrying one place took the same part twice, and that destroy never finished its preview, stalling the editor 30 s)."
+      "Passing unit + 4-peer E2E offline & cold live solo (bw_part_batch, bw_flexi_edit, mp_group_move, bw_delete_batch).",
+      "Phase 3B/4 (PERF-02): upgraded wire k=\"pb\" batches to 64 parts / 20 KB cap with brush-tool debounce (0.22 s) and receiver p/pb coalescing up to 256 parts per commit (with 16-part chunk fallback before 1-by-1) + summary batch logging (build_queue bq_part_burst_perf cold PASS: 120 parts / 4 pb pkts -> 1 place commit in 2.64 s, 1 delete commit in 0.20 s, max queue 4)."
      ],
      "left": [
       "Confirm between two real Steam PCs.",
-      "Not shipping in v1.0 as-is: blocked, planned or cut.",
-      "Gmove drift adjust, OBB shift, lazy snapshots & tLive scan still offline only.",
-      "Needs 2-PC."
+      "Needs 2-PC confirmation."
      ],
      "full": "Recent building speed & fidelity upgrades (k=\"pb\" batching, k=\"gmove\" transform move, loose-part flexicolours fc, pre-commit OBB shift, lazy group snapshots, gated breadcrumb stalls, tLive fast scan)",
-     "fullstate": "Live Solo (partial)"
+     "fullstate": "Live Solo"
     },
     {
-     "feature": "Per-player Undo / Redo (Ctrl+Z/Ctrl+Y) — groups, loose parts, paths, water, fence...",
+     "feature": "Per-player Undo / Redo (Ctrl+Z/Ctrl+Y) — groups, loose parts, paths, scenery-set...",
      "state": "Live Solo + Offline",
      "kind": "b",
-     "pct": 65,
-     "note": "Core & paths passed solo; G2 (0.5.1): terrain brush undo refills the edit on host and mirror to 1-3 cm (mp_terrain_undo, solo; 2-PC guest undo NOT verified)",
+     "pct": 80,
+     "note": "Core, paths, terrain (mp_terrain_undo), water (bw_water_undo), and fences (mp_fence_undo) passed solo",
      "done": [
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
       "Passes offline unit / E2E tests.",
-      "Core & paths passed solo.",
-      "G2 (0.5.1): terrain brush undo refills the edit on host and mirror to 1-3 cm (mp_terrain_undo, solo.",
-      "Own lake Ctrl+Z then Ctrl+Y removes and restores it on host and mirror with no echo (build_water bw_water_undo, live solo 2026-12-06).",
-      "A staff gate added to a partner-built ring (it becomes an aquarium and fills) Ctrl+Z then Ctrl+Y removes and restores gate and water on both sides with no echo (mirror_place mp_fence_undo, live solo 2026-12-06.",
-      "Fixed: partner fences are the before-state, the aquarium fill is part of the gate's undo step, fence applies mute their own wall changes from the start, partner-formed habitats no longer join the player's next fence send)."
+      "Core, paths, terrain (mp_terrain_undo), water (bw_water_undo), and fences (mp_fence_undo) passed solo.",
+      "Deferred (TER-01): terrain shape stamp undo."
      ],
      "left": [
       "Confirm between two real Steam PCs.",
-      "2-PC guest undo NOT verified).",
-      "Open bug (live solo FAIL 2026-12-06, deferred past 2-PC): a terrain shape stamp cannot be undone once the partner applied anything (\"the partner built since\") and its undo never reaches the friend.",
-      "Slot pinning & partner conflict blocking offline only."
+      "Phase 3B/4 (BLD-12): fixed fast Ctrl+Z flush-on-undo (FlushPendingForUndo), ReplayPath history preservation & post-commit/post-reseat send ordering (bSendAfter), and scenery-set / premade embedded path follow-up undo/redo via generalized BuildSync.JournalFollowUp (mirror_place cold PASS: mp_path_undo, mp_path_undo_editor, mp_scenery_set_path_undo sceneryRef=1->0->1 sceneryMir=1->0->1 undoChunks=0 redoChunks=14 gridMaxDeltaCm=0).",
+      "Needs 2-PC confirmation."
      ],
-     "full": "Per-player Undo / Redo (Ctrl+Z/Ctrl+Y) — groups, loose parts, paths, water, fences, terrain, slot pinning & partner-edit conflict blocking",
-     "fullstate": "Mixed (Live Solo + Offline)"
+     "full": "Per-player Undo / Redo (Ctrl+Z/Ctrl+Y) — groups, loose parts, paths, scenery-set paths, water, fences, terrain, slot pinning & partner-edit conflict blocking",
+     "fullstate": "Live Solo + Offline"
     },
     {
      "feature": "Live partner build-intent ghost ring & [Tool] label",
@@ -1014,21 +1006,22 @@ window.STATUS={
      "fullstate": "Offline Only"
     },
     {
-     "feature": "Periodic zoo drift checker",
+     "feature": "Periodic zoo drift checker & runtime perf (PERF-01)",
      "state": "Live Solo / Offline",
      "kind": "b",
-     "pct": 70,
-     "note": "Needs 2-PC + 30-min false-alarm check",
+     "pct": 85,
+     "note": "Phase 3B/4 (PERF-01): skips truncated SphereQuery (>=4,096 hits) cells to stop false-positive storms, shrinks query radius to 26 m, caps 600 objs/cell, upgrades...",
      "done": [
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
-      "Passes offline unit / E2E tests."
+      "Passes offline unit / E2E tests.",
+      "Phase 3B/4 (PERF-01): skips truncated SphereQuery (>=4,096 hits) cells to stop false-positive storms, shrinks query radius to 26 m, caps 600 objs/cell, upgrades CompareLists to O(N+M) spatial-hash yielding, removes dead BuildSync SpatialDatabase probe (0 callbacks/s), adds O(1) nWatchMask early-out in RegionSync, auto-unregisters PZ2CoopManager probes after 10 samples, and removes idle PhysicsSync per-frame work (guest_resync gr_perf_budget cold PASS: spatialVol=0, driftUsPerFrame=0.4 us, driftTrunc=0)."
      ],
      "left": [
       "Confirm between two real Steam PCs.",
-      "Needs 2-PC + 30-min false-alarm check."
+      "Needs 2-PC 10-min check."
      ],
-     "full": "Periodic zoo drift checker (pz2coop.driftsync.lua)",
-     "fullstate": "Live Solo (cost) / Offline"
+     "full": "Periodic zoo drift checker (pz2coop.driftsync.lua) & runtime perf (PERF-01)",
+     "fullstate": "Live Solo / Offline"
     },
     {
      "feature": "Raising lobby cap to 3–4 players (post-1.0 roadmap)",

@@ -1536,7 +1536,7 @@ PZ2CoopManager._RegisterProbes = function(self)
     local nType = api.messaging[sName]
     if nType ~= nil then
       local fnReceiver = function(_tMessages)
-        self:_Probe(sName, _tMessages)
+        self:_Probe(sName, nType, _tMessages)
       end
       self.tReceivers[nType] = fnReceiver
       api.messaging.RegisterReceiver(nType, fnReceiver)
@@ -1544,12 +1544,19 @@ PZ2CoopManager._RegisterProbes = function(self)
   end
 end
 
-PZ2CoopManager._Probe = function(self, _sName, _tMessages)
+PZ2CoopManager._Probe = function(self, _sName, _nType, _tMessages)
   local nCount = self.tProbeCounts[_sName] or 0
   if nCount >= c_nProbeLimit or type(_tMessages) ~= "table" then
     return
   end
-  self.tProbeCounts[_sName] = nCount + 1
+  nCount = nCount + 1
+  self.tProbeCounts[_sName] = nCount
+  -- PERF-01: unregister high-frequency probe listeners (e.g. MsgType_SpatialVolumeChangedMessage ~1,400/s)
+  -- once their sample limit is reached so C++ stops marshaling unused Lua message tables every frame.
+  if nCount >= c_nProbeLimit and _nType ~= nil and self.tReceivers[_nType] ~= nil then
+    pcall(api.messaging.UnregisterReceiver, _nType, self.tReceivers[_nType])
+    self.tReceivers[_nType] = nil
+  end
   local tLines = {_sName}
   for i, tMessage in ipairs(_tMessages) do
     if type(tMessage) == "table" then

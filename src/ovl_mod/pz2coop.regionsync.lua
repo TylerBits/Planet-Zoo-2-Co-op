@@ -69,6 +69,7 @@ local c_bLiveFences = global.rawget(global, "PZ2COOP_LIVE_FENCES") ~= false
 local s = {
   bInstalled = false,
   tFlags = {}, -- kind -> spatial flag bit
+  nWatchMask = 0, -- cached bitwise OR of tFlags.path and tFlags.fence for O(1) OnSpatialChanged early-out (PERF-01)
   tAccBase = {}, -- kind -> Bridge.GetBase() when the player began
   tAcc = {}, -- kind -> {x0,y0,z0,x1,y1,z1} metres, accumulated since the last flush
   nLastChange = -1,
@@ -89,6 +90,9 @@ local s = {
   nIgnoreFenceUntil = -1, -- an open-fence rebuild runs inside the editor, outside the apply guard
   tPathHistory = {}, -- recent local path snapshots {r, sFile, tData} (fallback when native undo was cleared)
   tFenceHistory = {}, -- recent local fence snapshots {r, sMode, sFile, tData} for own-undo replay
+  tPremadePathWatch = nil, -- local premade before-path state {r, bHasPathBefore, tPrev} for BLD-12 undo/redo
+  tPremadePathBox = nil, -- accumulated path AABB (m) emitted by a local premade blueprint (BLD-12)
+  nPremadePathLast = -1,
 }
 
 local Log = function(_s)
@@ -1103,9 +1107,47 @@ local ReplayPath = function(_tEntry, _bUndo)
     RememberHistory(s.tPathHistory, rState, {sFile = tState.sFile, tData = tState.tData})
   end
   -- Saved names are bare (path_N.bin); loading needs the engine path, like a received file.
+  -- bKeepHistory preserves s.tPathHistory across own undo/redo; bSendAfter queues Job_SendPath only AFTER
+  -- Job_ApplyPath (and any height reseat) commits cleanly so retries never send stale pre-undo state (BLD-12).
   local sPath = tState.sFile and (Bridge.GetPrefix() .. tState.sFile) or nil
-  BuildSync.QueueRemote(function() Job_ApplyPath(sPath, tState.tData) end, sPath ~= nil, true)
-  BuildSync.QueueJob(function() Job_SendPath(Logic.RegionFromData(tState.tData), true) end)
+  local tApply = setmetatable({bKeepHistory = true, bSendAfter = true}, {__index = tState.tData})
+  local tArea = rState ~= nil and AreaCm(rState) or nil
+  BuildSync.QueueRemote(function() Job_ApplyPath(sPath, tApply) end, sPath ~= nil, true, tArea)
+end
+
+-- Journals embedded path chunks created by a local premade scenery set (BLD-12) without sending a duplicate
+-- path packet on initial placement (the premade travels whole via BuildSync k = "bp"). On Ctrl+Z / Ctrl+Y,
+-- ReplayPath removes/restores the embedded path chunks locally and broadcasts the path update to peers.
+local Job_JournalPremadePath = function(_rPath, _tWatch)
+  local rExpanded = Expand(_rPath, c_nMarginM)
+  local sFile, tData, bOk = Yielding_CaptureRegion(rExpanded)
+  if not bOk then
+    return
+  end
+  local bHadBefore = _tWatch ~= nil and _tWatch.bHasPathBefore == true
+  if (tData.n or 0) == 0 and not bHadBefore then
+    return
+  end
+  local rArea = Logic.RegionFromData(tData)
+  local tBefore = (_tWatch ~= nil and _tWatch.tPrev ~= nil) and _tWatch.tPrev or FindPrevHistory(s.tPathHistory, rArea)
+  if tBefore == nil then
+    tBefore = {sFile = nil, tData = RegionFields({k = "path", n = 0}, rArea)}
+  else
+    tBefore = {sFile = tBefore.sFile, tData = tBefore.tData}
+  end
+  local rBoth = BoxUnion(rArea, Logic.RegionFromData(tBefore.tData))
+  local tEntry = {
+    tBefore = {sFile = tBefore.sFile, tData = WithArea(tBefore.tData, rBoth)},
+    tAfter = {sFile = sFile, tData = WithArea(tData, rBoth)},
+    tArea = AreaCm(rBoth),
+    tPinnedFiles = {tBefore.sFile, sFile},
+  }
+  tEntry.fnReplay = function(_bUndo) ReplayPath(tEntry, _bUndo) end
+  RememberHistory(s.tPathHistory, rArea, {sFile = sFile, tData = tData})
+  if not BuildSync.JournalFollowUp(nil, tEntry.tArea, tEntry.fnReplay, tEntry.tPinnedFiles) then
+    BuildSync.JournalRegion("path", tEntry)
+  end
+  Log("journaled premade embedded path " .. RegionText(rBoth) .. ": " .. tostring(tData.n or 0) .. " chunks for Ctrl+Z/Ctrl+Y")
 end
 
 -- The edit's previous state, while the game's history still holds it (just after it settled): one native undo
@@ -1194,6 +1236,15 @@ Job_SendPath = function(_r, _bReplay, _nTry, _b, _bRepair)
           tBefore = {sFile = nil, tData = RegionFields({k = "path", n = 0}, rArea)}
         end
       end
+    elseif (tData.n or 0) > 0 then
+      -- Scenery set / facility created embedded path chunks (BLD-12): capture before-state from history (or empty)
+      -- and attach to the overlapping scenery undo entry so one Ctrl+Z/Ctrl+Y undoes/redoes both cleanly.
+      local tPrev = FindPrevHistory(s.tPathHistory, rArea)
+      if tPrev ~= nil then
+        tBefore = {sFile = tPrev.sFile, tData = tPrev.tData}
+      else
+        tBefore = {sFile = nil, tData = RegionFields({k = "path", n = 0}, rArea)}
+      end
     end
     local tEntry = {tArea = AreaCm(rArea)}
     if tBefore ~= nil then
@@ -1208,7 +1259,10 @@ Job_SendPath = function(_r, _bReplay, _nTry, _b, _bRepair)
       tEntry.fnReplay = function(_bUndo) ReplayPath(tEntry, _bUndo) end
     end
     RememberHistory(s.tPathHistory, rArea, {sFile = sFile, tData = tData})
-    BuildSync.JournalRegion("path", tEntry)
+    if not (bObject and tEntry.fnReplay ~= nil and
+        BuildSync.JournalFollowUp(nil, tEntry.tArea, tEntry.fnReplay, tEntry.tPinnedFiles)) then
+      BuildSync.JournalRegion("path", tEntry)
+    end
   end
   Log("local path change " .. RegionText(_r) .. ": " .. tData.n .. " chunks" ..
     (sFile and (", blueprint " .. sFile) or ", area now empty") .. (_bReplay and " (own undo/redo)" or "") ..
@@ -1529,10 +1583,10 @@ local CorrectPathHeight = function(_sFile, _tData, _nDy)
   if _nDy ~= nil and not _tData.bReseat and _tData.by0 ~= nil and math.abs(_nDy) > Logic.c_nMaxPathHeightFixCm then
     Log(string.format("path height offset %d cm exceeds sanity clamp (%d cm): skipping re-place",
       _nDy, Logic.c_nMaxPathHeightFixCm))
-    return
+    return false
   end
   if not Logic.ShouldCorrectPathHeight(_nDy, c_nDriftToleranceCm, _tData.bReseat, _tData.by0) then
-    return
+    return false
   end
   local rOrig = Shift(RegionFromData(_tData), (_tData.ox or 0) / 100)
   local rUnion = Logic.ShiftedRegionY(rOrig, _nDy)
@@ -1544,6 +1598,7 @@ local CorrectPathHeight = function(_sFile, _tData, _nDy)
   local nDx = _tData.ox or 0
   local tArea = {x0 = _tData.x0 + nDx, x1 = _tData.x1 + nDx, z0 = _tData.z0, z1 = _tData.z1}
   BuildSync.QueueRemote(function() Job_ApplyPath(_sFile, tAgain) end, _sFile ~= nil, true, tArea)
+  return true
 end
 
 Job_ApplyPath = function(_sFile, _tData)
@@ -1552,7 +1607,9 @@ Job_ApplyPath = function(_sFile, _tData)
   local rQuery = _tData.tIgnoreY ~= nil and {x0 = r.x0, x1 = r.x1, z0 = r.z0, z1 = r.z1,
     y0 = math.min(r.y0, _tData.tIgnoreY.y0), y1 = math.max(r.y1, _tData.tIgnoreY.y1)} or r
   local bReseat = _tData.bReseat == true
-  ForgetHistory(s.tPathHistory, rQuery)
+  if not _tData.bKeepHistory then
+    ForgetHistory(s.tPathHistory, rQuery)
+  end
   BuildSync.Breadcrumb("apply path region " .. RegionText(r) .. ": query own chunks")
   local ms, tOldChunks = QueryPathChunks(rQuery, rQuery)
   local tOld = RawSet(rQuery, s.tFlags.path)
@@ -1601,9 +1658,12 @@ Job_ApplyPath = function(_sFile, _tData)
     -- This route has no drift check: measure, and (variant d) re-seat through our own change list once the
     -- player's tool frees the undo system.
     local nDy = bDone and MeasurePathDy(r, tOld, _tData.nTargetBy0 or (tTarget and tTarget.by0), bReseat and "corrected-editor" or "editor") or nil
-    CorrectPathHeight(_sFile, _tData, nDy)
+    local bReseating = CorrectPathHeight(_sFile, _tData, nDy)
     if bDone then
       BuildSync.Count("applied path region")
+      if _tData.bSendAfter and not bReseating then
+        BuildSync.QueueJob(function() Job_SendPath(Logic.RegionFromData(_tData), true) end)
+      end
     else
       BuildSync.Fail("path")
     end
@@ -1641,11 +1701,15 @@ Job_ApplyPath = function(_sFile, _tData)
   if bCommitted then
     Yielding_ConformGround(r, _tData, true)
   end
+  local bReseating = false
   if bCommitted and type(_tData.cx) == "number" then
-    CorrectPathHeight(_sFile, _tData, MeasurePathDy(r, tOld, _tData.nTargetBy0 or _tData.by0, bReseat and "corrected" or "own"))
+    bReseating = CorrectPathHeight(_sFile, _tData, MeasurePathDy(r, tOld, _tData.nTargetBy0 or _tData.by0, bReseat and "corrected" or "own"))
   end
   if bCommitted then
     BuildSync.Count("applied path region")
+    if _tData.bSendAfter and not bReseating then
+      BuildSync.QueueJob(function() Job_SendPath(Logic.RegionFromData(_tData), true) end)
+    end
   else
     BuildSync.Fail("path")
   end
@@ -2099,6 +2163,9 @@ RegionSync.ResetTransient = function()
   s.tSeenFlags = {}
   s.nIgnoreFenceUntil = -1
   s.nLastPathDy = nil
+  s.tPremadePathWatch = nil
+  s.tPremadePathBox = nil
+  s.nPremadePathLast = -1
 end
 
 -- Park reload / resync baseline: drop queued region changes, ground samples, and restart the startup ignore window.
@@ -2309,32 +2376,47 @@ local OnSpatialChanged = function(_tMessages)
       s.nClock < s.nStartedAt + c_nStartupIgnore then
     return
   end
+  -- PERF-01: SpatialDatabase fires ~1,400 callbacks/sec from moving entities. Filter on the cached path|fence
+  -- bitmask in O(1) BEFORE reading vAABBMin/vAABBMax vectors, allocating boxes, or checking ignore lists.
+  local nWatchMask = s.nWatchMask
+  local nPathBit, nFenceBit = s.tFlags.path, s.tFlags.fence
   for _, tMessage in pairs(_tMessages) do
-    local tBox = type(tMessage) == "table" and Grow(nil, tMessage.vAABBMin, tMessage.vAABBMax) or nil
-    if IsPremadeQuiet(tBox) then
-      tBox = nil -- travels with the blueprint
-    elseif tBox ~= nil and tMessage.sType == "SpatialDatabase" and tMessage.nFlags ~= nil and not IsRemoteChange(tBox) and
-        (IsIgnored(tBox) or BuildSync.IsNearRecentRemote(tMessage.vAABBMin, tMessage.vAABBMax)) then
-      for sKind, nBit in pairs(s.tFlags) do
-        if HasFlag(tMessage.nFlags, nBit) and not IsIgnored(tBox, true) and
-            not (sKind == "fence" and s.nClock < s.nIgnoreFenceUntil) then
-          table.insert(s.tDoubt, {sKind = sKind, r = tBox, nTime = s.nClock, b = Bridge.GetBase()})
-        end
-      end
-    elseif type(tMessage) == "table" and tMessage.sType == "SpatialDatabase" and tMessage.nFlags ~= nil and
-        not IsRemoteChange(tBox) then
-      if Grow(nil, tMessage.vAABBMin, tMessage.vAABBMax) ~= nil then
-        s.tAllFlags[tMessage.nFlags] = (s.tAllFlags[tMessage.nFlags] or 0) + 1
-      end
-      for sKind, nBit in pairs(s.tFlags) do
-        if HasFlag(tMessage.nFlags, nBit) and not (sKind == "fence" and s.nClock < s.nIgnoreFenceUntil) then
-          local tBefore = s.tAcc[sKind]
-          s.tAccBase[sKind] = s.tAccBase[sKind] or Bridge.GetBase()
-          s.tAcc[sKind] = Grow(s.tAcc[sKind], tMessage.vAABBMin, tMessage.vAABBMax)
-          if s.tAcc[sKind] ~= nil then
-            s.nLastChange = s.nClock
-            if tBefore == nil then
-              s.tSeenFlags[tMessage.nFlags] = (s.tSeenFlags[tMessage.nFlags] or 0) + 1
+    if type(tMessage) == "table" and tMessage.sType == "SpatialDatabase" then
+      local nFlags = tMessage.nFlags
+      if type(nFlags) == "number" and nWatchMask ~= 0 and (nFlags & nWatchMask) ~= 0 then
+        local tBox = Grow(nil, tMessage.vAABBMin, tMessage.vAABBMax)
+        if tBox ~= nil then
+          if IsPremadeQuiet(tBox) then
+            -- Premade travels whole via BuildSync k = "bp", so never emit a duplicate path region packet;
+            -- for a LOCAL premade, record its embedded path box so Ctrl+Z/Ctrl+Y can undo/redo those paths (BLD-12).
+            if not BuildSync.IsPremadeRemote() and nPathBit ~= nil and HasFlag(nFlags, nPathBit) then
+              s.tPremadePathBox = BoxUnion(s.tPremadePathBox, tBox)
+              s.nPremadePathLast = s.nClock
+            end
+          elseif not IsRemoteChange(tBox) then
+            if IsIgnored(tBox) or BuildSync.IsNearRecentRemote(tMessage.vAABBMin, tMessage.vAABBMax) then
+              if nPathBit ~= nil and HasFlag(nFlags, nPathBit) and not IsIgnored(tBox, true) then
+                table.insert(s.tDoubt, {sKind = "path", r = tBox, nTime = s.nClock, b = Bridge.GetBase()})
+              end
+              if nFenceBit ~= nil and HasFlag(nFlags, nFenceBit) and not IsIgnored(tBox, true) and
+                  s.nClock >= s.nIgnoreFenceUntil then
+                table.insert(s.tDoubt, {sKind = "fence", r = tBox, nTime = s.nClock, b = Bridge.GetBase()})
+              end
+            else
+              s.tAllFlags[nFlags] = (s.tAllFlags[nFlags] or 0) + 1
+              for sKind, nBit in pairs(s.tFlags) do
+                if HasFlag(nFlags, nBit) and not (sKind == "fence" and s.nClock < s.nIgnoreFenceUntil) then
+                  local tBefore = s.tAcc[sKind]
+                  s.tAccBase[sKind] = s.tAccBase[sKind] or Bridge.GetBase()
+                  s.tAcc[sKind] = BoxUnion(tBefore, tBox)
+                  if s.tAcc[sKind] ~= nil then
+                    s.nLastChange = s.nClock
+                    if tBefore == nil then
+                      s.tSeenFlags[nFlags] = (s.tSeenFlags[nFlags] or 0) + 1
+                    end
+                  end
+                end
+              end
             end
           end
         end
@@ -2399,17 +2481,58 @@ local OnHabitatEvent = function(_tMessages)
   end
 end
 
+local OnPremadeEvent = function(_sPhase, _tBoxCm)
+  if _sPhase == "before" and _tBoxCm ~= nil then
+    local r = {
+      x0 = _tBoxCm.x0 / 100 - c_nMarginM, x1 = _tBoxCm.x1 / 100 + c_nMarginM,
+      z0 = _tBoxCm.z0 / 100 - c_nMarginM, z1 = _tBoxCm.z1 / 100 + c_nMarginM,
+      y0 = -50, y1 = 500,
+    }
+    local bHas = RegionSync.HasPath(r)
+    local tPrev = bHas and FindPrevHistory(s.tPathHistory, r) or nil
+    s.tPremadePathWatch = {r = r, bHasPathBefore = bHas, tPrev = tPrev}
+    s.tPremadePathBox = nil
+    s.nPremadePathLast = -1
+  end
+end
+
+local FlushPendingForUndo = function()
+  local bFlushed = false
+  if s.tPremadePathBox ~= nil then
+    local rPath, tWatch = s.tPremadePathBox, s.tPremadePathWatch
+    s.tPremadePathBox = nil
+    s.tPremadePathWatch = nil
+    s.nPremadePathLast = -1
+    BuildSync.QueueJob(function() Job_JournalPremadePath(rPath, tWatch) end)
+    bFlushed = true
+  end
+  if s.tAcc.path ~= nil then
+    local r = Expand(s.tAcc.path, c_nMarginM)
+    local b = s.tAccBase.path
+    s.tAcc.path = nil
+    s.tAccBase.path = nil
+    BuildSync.QueueJob(function() Job_SendPath(r, false, nil, b) end)
+    bFlushed = true
+  end
+  return bFlushed
+end
+
 RegionSync.Install = function()
   if s.bInstalled then
     return
   end
   local spatial = api.world.GetWorldAPIs().spatial
   s.tFlags = {path = spatial.Flag_Path, fence = spatial.Flag_HabitatBoundary}
+  s.nWatchMask = (type(s.tFlags.path) == "number" and s.tFlags.path or 0) |
+    (type(s.tFlags.fence) == "number" and s.tFlags.fence or 0)
   s.tAcc = {}
   s.tIgnore = {}
   s.tDoubt = {}
   s.tPathHistory = {}
   s.tFenceHistory = {}
+  s.tPremadePathWatch = nil
+  s.tPremadePathBox = nil
+  s.nPremadePathLast = -1
   s.bSettled = false
   s.nStartedAt = s.nClock
   s.fnReceiver = function(_tMessages)
@@ -2447,6 +2570,8 @@ RegionSync.Install = function()
     end
     s.tAllFlags = {}
   end)
+  BuildSync.SetPremadeListener(OnPremadeEvent)
+  BuildSync.SetUndoFlushListener(FlushPendingForUndo)
   s.bInstalled = true
   Log("installed, spatial flags Path=" .. tostring(s.tFlags.path) .. " HabitatBoundary=" .. tostring(s.tFlags.fence))
 end
@@ -2465,11 +2590,13 @@ RegionSync.Uninstall = function()
     s.fnGateReceiver = nil
   end
   BuildSync.SetSettleListener(nil)
+  BuildSync.SetPremadeListener(nil)
+  BuildSync.SetUndoFlushListener(nil)
   s.bInstalled = false
 end
 
 RegionSync.IsIdle = function()
-  return next(s.tAcc) == nil
+  return next(s.tAcc) == nil and s.tPremadePathBox == nil
 end
 
 RegionSync.Update = function(_nDeltaTime, _bSending)
@@ -2489,7 +2616,16 @@ RegionSync.Update = function(_nDeltaTime, _bSending)
       s.tAcc = {}
       s.bSettled = false
     end
+    s.tPremadePathBox = nil
+    s.tPremadePathWatch = nil
     return
+  end
+  if s.tPremadePathBox ~= nil and s.nClock - s.nPremadePathLast >= c_nQuiet then
+    local rPath, tWatch = s.tPremadePathBox, s.tPremadePathWatch
+    s.tPremadePathBox = nil
+    s.tPremadePathWatch = nil
+    s.nPremadePathLast = -1
+    BuildSync.QueueJob(function() Job_JournalPremadePath(rPath, tWatch) end)
   end
   if next(s.tAcc) == nil then
     s.bSettled = false

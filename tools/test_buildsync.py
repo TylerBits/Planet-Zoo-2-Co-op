@@ -136,7 +136,7 @@ local stubs = {
     FromOrPos = function(q, v) return {q = q, pos = v} end},
   Quaternion = {FromYawPitchRoll = function(v) return {ypr = v} end},
   ["PZ2Coop.Bridge"] = Bridge,
-  ["Editors.Shared.BaseEditMode"] = {GetModeHelperEntity = function() return 1 end},
+  ["Editors.Shared.BaseEditMode"] = {GetModeHelperEntity = function() return 1 end, SetNewMode = function() end},
   -- the HUD greys out undo/redo (and Ctrl+Z) from api.undo.CanUndo/CanRedo (windows.mainhud.lua:1792)
   ["Windows.MainHUD"] = {RequestUndoRedo = function() end,
     UpdateDisplay = function() hudCanUndo, hudCanRedo = api.undo.CanUndo(), api.undo.CanRedo() end},
@@ -653,6 +653,106 @@ for i = nPktBeforeGrpScale + 1, #packets do
 end
 assert(not bSentGmove and bSentBpResave,
   "BLD-09: scaled building group was sent as translation-only gmove instead of re-saving scaled blueprint!")
+-- PERF-02: 200 rapid loose parts across a 60 m nature stamp coalesce into compact wire pb batches AND 1 receiver editor op
+for _ = 1, 20 do BuildSync.Update(0.1, true) end
+local nPerf0 = #packets
+local tStampMsgs = {}
+for i = 1, 200 do
+  local pid = 2000 + i
+  parts[pid] = {name = "Tree_NatureStamp", pos = vec(500 + (i % 60), 2, 500 + math.floor(i / 60))}
+  table.insert(tStampMsgs, {nPlacementPartID = pid})
+end
+receivers.MsgType_PlacementPartCommittedMessage(tStampMsgs)
+for _ = 1, 10 do BuildSync.Update(0.1, true) end
+local tStampPkts = {}
+local nTotalStampParts = 0
+for i = nPerf0 + 1, #packets do
+  local pkt = packets[i]
+  if pkt.n == 0x20 and pkt.d.k == "pb" then
+    table.insert(tStampPkts, pkt.d)
+    nTotalStampParts = nTotalStampParts + #pkt.d.parts
+  end
+end
+assert(nTotalStampParts == 200 and #tStampPkts <= 5,
+  "PERF-02: 200-part stamp emitted " .. #tStampPkts .. " pb packets (want <= 5) covering " .. nTotalStampParts .. " parts")
+local nRunsStamp0 = editorRuns
+for _, d in ipairs(tStampPkts) do
+  BuildSync.OnPacket({nType = 0x20, nSender = 1, tData = d})
+end
+for _ = 1, 20 do BuildSync.Update(0.1, true) end
+assert(editorRuns == nRunsStamp0 + 1,
+  "PERF-02: 200 incoming stamp parts across " .. #tStampPkts .. " pb packets ran " .. (editorRuns - nRunsStamp0) .. " editor ops (want 1)")
+-- PERF-02b: Brush tool rapid drag debounce (10 commits x 10 parts, 0.05s apart -> coalesced into <= 2 wire pb packets)
+local BaseEditMode = require("Editors.Shared.BaseEditMode")
+BaseEditMode.SetNewMode("BrushPlacement")
+local nBrushPkt0 = #packets
+for c = 1, 10 do
+  local tBurst = {}
+  for j = 1, 10 do
+    local pid = 3000 + c * 20 + j
+    parts[pid] = {name = "Fern_Brush", pos = vec(600 + c * 2, 2, 600 + j)}
+    table.insert(tBurst, {nPlacementPartID = pid})
+  end
+  receivers.MsgType_PlacementPartCommittedMessage(tBurst)
+  BuildSync.Update(0.05, true)
+end
+assert(not BuildSync.IsIdle(), "PERF-02: BuildSync reported idle while debounced brush parts were buffered")
+for _ = 1, 10 do BuildSync.Update(0.1, true) end
+BaseEditMode.SetNewMode("Select")
+local nBrushPkts, nBrushParts = 0, 0
+for i = nBrushPkt0 + 1, #packets do
+  local pkt = packets[i]
+  if pkt.n == 0x20 and pkt.d.k == "pb" then
+    nBrushPkts = nBrushPkts + 1
+    nBrushParts = nBrushParts + #pkt.d.parts
+  end
+end
+assert(nBrushParts == 100 and nBrushPkts <= 2,
+  "PERF-02: 10 brush drag commits emitted " .. nBrushPkts .. " pb pkts (want <= 2) for " .. nBrushParts .. " parts")
+-- PERF-02c: Chunked fallback when editor refuses >16-part batch (splits into 16-part chunks before 1-by-1)
+for _ = 1, 10 do BuildSync.Update(0.1, true) end
+local tBigParts = {}
+for i = 1, 40 do
+  table.insert(tBigParts, {k = "p", n = "Rock_Fallback", x = 80000 + i * 100, y = 200, z = 80000, yaw = 0, pitch = 0, roll = 0})
+end
+local origReqOp = editMode.RequestUndoOperation
+local SEH = require("Editors.Scenery.SceneryEditHelper")
+editMode.RequestUndoOperation = function(self, fnChange, bCheckpoint, fnPostWait)
+  local nCreated = 0
+  local savedCreate = SEH.Yielding_CreateNewPart_Scenery
+  SEH.Yielding_CreateNewPart_Scenery = function(clh, name)
+    nCreated = nCreated + 1
+    return savedCreate(clh, name)
+  end
+  fnChange(setmetatable({}, hierarchyMT))
+  SEH.Yielding_CreateNewPart_Scenery = savedCreate
+  if nCreated > 16 then
+    return true -- simulate editor refusing >16-part commit (postWait not called)
+  end
+  editorRuns = editorRuns + 1
+  if fnPostWait then fnPostWait() end
+  return true
+end
+local nRunsFallback0 = editorRuns
+BuildSync.OnPacket({nType = 0x20, nSender = 1, tData = {k = "pb", x = 82000, y = 200, z = 80000, ex = 4000, ez = 500, parts = tBigParts}})
+for _ = 1, 30 do BuildSync.Update(0.1, true) end
+editMode.RequestUndoOperation = origReqOp
+assert(editorRuns - nRunsFallback0 == 3,
+  "PERF-02: 40-part refused batch should split into 3 chunks (16+16+8), committed " .. (editorRuns - nRunsFallback0))
+-- BLD-12: JournalFollowUp attaches path undo/redo to a scenery ops entry (and pins files)
+for _ = 1, 10 do BuildSync.Update(0.1, true) end
+parts[2501] = {name = "ScenerySet_Decor", pos = vec(700, 2, 700)}
+receivers.MsgType_PlacementPartCommittedMessage({{nPlacementPartID = 2501}})
+BuildSync.Update(0.1, true)
+local tFollowLog = {}
+local bAttached = BuildSync.JournalFollowUp(nil, {x0 = 69900, x1 = 70100, z0 = 69900, z1 = 70100},
+  function(_bUndo) table.insert(tFollowLog, _bUndo and "undo" or "redo") end, {"path_set_1.bin"})
+assert(bAttached == true, "BLD-12: JournalFollowUp did not attach to overlapping scenery ops entry")
+assert(BuildSync.IsFilePinned("path_set_1.bin") == true, "BLD-12: JournalFollowUp did not pin path blueprint file")
+BuildSync.HandleUndoRedo(true)
+BuildSync.HandleUndoRedo(false)
+assert(#tFollowLog == 2 and tFollowLog[1] == "undo" and tFollowLog[2] == "redo",
+  "BLD-12: scenery ops entry follow-up did not fire undo then redo")
 assert(not has("job failed"), "a job failed:\n" .. table.concat(log, "\n"))
 return "ok: " .. BuildSync.Summary()
 """

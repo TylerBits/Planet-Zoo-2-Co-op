@@ -58,7 +58,7 @@ function World(sRole)
     Yielding_ListNear = function(x, y, z, r)
       local t = {}
       for _, o in ipairs(w.objs) do if Near(o, x, z, r) then table.insert(t, o) end end
-      return t
+      return t, w.truncated == true
     end,
     HasObjects = function(x, y, z, r)
       for _, o in ipairs(w.objs) do if Near(o, x, z, r) then return true end end
@@ -352,7 +352,31 @@ assert(g.Drift.OnPacket({nType = 0x31, nSender = 0, tData = d}) == false, "anoth
 assert(g.Drift.OnPacket({nType = 0x30, nSender = 0, tData = {k = "research"}}) == false, "another 0x30 kind was taken")
 local _, nCompared = g.Drift.Counts()
 assert(compare(d) == 1, "a good digest after bad ones was not compared")
-return "ok: drift sync (" .. nCompared + 1 .. " compares)"
+
+-- 11) PERF-01: truncated spatial query (>4096 hits) must NEVER send a truncated digest or emit false-positive drift!
+h.packets = {}
+h.truncated = true
+h.Drift.NoteArea({x0 = 500, x1 = 600, z0 = 500, z1 = 600})
+run(h, 71)
+assert(#h.packets == 0, "PERF-01: host sent a truncated cell digest (would cause 441-515 false-positive missing objects!)")
+h.truncated = false
+g.truncated = true
+g.objs = {}
+assert(compare(d) == 0 and #report() == 0, "PERF-01: guest compared a truncated cell and emitted false-positive drift!")
+g.truncated = false
+
+-- 12) PERF-01: dense synced cell (500 objects) compares cleanly with 0 false positives and fast O(N+M) compare
+h.objs, g.objs = {}, {}
+for i = 1, 500 do
+  local ox = 100 + (i % 25) * 120
+  local oz = 100 + math.floor(i / 25) * 140
+  table.insert(h.objs, {sName = "Nature_Rock_" .. (i % 5), x = ox, y = 0, z = oz})
+  table.insert(g.objs, {sName = "Nature_Rock_" .. (i % 5), x = ox + 5, y = 0, z = oz - 5})
+end
+local dDense = digest()
+assert(#dDense.o == 500 * 4, "dense digest missing objects: " .. #dDense.o)
+assert(compare(dDense) == 1 and #report() == 0, "PERF-01: synced dense cell (500 objs) reported false-positive drift")
+return "ok: drift sync (" .. nCompared + 2 .. " compares)"
 """
 
 

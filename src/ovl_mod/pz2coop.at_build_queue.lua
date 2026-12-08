@@ -6,6 +6,7 @@ local global = _G
 local api = global.api
 local string = global.string
 local math = global.math
+local table = global.table
 local pcall = global.pcall
 local error = global.error
 local tostring = global.tostring
@@ -237,7 +238,87 @@ Plan.Register = function(ctx)
         "blueprint=%s window open=%s sent whole=%d own parts sent=%d pieces sent as groups=%d commit messages=%d", tostring(t.nID),
         tostring(t.bOpen), nBp, nSent, nGroups,
         tonumber(string.match(BuildSync.Summary(), "commit messages=(%d+)")) - t.nMsgs))
-      SetStage("bq_flood")
+      SetStage("bq_burst")
+    end
+  end
+
+  -- PERF-02: 120 loose parts arriving across 4 k = "pb" packets (30 parts each, simulating a nature stamp burst)
+  -- must coalesce into 1 receiver ModeOperation commit in < 5.0 s (instead of queueing dozens of 300 ms jobs).
+  local StepBurst = function()
+    local BuildSync = require("PZ2Coop.BuildSync")
+    if bq.tBurst == nil then
+      if not BuildSync.IsIdle() then
+        return
+      end
+      local tAll = {}
+      local nBaseX = 12000
+      local nBaseZ = -12000
+      local nBaseY = math.floor((H.RaycastGroundY(nBaseX / 100, nBaseZ / 100, 0) or 0) * 100 + 0.5)
+      for i = 1, 120 do
+        local col = (i - 1) % 12
+        local row = math.floor((i - 1) / 12)
+        table.insert(tAll, {
+          k = "p", n = c_sPart,
+          x = nBaseX + col * 200, y = nBaseY, z = nBaseZ + row * 200,
+          yaw = 0, pitch = 0, roll = 0,
+        })
+      end
+      bq.tBurst = {
+        sPhase = "place",
+        tAll = tAll,
+        nStartAt = s.nStageTime,
+        nBatchOps0 = Stat("applied part batch %(120%)"),
+        nPartOps0 = Stat("applied part " .. c_sPart),
+        nFails0 = Stat("apply failed"),
+        nMaxQ = 0,
+      }
+      -- Inject 4 consecutive 30-part pb packets at once: receiver must coalesce all 120 into 1 commit!
+      for chunk = 0, 3 do
+        local tChunk = {}
+        for j = 1, 30 do
+          table.insert(tChunk, tAll[chunk * 30 + j])
+        end
+        BuildSync.OnPacket({nType = 0x20, nSender = 1, tData = {
+          k = "pb", parts = tChunk,
+          x = nBaseX + 1100, y = nBaseY, z = nBaseZ + 900, ex = 2400, ez = 2000, r = 250,
+        }})
+      end
+      bq.tBurst.nMaxQ = 4
+      return
+    end
+    local b = bq.tBurst
+    if b.sPhase == "place" then
+      local nElapsed = s.nStageTime - b.nStartAt
+      if (BuildSync.IsIdle() and nElapsed >= 0.2) or nElapsed >= 15.0 then
+        b.nPlaceS = nElapsed
+        b.nCoalesced = Stat("applied part batch %(120%)") - b.nBatchOps0
+        b.nFails = Stat("apply failed") - b.nFails0
+        -- Clean up all 120 parts with 4 delete pb packets -> also coalesced into 1 delete commit!
+        b.sPhase = "delete"
+        b.nDelStart = s.nStageTime
+        b.nDelOps0 = Stat("applied part delete batch %(120%)")
+        for chunk = 0, 3 do
+          local tChunk = {}
+          for j = 1, 30 do
+            local p = b.tAll[chunk * 30 + j]
+            table.insert(tChunk, {h = 0, k = "p", n = p.n, x = p.x, y = p.y, z = p.z, r = 250})
+          end
+          BuildSync.OnPacket({nType = 0x21, nSender = 1, tData = {
+            k = "pb", parts = tChunk,
+            x = b.tAll[1].x + 1100, y = b.tAll[1].y, z = b.tAll[1].z + 900, ex = 2400, ez = 2000, r = 250,
+          }})
+        end
+      end
+    elseif b.sPhase == "delete" then
+      local nDelElapsed = s.nStageTime - b.nDelStart
+      if (BuildSync.IsIdle() and nDelElapsed >= 0.2) or nDelElapsed >= 15.0 then
+        local nDelCoalesced = Stat("applied part delete batch %(120%)") - b.nDelOps0
+        local bOk = b.nCoalesced == 1 and nDelCoalesced == 1 and b.nFails == 0 and b.nPlaceS < 5.0 and nDelElapsed < 5.0
+        Record("bq_part_burst_perf", bOk, string.format(
+          "parts=120 pkts=4 placeCommits=%d placeS=%.2fs delCommits=%d delS=%.2fs maxQ=%d fails=%d",
+          b.nCoalesced, b.nPlaceS, nDelCoalesced, nDelElapsed, b.nMaxQ, b.nFails))
+        SetStage("bq_flood")
+      end
     end
   end
 
@@ -268,6 +349,7 @@ Plan.Register = function(ctx)
     bq_busy = StepBusy,
     bq_own = StepOwn,
     bq_premade = StepPremade,
+    bq_burst = StepBurst,
     bq_flood = StepFlood,
   }
 end

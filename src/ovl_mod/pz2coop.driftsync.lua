@@ -34,11 +34,13 @@ local c_nSamples = c_nCellCm // c_nSampleCm
 local c_nSamplesPerFrame = 24
 local c_nEditDelay = 8.0 -- s after the last edit in a cell
 local c_nRecheckDelay = 5.0
-local c_nSweepInterval = 2.0
+local c_nSweepInterval = 4.0
 local c_nSweepCells = 80 -- to each side of the map's centre; maps reach past 1.5 km (live 2026-12-01)
-local c_nSweepPerFrame = 4
+local c_nSweepPerFrame = 2
 local c_nObjTolCm, c_nPostTolCm = 60, 100
-local c_nMaxObjects = 1500 -- a fuller cell is not compared
+local c_nMaxObjects = 600 -- keeps 0x30 digest JSON safely under half of the 64 KB mem_bridge ring (PERF-01)
+local c_nListRadiusCm = 2600 -- 26 m covers a 32x32 m cell (half-diag 22.6 m) + 3.4 m margin in 38% of 36 m sphere volume
+local c_nComparePerFrame = 64
 local c_nMaxRepairsPerCell = 2
 local c_nMaxReportsPerMinute = 30
 
@@ -51,10 +53,12 @@ local s = {
   tRx = nil, -- guest: newest digest to compare
   tBad = {}, -- guest: cell key .. kind -> true (seen once) | "told"
   tSkip = {}, -- host: areas (cm) where it lacks a guest's edit
+  tTruncated = {}, -- cell key -> logged once when spatial query hit its cap (PERF-01)
   tRepaired = {}, -- host: cell key .. slot -> count
   tReports = {}, -- host: slot -> times
   nCompared = 0,
   nSent = 0,
+  nTruncatedSkips = 0,
 }
 
 local Log = function(_s)
@@ -131,13 +135,24 @@ local Inside = function(_t, _x, _z, _y, _nMargin)
     _t.z < _z + c_nCellCm - _nMargin and math.abs(_t.y - _y) <= c_nHalfHeightCm - _nMargin
 end
 
--- Objects and fence posts in and around the cell.
+-- Objects and fence posts in and around the cell. Returns tObjs, tPosts, bTruncated.
 local Yielding_Objects = function(_x, _z, _y)
   local xc, zc = _x + c_nCellCm / 2, _z + c_nCellCm / 2
-  local tObjs = BuildSync.Yielding_ListNear(xc, _y, zc, 3600)
+  local tObjs, bTruncated = BuildSync.Yielding_ListNear(xc, _y, zc, c_nListRadiusCm)
+  if bTruncated then
+    return tObjs, {}, true
+  end
   local r = {x0 = _x / 100 - 2, x1 = (_x + c_nCellCm) / 100 + 2, z0 = _z / 100 - 2, z1 = (_z + c_nCellCm) / 100 + 2,
     y0 = (_y - c_nHalfHeightCm) / 100, y1 = (_y + c_nHalfHeightCm) / 100}
-  return tObjs, RegionSync.ListPosts(r)
+  return tObjs, RegionSync.ListPosts(r), false
+end
+
+local NoteTruncated = function(_sCell, _sSide)
+  s.nTruncatedSkips = s.nTruncatedSkips + 1
+  if not s.tTruncated[_sCell] then
+    s.tTruncated[_sCell] = true
+    Log("cell " .. _sCell .. " exceeded spatial query cap on " .. _sSide .. ", skipping digest compare")
+  end
 end
 
 -- ---- host ------------------------------------------------------------------------------------------------
@@ -158,14 +173,24 @@ local Job_SendDigest = function(_cx, _cz)
     return -- off the map
   end
   local y = math.floor(yGround * 100 + 0.5)
-  local tObjs, tPosts = Yielding_Objects(x, z, y)
+  local tObjs, tPosts, bTruncated = Yielding_Objects(x, z, y)
+  if bTruncated then
+    NoteTruncated(Key(_cx, _cz), "host")
+    return
+  end
   local o, f = {}, {}
-  for _, t in ipairs(tObjs) do
+  for i, t in ipairs(tObjs) do
     if Inside(t, x, z, y, 0) then
       table.insert(o, t.sName)
       table.insert(o, t.x)
       table.insert(o, t.y)
       table.insert(o, t.z)
+      if #o > c_nMaxObjects * 4 then
+        return -- dense cell exceeds wire budget; skip cleanly
+      end
+    end
+    if i % c_nComparePerFrame == 0 then
+      coroutine.yield()
     end
   end
   for _, t in ipairs(tPosts) do
@@ -260,28 +285,68 @@ local Differs = function(_sCell, _cx, _cz, _sWhat, _sDetail)
   Bridge.SendPacket(c_nSessionPacket, nil, {k = "session", op = "drift", cx = _cx, cz = _cz, w = _sWhat, first = sState == nil})
 end
 
--- Is there one of _tList (flat, _nStep fields per row, position at _nPos) within the tolerance?
-local Find = function(_list, _t, _nTol)
+-- Spatial hash grid for O(N + M) tolerance matching instead of quadratic O(N * M) scan (PERF-01).
+local BuildGrid = function(_list, _nTol)
+  local tGrid = {}
   for _, u in ipairs(_list) do
-    if u.sName == _t.sName and math.abs(u.x - _t.x) <= _nTol and math.abs(u.y - _t.y) <= _nTol and math.abs(u.z - _t.z) <= _nTol then
-      return true
+    local gx, gz = math.floor(u.x / _nTol), math.floor(u.z / _nTol)
+    local tCol = tGrid[gx]
+    if tCol == nil then
+      tCol = {}
+      tGrid[gx] = tCol
+    end
+    local tBucket = tCol[gz]
+    if tBucket == nil then
+      tBucket = {}
+      tCol[gz] = tBucket
+    end
+    tBucket[#tBucket + 1] = u
+  end
+  return tGrid
+end
+
+local FindInGrid = function(_tGrid, _t, _nTol)
+  local gx, gz = math.floor(_t.x / _nTol), math.floor(_t.z / _nTol)
+  for dx = -1, 1 do
+    local tCol = _tGrid[gx + dx]
+    if tCol ~= nil then
+      for dz = -1, 1 do
+        local tBucket = tCol[gz + dz]
+        if tBucket ~= nil then
+          for i = 1, #tBucket do
+            local u = tBucket[i]
+            if u.sName == _t.sName and math.abs(u.x - _t.x) <= _nTol and math.abs(u.y - _t.y) <= _nTol and
+                math.abs(u.z - _t.z) <= _nTol then
+              return true
+            end
+          end
+        end
+      end
     end
   end
   return false
 end
 
-local CompareLists = function(_tTheirs, _tOwn, _x, _z, _y, _nTol)
+local Yielding_CompareLists = function(_tTheirs, _tOwn, _x, _z, _y, _nTol)
+  local tOwnGrid = BuildGrid(_tOwn, _nTol)
+  local tTheirGrid = BuildGrid(_tTheirs, _nTol)
   local nMissing, nExtra, sExample = 0, 0, nil
-  for _, t in ipairs(_tTheirs) do
-    if Inside(t, _x, _z, _y, 0) and not Find(_tOwn, t, _nTol) then
+  for i, t in ipairs(_tTheirs) do
+    if Inside(t, _x, _z, _y, 0) and not FindInGrid(tOwnGrid, t, _nTol) then
       nMissing = nMissing + 1
       sExample = sExample or ("missing " .. tostring(t.sName) .. " at " .. t.x .. "," .. t.y .. "," .. t.z)
     end
+    if i % c_nComparePerFrame == 0 then
+      coroutine.yield()
+    end
   end
-  for _, t in ipairs(_tOwn) do
-    if Inside(t, _x, _z, _y, _nTol) and not Find(_tTheirs, t, _nTol) then
+  for i, t in ipairs(_tOwn) do
+    if Inside(t, _x, _z, _y, _nTol) and not FindInGrid(tTheirGrid, t, _nTol) then
       nExtra = nExtra + 1
       sExample = sExample or ("extra " .. tostring(t.sName) .. " at " .. t.x .. "," .. t.y .. "," .. t.z)
+    end
+    if i % c_nComparePerFrame == 0 then
+      coroutine.yield()
     end
   end
   return nMissing + nExtra, sExample
@@ -308,14 +373,23 @@ local Job_Compare = function(_d)
     return
   end
   local x, y, z = _d.x, _d.y, _d.z
-  local tObjs, tPosts = Yielding_Objects(x, z, y)
+  local cx, cz = math.floor(x // c_nCellCm), math.floor(z // c_nCellCm)
+  local sCell = Key(cx, cz)
+  local tObjs, tPosts, bTruncated = Yielding_Objects(x, z, y)
+  if bTruncated then
+    NoteTruncated(sCell, "guest")
+    return
+  end
   local tPath = Yielding_Paths(x, z, y, 1)
   if not Quiet() or CountsText(Bridge.GetBase()) ~= sBefore or CountsText(_d.b) ~= sBefore then
     return -- edits on their way: this cell comes again
   end
+  local nObjDiff, sObjDetail = Yielding_CompareLists(tTheirs, tObjs, x, z, y, c_nObjTolCm)
+  local nFenceDiff, sFenceDetail = Yielding_CompareLists(tTheirPosts, tPosts, x, z, y, c_nPostTolCm)
+  if not Quiet() or CountsText(Bridge.GetBase()) ~= sBefore or CountsText(_d.b) ~= sBefore then
+    return -- edits arrived while comparing
+  end
   s.nCompared = s.nCompared + 1
-  local cx, cz = math.floor(x // c_nCellCm), math.floor(z // c_nCellCm)
-  local sCell = Key(cx, cz)
   local Judge = function(_sWhat, _n, _sDetail)
     if _n > 0 then
       Differs(sCell, cx, cz, _sWhat, _n .. " (" .. tostring(_sDetail) .. ")")
@@ -323,8 +397,8 @@ local Job_Compare = function(_d)
       s.tBad[sCell .. ":" .. _sWhat] = nil
     end
   end
-  Judge("object", CompareLists(tTheirs, tObjs, x, z, y, c_nObjTolCm))
-  Judge("fence", CompareLists(tTheirPosts, tPosts, x, z, y, c_nPostTolCm))
+  Judge("object", nObjDiff, sObjDetail)
+  Judge("fence", nFenceDiff, sFenceDetail)
   local tWant, nPath = {}, 0
   for i = 0, c_nSamples - 1 do
     tWant[i] = {}
@@ -360,6 +434,7 @@ end
 
 DriftSync.Reset = function()
   s.tSkip = {}
+  s.tTruncated = {}
   s.tDue, s.tBad, s.tRepaired, s.tReports, s.worker, s.tRx = {}, {}, {}, {}, nil, nil
 end
 
@@ -384,7 +459,7 @@ DriftSync.ClearSkips = function()
 end
 
 DriftSync.Counts = function()
-  return s.nSent, s.nCompared
+  return s.nSent, s.nCompared, s.nTruncatedSkips
 end
 
 local NextCell = function()

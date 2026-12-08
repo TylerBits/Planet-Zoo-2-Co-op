@@ -84,6 +84,9 @@ local c_tMPCases = {
     nRadiusM = 36, bSplitMidX = true, bGroundSnap = true, nSpot = -1, nDxM = -110},
   -- BLD-09: scaled premade blueprint (1.4x) syncs uniform scale cleanly to the mirror (both positions and part scales).
   {sName = "mp_scaled_premade", sKind = "rotbp", bPremade = true, nScale = 1.4, nYaw = 0.65, nSpot = -2, nDxM = -110},
+  -- BLD-12: scenery-set placement creating embedded path chunks: one Ctrl+Z undoes BOTH scenery + path on sender & mirror,
+  -- and one Ctrl+Y redoes BOTH cleanly with zero duplicates or echo loops.
+  {sName = "mp_scenery_set_path_undo", sKind = "path", bUndo = true, bScenerySet = true, nSpot = -4, nDxM = -110},
 }
 local c_nPersistS = 10.0
 
@@ -359,14 +362,24 @@ local FinishPathUndoCase = function(_c)
   -- dab restore after undo gets that back to 2-3 cm, not to the 2 cm path-height tolerance.
   local bUndo = u.nHits == 0 and u.nChunks == 0 and u.nStray == 0 and u.nRefLeft == 0 and u.nGroundCm <= 3
   local bRedo = r.nChunks == _c.nRefChunks and r.nDiff == 0 and r.nStray == 0
+  local bSceneryOk = true
+  local sScenery = ""
+  if _c.tCase.bScenerySet then
+    bSceneryOk = (_c.nSceneryBefore or 0) >= 1 and (_c.nMirSceneryBefore or 0) >= 1 and
+      (u.nRefScenery or -1) == 0 and (u.nMirScenery or -1) == 0 and
+      (r.nRefScenery or 0) >= 1 and (r.nMirScenery or 0) >= 1
+    sScenery = string.format(" sceneryRef=%d->%d->%d sceneryMir=%d->%d->%d",
+      _c.nSceneryBefore or -1, u.nRefScenery or -1, r.nRefScenery or -1,
+      _c.nMirSceneryBefore or -1, u.nMirScenery or -1, r.nMirScenery or -1)
+  end
   local sDetail = string.format("undoHits=%d redoHits=%d redoDiff=%d strayAfterUndo=%d gridMaxDeltaCm=%d " ..
     "expRef=%s ref=%s apply=%s applyDiff=%d undoChunks=%s redoChunks=%s strayAfterRedo=%d mirror0=%d",
     u.nHits, r.nHits, r.nDiff, u.nStray, u.nGroundCm, tostring(s.nExpRef), tostring(_c.nRefChunks),
     tostring(f.nChunks), f.nDiff, tostring(u.nChunks), tostring(r.nChunks), r.nStray, _c.nMirHits0)
-  sDetail = sDetail .. " refLeftAfterUndo=" .. tostring(u.nRefLeft)
+  sDetail = sDetail .. " refLeftAfterUndo=" .. tostring(u.nRefLeft) .. sScenery
   local sMeasure = sDetail .. string.format(" applyStray=%d undoTimeout=%s redoTimeout=%s err=%s",
     f.nStray, tostring(u.bTimeout), tostring(r.bTimeout), tostring(_c.sUndoErr))
-  FinishMPCase(bRefOk and bEmpty0 and bApply and bUndo and bRedo and _c.sUndoErr == nil, sDetail, sMeasure)
+  FinishMPCase(bRefOk and bEmpty0 and bApply and bUndo and bRedo and bSceneryOk and _c.sUndoErr == nil, sDetail, sMeasure)
 end
 
 -- Bounded stability poll after undo/redo: the mirror's chunks, hits and terrain counters changed and then
@@ -386,6 +399,14 @@ local StepPathUndoRedo = function(_c)
   end
   local tNow = MeasureMirror(_c)
   tNow.bTimeout = not bStable
+  if _c.tCase.bScenerySet then
+    local Vector3 = require("Vector3")
+    local sp = api.world.GetWorldAPIs().spatial
+    local nFl = (sp.Flag_Scenery or 0) | (sp.Flag_NonStaticScenery or 0)
+    local tRefS = sp:SphereQuery(Vector3:new(_c.x + 11, _c.y, _c.z + 11), 3.0, nFl, 0, 64) or {}
+    local tMirS = sp:SphereQuery(Vector3:new(_c.x + c_nMirrorDxM + 11, _c.y, _c.z + 11), 3.0, nFl, 0, 64) or {}
+    tNow.nRefScenery, tNow.nMirScenery = #tRefS, #tMirS
+  end
   if _c.sPhase == "undo" then
     tNow.nGroundCm = GridMaxDelta(_c.tMirGround0, GroundGrid(_c.x + c_nMirrorDxM, _c.z))
     -- The player's own undo removes their path at home too: the reference area must lose exactly its path
@@ -1011,15 +1032,21 @@ local SceneryNear = function(_x, _y, _z, _nR)
       0, 8000) or {}) do
     local bOk, v = pcall(function() return tW.transform:CalculateWorldTransform(e):GetPos() end)
     if bOk and v ~= nil then
-      local nSc = 1.0
+      local nSc, sPartName = 1.0, ""
       pcall(function()
         local pid = tW.scenery_puppets and tW.scenery_puppets:EntityIDToPlacementID(e) or nil
-        local tSc = pid ~= nil and tW.scenery and tW.scenery:GetPartScaleData(pid) or nil
-        if type(tSc) == "table" and type(tSc.nScale) == "number" then
-          nSc = tSc.nScale
+        if pid ~= nil and tW.scenery ~= nil then
+          local tSc = tW.scenery.GetPartScaleData and tW.scenery:GetPartScaleData(pid) or nil
+          if type(tSc) == "table" and type(tSc.nScale) == "number" then
+            nSc = tSc.nScale
+          end
+          local sNm = tW.scenery.GetPartName and tW.scenery:GetPartName(pid) or nil
+          if type(sNm) == "string" then
+            sPartName = sNm
+          end
         end
       end)
-      table.insert(tOut, {v:GetX() * 100, v:GetY() * 100, v:GetZ() * 100, nSc})
+      table.insert(tOut, {v:GetX() * 100, v:GetY() * 100, v:GetZ() * 100, nSc, sPartName})
     end
   end
   return tOut
@@ -1359,30 +1386,57 @@ local StepRotatedCase = function(_c)
       tOrig, tCopy = FilterSide(tOrig, false), FilterSide(tCopy, true)
     end
   end
-  -- Each original part, shifted east, to its nearest copy part; the worst miss, mean miss, and worst scale miss.
+  -- 1-to-1 matching: each original part (shifted east) to its best unused copy part, breaking distance ties
+  -- (coincident/stacked parts at the same XYZ) by prefab name and closest scale (BLD-09 follow-up).
   local nWorst, nSum, nWorstSc, nMaxSc = 0, 0, 0, 0
+  local tUsed = {}
+  local sWorstPair = ""
   for _, a in ipairs(tOrig) do
-    local nBest, nBestScDiff = math.huge, 0
-    for _, b in ipairs(tCopy) do
-      local dx, dy, dz = a[1] + c_nMirrorDxM * 100 - b[1], a[2] - b[2], a[3] - b[3]
-      local d2 = dx * dx + dy * dy + dz * dz
-      if d2 < nBest then
-        nBest = d2
-        nBestScDiff = math.abs((a[4] or 1) - (b[4] or 1))
+    local nBest, nBestScDiff, nBestIdx, bBestSameName = math.huge, math.huge, nil, false
+    local sAName = a[5] or ""
+    for j, b in ipairs(tCopy) do
+      if not tUsed[j] then
+        local dx, dy, dz = a[1] + c_nMirrorDxM * 100 - b[1], a[2] - b[2], a[3] - b[3]
+        local d2 = dx * dx + dy * dy + dz * dz
+        local nScDiff = math.abs((a[4] or 1) - (b[4] or 1))
+        local bSameName = sAName ~= "" and sAName == (b[5] or "")
+        local bBetter = false
+        if d2 < nBest - 1.0 then
+          bBetter = true
+        elseif math.abs(d2 - nBest) <= 1.0 then
+          if bSameName ~= bBestSameName then
+            bBetter = bSameName
+          elseif nScDiff < nBestScDiff - 1e-4 then
+            bBetter = true
+          elseif math.abs(nScDiff - nBestScDiff) <= 1e-4 and d2 < nBest then
+            bBetter = true
+          end
+        end
+        if bBetter then
+          nBest, nBestScDiff, nBestIdx, bBestSameName = d2, nScDiff, j, bSameName
+        end
       end
+    end
+    if nBestIdx ~= nil then
+      tUsed[nBestIdx] = true
     end
     nBest = math.sqrt(nBest)
     nWorst, nSum = math.max(nWorst, nBest), nSum + nBest
-    nWorstSc = math.max(nWorstSc, nBestScDiff)
+    if nBestScDiff > nWorstSc then
+      nWorstSc = nBestScDiff
+      local bHit = nBestIdx ~= nil and tCopy[nBestIdx] or nil
+      sWorstPair = bHit and string.format(" worstScPair=(%s:%.3f vs %s:%.3f d=%.1fcm)",
+        tostring(sAName), a[4] or 1, tostring(bHit[5] or ""), bHit[4] or 1, nBest) or ""
+    end
     nMaxSc = math.max(nMaxSc, a[4] or 1)
   end
   local nMean = #tOrig > 0 and nSum / #tOrig or -1
-  local bScaleOk = _c.tCase.nScale == nil or (nWorstSc <= 0.03 and nMaxSc > 1.05)
+  local bScaleOk = (not _c.tCase.bPremade or nWorstSc <= 0.03) and (_c.tCase.nScale == nil or nMaxSc > 1.05)
   FinishMPCase(_c.sPlaced == "true" and #tOrig > 0 and #tCopy == #tOrig and nWorst <= c_nRotTolCm and bScaleOk,
-    string.format("placed=%s premade=%s sentPremade=%d sent=%d applied=%s parts=%d copy=%d worstMissCm=%.1f meanMissCm=%.1f maxSc=%.2f scDiff=%.3f tol=%d t=%.1fs",
+    string.format("placed=%s premade=%s sentPremade=%d sent=%d applied=%s parts=%d copy=%d worstMissCm=%.1f meanMissCm=%.1f maxSc=%.2f scDiff=%.3f tol=%d t=%.1fs%s",
       tostring(_c.sPlaced), tostring(_c.nPremade), Stat("sent premade=(%d+)") - _c.nPre0, Stat("sent group=(%d+)") - _c.nSent0,
       tostring(bApplied), #tOrig, #tCopy, nWorst, nMean, nMaxSc, nWorstSc,
-      c_nRotTolCm, _c.nT))
+      c_nRotTolCm, _c.nT, nWorstSc > 0.03 and sWorstPair or ""))
 end
 
 -- mp_group_move (Item 1): the player's own aquarium group (synced whole, as mp_rotated_blueprint places it, yaw 0) is
@@ -1554,6 +1608,9 @@ local StepMPCase = function()
       return
     end
     if tCase.sKind == "path" then
+      c.x = c.x + (tCase.nDxM or 0)
+      c.y = RaycastGroundY(c.x, c.z, 0)
+      nX, nY = math.floor(c.x * 100 + 0.5), math.floor(c.y * 100 + 0.5)
       -- Reference copy at P (stands in for the player's own path); sent for real once it settled.
       c.rRef = {x0 = c.x - 15, y0 = c.y - 3, z0 = c.z - 15, x1 = c.x + 15, y1 = c.y + 6, z1 = c.z + 15}
       c.rProbe = {x0 = c.x - c_nProbeHalfM, y0 = c.rRef.y0, z0 = c.z - c_nProbeHalfM, x1 = c.x + c_nProbeHalfM,
@@ -1614,11 +1671,46 @@ local StepMPCase = function()
       c.tCnt0 = PersistCounters()
       Bridge.SetLoopback(true)
       c.fnSetRouteFlags()
+      if tCase.bScenerySet then
+        -- Place a real scenery item at (c.x, c.y, c.z) so BuildSync journals a scenery ops entry AND records
+        -- s.tMoved right on top of the embedded path, exercising the BLD-12 scenery-set follow-up undo/redo path.
+        local Vector3, TransformQ, Quaternion = require("Vector3"), require("TransformQ"), require("Quaternion")
+        local SceneryEditHelper = require("Editors.Scenery.SceneryEditHelper")
+        local BaseEditMode = require("Editors.Shared.BaseEditMode")
+        local mode = api.world.GetWorldAPIs().ModeHelperComponent:GetCurrentMode(BaseEditMode.GetModeHelperEntity())
+        if mode ~= nil and mode.RequestUndoOperation ~= nil then
+          mode:RequestUndoOperation(function(clh)
+            local mo = SceneryEditHelper.Yielding_CreateNewPart_Scenery(clh, "en_melon")
+            mo:SetTransform(TransformQ.FromOrPos(Quaternion.Identity, Vector3:new(c.x + 11, c.y, c.z + 11)), {})
+          end, true, function() end)
+          pcall(function()
+            local EmptyEditMode = require("Editors.Shared.EmptyEditMode")
+            if mode.Run == EmptyEditMode.Run then mode:PerformRequestedChange() end
+          end)
+        end
+        c.sPhase = "set_scenery"
+        ResetCaseClock(c)
+        return
+      end
       RegionSync.TestSendPath(c.rRef)
       c.sPhase = "wait"
       ResetCaseClock(c)
     elseif c.nT >= 15.0 then
       FinishMPCase(false, "reference path never applied expRef=" .. tostring(s.nExpRef))
+    end
+    return
+  end
+  if c.sPhase == "set_scenery" then
+    local Vector3 = require("Vector3")
+    local sp = api.world.GetWorldAPIs().spatial
+    local nFl = (sp.Flag_Scenery or 0) | (sp.Flag_NonStaticScenery or 0)
+    local nRefS = #(sp:SphereQuery(Vector3:new(c.x + 11, c.y, c.z + 11), 3.0, nFl, 0, 64) or {})
+    local nMirS = #(sp:SphereQuery(Vector3:new(c.x + c_nMirrorDxM + 11, c.y, c.z + 11), 3.0, nFl, 0, 64) or {})
+    if (nRefS >= 1 and nMirS >= 1 and BuildSync.IsIdle()) or c.nT >= 10.0 then
+      c.nSceneryBefore, c.nMirSceneryBefore = nRefS, nMirS
+      RegionSync.TestSendPath(c.rRef)
+      c.sPhase = "wait"
+      ResetCaseClock(c)
     end
     return
   end

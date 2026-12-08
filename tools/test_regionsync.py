@@ -482,6 +482,98 @@ receivers.MsgType_SpatialVolumeChangedMessage[1]({{sType = "SpatialDatabase", nF
   vAABBMin = vec(135, 41.5, -165), vAABBMax = vec(145, 42.2, -155)}})
 tick(30)
 assert(#packets == nPktBeforeElev, "BLD-08: reseated path echoed back as a new local path edit:\n" .. dump())
+-- 9) PERF-01: RegionSync.OnSpatialChanged O(1) bitmask early-out before reading vAABBMin/vAABBMax
+local nVecReads = 0
+local trackedVec = function(x, y, z)
+  return {
+    GetX = function() nVecReads = nVecReads + 1 return x end,
+    GetY = function() nVecReads = nVecReads + 1 return y end,
+    GetZ = function() nVecReads = nVecReads + 1 return z end,
+  }
+end
+local tNoise = {}
+for i = 1, 200 do
+  tNoise[i] = {sType = "SpatialDatabase", nFlags = 0x100, vAABBMin = trackedVec(i, 0, i), vAABBMax = trackedVec(i + 1, 1, i + 1)}
+end
+for _, fn in ipairs(receivers.MsgType_SpatialVolumeChangedMessage) do
+  fn(tNoise)
+end
+assert(nVecReads == 0, "PERF-01: OnSpatialChanged read AABB vectors " .. nVecReads .. " times for non-path/non-fence SpatialDatabase messages")
+-- 10) BLD-12: premade scenery set with embedded path chunks: no duplicate path packet on place,
+--     but Ctrl+Z removes embedded path (and broadcasts) and Ctrl+Y restores it (and broadcasts).
+for _ = 1, 15 do tick(1) end
+local nPktPreSet0 = #packets
+local moSet = {GetTransform = function() return {GetPosition = function() return vec(80, 0, 3) end,
+  GetOrientation = function() return {ToYawPitchRoll = function() return vec(0, 0, 0) end} end} end}
+boxes[11] = {vec(79, 0, 1), vec(83, 0.2, 5)}
+queryResult[FLAG_PATH] = {}
+BuildSync.NotePremadeCommit({blueprintID = 107}, moSet)
+-- Premade creates embedded path chunk 11 while inside premade quiet window
+queryResult[FLAG_PATH] = {11}
+spatial(FLAG_PATH, 79, 83)
+BuildSync.SendPremade()
+tick(25)
+-- Must NOT have sent a separate path packet on initial premade placement (premade travels whole as k="bp")
+local nPathOnPlace = 0
+for i = nPktPreSet0 + 1, #packets do
+  if packets[i].n == 0x22 and packets[i].d.k == "path" then nPathOnPlace = nPathOnPlace + 1 end
+end
+assert(nPathOnPlace == 0, "BLD-12: premade embedded path sent duplicate path packet on initial place:\n" .. dump())
+-- Now press Ctrl+Z -> must remove the embedded path locally AND broadcast path update (n = 0)
+local nPktUndo0 = #packets
+calls = {}
+local savedUndoDel = api.undo.CommitPreview
+api.undo.CommitPreview = function()
+  queryResult[FLAG_PATH] = {}
+  return savedUndoDel()
+end
+BuildSync.HandleUndoRedo(true)
+tick(25)
+api.undo.CommitPreview = savedUndoDel
+local bSentUndoPath = false
+for i = nPktUndo0 + 1, #packets do
+  if packets[i].n == 0x22 and packets[i].d.k == "path" then bSentUndoPath = true end
+end
+assert(bSentUndoPath and count("StartDeletePathVolumeChunks") >= 1,
+  "BLD-12: Ctrl+Z on premade scenery set did not undo/broadcast embedded path:\n" .. dump())
+-- Press Ctrl+Y -> must restore the embedded path locally AND broadcast path update
+local nPktRedo0 = #packets
+calls = {}
+local savedRedoAdd = api.undo.CommitPreview
+api.undo.CommitPreview = function()
+  queryResult[FLAG_PATH] = {11}
+  return savedRedoAdd()
+end
+BuildSync.HandleUndoRedo(false)
+tick(25)
+api.undo.CommitPreview = savedRedoAdd
+local bSentRedoPath = false
+for i = nPktRedo0 + 1, #packets do
+  if packets[i].n == 0x22 and packets[i].d.k == "path" then bSentRedoPath = true end
+end
+assert(bSentRedoPath and count("LoadBlueprintFromFile") >= 1,
+  "BLD-12: Ctrl+Y on premade scenery set did not redo/broadcast embedded path:\n" .. dump())
+-- 11) BLD-12: fast Ctrl+Z before c_nQuiet expires flushes pending path edit and undoes IT cleanly
+for _ = 1, 15 do tick(1) end
+queryResult[FLAG_PATH] = {11}
+boxes[11] = {vec(9, 0, 1), vec(13, 0.2, 5)}
+spatial(FLAG_PATH, 9, 13)
+tick(1) -- only 0.1 s elapsed: STILL inside c_nQuiet (0.6 s), s.tAcc.path has NOT flushed yet!
+local nFastUndoPkt0 = #packets
+calls = {}
+local savedFastDel = api.undo.CommitPreview
+api.undo.CommitPreview = function()
+  queryResult[FLAG_PATH] = {}
+  return savedFastDel()
+end
+BuildSync.HandleUndoRedo(true)
+tick(25)
+api.undo.CommitPreview = savedFastDel
+local bFastUndoSent = false
+for i = nFastUndoPkt0 + 1, #packets do
+  if packets[i].n == 0x22 and packets[i].d.k == "path" and packets[i].d.n == 0 then bFastUndoSent = true end
+end
+assert(bFastUndoSent, "BLD-12: fast Ctrl+Z while path was still in s.tAcc did not flush & undo that path:\n" .. dump())
 assert(not has("job failed") and not has("error"), dump())
 return "ok: " .. BuildSync.Summary()
 """

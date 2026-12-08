@@ -137,6 +137,21 @@ Plan.Register = function(ctx)
       if nT >= 2.0 then
         local bTag, sTag = Tag()
         Record("gr_nametag_context_rebuild", gr.bCleared and bTag, "native clear=" .. tostring(gr.bCleared) .. " " .. sTag)
+        -- PERF-01 quantitative perf gate: zero legacy SpatialDatabase probe callbacks on BuildSync,
+        -- zero false-positive DriftSync storms, and sub-millisecond DriftSync per-frame Update cost.
+        local BuildSync = require("PZ2Coop.BuildSync")
+        local DriftSync = require("PZ2Coop.DriftSync")
+        local nSpatialVol = tonumber(string.match(BuildSync.Summary(), "volume SpatialDatabase=(%d+)") or "0") or 0
+        local tm = api.time
+        local nT0 = tm.GetPerformanceTimer()
+        for _ = 1, 60 do
+          DriftSync.Update(0.016)
+        end
+        local nDriftUs = tm.PerformanceTimeToMilliseconds(tm.DiffPerformanceTimers(tm.GetPerformanceTimer(), nT0)) * 1000 / 60
+        local nSent, nComp, nTrunc = DriftSync.Counts()
+        Record("gr_perf_budget", nSpatialVol == 0 and nDriftUs <= 500.0, string.format(
+          "spatialVol=%d driftUsPerFrame=%.1f driftSent=%d driftComp=%d driftTrunc=%d",
+          nSpatialVol, nDriftUs, nSent or 0, nComp or 0, nTrunc or 0))
         Finish()
       end
     elseif nT >= c_nSettle then
