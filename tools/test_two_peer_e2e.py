@@ -392,6 +392,12 @@ local stubs = {
   Quaternion = {Identity = {yaw = 0}, FromYawPitchRoll = function(v) return {yaw = v:GetX()} end},
   ["Environment.ModuleMutators"] = {Manager = function() return function(m) return m end end},
   ["Editors.Scenery.SceneryEditHelper"] = {},
+  ["Editors.Scenery.Utils.SceneryUtils"] = {SetInitialBoundingBoxPlacement = function() end},
+  ["Editors.Blueprint.BlueprintPlacementMode"] = {
+    Init = function() end, Shutdown = function() end,
+    OnTryCommitCheck = function() end, OnFailedCommit = function() end, FeaturePlaced = function() end,
+    _GetBlueprintFileFromDatabase = function(_, id) return id == 42 and "/run/Blueprints/Test42.bp" or nil end,
+  },
   ["Editors.Shared.BaseUIMode"] = {GetModeHelperEntity = function() return 1 end, SetNewMode = function() end},
   ["Editors.Shared.BaseEditMode"] = {GetModeHelperEntity = function() return 1 end, SetNewMode = function() end},
   ["Editors.Staff.StaffPlacementMode"] = StaffPlacementMode,
@@ -964,7 +970,208 @@ def main() -> int:
         f"NET-03: reused DarwinEnvironment Activate did not send guest_ready: {n3_out}"
     )
 
-    print("ok: two-peer E2E (handshake+ver-mismatch, reconnect, scenarios, saveguard, host-exit kick, host-to-menu kick, guest-resync ANI-02, menu-rejoin NET-03, speed+ToD, guest speed request, rep, avatars+emotes+props 0x12, water 0x22, staff+research+exhibit 0x30, notifications, Franchise lockout)")
+    # 12. Phase 2B E2E: BLD-05 concurrent MultiFeatureMove + peer build nearby, and BLD-09 scaled blueprint Host <-> Guest
+    b_host = make_peer("host", "TM")
+    b_guest = make_peer("client", "AF")
+    for peer, role in ((b_host, "host"), (b_guest, "client")):
+        peer.globals().deliverEvent(py_to_lua(peer, {"event": "status", "role": role, "connected": True,
+                                                     "partner_name": "P", "partner_id": "1"}))
+        peer.globals().deliverEvent(py_to_lua(peer, {"event": "players", "self": 0 if role == "host" else 1,
+                                                     "list": [{"slot": 0, "role": "host", "id": "111", "name": "H"},
+                                                              {"slot": 1, "role": "builder", "id": "222", "name": "G"}]}))
+        peer.globals().deliverEvent(py_to_lua(peer, {"event": "peer_connected", "slot": 1 if role == "host" else 0,
+                                                     "id": "222" if role == "host" else "111", "name": "P"}))
+        peer.execute(r"""
+          local function vec3(x, y, z)
+            return {GetX = function() return x end, GetY = function() return y end, GetZ = function() return z end}
+          end
+          local tW = api.world.GetWorldAPIs()
+          state.parts = {[701] = {name = "Bench_Concurrent", pos = vec3(50, 0, 50), sc = 1.0}}
+          state.previewing = false
+          state.editorRuns = 0
+          state.appliedPreScales = {}
+          state.createdParts = {}
+          state.deletedParts = {}
+          state.editMode = {
+            sSubMode = nil,
+            HasRequestedChange = function() return false end,
+            RequestUndoOperation = function(_, fn, _, post)
+              state.editorRuns = state.editorRuns + 1
+              fn(tW.editors:CreateUndoOperationsHierarchy())
+              if post then post() end
+              return true
+            end,
+          }
+          tW.ModeHelperComponent.GetCurrentMode = function() return state.editMode end
+          tW.placement.GetPartResourceName = function(_, id) return state.parts[id] and state.parts[id].name end
+          tW.scenery_puppets = {
+            PlacementIDToEntityID = function(_, id) return state.parts[id] and id + 10000 or nil end,
+            EntityIDToPlacementID = function(_, e) return (e and state.parts[e - 10000]) and (e - 10000) or nil end,
+          }
+          tW.scenery = {
+            GetPartScaleData = function(_, id) return state.parts[id] and {nScale = state.parts[id].sc} or nil end,
+          }
+          local origCalc = tW.transform.CalculateWorldTransform
+          tW.transform.CalculateWorldTransform = function(self, id)
+            local p = state.parts[id - 10000]
+            if p then
+              return {GetPos = function() return p.pos end, GetOr = function() return {ToYawPitchRoll = function() return vec3(0, 0, 0) end} end}
+            end
+            return origCalc(self, id)
+          end
+          tW.spatial.Flag_Scenery = 4
+          tW.spatial.Flag_Enrichment = 16
+          local origSphere = tW.spatial.SphereQuery
+          tW.spatial.SphereQuery = function(self, vPos, r, nFlag)
+            if nFlag == 4 or nFlag == 16 then
+              local hits = {}
+              for id, p in pairs(state.parts) do
+                local dx, dy, dz = p.pos:GetX() - vPos:GetX(), p.pos:GetY() - vPos:GetY(), p.pos:GetZ() - vPos:GetZ()
+                if dx*dx + dy*dy + dz*dz <= r*r then table.insert(hits, id + 10000) end
+              end
+              return hits
+            end
+            return origSphere(self, vPos, r, nFlag)
+          end
+          tW.gameterrain.SetTerrainEditOpCollisionFlags = function() end
+          tW.gameterrain.SetTerrainEditOpGridRenderingEnabled = function() end
+          tW.gameterrain.ClearPreviewRenderGeometry = function() end
+          tW.voxelterrain.GetPrimaryVoxelTerrainEntityID = function() return 1 end
+          local hMT = {}
+          hMT.__index = hMT
+          hMT.EditExistingPart = function() return {} end
+          hMT.DestroyExistingPart = function() return {} end
+          hMT.GetFullUndoChangeList = function() return {} end
+          hMT.GetTerrainEditOperation = function() return {} end
+          hMT.IsLoadedBlueprintReadyForEditing = function() return true end
+          hMT.SetPerformTerrainModificationsModifyVolumes = function() end
+          hMT.BeginVolumeModificationsBlock = function() end
+          hMT.EndVolumeModificationsBlock = function() end
+          hMT.AddBlueprintToCompositeObject = function() end
+          hMT.CreateCompositeObject = function()
+            return {
+              CompositeAlignmentType_ItemAligned = 1,
+              CompositeAlignmentType_HabitatGate = 7,
+              ContainsHabitatBoundary = function() return false end,
+              DecayCompositeAlignmentType = function() end,
+              SetCompositeOriginToOBBCentre = function() end,
+              AlignCompositeRotation = function() end,
+              GetFlattenTerrainToggleState = function() return 2 end,
+              CanScale = function() return true end,
+              SetTransform = function() end,
+              SetScale = function(_, sc) table.insert(state.appliedPreScales, sc) end,
+              Destroy = function() end,
+            }
+          end
+          tW.editors.CreateUndoOperationsHierarchy = function() return setmetatable({}, hMT) end
+          tW.editors.FlattenTerrain_LockedNeverFlatten = 1
+          tW.editors.TerrainActionType_PathJoinPartFlatten = 3
+          tW.editors.TerrainActionType_None = 0
+          tW.editors.SetTerrainActionOnMoveObject = function() end
+          local rawUndo = getmetatable(api.undo).__index
+          rawUndo.IsPreviewingChangeList = function() return state.previewing end
+          rawUndo.GetCommitFailReasons = function() return {} end
+          local LSM = api.game.GetEnvironment():RequireInterface("Interfaces.IParkLoadSaveManager")
+          LSM.LoadBlueprintFromFile = function() return true end
+          local SEH = require("Editors.Scenery.SceneryEditHelper")
+          SEH.Yielding_CreateNewPart_Scenery = function(_, name)
+            local rec = {name = name, scale = 1.0}
+            table.insert(state.createdParts, rec)
+            return {SetTransform = function(_, t) rec.pos = t.pos end, SetScale = function(_, sc) rec.scale = sc end}
+          end
+          SEH.NonYielding_AddPartToDestroyIntoCompositeObject = function(_, _, id)
+            table.insert(state.deletedParts, id)
+            state.parts[id] = nil
+          end
+          local BuildSync = require("PZ2Coop.BuildSync")
+          BuildSync.Uninstall()
+          state.partCommitReceivers = {}
+          local origReg = api.messaging.RegisterReceiver
+          api.messaging.RegisterReceiver = function(n, fn)
+            if n == "MsgType_PlacementPartCommittedMessage" then
+              table.insert(state.partCommitReceivers, fn)
+            end
+            return origReg(n, fn)
+          end
+          BuildSync.Install(function() end)
+          api.messaging.RegisterReceiver = origReg
+        """)
+    pump_wire(b_host, b_guest, rounds=8)
+    # Seed bench 701 as known on Host, then start active MultiFeatureMove on Host while Guest builds nearby!
+    b_host.execute(r"""
+      local tW = api.world.GetWorldAPIs()
+      local BuildSync = require("PZ2Coop.BuildSync")
+      -- Seed bench 701 as known before moving
+      for _, fn in ipairs(state.partCommitReceivers) do fn({{nPlacementPartID = 701}}) end
+      BuildSync.Update(0.1, false)
+      local h = tW.editors:CreateUndoOperationsHierarchy()
+      h:EditExistingPart(701)
+      state.editMode.sSubMode = "Move"
+      state.previewing = true
+      state.runsAtMoveStart = state.editorRuns
+    """)
+    # Guest places a nearby decoration 5 m away while Host is mid-move
+    b_guest.execute(r"""
+      local function vec3(x, y, z)
+        return {GetX = function() return x end, GetY = function() return y end, GetZ = function() return z end}
+      end
+      state.parts[801] = {name = "Lamp_GuestNear", pos = vec3(55, 0, 50), sc = 1.0}
+      for _, fn in ipairs(state.partCommitReceivers) do fn({{nPlacementPartID = 801}}) end
+    """)
+    pump_wire(b_host, b_guest, rounds=12)
+    assert b_host.globals().state["editorRuns"] == b_host.globals().state["runsAtMoveStart"], (
+        "BLD-05 E2E: Guest nearby build interrupted Host's active MultiFeatureMove!"
+    )
+    # Host finishes move to (53, 0, 50)
+    b_host.execute(r"""
+      local function vec3(x, y, z)
+        return {GetX = function() return x end, GetY = function() return y end, GetZ = function() return z end}
+      end
+      state.previewing = false
+      state.editMode.sSubMode = nil
+      state.parts[701].pos = vec3(53, 0, 50)
+      for _, fn in ipairs(state.partCommitReceivers) do fn({{nPlacementPartID = 701}}) end
+    """)
+    sent_bh, sent_bg = pump_wire(b_host, b_guest, rounds=25)
+    assert any(t == 0x21 and d.get("n") == "Bench_Concurrent" and d.get("mv") is not None for t, _, d in sent_bh), (
+        f"BLD-05 E2E: Host move delete was not sent: {sent_bh}"
+    )
+    assert any(t == 0x20 and d.get("n") == "Bench_Concurrent" and d.get("x") == 5300 for t, _, d in sent_bh), (
+        f"BLD-05 E2E: Host move place was not sent: {sent_bh}"
+    )
+    host_created = lua_to_py(b_host.globals().state["createdParts"])
+    guest_created = lua_to_py(b_guest.globals().state["createdParts"])
+    assert any(p.get("name") == "Lamp_GuestNear" for p in host_created), (
+        f"BLD-05 E2E: Guest's queued nearby build never applied on Host after move: {host_created}"
+    )
+    assert any(p.get("name") == "Bench_Concurrent" for p in guest_created), (
+        f"BLD-05 E2E: Host's moved bench never applied on Guest: {guest_created}"
+    )
+    # BLD-09 E2E: Scaled premade blueprint Host -> Guest AND Guest -> Host
+    for sender, receiver, sc_val, label in ((b_host, b_guest, 1.5, "Host->Guest"), (b_guest, b_host, 0.75, "Guest->Host")):
+        sender.execute(f"""
+          local function vec3(x, y, z)
+            return {{GetX = function() return x end, GetY = function() return y end, GetZ = function() return z end}}
+          end
+          local BuildSync = require("PZ2Coop.BuildSync")
+          local mo = {{
+            GetTransform = function() return {{
+              GetPosition = function() return vec3(90, 0, 90) end,
+              GetOrientation = function() return {{ToYawPitchRoll = function() return vec3(0.5, 0, 0) end}} end,
+            }} end,
+            GetScale = function() return {sc_val} end,
+            GetFlattenTerrainToggleState = function() return 2 end,
+          }}
+          BuildSync.NotePremadeCommit({{blueprintID = 42}}, mo)
+          BuildSync.SendPremade()
+        """)
+        pump_wire(b_host, b_guest, rounds=15)
+        applied_scales = lua_to_py(receiver.globals().state["appliedPreScales"])
+        assert any(abs(v - sc_val) < 0.001 for v in applied_scales), (
+            f"BLD-09 E2E ({label}): scaled premade ({sc_val}) not applied on receiver: {applied_scales}"
+        )
+
+    print("ok: two-peer E2E (handshake+ver-mismatch, reconnect, scenarios, saveguard, host-exit kick, host-to-menu kick, guest-resync ANI-02, menu-rejoin NET-03, concurrent-move BLD-05, blueprint-scale BLD-09, speed+ToD, guest speed request, rep, avatars+emotes+props 0x12, water 0x22, staff+research+exhibit 0x30, notifications, Franchise lockout)")
     return 0
 
 

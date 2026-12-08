@@ -342,39 +342,43 @@ window.STATUS={
     },
     {
      "feature": "Paths: draw / extend / demolish + ground height/action (tg/ta)",
-     "state": "Live 2-PC",
+     "state": "Live 2-PC / Solo",
      "kind": "w",
-     "pct": 95,
+     "pct": 96,
      "note": "Verified in Beta 0.5 2-PC (paths sync accurately); G1 (0.5.1): path, scenery, shop, aquarium group, terrain pit, lake and closed habitat all still stand 10 s later...",
      "done": [
       "Verified between two real Steam PCs.",
+      "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
       "Verified in Beta 0.5 2-PC (paths sync accurately).",
-      "G1 (0.5.1): path, scenery, shop, aquarium group, terrain pit, lake and closed habitat all still stand 10 s later at 350 ms simulated lag, path re-places 0.07/s (mirror_place / build_water cold, solo)."
+      "G1 (0.5.1): path, scenery, shop, aquarium group, terrain pit, lake and closed habitat all still stand 10 s later at 350 ms simulated lag, path re-places 0.07/s (mirror_place / build_water cold, solo).",
+      "Phase 2B (BLD-08): tightened MeasurePathDy from ±25 m to ±3 m with centroid filtering, added a 250 cm sanity clamp in CorrectPathHeight, and expanded IgnoreArea (bOwn=true) over shifted reseat Y bounds (test_regionsync elevated dy=-2683 cm regression + cold mirror_place 25/25 PASS)."
      ],
      "left": [
-      "Ground-height match (tg/ta) & demolish/undo edge cases need 2-PC confirmation."
+      "Elevated 2-PC & demolish/undo edge cases need 2-PC confirmation."
      ],
      "full": "Paths: draw / extend / demolish + ground height/action (tg/ta)",
-     "fullstate": "Live 2-PC"
+     "fullstate": "Live 2-PC / Solo"
     },
     {
      "feature": "Building groups, floors, walls & blueprints",
-     "state": "Live 2-PC",
+     "state": "Live 2-PC / Solo",
      "kind": "w",
-     "pct": 90,
-     "note": "Core works in 2-PC; P0 roof-delete fix (vanilla group teardown, refund vPos fixed",
+     "pct": 93,
+     "note": "Core works in 2-PC; P0 roof-delete fix passed solo mp_aquarium_delete_exact",
      "done": [
       "Verified between two real Steam PCs.",
+      "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
       "Core works in 2-PC.",
-      "P0 roof-delete fix (vanilla group teardown, refund vPos fixed.",
-      "A group placed turned 37 deg keeps its rotation on the friend's side (mp_rotated_blueprint: 688 parts, worst miss 1.0 cm), live solo 2026-12-05."
+      "P0 roof-delete fix passed solo mp_aquarium_delete_exact.",
+      "Rotated blueprint (mp_rotated_blueprint: 688 parts, worst miss 1.0 cm) passed live solo.",
+      "Phase 2B (BLD-05 & BLD-09): remote jobs now wait while a local move preview is active (IsLocalMoveActive) and protect local tPre commits during remote grace windows (test_buildsync, test_two_peer_e2e, build_queue, mirror_place PASS).",
+      "GroupKey tracks member scales (gsc/gscSum) so scaled groups re-save instead of downgrading to gmove, and Job_ApplyPlace/Job_ApplyGroupMove apply uniform sc."
      ],
      "left": [
-      "Delete takes only a group of the sender's size + member count, no duplicate house) passed solo mp_aquarium_delete_exact, needs 2-PC re-check.",
-      "Delete/move edge cases & BLD-05 need 2-PC re-check."
+      "Needs 2-PC re-check."
      ],
-     "full": "Building groups, floors, walls & blueprints (place / move / delete, 0 cm drift)",
-     "fullstate": "Live 2-PC"
+     "full": "Building groups, floors, walls & blueprints (place / move / scale / delete, 0 cm drift)",
+     "fullstate": "Live 2-PC / Solo"
     },
     {
      "feature": "Single scenery pieces",
@@ -465,21 +469,22 @@ window.STATUS={
      "fullstate": "Live Solo"
     },
     {
-     "feature": "Premade game-DB blueprints sent whole",
+     "feature": "Premade game-DB blueprints sent whole — incl. rotated habitats, aviaries & unifor...",
      "state": "Live Solo",
      "kind": "b",
-     "pct": 80,
-     "note": "Fixes aviary duplication/net bugs; P1-B a premade placed turned 37 deg lands exactly on the friend's side (mp_rotated_premade: 711 parts, worst miss 0.0 cm), live...",
+     "pct": 92,
+     "note": "Fixes aviary duplication/net bugs; P1-B rotated scenery premade (mp_rotated_premade: 711 parts, worst miss 0.0 cm) passed live solo",
      "done": [
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
       "Fixes aviary duplication/net bugs.",
-      "P1-B a premade placed turned 37 deg lands exactly on the friend's side (mp_rotated_premade: 711 parts, worst miss 0.0 cm), live solo 2026-12-05."
+      "P1-B rotated scenery premade (mp_rotated_premade: 711 parts, worst miss 0.0 cm) passed live solo.",
+      "Phase 2B (BLD-09, BLD-10, BLD-11): matches vanilla CompositeAlignmentType_HabitatGate on habitat premades + dcx/dcy/dcz control-box check, captures/applies uniform sc & sender flatten flag fl, relaxes terrain collision flags + post-preview SetTransform + bTerrainEditFailed fallback, and expands OpenPremade to 35 m min half-extent for habitats so outer rocks/perches never leak (mirror_place cold PASS: mp_rotated_aviary_premade ID 11104 164/164 parts worstMissCm=0.4, mp_scaled_premade ID 121 22/22 parts worstMissCm=0.0 scDiff=0.000)."
      ],
      "left": [
       "Confirm between two real Steam PCs.",
-      "The play-test misalignment (P1-B bug 2) is not reproduced on flat ground and needs the blueprint name + ground from the next 2-PC test."
+      "Needs 2-PC check."
      ],
-     "full": "Premade game-DB blueprints sent whole (0x20 k=\"bp\")",
+     "full": "Premade game-DB blueprints sent whole (0x20 k=\"bp\") — incl. rotated habitats, aviaries & uniform scaling",
      "fullstate": "Live Solo"
     },
     {
@@ -989,12 +994,13 @@ window.STATUS={
      "feature": "Conflict detection & host repair",
      "state": "Offline Only",
      "kind": "s",
-     "pct": 72,
-     "note": "Steps 1–3 done offline + water/gmove extensions; G1 fix: host repairs (rp = 1) no longer count as edits, so a guest drawing on at 350+ ms causes 1 repair instead of...",
+     "pct": 76,
+     "note": "Steps 1–3 done offline + water/gmove extensions; G1 fix: host repairs (rp = 1) no longer count as edits",
      "done": [
       "Passes offline unit / E2E tests.",
       "Steps 1–3 done offline + water/gmove extensions.",
-      "G1 fix: host repairs (rp = 1) no longer count as edits, so a guest drawing on at 350+ ms causes 1 repair instead of 1 per stroke (four-peer sim)."
+      "G1 fix: host repairs (rp = 1) no longer count as edits.",
+      "Phase 2B (BLD-05): fixed gmove with mv short-circuit in OnEdit and passed group size/member count (ex/ey/ez/m) in RemoveMoved/SendGroupMove (test_drift_conflict PASS)."
      ],
      "left": [
       "Confirm between two real Steam PCs.",

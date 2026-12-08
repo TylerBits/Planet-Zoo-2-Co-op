@@ -205,6 +205,14 @@ h.reports = {}
 C.OnEdit(0, 0x21, at({q = 1, b = {0, 0}}))
 C.OnEdit(1, 0x21, at({q = 1, b = {0, 0}}))
 assert(#h.reports == 0 and C.IsIdle(), "delete vs delete conflicted")
+-- BLD-05: gmove with mv set must NOT be short-circuited before EntryOf; peer building nearby must NOT conflict with a move
+C.Reset()
+h.reports, h.removed = {}, {}
+C.OnEdit(0, 0x20, {k = "gmove", q = 1, b = {0, 0}, mv = 11, x = 1000, y = 0, z = 1000, nx = 2000, ny = 0, nz = 1000})
+C.OnEdit(1, 0x20, {k = "p", n = "Lamp_Near", q = 1, b = {0, 0}, x = 1050, y = 0, z = 1000}) -- peer places nearby: no conflict
+assert(#h.reports == 0 and #h.removed == 0, "BLD-05: peer build nearby falsely conflicted with gmove")
+C.OnEdit(1, 0x20, {k = "gmove", q = 2, b = {0, 0}, mv = 12, x = 1005, y = 0, z = 1000, nx = 3000, ny = 0, nz = 1000}) -- same group moved concurrently
+assert(#h.reports == 1 and h.reports[1] == "moved object", "BLD-05: concurrent gmove with mv was skipped before EntryOf")
 
 -- 6) ForgetSlot, lost peer
 C.Reset()

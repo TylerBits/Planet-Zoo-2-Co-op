@@ -28,6 +28,8 @@ end
 
 Logic.c_nMaxRegionM = 400 -- larger "changes" are park-wide refreshes, not edits
 Logic.c_nInsideTolM = 1.0 -- receiver: chunks may reach this far past the area and still count as inside
+Logic.c_nPathMeasureExpandYM = 3 -- vertical query margin (m) when measuring newly landed path Y offset (BLD-08)
+Logic.c_nMaxPathHeightFixCm = 250 -- sanity clamp (cm): never blindly jump a path > 2.5 m vertically (BLD-08)
 
 Logic.Cm = function(_n)
   return math.floor(_n * 100 + 0.5)
@@ -85,6 +87,32 @@ end
 
 Logic.ExpandY = function(_r, _nExtraY)
   return {x0 = _r.x0, y0 = _r.y0 - _nExtraY, z0 = _r.z0, x1 = _r.x1, y1 = _r.y1 + _nExtraY, z1 = _r.z1}
+end
+
+-- True when a newly landed path hit belongs to _r's footprint and expected vertical band (BLD-08).
+Logic.PathMeasureHitFits = function(_tHitBox, _r)
+  if _tHitBox == nil or _r == nil then
+    return false
+  end
+  local cx = (_tHitBox.x0 + _tHitBox.x1) / 2
+  local cz = (_tHitBox.z0 + _tHitBox.z1) / 2
+  if cx < _r.x0 or cx > _r.x1 or cz < _r.z0 or cz > _r.z1 then
+    return false
+  end
+  return _tHitBox.y1 >= _r.y0 - Logic.c_nPathMeasureExpandYM and _tHitBox.y0 <= _r.y1 + Logic.c_nPathMeasureExpandYM
+end
+
+-- True only for a sane, non-reseat blueprint Y offset that should trigger a one-shot height correction (BLD-08).
+Logic.ShouldCorrectPathHeight = function(_nDy, _nTolCm, _bReseat, _nBy0)
+  return _nDy ~= nil and not _bReseat and _nBy0 ~= nil and
+    math.abs(_nDy) > _nTolCm and math.abs(_nDy) <= Logic.c_nMaxPathHeightFixCm
+end
+
+-- Union of _r and _r shifted vertically by -_nDyCm (the direction CorrectPathHeight moves the path).
+Logic.ShiftedRegionY = function(_r, _nDyCm)
+  local nShiftM = -(_nDyCm or 0) / 100
+  return Logic.BoxUnion(_r, {x0 = _r.x0, x1 = _r.x1, z0 = _r.z0, z1 = _r.z1,
+    y0 = _r.y0 + nShiftM, y1 = _r.y1 + nShiftM})
 end
 
 Logic.Shift = function(_r, _nDx)

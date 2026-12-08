@@ -139,6 +139,7 @@ local s = {
   tJobs = {}, -- {fn = job, bSlot = needs the loaded-blueprint slot, bPreview = previews a change list}
   bRetry = false, -- set by Yielding_Commit when the undo system was taken; the job is queued again
   tFail = nil, -- {sWhy, bFinal}: the running remote job failed (see FinishRemote)
+  tLastFailReasons = nil, -- commit fail reasons table from the most recent refused preview (BLD-11)
   tWorkerJob = nil,
   tGone = {}, -- what was deleted here moments ago: {x, y, z, sName, nTime}
   nRxSender = nil, -- slot of the player whose packet is being queued
@@ -274,11 +275,31 @@ local GroupKey = function(_nGroupID)
           tKey.gpitch = math.floor(vYpr:GetY() * 1000 + 0.5)
           tKey.groll = math.floor(vYpr:GetZ() * 1000 + 0.5)
         end
+        local sc = tWorldAPIs.scenery
+        if sc ~= nil and sc.GetPartScaleData ~= nil then
+          local nCount = #tMembers
+          local nStep = nCount > 64 and math.floor(nCount / 64) or 1
+          local nSum = 0
+          for i = 1, nCount, nStep do
+            local bScOk, tSc = pcall(sc.GetPartScaleData, sc, tMembers[i])
+            if bScOk and type(tSc) == "table" and type(tSc.nScale) == "number" and IsFinite(tSc.nScale) then
+              local nScM = math.floor(tSc.nScale * 1000 + 0.5)
+              if i == 1 then
+                tKey.gsc = nScM
+              end
+              nSum = nSum + nScM
+            end
+          end
+          if nSum > 0 then
+            tKey.gscSum = nSum
+          end
+        end
       end
     end
   end)
-  tKey.sSig = string.format("%d,%d,%d,%d,%d,%d|%s|%s,%s,%s", tKey.x, tKey.y, tKey.z, tKey.ex, tKey.ey, tKey.ez,
-    tostring(tKey.nMembers), tostring(tKey.gyaw), tostring(tKey.gpitch), tostring(tKey.groll))
+  tKey.sSig = string.format("%d,%d,%d,%d,%d,%d|%s|%s,%s,%s|%s,%s", tKey.x, tKey.y, tKey.z, tKey.ex, tKey.ey, tKey.ez,
+    tostring(tKey.nMembers), tostring(tKey.gyaw), tostring(tKey.gpitch), tostring(tKey.groll),
+    tostring(tKey.gsc), tostring(tKey.gscSum))
   return tKey
 end
 
@@ -650,6 +671,33 @@ local IsUndoFree = function()
   return true
 end
 
+-- True while the local player holds an active move/edit preview (MultiFeatureMoveMode, SceneryEdit Move,
+-- or any mode with recorded local pre-images). Calling RequestUndoOperation while moving cancels vanilla's
+-- move preview and rubberbands the moved objects back to their old spot (BLD-05).
+local IsLocalMoveActive = function()
+  if IsUndoFree() then
+    return false
+  end
+  if next(s.tPre) ~= nil then
+    return true
+  end
+  local mode = GetEditMode ~= nil and GetEditMode() or nil
+  if mode ~= nil then
+    if mode.sSubMode == "Move" then
+      return true
+    end
+    local bCtxOk, bIsMoveCtx = pcall(function()
+      return mode.editorContext ~= nil and type(mode.editorContext.IsCreate) == "function" and
+        mode.editorContext:IsCreate() == false
+    end)
+    if bCtxOk and bIsMoveCtx == true then
+      return true
+    end
+  end
+  local sLow = string.lower(s.sTool or "")
+  return string.find(sLow, "move", 1, true) ~= nil
+end
+
 -- Waits on undo-system tokens with the raw API so replays never look like local commits. Remote jobs only.
 -- _fnAdjust runs once the preview exists (vanilla adjusts transforms at that point too) and may move the
 -- previewed objects; the commit check then re-polls until the preview has caught up.
@@ -675,6 +723,7 @@ local Yielding_Commit = function(_hierarchy, _fnAdjust)
   -- of the engine table, a friend's outpost was refused for bMultipleOutposts: previewed, cancelled, retried 3 times
   -- (flicker), then a repair/resync request (2-PC playtest 2026-12-05).
   local check = api.undo
+  s.tLastFailReasons = nil
   local bCanCommit = check.CanCommitPreview(previewToken)
   while bCanCommit == nil do
     coroutine.yield()
@@ -687,6 +736,7 @@ local Yielding_Commit = function(_hierarchy, _fnAdjust)
     local bReasons, tReasons = pcall(check.GetCommitFailReasons, previewToken)
     local tNames = {}
     if bReasons and type(tReasons) == "table" then
+      s.tLastFailReasons = tReasons
       for k, v in pairs(tReasons) do
         if v then
           table.insert(tNames, tostring(k))
@@ -698,6 +748,26 @@ local Yielding_Commit = function(_hierarchy, _fnAdjust)
   end
   while not undo.IsOperationComplete(waitToken) do
     coroutine.yield()
+  end
+  if bCanCommit and _hierarchy.CreateAdditionalPostOpChangelists ~= nil then
+    local bExtraOk, tExtraOps = pcall(_hierarchy.CreateAdditionalPostOpChangelists, _hierarchy)
+    if bExtraOk and type(tExtraOps) == "table" then
+      for _, cOperation in pairs(tExtraOps) do
+        local exBusy, exPreview = undo.PreviewChangeList(cOperation)
+        while not undo.IsOperationComplete(exBusy) do
+          coroutine.yield()
+        end
+        local bExCan = check.CanCommitPreview(exPreview)
+        while bExCan == nil do
+          coroutine.yield()
+          bExCan = check.CanCommitPreview(exPreview)
+        end
+        local exWait = bExCan and undo.CommitPreview(exPreview) or undo.CancelPreview(exPreview)
+        while not undo.IsOperationComplete(exWait) do
+          coroutine.yield()
+        end
+      end
+    end
   end
   undo.Checkpoint({sMode = "PZ2Coop"})
   -- The engine has no undo-free commit, so a replayed remote action would land in this player's undo
@@ -857,7 +927,7 @@ local SendGroupMove = function(_obj, _tBefore, _tNow, _nMv)
     k = "gmove", h = _obj,
     x = tFrom.x, y = tFrom.y, z = tFrom.z,
     nx = _tNow.x, ny = _tNow.y, nz = _tNow.z,
-    ex = _tNow.ex, ez = _tNow.ez, r = c_nSearchRadiusMm, mv = _nMv,
+    ex = _tNow.ex, ez = _tNow.ez, m = _tNow.nMembers, r = c_nSearchRadiusMm, mv = _nMv,
   })
 end
 
@@ -869,6 +939,9 @@ local IsPureGroupMove = function(_tBefore, _tNow)
     return false
   end
   if _tBefore.gyaw ~= _tNow.gyaw or _tBefore.gpitch ~= _tNow.gpitch or _tBefore.groll ~= _tNow.groll then
+    return false
+  end
+  if _tBefore.gsc ~= _tNow.gsc or _tBefore.gscSum ~= _tNow.gscSum then
     return false
   end
   if math.abs(_tBefore.ex - _tNow.ex) > c_nDriftToleranceCm or
@@ -934,22 +1007,35 @@ local InPremade = function(_x0, _z0, _x1, _z1, _nLonger)
 end
 
 -- Opens the absorb window over the box the move object's control points give, doubled.
+-- Large habitat/aviary premades (ContainsHabitatBoundary) can span 55+ m with loose rocks/perches past the core
+-- control box, so enforce a 35 m minimum half-extent on habitats to prevent loose pieces leaking out (BLD-11).
+local c_nPremadeHabitatMinCm = 3500
 local OpenPremade = function(_moveObject, _x, _z)
   local Vector3 = require("Vector3")
   local nHx, nHz = nil, nil
   for _, cx in ipairs({-1, 1}) do
-    for _, cz in ipairs({-1, 1}) do
-      local bOk, x, z = pcall(function()
-        local v = _moveObject:GetControlPoint(Vector3:new(cx, 0, cz))
-        return Cm(v:GetX()), Cm(v:GetZ())
-      end)
-      if bOk and IsFinite(x) and IsFinite(z) then
-        nHx, nHz = math.max(nHx or 0, math.abs(x - _x)), math.max(nHz or 0, math.abs(z - _z))
+    for _, cy in ipairs({-1, 0, 1}) do
+      for _, cz in ipairs({-1, 1}) do
+        local bOk, x, z = pcall(function()
+          local v = _moveObject:GetControlPoint(Vector3:new(cx, cy, cz))
+          return Cm(v:GetX()), Cm(v:GetZ())
+        end)
+        if bOk and IsFinite(x) and IsFinite(z) then
+          nHx, nHz = math.max(nHx or 0, math.abs(x - _x)), math.max(nHz or 0, math.abs(z - _z))
+        end
       end
     end
   end
+  local bHab = false
+  pcall(function()
+    bHab = _moveObject.ContainsHabitatBoundary ~= nil and _moveObject:ContainsHabitatBoundary() == true
+  end)
   nHx = nHx ~= nil and 2 * nHx + c_nPremadeMarginCm or c_nPremadeDefaultCm
   nHz = nHz ~= nil and 2 * nHz + c_nPremadeMarginCm or c_nPremadeDefaultCm
+  if bHab then
+    nHx = math.max(nHx, c_nPremadeHabitatMinCm)
+    nHz = math.max(nHz, c_nPremadeHabitatMinCm)
+  end
   s.tPremadeBox = {x0 = _x - nHx, x1 = _x + nHx, z0 = _z - nHz, z1 = _z + nHz}
   s.nPremadeFrom = s.nClock
   s.nPremadeUntil = s.nClock + c_nPremadeQuiet
@@ -1071,13 +1157,13 @@ local InRemoteArea = function(_x0, _z0, _x1, _z1)
   return #s.tRemoteAreas == 0
 end
 
--- Committed while a remote job ran, but away from it: the player's own.
+-- Committed while a remote job ran, but away from it (or carrying a local pre-image): the player's own.
 local TakeOwnTouched = function()
   local bOwn = false
   for i = #s.tRemoteTouched, 1, -1 do
     local obj = ObjOfPart(s.tRemoteTouched[i])
     local tKey = obj ~= nil and KeyOf(obj) or nil
-    if tKey ~= nil and not InRemoteArea(tKey.x, tKey.z, tKey.x, tKey.z) then
+    if (obj ~= nil and s.tPre[obj] ~= nil) or (tKey ~= nil and not InRemoteArea(tKey.x, tKey.z, tKey.x, tKey.z)) then
       table.insert(s.tTouched, table.remove(s.tRemoteTouched, i))
       bOwn = true
     end
@@ -1157,10 +1243,13 @@ local ProcessSettled = function(_bSending, _bLocal)
     s.fnSettleListener(_bLocal)
   end
   -- Objects built by a replayed remote action: remember their key, never emit them.
+  -- Never swallow an object that has a local pre-image (s.tPre[obj]), which belongs to a concurrent local move (BLD-05).
   local tRemoteObjs = {}
   for _, nPartID in ipairs(s.tRemoteTouched) do
     local obj = ObjOfPart(nPartID)
-    if obj ~= nil and not tRemoteObjs[obj] then
+    if obj ~= nil and s.tPre[obj] ~= nil then
+      table.insert(s.tTouched, nPartID)
+    elseif obj ~= nil and not tRemoteObjs[obj] then
       tRemoteObjs[obj] = true
       local tKey = KeyOf(obj)
       s.tKnown[obj] = tKey
@@ -1407,7 +1496,7 @@ local MakeDriftAdjust = function(_moveObject, _tData)
   end
 end
 
-local PrepareBuildHierarchy = function(_hierarchy)
+local PrepareBuildHierarchy = function(_hierarchy, _bRelaxTerrainCollision)
   pcall(function()
     if _hierarchy.SetPerformTerrainModificationsModifyVolumes ~= nil then
       _hierarchy:SetPerformTerrainModificationsModifyVolumes(false)
@@ -1415,7 +1504,11 @@ local PrepareBuildHierarchy = function(_hierarchy)
     local gt = api.world.GetWorldAPIs().gameterrain
     local op = _hierarchy.GetTerrainEditOperation and _hierarchy:GetTerrainEditOperation() or nil
     if gt ~= nil and op ~= nil and gt.SetTerrainEditOpCollisionFlags ~= nil then
-      gt:SetTerrainEditOpCollisionFlags(op, true, false, false, true, true, gt.CheckLakesMode_Off or 0, false)
+      if _bRelaxTerrainCollision then
+        gt:SetTerrainEditOpCollisionFlags(op, false, false, false, false, false, gt.CheckLakesMode_Off or 0, false)
+      else
+        gt:SetTerrainEditOpCollisionFlags(op, true, false, false, true, true, gt.CheckLakesMode_Off or 0, false)
+      end
     end
     -- Vanilla placement turns the terrain grid preview off (SingleFeatureUndoablePlacementModeBase.PreviewAddNew,
     -- PlacementRenderTerrainPreview() = false); left on, a mirrored premade kept a grid over its repainted ground.
@@ -1439,14 +1532,15 @@ end
 -- unless its toggle is locked to never flatten. Without it a friend's aquarium or floor ignores the terrain.
 -- _nPathTerrainAction (paths only): the path tool's volumes TerrainActionType (FlattenOnGround / FillGround /
 -- Tunnel), applied like the volume modes do; join-part flatten alone left the path floating (BLD-07).
-local VanillaPlacementCommitStep = function(_hierarchy, _moveObject, _nPathTerrainAction)
+local VanillaPlacementCommitStep = function(_hierarchy, _moveObject, _nPathTerrainAction, _bFlattenOverride)
   local tResult = {}
   local Step = function(_sName, _fn)
     local bOk, sErr = pcall(_fn)
     table.insert(tResult, _sName .. "=" .. (bOk and "ok" or ("ERR " .. tostring(sErr))))
   end
+  local bTerrainMod = _nPathTerrainAction ~= nil or _bFlattenOverride ~= false
   Step("begin", function() _hierarchy:BeginVolumeModificationsBlock() end)
-  Step("terrain", function() _hierarchy:SetPerformTerrainModificationsModifyVolumes(true) end)
+  Step("terrain", function() _hierarchy:SetPerformTerrainModificationsModifyVolumes(bTerrainMod) end)
   if _moveObject ~= nil and _nPathTerrainAction ~= nil then
     Step("pathterrain=" .. tostring(_nPathTerrainAction), function()
       api.world.GetWorldAPIs().editors:SetTerrainActionOnMoveObject(_moveObject, _nPathTerrainAction, true)
@@ -1456,6 +1550,9 @@ local VanillaPlacementCommitStep = function(_hierarchy, _moveObject, _nPathTerra
       local editors = api.world.GetWorldAPIs().editors
       local nToggle = _moveObject:GetFlattenTerrainToggleState()
       local bFlatten = nToggle ~= editors.FlattenTerrain_LockedNeverFlatten
+      if _bFlattenOverride ~= nil then
+        bFlatten = bFlatten and _bFlattenOverride == true
+      end
       editors:SetTerrainActionOnMoveObject(_moveObject,
         bFlatten and editors.TerrainActionType_PathJoinPartFlatten or editors.TerrainActionType_None, true)
       table.insert(tResult, "toggle=" .. tostring(nToggle) .. " flatten=" .. tostring(bFlatten))
@@ -1485,11 +1582,9 @@ end
 
 local Yielding_ApplyChange -- defined after Yielding_ModeOperation
 
--- Pre-commit OBB-to-AABB shift: measures the moveObject's 8 control-point corners right after SetTransform so
--- even the editor route (which has no post-preview MakeDriftAdjust) lands on target without a double-place flash.
-local PreShiftControlBox = function(_moveObject, _tData)
+local ControlBoxCentre = function(_moveObject)
   if _moveObject == nil or _moveObject.GetControlPoint == nil then
-    return
+    return nil
   end
   local nMinX, nMinY, nMinZ, nMaxX, nMaxY, nMaxZ
   for _, cx in ipairs({-1, 1}) do
@@ -1510,11 +1605,21 @@ local PreShiftControlBox = function(_moveObject, _tData)
     end
   end
   if nMinX == nil then
+    return nil
+  end
+  return (nMinX + nMaxX) / 2, (nMinY + nMaxY) / 2, (nMinZ + nMaxZ) / 2
+end
+
+-- Pre-commit OBB-to-AABB shift: measures the moveObject's 8 control-point corners right after SetTransform so
+-- even the editor route (which has no post-preview MakeDriftAdjust) lands on target without a double-place flash.
+local PreShiftControlBox = function(_moveObject, _tData)
+  local rcx, rcy, rcz = ControlBoxCentre(_moveObject)
+  if rcx == nil then
     return
   end
-  local dx = _tData.x - (nMinX + nMaxX) / 2
-  local dy = _tData.y - (nMinY + nMaxY) / 2
-  local dz = _tData.z - (nMinZ + nMaxZ) / 2
+  local dx = _tData.x - rcx
+  local dy = _tData.y - rcy
+  local dz = _tData.z - rcz
   local nOff = math.sqrt(dx * dx + dy * dy + dz * dz)
   if nOff > c_nDriftToleranceCm and nOff < c_nMaxExtentCm then
     local vPos = Vector3:new((_tData.x + dx) / 100, (_tData.y + dy) / 100, (_tData.z + dz) / 100)
@@ -1545,6 +1650,14 @@ Job_ApplyPlace = function(_sFile, _tData)
     -- ponytail: position only; rotation rides inside the blueprint. Verify orientation in-game.
     local vPos = Vector3:new(_tData.x / 100, _tData.y / 100, _tData.z / 100)
     moveObject:SetTransform(TransformQ.Identity:WithPos(vPos), {})
+    if IsNum(_tData.sc) and _tData.sc ~= 1000 and moveObject.SetScale ~= nil then
+      local nScale = math.max(10, math.min(_tData.sc, 100000)) / 1000
+      pcall(function()
+        if moveObject.CanScale == nil or moveObject:CanScale() ~= false then
+          moveObject:SetScale(nScale, {})
+        end
+      end)
+    end
     -- tNet: a corrected re-place keeps the original target as the position the partner knows it by.
     s.tPendingNetKey = _tData.tNet or {x = _tData.x, y = _tData.y, z = _tData.z, sFile = _sFile}
     Breadcrumb("preview, drift check, commit")
@@ -1595,35 +1708,89 @@ local Job_ApplyPremade = function(_tData)
   s.bPremadeRemote = true
   s.nPremadeID = nID
   NoteRemote(_tData.x, _tData.y, _tData.z, "place")
-  local bCommitted, bViaEditor = Yielding_ApplyChange("premade", _tData, function(hierarchy)
-    PrepareBuildHierarchy(hierarchy)
-    Breadcrumb("load premade " .. nID .. " " .. sPath)
-    if not ParkLoadSaveManager():LoadBlueprintFromFile(sPath) then
-      Bridge.Log("build sync: premade blueprint load failed: " .. sPath)
-      return false
-    end
-    while not hierarchy:IsLoadedBlueprintReadyForEditing() do
-      YieldOpen()
-    end
-    Breadcrumb("add premade to composite")
-    local moveObject = hierarchy:CreateCompositeObject({})
-    hierarchy:AddBlueprintToCompositeObject(moveObject)
-    -- Origin set up exactly as BlueprintPlacementMode.CreateNew does, so the sender's transform means the same.
-    local SceneryUtils = require("Editors.Scenery.Utils.SceneryUtils")
-    pcall(function() moveObject:DecayCompositeAlignmentType(moveObject.CompositeAlignmentType_ItemAligned) end)
-    pcall(SceneryUtils.SetInitialBoundingBoxPlacement, moveObject)
-    moveObject:SetCompositeOriginToOBBCentre()
-    pcall(function() moveObject:AlignCompositeRotation() end)
-    local vPos = Vector3:new(_tData.x / 100, _tData.y / 100, _tData.z / 100)
-    local vYpr = Vector3:new(_tData.yaw, _tData.pitch, _tData.roll)
-    moveObject:SetTransform(TransformQ.FromOrPos(Quaternion.FromYawPitchRoll(vYpr), vPos), {})
-    s.tPendingNetKey = {x = _tData.x, y = _tData.y, z = _tData.z, bPremade = true}
-    OpenPremade(moveObject, _tData.x, _tData.z)
-    Breadcrumb("preview, commit premade")
-    return true, function()
-      VanillaPlacementCommitStep(hierarchy, moveObject)
-    end, moveObject
-  end)
+  local ApplyOnce = function(_bFlatten, _bRelaxTerrain)
+    return Yielding_ApplyChange("premade", _tData, function(hierarchy)
+      PrepareBuildHierarchy(hierarchy, _bRelaxTerrain)
+      Breadcrumb("load premade " .. nID .. " " .. sPath)
+      if not ParkLoadSaveManager():LoadBlueprintFromFile(sPath) then
+        Bridge.Log("build sync: premade blueprint load failed: " .. sPath)
+        return false
+      end
+      while not hierarchy:IsLoadedBlueprintReadyForEditing() do
+        YieldOpen()
+      end
+      Breadcrumb("add premade to composite")
+      local moveObject = hierarchy:CreateCompositeObject({})
+      hierarchy:AddBlueprintToCompositeObject(moveObject)
+      -- Origin & alignment set up exactly as BlueprintPlacementMode.CreateNew does (HabitatGate for habitats,
+      -- ItemAligned for scenery), so rotated habitat premades share the sender's pivot/orientation frame (BLD-10).
+      local SceneryUtils = require("Editors.Scenery.Utils.SceneryUtils")
+      local bUseHabitatGate = false
+      pcall(function()
+        bUseHabitatGate = moveObject.ContainsHabitatBoundary ~= nil and moveObject:ContainsHabitatBoundary() == true
+      end)
+      pcall(function()
+        local nAlign = (bUseHabitatGate and moveObject.CompositeAlignmentType_HabitatGate) or
+          moveObject.CompositeAlignmentType_ItemAligned
+        if nAlign ~= nil then
+          moveObject:DecayCompositeAlignmentType(nAlign)
+        end
+      end)
+      pcall(SceneryUtils.SetInitialBoundingBoxPlacement, moveObject)
+      moveObject:SetCompositeOriginToOBBCentre()
+      pcall(function() moveObject:AlignCompositeRotation() end)
+      local vPos = Vector3:new(_tData.x / 100, _tData.y / 100, _tData.z / 100)
+      local qOr = Quaternion.FromYawPitchRoll(Vector3:new(_tData.yaw, _tData.pitch, _tData.roll))
+      moveObject:SetTransform(TransformQ.FromOrPos(qOr, vPos), {})
+      -- Uniform blueprint scale in thousandths (BLD-09).
+      if IsNum(_tData.sc) and _tData.sc ~= 1000 and moveObject.SetScale ~= nil then
+        local nScale = math.max(10, math.min(_tData.sc, 100000)) / 1000
+        pcall(function()
+          if moveObject.CanScale == nil or moveObject:CanScale() ~= false then
+            moveObject:SetScale(nScale, {})
+          end
+        end)
+      end
+      -- Verify rotated control-box world centre against sender's relative offset (BLD-10).
+      if IsNum(_tData.dcx) and IsNum(_tData.dcy) and IsNum(_tData.dcz) then
+        local rcx, rcy, rcz = ControlBoxCentre(moveObject)
+        if rcx ~= nil then
+          local dx = (_tData.x + _tData.dcx) - rcx
+          local dy = (_tData.y + _tData.dcy) - rcy
+          local dz = (_tData.z + _tData.dcz) - rcz
+          local nOff = math.sqrt(dx * dx + dy * dy + dz * dz)
+          if nOff > c_nDriftToleranceCm and nOff < c_nMaxExtentCm then
+            vPos = Vector3:new((_tData.x + dx) / 100, (_tData.y + dy) / 100, (_tData.z + dz) / 100)
+            moveObject:SetTransform(TransformQ.FromOrPos(qOr, vPos), {})
+            Bridge.Log(string.format("build sync: premade %d control-box adjusted %d cm before commit", nID, Cm(nOff / 100)))
+          end
+        end
+      end
+      s.tPendingNetKey = {x = _tData.x, y = _tData.y, z = _tData.z, bPremade = true}
+      OpenPremade(moveObject, _tData.x, _tData.z)
+      Breadcrumb("preview, commit premade")
+      return true, function()
+        pcall(function()
+          if hierarchy.SetCanCommitResultModifyVolumes ~= nil then
+            hierarchy:SetCanCommitResultModifyVolumes(true)
+          end
+        end)
+        -- Re-apply transform AFTER PreviewChangeList (matches SingleFeatureUndoablePlacementModeBase._Preview):
+        -- terrain-modifying aviary premades (HAB_Afri_Avian_L, ID 11104) fail with bTerrainEditFailed unless
+        -- SetTransform updates the live preview before commit validation (BLD-11).
+        moveObject:SetTransform(TransformQ.FromOrPos(qOr, vPos), {})
+        VanillaPlacementCommitStep(hierarchy, moveObject, nil, _bFlatten)
+      end, moveObject
+    end, _bFlatten)
+  end
+  local bWantFlatten = _tData.fl ~= 0
+  local bCommitted, bViaEditor = ApplyOnce(bWantFlatten, true)
+  -- Aviary/large habitat premades can fail commit with bTerrainEditFailed on the receiver; immediately fall back
+  -- once without terrain flatten so it commits cleanly without flickering 4x (BLD-11).
+  if bCommitted == false and s.tLastFailReasons ~= nil and s.tLastFailReasons.bTerrainEditFailed then
+    Bridge.Log("build sync: premade blueprint " .. nID .. " hit bTerrainEditFailed, retrying without terrain flatten")
+    bCommitted, bViaEditor = ApplyOnce(false, true)
+  end
   if bCommitted and s.tPremadeBox ~= nil then
     s.nPremadeFrom = s.nClock
     s.nPremadeUntil = s.nClock + c_nPremadeQuiet
@@ -1695,6 +1862,9 @@ end
 -- Not while the engine is still finishing a commit: a remote part handed over right after a 697-part
 -- aquarium commit (water still filling) crashed at PlanetZoo2.exe+0x6e75372 (2026-11-27 12:45).
 local IdleEditMode = function()
+  if IsLocalMoveActive() then
+    return nil
+  end
   local mode = GetEditMode()
   local bBusy = select(2, pcall(s.rawUndo.IsBusy)) == true or
     s.nClock - (s.nLastLocalCommit or -1e9) < c_nAfterLocalCommit
@@ -1846,7 +2016,7 @@ end
 -- (editors.scenery.submodeplacement.lua:1119 _DoBeginRequestedChange). Before this, a friend's buildings
 -- waited until you put the item down (88 s in the 2026-11-25 test).
 -- Returns committed (true/false) and whether the editor ran it; nil = try again later (s.bRetry set).
-Yielding_ApplyChange = function(_sWhat, _tData, _fnBuild)
+Yielding_ApplyChange = function(_sWhat, _tData, _fnBuild, _bFlattenOverride)
   -- PZ2COOP_FORCE_EDITOR (autotest only): take the editor route without a live player preview.
   if IsUndoFree() and global.rawget(global, "PZ2COOP_FORCE_EDITOR") ~= true then
     local hierarchy = api.world.GetWorldAPIs().editors:CreateUndoOperationsHierarchy()
@@ -1856,13 +2026,17 @@ Yielding_ApplyChange = function(_sWhat, _tData, _fnBuild)
     end
     return Yielding_Commit(hierarchy, fnAdjust), false
   end
+  if IsLocalMoveActive() then
+    s.bRetry = true
+    return nil, true
+  end
   local bBuilt = false
   local bDone = Yielding_ModeOperation(_sWhat, _tData, function(clh)
     local bOk, fnAdjust, moveObject = _fnBuild(clh)
     bBuilt = bOk == true
     if bBuilt and fnAdjust ~= nil then
       -- No preview step here (the editor previews and commits itself): do the commit-check step now.
-      VanillaPlacementCommitStep(clh, moveObject)
+      VanillaPlacementCommitStep(clh, moveObject, nil, _bFlattenOverride)
     end
   end)
   if bDone == nil then
@@ -2253,8 +2427,12 @@ IsAlreadyThere = function(_tMsg, _tData)
   if obj == nil then
     return false
   end
+  local tFound = KeyOf(obj)
+  if _tData.k == "p" and IsNum(_tData.sc) and tFound ~= nil and tFound.sc ~= _tData.sc then
+    return false
+  end
   Count("already there")
-  Bridge.Log("build sync: " .. Label(obj, KeyOf(obj)) .. " is already in the loaded zoo, not placed again")
+  Bridge.Log("build sync: " .. Label(obj, tFound) .. " is already in the loaded zoo, not placed again")
   return true
 end
 
@@ -2453,6 +2631,14 @@ local Job_ApplyGroupMove = function(_tData)
       and Vector3:new(vCur:GetX() + dx, vCur:GetY() + dy, vCur:GetZ() + dz)
       or Vector3:new(_tData.nx / 100, _tData.ny / 100, _tData.nz / 100)
     composite:SetTransform(TransformQ.Identity:WithPos(vNext), {})
+    if IsNum(_tData.sc) and _tData.sc ~= 1000 and composite.SetScale ~= nil then
+      local nScale = math.max(10, math.min(_tData.sc, 100000)) / 1000
+      pcall(function()
+        if composite.CanScale == nil or composite:CanScale() ~= false then
+          composite:SetScale(nScale, {})
+        end
+      end)
+    end
     s.tPendingNetKey = {x = _tData.nx, y = _tData.ny, z = _tData.nz}
     local fnDrift = MakeDriftAdjust(composite, tTarget)
     return true, function()
@@ -2548,11 +2734,16 @@ end
 local NextRunnableJob = function()
   local bToolOpen = IsBlueprintToolOpen()
   local bUndoFree = IsUndoFree()
-  local bEditor = not bUndoFree and GetEditMode() ~= nil
+  local bLocalMove = IsLocalMoveActive()
+  local bEditor = not bUndoFree and not bLocalMove and GetEditMode() ~= nil
   local bEditorIdle = IdleEditMode() ~= nil
   local tWaiting = {}
   for i, tJob in ipairs(s.tJobs) do
     local bDelayed = tJob.nNotBefore ~= nil and s.nClock < tJob.nNotBefore
+    local bMoveWait = tJob.bRemote == true and bLocalMove
+    if tJob.bRemote then
+      LogWait("player is moving objects", bMoveWait)
+    end
     local bSlotWait = tJob.bSlot and bToolOpen
     local bEditorWait = tJob.bEditorOnly and not bEditorIdle
     if tJob.bEditorOnly then
@@ -2571,7 +2762,7 @@ local NextRunnableJob = function()
         bOrderWait = bOrderWait or AreasTouch(tJob.tArea, tArea)
       end
     end
-    if not bDelayed and not bEditorWait and not bSlotWait and not bPreviewWait and not bOrderWait then
+    if not bDelayed and not bMoveWait and not bEditorWait and not bSlotWait and not bPreviewWait and not bOrderWait then
       return i
     end
     if tJob.tArea ~= nil then
@@ -2918,7 +3109,8 @@ BuildSync.OnPacket = function(_tMsg)
     local tData = _tMsg.tData
     local tArea = PlaceArea(tData)
     NoteRemoteEdit(tArea, tData.x, tData.y, tData.z, nil, bFromPeer)
-    QueueRemote(function() Job_ApplyPremade(tData) end, true, true, tArea)
+    -- bEditorOk = false: premades run on Yielding_Commit so post-preview SetTransform + terrain commit-check run (BLD-11).
+    QueueRemote(function() Job_ApplyPremade(tData) end, true, false, tArea)
     return true
   end
   if _tMsg.nType == c_nPlaceObject and _tMsg.tData and _tMsg.tData.k == "gmove" then
@@ -3136,10 +3328,13 @@ BuildSync.Install = function(_fnOnLocalChange)
     -- A friend's change refused inside the editor (RequestUndoOperation) says why only on the HUD; log it.
     CanCommitPreview = function(_token, ...)
       local bCan = raw.CanCommitPreview(_token, ...)
-      if bCan == false and Bridge.IsApplying() then
+      if bCan == true and Bridge.IsApplying() then
+        s.tLastFailReasons = nil
+      elseif bCan == false and Bridge.IsApplying() then
         local bReasons, tReasons = pcall(raw.GetCommitFailReasons, _token)
+        s.tLastFailReasons = bReasons and type(tReasons) == "table" and tReasons or nil
         local tNames = {}
-        for k, v in pairs(bReasons and type(tReasons) == "table" and tReasons or {}) do
+        for k, v in pairs(s.tLastFailReasons or {}) do
           if v then
             table.insert(tNames, tostring(k))
           end
@@ -3183,7 +3378,10 @@ BuildSync.Install = function(_fnOnLocalChange)
       if type(tMessage) == "table" and type(tMessage.nPlacementPartID) == "number" then
         -- Echo suppression by origin, not position: a replay can land off its target (diag.log
         -- 2026-11-12 08:04), which defeated the 25 cm position check and looped the solo mirror.
-        if Bridge.IsApplying() or s.nClock < s.nRemoteGraceUntil then
+        -- An object carrying a local pre-image (s.tPre[obj]) is always a local edit/move (BLD-05), never remote.
+        local obj = not Bridge.IsApplying() and ObjOfPart(tMessage.nPlacementPartID) or nil
+        local bLocalPre = obj ~= nil and s.tPre[obj] ~= nil
+        if Bridge.IsApplying() or (s.nClock < s.nRemoteGraceUntil and not bLocalPre) then
           table.insert(s.tRemoteTouched, tMessage.nPlacementPartID)
         else
           table.insert(s.tTouched, tMessage.nPlacementPartID)
@@ -3295,7 +3493,9 @@ BuildSync.RemoveMoved = function(_d, _fnMissing)
   if not IsNum(_d.x) or not IsNum(_d.y) or not IsNum(_d.z) then
     return
   end
-  local tDel = {x = _d.x, y = _d.y, z = _d.z, r = c_nSearchRadiusMm, k = bPart and "p" or nil, n = bPart and _d.n or nil}
+  local tDel = {x = _d.x, y = _d.y, z = _d.z, r = c_nSearchRadiusMm, k = bPart and "p" or nil, n = bPart and _d.n or nil,
+    ex = not bPart and _d.ex or nil, ey = not bPart and _d.ey or nil, ez = not bPart and _d.ez or nil,
+    m = not bPart and _d.m or nil}
   local bSent = false
   QueueRemote(function()
     if not bSent and FindNear(tDel) == nil then
@@ -3304,7 +3504,8 @@ BuildSync.RemoveMoved = function(_d, _fnMissing)
     end
     if not bSent then
       bSent = true
-      Bridge.SendOwnEdit(c_nDeleteSpatial, nil, {h = 0, x = tDel.x, y = tDel.y, z = tDel.z, r = tDel.r, k = tDel.k, n = tDel.n})
+      Bridge.SendOwnEdit(c_nDeleteSpatial, nil, {h = 0, x = tDel.x, y = tDel.y, z = tDel.z, r = tDel.r,
+        k = tDel.k, n = tDel.n, ex = tDel.ex, ey = tDel.ey, ez = tDel.ez, m = tDel.m})
     end
     Job_ApplyDelete(tDel, true)
   end, false, true, DeleteArea(tDel), false, bPart)
@@ -3483,6 +3684,34 @@ BuildSync.NotePremadeCommit = function(_tGameBlueprint, _cMoveObject)
     if not IsFinite(t[k]) then
       return
     end
+  end
+  -- Capture uniform scale in thousandths (BLD-09).
+  local bScOk, nSc = pcall(function() return _cMoveObject:GetScale() end)
+  if bScOk and type(nSc) == "number" and IsFinite(nSc) then
+    local nScM = math.floor(nSc * 1000 + 0.5)
+    if nScM ~= 1000 then
+      t.sc = nScM
+    end
+  end
+  -- Capture sender's terrain flatten state (BLD-11), matching BlueprintPlacementMode.OnTryCommitCheck.
+  local bFlatten = true
+  pcall(function()
+    local editors = api.world.GetWorldAPIs().editors
+    local nToggle = _cMoveObject.GetFlattenTerrainToggleState and _cMoveObject:GetFlattenTerrainToggleState() or nil
+    if editors ~= nil and nToggle ~= nil then
+      if nToggle == editors.FlattenTerrain_LockedNeverFlatten then
+        bFlatten = false
+      elseif nToggle == editors.FlattenTerrain_Unlocked and api.gamevolatileconfig ~= nil and
+          api.gamevolatileconfig.GetShouldFlattenTerrain ~= nil then
+        bFlatten = api.gamevolatileconfig.GetShouldFlattenTerrain() == true
+      end
+    end
+  end)
+  t.fl = bFlatten and 1 or 0
+  -- Capture relative control-box centre offset (cm) so rotated habitat premades land cleanly (BLD-10).
+  local cx, cy, cz = ControlBoxCentre(_cMoveObject)
+  if cx ~= nil then
+    t.dcx, t.dcy, t.dcz = Cm((cx - t.x) / 100), Cm((cy - t.y) / 100), Cm((cz - t.z) / 100)
   end
   s.tPremade = t
   s.nPremadeID = nID
