@@ -506,6 +506,43 @@ def test_refused_claim_glides_back():
     print("[test_physicssync] refused claim glide PASS")
 
 
+def test_idle_zero_overhead():
+    """PERF-01: guest with 0 toys skips CameraModeManager/BeginApply, and settled toys skip redundant SetTransform."""
+    h_lua, H = make_vm("host", 0)
+    g_lua, G = make_vm("client", 1)
+    # Count BeginApply / SetTransform calls on idle guest with 0 toys
+    g_lua.execute("""
+    idleCalls = {apply = 0, cam = 0, setTr = 0}
+    local origBegin = _G.__origBegin
+    local br = require("PZ2Coop.Bridge")
+    local rawBegin = br.BeginApply
+    br.BeginApply = function(...) idleCalls.apply = idleCalls.apply + 1 return rawBegin(...) end
+    local tw = api.world.GetWorldAPIs()
+    local rawCam = tw.CameraModeManager.GetPosYPRZoom
+    tw.CameraModeManager.GetPosYPRZoom = function(...) idleCalls.cam = idleCalls.cam + 1 return rawCam(...) end
+    local rawSet = tw.transform.SetTransform
+    tw.transform.SetTransform = function(...) idleCalls.setTr = idleCalls.setTr + 1 return rawSet(...) end
+    """)
+    for _ in range(10):
+        G.Update(0.016)
+    c = g_lua.globals().idleCalls
+    assert c.apply == 0 and c.cam == 0 and c.setTr == 0, f"PERF-01: empty guest did per-frame work: apply={c.apply} cam={c.cam} setTr={c.setTr}"
+
+    # Bind 1 toy, settle it to target pose, then verify subsequent idle frames skip redundant SetTransform
+    h_lua.execute("entities[1001] = {name='_Prefab en_large_ball_Game 1', pid=nil, x=10.0, y=0.5, z=20.0, fx=0, fy=0, fz=1, ux=0, uy=1, uz=0}")
+    g_lua.execute("entities[9001] = {name='_Prefab en_large_ball_Game 2', pid=nil, x=10.0, y=0.5, z=20.0, fx=0, fy=0, fz=1, ux=0, uy=1, uz=0}")
+    parts = H.BuildRoster()
+    G.OnPacket(g_lua.table(nType=0x30, tData=wire_roundtrip(g_lua, parts[1])))
+    G.OnRows(wire_roundtrip(g_lua, H.TakeRows()))
+    for _ in range(10):
+        G.Update(0.05)  # settle interpolation
+    g_lua.execute("idleCalls.setTr = 0")
+    for _ in range(20):
+        G.Update(0.016)
+    assert g_lua.globals().idleCalls.setTr == 0, f"PERF-01: settled idle toy called SetTransform {g_lua.globals().idleCalls.setTr} times in 20 frames"
+    print("[test_physicssync] idle zero overhead PASS")
+
+
 def to_list(t):
     return [t[i] for i in range(1, len(t) + 1)] if t is not None else []
 
@@ -518,4 +555,5 @@ if __name__ == "__main__":
     test_guest_reseats_creeping_toy()
     test_reseat_wait_is_bounded()
     test_refused_claim_glides_back()
+    test_idle_zero_overhead()
     print("ALL PHYSICSSYNC OFFLINE TESTS PASSED")

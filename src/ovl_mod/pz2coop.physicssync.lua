@@ -23,6 +23,7 @@ local pcall = global.pcall
 local tostring = global.tostring
 local tonumber = global.tonumber
 local type = global.type
+local next = global.next
 local setmetatable = global.setmetatable
 local require = global.require
 
@@ -800,27 +801,40 @@ local HostUpdate = function(_nDt, _tWorld)
   end
 
   -- Apply active client-owned poses on Host so Host renders the client's push smoothly too.
-  if Bridge ~= nil then
-    Bridge.BeginApply()
-  end
-  for nHandle, o in pairs(s.tHostObjs) do
-    if o.tReseat ~= nil then
-      FinishReseat(nHandle, o, s.tEntToHandle, _tWorld)
-    end
-    if o.nOwner ~= 0 and s.nClock >= o.nExpiresAt then
-      ExpireLease(nHandle, o)
-    end
-    if o.nOwner ~= 0 and o.tRemoteRow ~= nil and s.nClock < o.nExpiresAt then
-      local tPose = PhysicsSync.DequantizePose(o.tRemoteRow)
-      local q = tPose and PoseQ(tPose) or nil
-      if q ~= nil and TransformQ ~= nil and Vector3 ~= nil then
-        pcall(_tWorld.transform.SetTransform, _tWorld.transform, o.nEnt,
-          TransformQ.FromOrPos(q, Vector3:new(tPose[1], tPose[2], tPose[3])))
+  -- PERF-01: skip BeginApply/EndApply and pusher queries when no dynamic toys exist.
+  if next(s.tHostObjs) ~= nil then
+    local bAnyReseat = false
+    for _, o in pairs(s.tHostObjs) do
+      if o.tReseat ~= nil then
+        bAnyReseat = true
+        break
       end
     end
-  end
-  if Bridge ~= nil then
-    Bridge.EndApply()
+    if bAnyReseat then
+      s.vPusher = PusherPos(_tWorld)
+    end
+    if Bridge ~= nil then
+      Bridge.BeginApply()
+    end
+    for nHandle, o in pairs(s.tHostObjs) do
+      if o.tReseat ~= nil then
+        FinishReseat(nHandle, o, s.tEntToHandle, _tWorld)
+      end
+      if o.nOwner ~= 0 and s.nClock >= o.nExpiresAt then
+        ExpireLease(nHandle, o)
+      end
+      if o.nOwner ~= 0 and o.tRemoteRow ~= nil and s.nClock < o.nExpiresAt then
+        local tPose = PhysicsSync.DequantizePose(o.tRemoteRow)
+        local q = tPose and PoseQ(tPose) or nil
+        if q ~= nil and TransformQ ~= nil and Vector3 ~= nil then
+          pcall(_tWorld.transform.SetTransform, _tWorld.transform, o.nEnt,
+            TransformQ.FromOrPos(q, Vector3:new(tPose[1], tPose[2], tPose[3])))
+        end
+      end
+    end
+    if Bridge ~= nil then
+      Bridge.EndApply()
+    end
   end
 
   if #s.tParts > 0 then
@@ -1001,12 +1015,14 @@ PhysicsSync.OnRows = function(_tRows)
               m.tCur = tPose
               m.nAt = s.nClock
               m.nDur = c_nWakeDur
+              m.bSettledOverlay = false
             elseif not PhysicsSync.WithinDeadband(m.tTo, tPose) then
               local nDt = s.nClock - (m.nLastRx or 0)
               m.tFrom = m.tCur
               m.tTo = tPose
               m.nAt = s.nClock
               m.nDur = (m.nLastRx == 0 or nDt > 0.5) and c_nWakeDur or Clamp(nDt, c_nMinInterpDur, c_nMaxInterpDur)
+              m.bSettledOverlay = false
             end
             m.nLastRx = s.nClock
             local a = m.tMovedFrom
@@ -1021,7 +1037,12 @@ PhysicsSync.OnRows = function(_tRows)
 end
 
 local GuestUpdate = function(_nDt, _tWorld)
+  -- PERF-01: zero per-frame work when no dynamic toys are bound.
+  if next(s.tClientObjs) == nil then
+    return
+  end
   local nSelf = SelfSlot()
+  s.vPusher = PusherPos(_tWorld)
   -- The walking camera's kinematic FirstPersonCollider is what kicks toys (vanilla walkingcamera.lua names it so);
   -- the camera stands in when there is none.
   local vNear = s.vPusher
@@ -1051,9 +1072,10 @@ local GuestUpdate = function(_nDt, _tWorld)
         m.nEnt = nil
       else
         -- Read Havok's local simulated position BEFORE applying our overlay (Case B).
+        local sx, sy, sz = nil, nil, nil
         local bW, trSim = pcall(_tWorld.transform.CalculateWorldTransform, _tWorld.transform, m.nEnt)
         if bW and trSim ~= nil then
-          local sx, sy, sz = VecXYZ(trSim:GetPos())
+          sx, sy, sz = VecXYZ(trSim:GetPos())
           if m.tPrevSim ~= nil and vNear ~= nil and m.nOwner ~= nSelf and (s.nClock - m.nLastClaimAt) >= 0.25 then
             local dSimSq = (sx - m.tPrevSim[1]) ^ 2 + (sy - m.tPrevSim[2]) ^ 2 + (sz - m.tPrevSim[3]) ^ 2
             local dNearSq = (sx - vNear:GetX()) ^ 2 + (sz - vNear:GetZ()) ^ 2
@@ -1064,7 +1086,11 @@ local GuestUpdate = function(_nDt, _tWorld)
               m.nClaimSlot, m.nClaimSeq = nSlot, nSeq
             end
           end
-          m.tPrevSim = {sx, sy, sz}
+          if m.tPrevSim == nil then
+            m.tPrevSim = {sx, sy, sz}
+          else
+            m.tPrevSim[1], m.tPrevSim[2], m.tPrevSim[3] = sx, sy, sz
+          end
           -- Not right after our own kick: the host's grant is still on its way (a refused claim is re-seated later).
           if m.nOwner ~= nSelf and m.tTo ~= nil and m.tReseat == nil and s.nClock - (m.nMovedAt or m.nAt) >= c_nReseatSettle and
             s.nClock - (m.nReseatAt or -10) >= c_nReseatGap and s.nClock - m.nLastClaimAt >= c_nReseatGap + c_nReseatSettle and
@@ -1075,6 +1101,7 @@ local GuestUpdate = function(_nDt, _tWorld)
 
         local bHeldNow = ClaimHeld(m, nSelf)
         if m.nOwner == nSelf then
+          m.bSettledOverlay = false
           -- We hold the active lease: stream our local Havok pose to Host at 10 Hz.
           if bSendPoseTick then
             local tRow = ReadEntityRow(_tWorld, nHandle, m.nEnt, nSelf, m.nLeaseSeq)
@@ -1084,6 +1111,7 @@ local GuestUpdate = function(_nDt, _tWorld)
           end
         elseif m.tFrom ~= nil and m.tTo ~= nil and not bHeldNow then
           if m.bHeld then
+            m.bSettledOverlay = false
             -- A claim lapsed unanswered or refused (or the lease ended): glide from where the kick left the body
             -- instead of snapping it to the host pose in one frame.
             local tSim = PhysicsSync.DequantizePose(ReadEntityRow(_tWorld, nHandle, m.nEnt, 0, 0))
@@ -1091,14 +1119,19 @@ local GuestUpdate = function(_nDt, _tWorld)
               m.tFrom, m.nAt, m.nDur = tSim, s.nClock, c_nRefusedGlide
             end
           end
-          -- Smoothly interpolate and overlay authoritative pose.
+          -- Smoothly interpolate and overlay authoritative pose; skip redundant SetTransform once settled at m.tTo (PERF-01).
           local nAlpha = m.nDur > 0 and ((s.nClock - m.nAt) / m.nDur) or 1
-          local tCur = PhysicsSync.InterpolatePose(m.tFrom, m.tTo, nAlpha)
-          m.tCur = tCur
-          local q = PoseQ(tCur)
-          if q ~= nil and TransformQ ~= nil and Vector3 ~= nil then
-            pcall(_tWorld.transform.SetTransform, _tWorld.transform, m.nEnt,
-              TransformQ.FromOrPos(q, Vector3:new(tCur[1], tCur[2], tCur[3])))
+          local bSkipIdle = m.bSettledOverlay == true and nAlpha >= 1 and sx ~= nil and
+            ((sx - m.tTo[1]) ^ 2 + (sy - m.tTo[2]) ^ 2 + (sz - m.tTo[3]) ^ 2) <= (c_nDeadbandM * c_nDeadbandM)
+          if not bSkipIdle then
+            local tCur = PhysicsSync.InterpolatePose(m.tFrom, m.tTo, nAlpha)
+            m.tCur = tCur
+            local q = PoseQ(tCur)
+            if q ~= nil and TransformQ ~= nil and Vector3 ~= nil then
+              pcall(_tWorld.transform.SetTransform, _tWorld.transform, m.nEnt,
+                TransformQ.FromOrPos(q, Vector3:new(tCur[1], tCur[2], tCur[3])))
+            end
+            m.bSettledOverlay = nAlpha >= 1
           end
         end
         m.bHeld = bHeldNow
@@ -1254,14 +1287,18 @@ PhysicsSync.Update = function(_nDt)
   end
   local nDt = (IsFinite(_nDt) and _nDt > 0 and _nDt < 1.0) and _nDt or 0.016
   s.nClock = s.nClock + nDt
+  local bHost = IsHost()
+  local bGuest = not bHost and IsGuest()
+  if not bHost and not bGuest then
+    return
+  end
   local tWorld = World()
   if tWorld == nil then
     return
   end
-  s.vPusher = PusherPos(tWorld)
-  if IsHost() then
+  if bHost then
     HostUpdate(nDt, tWorld)
-  elseif IsGuest() then
+  else
     GuestUpdate(nDt, tWorld)
   end
 end
