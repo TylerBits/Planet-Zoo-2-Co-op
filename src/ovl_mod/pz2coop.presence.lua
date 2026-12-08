@@ -184,6 +184,10 @@ if s == nil then
     fnClosedDoorSlabs = nil, -- (x, feetY, z) -> {{ax, az, bx, bz}, ...}: closed doors that have no physics collider
     -- Hooks set by PZ2Coop.Actions & PZ2Coop.Vehicles (sitting, vehicle seats, arrival, emote wheel)
     tSeatOverride = nil, -- {x, y, z, yaw, eyeHeight}
+    tSeatExitHandoff = nil, -- {x, y, z, yaw}: 1-frame camera seed on stand-up handoff (AVA-07)
+    nSeatExitGraceUntil = nil, -- brief Flag_Prop grace right after standing up from a seat
+    tLastValidPathPos = nil, -- {x, y, z}: last explored walkable path point (AVA-06 fallback)
+    nPathTrackTimer = 0,
     tVehicleOwnOverride = nil, -- {x, y, z, yaw, pitch, roll, camYaw, camPitch, seat, clip, bHidden}
     bOwnVehicleOverrideWasActive = false,
     fnVehiclePromptProvider = nil,
@@ -566,6 +570,10 @@ do
       nLastC = 0,
       nMaxInfo = 0,
       bActive = false,
+      oLastWidget = nil,
+      sLastUiMode = nil,
+      sLastAvatarKey = nil,
+      nLastRefreshClock = -99,
       fnOrigSetData = _manager.SetBillboardWidgetData,
       fnOrigSetInfo = _manager.SetBillboardWidgetUIInfo,
       fnOrigClear = _manager.ClearBillboardWidgetData,
@@ -665,13 +673,19 @@ do
       return
     end
     local sMode = Pref("name_tags", "always")
-    if sMode == "off" or Bridge.GetHostHideTags() then
+    local bHostHide = Bridge.GetHostHideTags() == true
+    local bHidden = sMode == "off" or bHostHide
+    if s.bLastHideTags ~= bHostHide then
+      s.bLastHideTags = bHostHide
+      Log("name labels: host_hide_tags=" .. tostring(bHostHide))
+    end
+    if bHidden then
       ClearCoopLabels()
       return
     end
+    local sUiNow = CurrentUIMode()
     if sMode == "onfoot" then
-      local sUi = CurrentUIMode()
-      if sUi ~= "WalkingCamera" and sUi ~= "DriveVehicle" then
+      if sUiNow ~= "WalkingCamera" and sUiNow ~= "DriveVehicle" then
         ClearCoopLabels()
         return
       end
@@ -689,24 +703,36 @@ do
     table.sort(tOrder, function(a, b)
       return (a.nSlot or 0) < (b.nSlot or 0)
     end)
-    local tLabels = {}
+    local tLabels, tAvParts = {}, {}
     for _, p in ipairs(tOrder) do
       tLabels[#tLabels + 1] = {sLabel = p.sLabel, vPos = Vector3:new(p.tLabelPos.x, p.tLabelPos.y, p.tLabelPos.z),
         nOpacity = 0.5}
+      tAvParts[#tAvParts + 1] = tostring(p.nSlot or 0) .. ":" .. tostring(p.tFriendBody and p.tFriendBody.nAvatar or 0)
     end
+    local sAvatarKey = table.concat(tAvParts, ",")
+    local oWidget = type(manager.tActiveWidgetObjects) == "table" and manager.tActiveWidgetObjects[nType] or nil
+    local nDrawn = DrawnLabels(manager, nType)
+    local bWidgetRebuilt = oWidget == nil or oWidget ~= mux.oLastWidget
+    local bLostSlots = nDrawn ~= nil and nDrawn < mux.nLastV + mux.nLastC
+    local bContextChanged = sUiNow ~= mux.sLastUiMode or sAvatarKey ~= mux.sLastAvatarKey
+    local bHeartbeat = ((s.nClock or 0) - (mux.nLastRefreshClock or -99)) >= 1.0
     if s.bLabelsPushed and CoopLabelsEqual(mux.tCoopData, tLabels) then
-      -- The engine can rebuild the label context without the mux (resync/world reload): an idle friend's tag then
-      -- stayed "pushed" but undrawn. Resend every slot the widget lost.
-      local nDrawn = DrawnLabels(manager, nType)
-      if nDrawn == nil or nDrawn >= mux.nLastV + mux.nLastC then
+      -- AVA-03: recover deterministically after widget/context rebuilds, UI mode switches, avatar rebuilds, or 1s heartbeat.
+      if not bWidgetRebuilt and not bLostSlots and not bContextChanged and not bHeartbeat then
         return
       end
-      mux.nMaxInfo = math.min(mux.nMaxInfo, nDrawn)
+    end
+    if bWidgetRebuilt or bLostSlots then
+      mux.nMaxInfo = nDrawn ~= nil and math.min(mux.nMaxInfo, nDrawn) or 0
     end
     mux.tCoopData = tLabels
     mux.tCoopInfo = tLabels
     s.bLabelsPushed = true
     FlushLabelMux(manager, mux, false, true)
+    mux.oLastWidget = type(manager.tActiveWidgetObjects) == "table" and manager.tActiveWidgetObjects[nType] or nil
+    mux.sLastUiMode = sUiNow
+    mux.sLastAvatarKey = sAvatarKey
+    mux.nLastRefreshClock = s.nClock or 0
   end
 end
 
@@ -1488,10 +1514,13 @@ local ApplyThirdPerson = function(_tData, _nDt)
     local nPitchFP = vYPRFP ~= nil and vYPRFP:GetY() or 0
     if s.tSeatOverride ~= nil then
       local nSeatYaw = s.tSeatOverride.yaw or nYawFP
+      local nEyeFwd = s.tSeatOverride.phase == "exiting"
+        and (c_nFirstPersonSeatEyeFwd * (1 - Clamp(s.tSeatOverride.nExitProgress or 0, 0, 1)))
+        or c_nFirstPersonSeatEyeFwd
       local vSeatEye = Vector3:new(
-        s.tSeatOverride.x + math.sin(nSeatYaw) * c_nFirstPersonSeatEyeFwd,
+        s.tSeatOverride.x + math.sin(nSeatYaw) * nEyeFwd,
         s.tSeatOverride.y + (s.tSeatOverride.eyeHeight or 1.15),
-        s.tSeatOverride.z + math.cos(nSeatYaw) * c_nFirstPersonSeatEyeFwd)
+        s.tSeatOverride.z + math.cos(nSeatYaw) * nEyeFwd)
       tFinal.transformQ = tFinal.transformQ:WithPos(vSeatEye)
       s.tOwnPose = {
         x = s.tSeatOverride.x, y = s.tSeatOverride.y, z = s.tSeatOverride.z,
@@ -2191,9 +2220,10 @@ Presence.FindNearestPathPoint = function(_nX, _nY, _nZ)
   end
   local C, O = Presence.tClear, Presence.tOpen
   local tTried, nBlocked, tBest1, tBest2 = {}, 0, nil, nil
-  for _, nR in ipairs({8, 32, 128}) do
+  for _, nR in ipairs({8, 32, 128, 300, 600}) do
+    local nHitCap = nR > 128 and 192 or 64
     local bQ, tHits = pcall(sp.CylinderQuery, sp, Vector3:new(_nX, _nY - 40, _nZ), Vector3:new(_nX, _nY + 40, _nZ),
-      nR, sp.Flag_Path, 0, 64)
+      nR, sp.Flag_Path, 0, nHitCap)
     local tCand, tVols = {}, {}
     for _, nEnt in ipairs(bQ and type(tHits) == "table" and tHits or {}) do
       local bV, nVol = pcall(vol.GetVolumeIDFromEntityID, vol, nEnt)
@@ -2571,18 +2601,29 @@ CollectNearbyGuestGates = function(_nX, _nY, _nZ, _tOut)
   return bOk and tRes or _tOut
 end
 
+-- FEAT-01: live host-authoritative on-foot step-up height in metres (0.20..1.00 m; default 0.32 m).
+Presence.MaxStepUpM = function()
+  local nHostCm = Bridge.GetHostStepHeightCm ~= nil and Bridge.GetHostStepHeightCm() or nil
+  local nCm = nHostCm ~= nil and nHostCm or tonumber(Pref("step_height", 32)) or 32
+  if nCm ~= nCm or nCm == math.huge or nCm == -math.huge then
+    nCm = 32
+  end
+  return Clamp(nCm / 100.0, 0.20, 1.00)
+end
+
 -- Checks whether an uphill move from (sx, sy, sz) to (ex, ey, ez) follows a continuous walkable slope/path/stairs
--- (each <= 0.28 m sub-step rises <= c_nMaxStepUpM) rather than stepping abruptly onto a short wall or bench.
+-- (each <= 0.28 m sub-step rises <= Presence.MaxStepUpM()) rather than stepping abruptly onto a short wall or bench.
 -- Returns (nVerifiedSweepClimb, bClimbAllowed).
 local VerifyWalkableClimb = function(_nSx, _nSy, _nSz, _nEx, _nEy, _nEz, _nHorizDist, _nWalkH)
   local nClimb = _nEy - _nSy
   if nClimb <= 0 then
     return 0, true
   end
-  if nClimb <= c_nMaxStepUpM then
+  local nMaxStep = Presence.MaxStepUpM()
+  if nClimb <= nMaxStep then
     return nClimb, true
   end
-  local nMaxClimb = math.max(c_nMaxStepUpM, _nHorizDist * c_nMaxSlopeTan)
+  local nMaxClimb = math.max(nMaxStep, _nHorizDist * c_nMaxSlopeTan)
   if nClimb > nMaxClimb then
     return 0, false
   end
@@ -2598,13 +2639,14 @@ local VerifyWalkableClimb = function(_nSx, _nSy, _nSz, _nEx, _nEy, _nEz, _nHoriz
   local nCurY = (nStartGround ~= nil and nStartGround > nStartFeet) and nStartGround or nStartFeet
   local nSteps = math.min(6, math.max(2, math.ceil(_nHorizDist / c_nSlopeSubstepM)))
   local dx, dz = _nEx - _nSx, _nEz - _nSz
+  local nProbeUp = math.max(0.95, nMaxStep + 0.20)
   for i = 1, nSteps do
     local t = i / nSteps
-    local nGy = TrySampleGroundY(_nSx + dx * t, nCurY, _nSz + dz * t, 0.95, 0.80)
+    local nGy = TrySampleGroundY(_nSx + dx * t, nCurY, _nSz + dz * t, nProbeUp, 0.80)
     if nGy == nil then
       return 0, false
     end
-    if (nGy - nCurY) > c_nMaxStepUpM then
+    if (nGy - nCurY) > nMaxStep then
       return 0, false
     end
     nCurY = nGy
@@ -2735,7 +2777,8 @@ local InstallCameraWrap = function()
           (tOpenGates ~= nil and (IsPointInOpenGate(tOpenGates, sx, nMidFeetY, sz) or
             IsPointInOpenGate(tOpenGates, ex, nMidFeetY, ez)))
         local nBandFlags = type(_nFlags) == "number" and _nFlags or 0
-        if not bInPortal and s.tSeatOverride == nil and api.physics ~= nil and type(api.physics.Flag_Prop) == "number" then
+        local bSeatExitGrace = s.nSeatExitGraceUntil ~= nil and (s.nClock or 0) < s.nSeatExitGraceUntil
+        if not bInPortal and s.tSeatOverride == nil and not bSeatExitGrace and api.physics ~= nil and type(api.physics.Flag_Prop) == "number" then
           nBandFlags = nBandFlags | api.physics.Flag_Prop
         end
         local nHeadR = math.max(type(_nRadius) == "number" and _nRadius or 0.15, 0.16)
@@ -2748,9 +2791,15 @@ local InstallCameraWrap = function()
         local bBlocked = ((rx - ex) ^ 2 + (rz - ez) ^ 2) > 2.5e-5
         -- Chest (-0.50 m), waist (-0.90 m), and knee (-1.25 m) catch low benches, chairs, tables, and short walls
         -- while still fitting cleanly through standard doorways, cutouts, and opened habitat gates.
+        local nMaxStepNow = Presence.MaxStepUpM()
         for _, tBand in ipairs({{0.50, c_nBodyCapsuleRadius}, {0.90, 0.16}, {1.25, 0.16}}) do
           local nDrop, nBandR = tBand[1], tBand[2]
-          local vLowStart = Vector3:new(sx, sy - nDrop, sz)
+          local nBandStartY = sy - nDrop
+          if bClimbAllowed and nMaxStepNow > c_nMaxStepUpM and nSweepClimb > c_nMaxStepUpM and
+            nSweepClimb <= nMaxStepNow and (nWalkH - nDrop - nBandR) < nSweepClimb then
+            nBandStartY = sy + nSweepClimb - nDrop
+          end
+          local vLowStart = Vector3:new(sx, nBandStartY, sz)
           local vLowEnd = Vector3:new(ex, sy + nSweepClimb - nDrop, ez)
           -- Path tunnel walls are Flag_Landscape only (live probe); chest/waist bands only, so low path edges and
           -- terrain lips under the knee band stay steppable (walkable floor normals are filtered anyway).
@@ -2830,7 +2879,7 @@ local InstallCameraWrap = function()
             if nMovedDist < 0.01 then
               ry = sy
             else
-              local nSlideMaxClimb = math.max(c_nMaxStepUpM, nMovedDist * c_nMaxSlopeTan)
+              local nSlideMaxClimb = math.max(Presence.MaxStepUpM(), nMovedDist * c_nMaxSlopeTan)
               local nHitY, bAvail = TrySampleGroundY(rx, sy - nWalkH, rz, nSlideMaxClimb, 0.60)
               if nHitY ~= nil then
                 local nCandY = math.min(nHitY + nWalkH, sy + nSlideMaxClimb)
@@ -3053,8 +3102,8 @@ local InstallCameraWrap = function()
     -- In first person, disable sprinting while moving backwards (S / S+A / S+D) or pure sideways strafing (A / D),
     -- matching AAA FPS locomotion (full sprint only on forward & forward-diagonals W / W+A / W+D).
     local tAdvanceWorld = _tWorldAPIs
+    local bBlockSprint = false
     if not s.bThirdPerson and _tWorldAPIs ~= nil and _tWorldAPIs.InputManager ~= nil then
-      local bBlockSprint = false
       pcall(function()
         local inp = _tWorldAPIs.InputManager
         local bFwd = inp.GetKeyDown ~= nil and inp:GetKeyDown("GameCamera_Forward") == true
@@ -3069,29 +3118,84 @@ local InstallCameraWrap = function()
           bBlockSprint = true
         end
       end)
-      if bBlockSprint then
-        local origInp = _tWorldAPIs.InputManager
-        local tInpProxy = setmetatable({}, {
-          __index = function(_, _k)
-            if _k == "GetKeyDown" then
-              return function(_, _sKey)
-                if _sKey == "GameCamera_SpeedMod" then
-                  return false
-                end
-                return origInp:GetKeyDown(_sKey)
-              end
-            end
-            local v = origInp[_k]
-            if type(v) == "function" then
-              return function(_, ...)
-                return v(origInp, ...)
-              end
-            end
-            return v
-          end,
-        })
-        tAdvanceWorld = setmetatable({InputManager = tInpProxy}, {__index = _tWorldAPIs})
+    end
+    -- AVA-07: seat choreography suppresses WASD/stick walk input and hands off the exact standing eye pose atomically.
+    local tSeatHandoff = nil
+    if s.tSeatOverride == nil and s.tSeatExitHandoff ~= nil and type(_tData) == "table" and type(_tData.tFinal) == "table" then
+      tSeatHandoff = s.tSeatExitHandoff
+      s.tSeatExitHandoff = nil
+      local nHandoffY = tSeatHandoff.y
+      local nSampleY = TrySampleGroundY(tSeatHandoff.x, tSeatHandoff.y, tSeatHandoff.z, 0.60, 0.80)
+      if nSampleY ~= nil and math.abs(nSampleY - tSeatHandoff.y) <= 0.60 then
+        nHandoffY = nSampleY
       end
+      local vHandoffEye = Vector3:new(tSeatHandoff.x, nHandoffY + WalkingHeight(), tSeatHandoff.z)
+      _tData.tFinal.vCameraPos = vHandoffEye
+      if _tData.tFinal.transformQ ~= nil and _tData.tFinal.transformQ.WithPos ~= nil then
+        _tData.tFinal.transformQ = _tData.tFinal.transformQ:WithPos(vHandoffEye)
+      end
+      if type(_tData.tDelta) == "table" then
+        _tData.tDelta.vDisplace = Vector3:new(0, 0, 0)
+        _tData.tDelta.vDispNonCursor = Vector3:new(0, 0, 0)
+        _tData.tDelta.vDispHint = Vector3:new(0, 0, 0)
+      end
+      s.tFollow = {x = tSeatHandoff.x, y = nHandoffY + WalkingHeight(), z = tSeatHandoff.z}
+      tSeatHandoff.eyePos = vHandoffEye
+    end
+    local bSuppressMove = s.tSeatOverride ~= nil or tSeatHandoff ~= nil
+    if bSuppressMove and type(_tWorldAPIs) == "table" and _tWorldAPIs.InputManager ~= nil then
+      local origInp = _tWorldAPIs.InputManager
+      local tSeatInpProxy = setmetatable({}, {
+        __index = function(_, _k)
+          if _k == "GetKeyDown" or _k == "GetKeyPressed" then
+            return function(_, _sKey)
+              if _sKey == "GameCamera_Forward" or _sKey == "GameCamera_Backward" or
+                _sKey == "GameCamera_Left" or _sKey == "GameCamera_Right" or
+                _sKey == "GameCamera_SpeedMod" or _sKey == "GameCamera_Up" or _sKey == "GameCamera_Crouch" then
+                return false
+              end
+              return origInp[_k](origInp, _sKey)
+            end
+          elseif _k == "GetGamepadControlValue" then
+            return function(_, _sAxis)
+              if _sAxis == "GameCamera_LeftRightValue" or _sAxis == "GameCamera_ForwardBackwardValue" then
+                return 0
+              end
+              return origInp:GetGamepadControlValue(_sAxis)
+            end
+          end
+          local v = origInp[_k]
+          if type(v) == "function" then
+            return function(_, ...)
+              return v(origInp, ...)
+            end
+          end
+          return v
+        end,
+      })
+      tAdvanceWorld = setmetatable({InputManager = tSeatInpProxy}, {__index = _tWorldAPIs})
+    elseif bBlockSprint then
+      local origInp = _tWorldAPIs.InputManager
+      local tInpProxy = setmetatable({}, {
+        __index = function(_, _k)
+          if _k == "GetKeyDown" then
+            return function(_, _sKey)
+              if _sKey == "GameCamera_SpeedMod" then
+                return false
+              end
+              return origInp:GetKeyDown(_sKey)
+            end
+          end
+          local v = origInp[_k]
+          if type(v) == "function" then
+            return function(_, ...)
+              return v(origInp, ...)
+            end
+          end
+          return v
+        end,
+      })
+      tAdvanceWorld = setmetatable({InputManager = tInpProxy}, {__index = _tWorldAPIs})
     end
     fnOriginal(_tData, tAdvanceWorld, _nUnscaledDeltaTime, ...)
     if tWalk ~= nil and tWalk.nWalkingHeightIndex == 1 then
@@ -3100,9 +3204,24 @@ local InstallCameraWrap = function()
     -- Keep WalkingCamera's underlying position locked to the seat choreography (walk-up, sit-down, seated, stand-up)
     -- so mouse/stick orbit stays free while releasing control after standing up never teleports back.
     if s.tSeatOverride ~= nil and type(_tData) == "table" and type(_tData.tFinal) == "table" then
-      _tData.tFinal.vCameraPos = Vector3:new(s.tSeatOverride.x, s.tSeatOverride.y + WalkingHeight(), s.tSeatOverride.z)
+      local vLockedEye = Vector3:new(s.tSeatOverride.x, s.tSeatOverride.y + WalkingHeight(), s.tSeatOverride.z)
+      _tData.tFinal.vCameraPos = vLockedEye
+      if _tData.tFinal.transformQ ~= nil and _tData.tFinal.transformQ.WithPos ~= nil then
+        _tData.tFinal.transformQ = _tData.tFinal.transformQ:WithPos(vLockedEye)
+      end
       if type(_tData.tDelta) == "table" then
         _tData.tDelta.vDisplace = Vector3:new(0, 0, 0)
+        _tData.tDelta.vDispNonCursor = Vector3:new(0, 0, 0)
+        _tData.tDelta.vDispHint = Vector3:new(0, 0, 0)
+      end
+    elseif tSeatHandoff ~= nil and tSeatHandoff.eyePos ~= nil and type(_tData) == "table" and type(_tData.tFinal) == "table" then
+      _tData.tFinal.vCameraPos = tSeatHandoff.eyePos
+      if _tData.tFinal.transformQ ~= nil and _tData.tFinal.transformQ.WithPos ~= nil then
+        _tData.tFinal.transformQ = _tData.tFinal.transformQ:WithPos(tSeatHandoff.eyePos)
+      end
+      if type(_tData.tDelta) == "table" then
+        _tData.tDelta.vDisplace = Vector3:new(0, 0, 0)
+        _tData.tDelta.vDispNonCursor = Vector3:new(0, 0, 0)
         _tData.tDelta.vDispHint = Vector3:new(0, 0, 0)
       end
     elseif not s.bOwnInWater and type(_tData) == "table" and type(_tData.tFinal) == "table" and
@@ -4262,6 +4381,50 @@ end
       bFound = ReadEntityPose(nOutpost)
     end
   end
+  -- AVA-06: never blindly teleport to world origin (0, 0, 0) on Sandbox maps whose entrance APIs return empty.
+  -- Fall back through: wide path query -> last explored valid path -> active peer (preferring Host) -> nil.
+  if not bFound then
+    local nRefX, nRefY, nRefZ = 0, 0, 0
+    local cmm = tWorld.CameraModeManager
+    if cmm ~= nil and cmm.GetPosYPRZoom ~= nil then
+      local bCamOk, vCam = pcall(cmm.GetPosYPRZoom, cmm)
+      if bCamOk and vCam ~= nil then
+        local cx, cy, cz = ReadVec3(vCam)
+        if cx ~= nil then
+          nRefX, nRefY, nRefZ = cx, cy - WalkingHeight(), cz
+        end
+      end
+    end
+    local px, py, pz = Presence.FindNearestPathPoint(nRefX, nRefY, nRefZ)
+    if px ~= nil then
+      nX, nY, nZ = px, py, pz
+      bFound = true
+    end
+  end
+  if not bFound and s.tLastValidPathPos ~= nil then
+    nX, nY, nZ = s.tLastValidPathPos.x, s.tLastValidPathPos.y, s.tLastValidPathPos.z
+    bFound = true
+  end
+  if not bFound then
+    local tPeer = s.tPlayers[0]
+    if tPeer == nil or (tPeer.tShown == nil and tPeer.tTarget == nil) then
+      for _, p in pairs(s.tPlayers) do
+        if p.tShown ~= nil or p.tTarget ~= nil then
+          tPeer = p
+          break
+        end
+      end
+    end
+    local tPos = tPeer ~= nil and (tPeer.tShown or tPeer.tTarget) or nil
+    if tPos ~= nil and type(tPos.x) == "number" and type(tPos.y) == "number" and type(tPos.z) == "number" then
+      nX, nY, nZ = tPos.x, tPos.y, tPos.z
+      nYaw = type(tPos.yaw) == "number" and tPos.yaw or 0
+      bFound = true
+    end
+  end
+  if not bFound then
+    return nil, nil
+  end
   -- Snap to walkable ground via CameraUtils.FocusRaycast (generous vertical range around entrance).
   local nGroundY = TrySampleGroundY(nX, nY + 4.0, nZ, 30.0, 50.0)
   if nGroundY ~= nil then
@@ -4300,6 +4463,11 @@ Presence.GetEntranceSpawnPose = GetEntranceSpawnPose
 
 Presence.TeleportToEntrance = function()
   local vEyePos, vYPR = GetEntranceSpawnPose()
+  if vEyePos == nil then
+    Log("teleport to entrance: no park entrance, path, or peer position found (refusing origin warp)")
+    pcall(function() require("PZ2Coop.Vehicles").ShowToast("No path or park entrance found in this zoo") end)
+    return false, nil
+  end
   local bOk = TeleportLocalToEyePose(vEyePos, vYPR)
   if bOk then
     Log(string.format("teleport to entrance: %.1f, %.1f, %.1f", vEyePos:GetX(), vEyePos:GetY(), vEyePos:GetZ()))
@@ -4338,10 +4506,11 @@ Presence.ReturnToPath = function()
   local nH = WalkingHeight()
   local px, py, pz, nBlocked = Presence.FindNearestPathPoint(vCam:GetX(), vCam:GetY() - nH, vCam:GetZ())
   if px == nil then
-    Log(string.format("hold R: no clear path within 128 m (%d blocked spots), back to the park entrance",
+    Log(string.format("hold R: no clear path within 600 m (%d blocked spots), trying entrance/fallback",
       nBlocked or 0))
     return Presence.TeleportToEntrance(), "entrance"
   end
+  s.tLastValidPathPos = {x = px, y = py, z = pz}
   Log(string.format("hold R: back to the path at %.2f, %.2f, %.2f (%d blocked spots skipped)", px, py, pz, nBlocked))
   return TeleportLocalToEyePose(Vector3:new(px, py + nH, pz), Vector3:new(vYPR ~= nil and vYPR:GetX() or 0, 0, 0)), "path"
 end
@@ -5397,14 +5566,39 @@ Presence.Update = function(_nDt, _bActive)
   for _, p in ipairs(tNow) do
     UpdateFriend(p, _nDt)
   end
-  -- P2-2: the host re-sends its room-wide switches every second and on change (join/Resync carry them in "base").
+  -- P2-2 / AVA-04 / AVA-05 / FEAT-01: host re-sends room-wide switches every second, on change, and on peer join.
   if _bActive and Bridge.GetRole() == "host" and (Bridge.IsPeerConnected() or Bridge.IsLoopback()) then
     local bTags = Pref("host_hide_tags", false) == true
     local nWspd = math.max(50, math.min(250, math.floor((tonumber(Pref("walk_speed", 100)) or 100) + 0.5)))
+    local nSth = math.max(20, math.min(100, math.floor((tonumber(Pref("step_height", 32)) or 32) + 0.5)))
+    local nPeerCount = 0
+    if Bridge.GetPlayers ~= nil then
+      for _ in pairs(Bridge.GetPlayers()) do
+        nPeerCount = nPeerCount + 1
+      end
+    end
+    local bPeerChanged = nPeerCount ~= s.nHostFlagsPeerCount
+    local bChanged = s.bHostFlagsSent ~= bTags or s.nHostWspdSent ~= nWspd or s.nHostSthSent ~= nSth
     s.nHostFlagsTimer = (s.nHostFlagsTimer or 0) - _nDt
-    if s.nHostFlagsTimer <= 0 or s.bHostFlagsSent ~= bTags or s.nHostWspdSent ~= nWspd then
-      s.nHostFlagsTimer, s.bHostFlagsSent, s.nHostWspdSent = 1.0, bTags, nWspd
-      Bridge.SendPacket(c_nAvatar, nil, {k = "session", op = "hostflags", tags = bTags, wspd = nWspd})
+    if s.nHostFlagsTimer <= 0 or s.bHostFlagsForce or bPeerChanged or bChanged then
+      if bChanged and s.bHostFlagsSent ~= nil then
+        Log("hostflags broadcast: htags=" .. tostring(bTags) .. " wspd=" .. tostring(nWspd) .. " sth=" .. tostring(nSth))
+      end
+      s.nHostFlagsTimer, s.bHostFlagsForce = 1.0, false
+      s.bHostFlagsSent, s.nHostWspdSent, s.nHostSthSent, s.nHostFlagsPeerCount = bTags, nWspd, nSth, nPeerCount
+      Bridge.SendPacket(c_nAvatar, nil, {k = "session", op = "hostflags", htags = bTags, wspd = nWspd, sth = nSth})
+    end
+  end
+  -- AVA-06: remember the last explored valid path point while walking on foot for far-from-path Hold-R fallback.
+  s.nPathTrackTimer = (s.nPathTrackTimer or 0) - _nDt
+  if s.nPathTrackTimer <= 0 then
+    s.nPathTrackTimer = 0.5
+    if CurrentUIMode() == "WalkingCamera" and s.tOwnPose ~= nil and s.tSeatOverride == nil and not s.bOwnInWater then
+      local tOwn = s.tOwnPose
+      if type(tOwn.x) == "number" and type(tOwn.y) == "number" and type(tOwn.z) == "number" and
+        IsPathDeckAt(tOwn.x, tOwn.y, tOwn.z) then
+        s.tLastValidPathPos = {x = tOwn.x, y = tOwn.y, z = tOwn.z}
+      end
     end
   end
   if next(s.tPlayers) ~= nil then
@@ -5570,6 +5764,15 @@ Presence.WalkSpeedPct = function()
   return Bridge.GetHostWalkSpeed() or tonumber(Pref("walk_speed", 100)) or 100
 end
 
+Presence.FlushHostFlags = function()
+  s.bHostFlagsForce = true
+  s.nHostFlagsTimer = 0
+end
+
+Presence.SampleGroundY = function(_nX, _nY, _nZ, _nUp, _nDown)
+  return TrySampleGroundY(_nX, _nY, _nZ, _nUp or 0.60, _nDown or 0.80)
+end
+
 Presence.GetLabelPos = function(_nSlot)
   local p = GetPlayer(_nSlot)
   return p and p.tLabelPos
@@ -5612,6 +5815,21 @@ end
 
 Presence.SetSeatOverride = function(_tSeat)
   s.tSeatOverride = _tSeat
+end
+
+-- AVA-07: atomic seat stand-up handoff so WalkingCamera & 3P follow start cleanly at the final exit pose.
+Presence.CompleteSeatExit = function(_nX, _nY, _nZ, _nYaw)
+  s.tSeatOverride = nil
+  if type(_nX) == "number" and type(_nY) == "number" and type(_nZ) == "number" then
+    s.tSeatExitHandoff = {x = _nX, y = _nY, z = _nZ, yaw = _nYaw}
+    s.nSeatExitGraceUntil = (s.nClock or 0) + 0.30
+    if s.tOwnPose ~= nil then
+      s.tOwnPose.x, s.tOwnPose.y, s.tOwnPose.z = _nX, _nY, _nZ
+      if type(_nYaw) == "number" then
+        s.tOwnPose.yaw = _nYaw
+      end
+    end
+  end
 end
 
 Presence.SetFriendSeatOverride = function(_tSeat, _nSlot)
@@ -5820,6 +6038,13 @@ Presence.Shutdown = function()
   s.tOwnPose = nil
   s.sAvatarPeerKey = nil
   s.tSeatOverride = nil
+  s.tSeatExitHandoff = nil
+  s.nSeatExitGraceUntil = nil
+  s.tLastValidPathPos = nil
+  s.nPathTrackTimer = 0
+  s.bHostFlagsSent, s.nHostWspdSent, s.nHostSthSent, s.nHostFlagsPeerCount = nil, nil, nil, nil
+  s.bHostFlagsForce = true
+  s.bLastHideTags = nil
   s.tVehicleOwnOverride = nil
   s.tPendingVehicleExit = nil
   s.tVehicleExitPrebuild = nil
@@ -5853,6 +6078,13 @@ Presence.Reset = function()
   s.bPromptAdded = false
   s.bWasPhotoMode = false
   s.tSeatOverride = nil
+  s.tSeatExitHandoff = nil
+  s.nSeatExitGraceUntil = nil
+  s.tLastValidPathPos = nil
+  s.nPathTrackTimer = 0
+  s.bHostFlagsSent, s.nHostWspdSent, s.nHostSthSent, s.nHostFlagsPeerCount = nil, nil, nil, nil
+  s.bHostFlagsForce = true
+  s.bLastHideTags = nil
   s.tVehicleOwnOverride = nil
   s.tPendingVehicleExit = nil
   s.tVehicleExitPrebuild = nil

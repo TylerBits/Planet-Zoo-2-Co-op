@@ -181,6 +181,40 @@ assert(not Bridge.IsGuestResyncPending(), "guest resync pending flag did not cle
 assert(Bridge.SendPacket(0x22, nil, {k = "fence", x0 = 0, z0 = 0, x1 = 5, z1 = 5}) == true,
   "guest could not send edits after resync completed")
 Bridge.SetResyncRequestListener(nil)
+
+-- AVA-04 / AVA-05 / FEAT-01: host room flags (wspd, htags, sth) sync cleanly on join (even before nSelfSlot),
+-- via HandshakeHello, base, and unified hostflags (htags), clamp finite bounds, survive reload, and clear on leave.
+state.sRole = "client"
+state.bPeerConnected = true
+state.bLoopback = false
+state.nSelfSlot = nil
+state.nHostWalkSpeed, state.bHostHideTags, state.nHostStepHeight = nil, nil, nil
+-- 1) base arrives BEFORE players/nSelfSlot is populated (AVA-04): must still apply wspd/htags/sth!
+pump(fromPkt(0, 0x12, {k = "session", op = "base", slot = 1, wspd = 175, htags = true, sth = 64}))
+assert(Bridge.GetHostWalkSpeed() == 175, "AVA-04: base wspd dropped before nSelfSlot")
+assert(Bridge.GetHostHideTags() == true, "AVA-05: base htags dropped before nSelfSlot")
+assert(Bridge.GetHostStepHeightCm() == 64, "FEAT-01: base sth dropped before nSelfSlot")
+-- 2) unified hostflags (htags, wspd, sth) updates immediately and clamps sth bounds
+pump(fromPkt(0, 0x12, {k = "session", op = "hostflags", htags = false, wspd = 150, sth = 250}))
+assert(Bridge.GetHostHideTags() == false and Bridge.GetHostWalkSpeed() == 150 and Bridge.GetHostStepHeightCm() == 100,
+  "AVA-05/FEAT-01: hostflags failed to update or clamp high sth")
+pump(fromPkt(0, 0x12, {k = "session", op = "hostflags", htags = true, wspd = 200, sth = 5}))
+assert(Bridge.GetHostHideTags() == true and Bridge.GetHostWalkSpeed() == 200 and Bridge.GetHostStepHeightCm() == 20,
+  "AVA-05/FEAT-01: hostflags failed to clamp low sth")
+-- 3) survives world reload (SetHandler nil -> fn)
+Bridge.SetHandler(nil)
+Bridge.SetHandler(function() end)
+assert(Bridge.GetHostWalkSpeed() == 200 and Bridge.GetHostHideTags() == true and Bridge.GetHostStepHeightCm() == 20,
+  "host room flags must survive DarwinEnvironment reload")
+-- 4) HandshakeHello sets initial room flags directly from host
+state.nHostWalkSpeed, state.bHostHideTags, state.nHostStepHeight = nil, nil, nil
+pump(fromPkt(0, 1, {mode = "Sandbox", ver = "0.6.1", wspd = 180, htags = true, sth = 72}))
+assert(Bridge.GetHostWalkSpeed() == 180 and Bridge.GetHostHideTags() == true and Bridge.GetHostStepHeightCm() == 72,
+  "HandshakeHello must apply initial host room flags")
+-- 5) clears cleanly on left event
+pump({sKind = "event", tData = {event = "left"}})
+assert(Bridge.GetHostWalkSpeed() == nil and Bridge.GetHostHideTags() == false and Bridge.GetHostStepHeightCm() == nil,
+  "host room flags must clear on disconnect/left")
 return "ok: " .. N .. " lines (" .. #text .. " bytes) through a 65536 byte ring"
 """
 

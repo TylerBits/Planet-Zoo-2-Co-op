@@ -4,7 +4,7 @@
 import { DataStoreHelper } from '/js/common/util/DataStoreHelper.js';
 import { bindDSPropsToState } from '/js/common/util/DataStoreUtil.js';
 import { UI_CONTEXT } from '/js/project/utils/ContextUtil.js';
-import { CoopMenu, RoomCodeHud, hudRoomCode, isGuestWorld } from '/js/project/modules/PZ2Coop/CoopMenu.js';
+import { CoopMenu, RoomCodeHud, hudVisible, isGuestWorld } from '/js/project/modules/PZ2Coop/CoopMenu.js';
 import { EmoteWheel, parseEmoteState } from '/js/project/modules/PZ2Coop/EmoteWheel.js';
 @@ after _controlContext;
     _pz2coopDataHelper = new DataStoreHelper();
@@ -17,7 +17,7 @@ import { EmoteWheel, parseEmoteState } from '/js/project/modules/PZ2Coop/EmoteWh
 @@ replace const saveOnExit = (currentGamemodeIs(GameMode.ScenarioCareer) || currentGamemodeIs(GameMode.Scenario) || currentGamemodeIs(GameMode.Franchise)) && !hasUnownedDLC();
 const saveOnExit = (currentGamemodeIs(GameMode.ScenarioCareer) || currentGamemodeIs(GameMode.Scenario) || currentGamemodeIs(GameMode.Franchise)) && !hasUnownedDLC() && !isGuestWorld(state.pz2coopState);
 @@ replace { show: props.showingGameMenu }
-{ show: props.showingGameMenu || parseEmoteState(state.pz2coopEmoteWheel).open || hudRoomCode(state.pz2coopState) !== '' }
+{ show: props.showingGameMenu || parseEmoteState(state.pz2coopEmoteWheel).open || hudVisible(state.pz2coopState) }
 @@ after onQuitGame: this.showQuitDialog
 , onOpenCoop: this.pz2coopOpenMenu
 @@ before state.showExitDialog &&

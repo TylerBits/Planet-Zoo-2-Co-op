@@ -855,7 +855,7 @@ private:
                 };
                 set("streamer", prefs_.streamer);
                 set("hud_code", prefs_.hudCode);
-                for (const char* optKey : {"veh_speed", "veh_free_roam", "veh_auto_gates", "walk_speed",
+                for (const char* optKey : {"veh_speed", "veh_free_roam", "veh_auto_gates", "walk_speed", "step_height",
                                            "cam_view", "cam_shoulder", "sprint_fov", "name_tags",
                                            "hud_ping", "notifications", "visitor_cap", "mob_sync",
                                            "host_hide_tags", "default_privacy", "default_role", "speed_control"}) {
@@ -1120,6 +1120,7 @@ private:
                            R"(,"veh_free_roam":)" + (prefs_.vehicleFreeRoam ? "true" : "false") +
                            R"(,"veh_auto_gates":)" + (prefs_.vehicleAutoGates ? "true" : "false") +
                            R"(,"walk_speed":)" + std::to_string(prefs_.walkSpeedPct) +
+                           R"(,"step_height":)" + std::to_string(prefs_.stepHeightCm) +
                            R"(,"cam_view":)" + jsonQuote(prefs_.camView.c_str()) +
                            R"(,"cam_shoulder":)" + jsonQuote(prefs_.camShoulder.c_str()) +
                            R"(,"sprint_fov":)" + (prefs_.sprintFov ? "true" : "false") +

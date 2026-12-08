@@ -683,13 +683,20 @@ PZ2CoopManager._Notify = function(self, _sText, _sColour)
 end
 
 PZ2CoopManager._SendHandshakeHello = function(self)
-  Bridge.SendPacket(c_nHandshakeHello, nil, {
+  local tHello = {
     mode = self.sGameMode,
     scenario = self.sScenarioCode,
     diff = self.sGameDifficulty,
     wild = self.bIsWildArea == true,
     ver = Bridge.GetModVersion and Bridge.GetModVersion() or "0.6.1",
-  })
+  }
+  if Bridge.GetRole() == "host" or Bridge.IsLoopback() then
+    local tPrefs = Bridge.GetPrefs and Bridge.GetPrefs() or nil
+    tHello.htags = tPrefs ~= nil and tPrefs.host_hide_tags == true
+    tHello.wspd = math.max(50, math.min(250, math.floor((tonumber(tPrefs and tPrefs.walk_speed) or 100) + 0.5)))
+    tHello.sth = math.max(20, math.min(100, math.floor((tonumber(tPrefs and tPrefs.step_height) or 32) + 0.5)))
+  end
+  Bridge.SendPacket(c_nHandshakeHello, nil, tHello)
 end
 
 PZ2CoopManager._ScheduleReturnToMenu = function(self, _nDelaySecs, _sReason)
@@ -758,6 +765,9 @@ PZ2CoopManager._OnSessionEvent = function(self, _tEvent)
     Vehicles.OnPeerConnected()
     SaveGuard.SyncAutosaveState()
     if Bridge.GetRole() == "host" then
+      if Presence.FlushHostFlags ~= nil then
+        Presence.FlushHostFlags()
+      end
       self:_Notify((sName or "A friend") .. " joined your zoo", "Green")
       self:_SendBaseline(tonumber(_tEvent.slot) or -1)
     else
@@ -992,13 +1002,14 @@ PZ2CoopManager._StartSaveJob = function(self)
         -- Room flags too (also re-sent every second as "hostflags"), so the guest has them from its first frame.
         local bTags = tPrefs ~= nil and tPrefs.host_hide_tags == true
         local nWspd = math.max(50, math.min(250, math.floor((tonumber(tPrefs and tPrefs.walk_speed) or 100) + 0.5)))
+        local nSth = math.max(20, math.min(100, math.floor((tonumber(tPrefs and tPrefs.step_height) or 32) + 0.5)))
         for nSlot in pairs(tTo) do
           Bridge.SendPacket(c_nSessionPacket, nil,
-            {k = "session", op = "base", slot = nSlot, b = tBase, vspd = nVspd, htags = bTags, wspd = nWspd})
+            {k = "session", op = "base", slot = nSlot, b = tBase, vspd = nVspd, htags = bTags, wspd = nWspd, sth = nSth})
         end
         if Bridge.IsLoopback() then -- solo test: the looped-back "guest" takes the multiplier as a guest would
           Bridge.SendPacket(c_nSessionPacket, nil,
-            {k = "session", op = "base", slot = 0, vspd = nVspd, htags = bTags, wspd = nWspd})
+            {k = "session", op = "base", slot = 0, vspd = nVspd, htags = bTags, wspd = nWspd, sth = nSth})
         end
         self.bLedgerDirty = true
         self.nSaveTo = 0 -- sent: nothing to take back
