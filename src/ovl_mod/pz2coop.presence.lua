@@ -1344,7 +1344,7 @@ local UpdateFriend = function(p, _nDt)
     Avatar.ResetAnimSpeed(p.tFriendBody.tAnim, p.tFriendBody.nAvatar)
     p.tFriendPrev = nil
   end
-  if bAvatarDrawn then
+  if bAvatarDrawn or (tVehFriend ~= nil and tVehFriend.bHidden == true) then
     if p.tFriendRing ~= nil and p.tFriendRing.bReady then
       Place(p.tFriendRing, c_vHidden:GetX(), c_vHidden:GetY(), c_vHidden:GetZ(), 0)
     end
@@ -5636,6 +5636,12 @@ Presence.SetVehicleFriendOverride = function(_tPose, _nSlot)
   local p = GetPlayer(_nSlot, _tPose ~= nil)
   if p ~= nil then
     p.tVehicleFriendOverride = _tPose
+    -- Vehicles.Update runs after Presence.Update: apply hide/unhide immediately so SeatDriver rig and tFriendBody
+    -- never render together even for a single frame (VEH-06).
+    if _tPose ~= nil and p.tFriendBody ~= nil and p.tFriendBody.nAvatar ~= nil then
+      local bDragged = s.tGuestDrag ~= nil and s.tGuestDrag.nSlot == p.nSlot
+      SetBodyHidden(p.tFriendBody, (_tPose.bHidden == true) or bDragged)
+    end
   end
 end
 

@@ -870,7 +870,7 @@ window.STATUS={
      "feature": "4-seat Research Vehicles",
      "state": "Live Solo / 2-PC",
      "kind": "b",
-     "pct": 90,
+     "pct": 93,
      "note": "IMP-04 unlimited outposts & multi-vehicle sync verified live solo (vehicle_coop PASS: veh_unlimited_outposts, veh_multi_no_crosstalk, veh_passenger_exit_tracks)",
      "done": [
       "Verified between two real Steam PCs.",
@@ -884,13 +884,13 @@ window.STATUS={
       "No placement bug reproduced), live solo 2026-12-04.",
       "P1-A a friend's Research Outpost on the undo-free remote route commits on the first try (the commit check asks api.undo, where the unlimited-outposts override lives, since the engine table is read-only.",
       "Before: refused for bMultipleOutposts, previewed/cancelled 3 times, then a resync request) and a placement preview's buggy is no longer registered as a vehicle (veh_outpost_raw_commit, veh_no_preview_vid), live solo 2026-12-05, 2-PC recheck open.",
-      "Vehicle-vs-vehicle collision stays a known engine limitation (the friend's car is a pose mirror.",
-      "Vanilla Lua has no API to move another car's physics body, AGENTS.md rule 7).",
+      "Vehicle-vs-vehicle collision (VEH-07) remains a known engine limitation / post-1.0 item: Cobra's api.physics & tWorld.vehicles expose no force/impulse/dynamic-body APIs, and stepping a kinematic \"Building\" proxy via 20 Hz SetTransform into a dynamic vehicle creates infinite-mass Havok penetration impulses that launch/flip cars (risking VEH-01/vehicle_bounds instability).",
       "#4: outside Career (and Career wild areas) the vehicle compass / outpost radar stays off while driving and Explore's compass is back on after exit (vehicle_coop veh_compass_hidden_sandbox, veh_compass_restored_on_exit, live solo).",
-      "Open 2-PC checks: VEH-01, VEH-03, VEH-04."
+      "Open 2-PC checks: VEH-01, VEH-03, VEH-04, VEH-05, VEH-06, VEH-08."
      ],
      "left": [
       "IMP-04 unlimited outposts & multi-vehicle sync verified live solo (vehicle_coop PASS: veh_unlimited_outposts, veh_multi_no_crosstalk, veh_passenger_exit_tracks).",
+      "Phase 2C (VEH-05, VEH-06, VEH-08, VEH-07 gate, cold live solo 2026-12-08): moved-outpost VehicleSpawnPoint re-keying, bounded zero-ID nearest-unclaimed spatial fallback (<=15 m) & pending 0x12 seat replay (VEH-05), per-vehicle SeatDriver rig ownership + immediate tFriendBody hide eliminating duplicate solo drivers across multi-outpost parks (VEH-06, veh_solo_driver_no_dup: visCount=1, bodyHidden=true, offsetMoved=2.50m, restoredOnExit=true PASS), and ThirdPersonVehicleCamera.Advance drift-velocity clamping + speed-scaled yaw/vertical stiffness (VEH-08, veh_drift_cam_bounds: maxCamDist=6.47m, yawLag=0.36rad, 1P=true, 3P=true PASS).",
       "Guest pass-through (veh_npc_guest) moved to the opt-in plan vehicle_guest_npc, deferred pending a populated test zoo or 2-PC check (the Taiga test zoo has no visitors).",
       "Engine sound for the friend's car (VEH-04) stays open: vanilla Lua has no engine speed/RPM audio input."
      ],
