@@ -11,6 +11,7 @@ local pcall = global.pcall
 local error = global.error
 local tostring = global.tostring
 local tonumber = global.tonumber
+local type = global.type
 local setmetatable = global.setmetatable
 local rawset = global.rawset
 local coroutine = global.coroutine
@@ -317,6 +318,166 @@ Plan.Register = function(ctx)
         Record("bq_part_burst_perf", bOk, string.format(
           "parts=120 pkts=4 placeCommits=%d placeS=%.2fs delCommits=%d delS=%.2fs maxQ=%d fails=%d",
           b.nCoalesced, b.nPlaceS, nDelCoalesced, nDelElapsed, b.nMaxQ, b.nFails))
+        SetStage("bq_dlc_guard")
+      end
+    end
+  end
+
+  -- BLD-13: Missing/unowned DLC premade, group, and part must skip cleanly without crashing or wedging the queue,
+  -- and a valid follow-up part must still apply immediately afterwards.
+  local StepDlcGuard = function()
+    local BuildSync = require("PZ2Coop.BuildSync")
+    if bq.tDlc == nil then
+      if not BuildSync.IsIdle() then
+        return
+      end
+      -- Find a real unowned DLC bitmask on this PC via api.content.GetUnownedMask (fallback: bit 30).
+      local nUnownedBit = 0
+      pcall(function()
+        if api.content ~= nil and api.content.GetUnownedMask ~= nil then
+          for shift = 0, 30 do
+            local nMask = 2 ^ shift
+            local nMissing = api.content.GetUnownedMask(nMask)
+            if type(nMissing) == "number" and nMissing ~= 0 then
+              nUnownedBit = nMask
+              break
+            end
+          end
+        end
+      end)
+      local dFollow = PartData(-40)
+      bq.tDlc = {
+        nStartAt = s.nStageTime,
+        nUnownedBit = nUnownedBit,
+        nSkip0 = Stat("skipped dlc"),
+        nRej0 = Stat("rejected part"),
+        nPremade0 = Stat("applied premade"),
+        nGroup0 = Stat("applied group"),
+        nPart0 = Stat("applied part " .. c_sPart),
+        nFails0 = Stat("apply failed"),
+      }
+      -- 1) Missing premade ID -> skipped cleanly without crash/repair.
+      BuildSync.OnPacket({nType = 0x20, nSender = 1, tData = {
+        k = "bp", id = 99999999, x = dFollow.x, y = dFollow.y, z = dFollow.z, yaw = 0, pitch = 0, roll = 0,
+      }})
+      -- 2) Unowned DLC-tagged group & part (when this PC has at least one unowned bit).
+      if nUnownedBit ~= 0 then
+        BuildSync.OnPacket({nType = 0x20, nSender = 1, sFile = Bridge.GetPrefix() .. "test_aquarium.bin",
+          tData = {x = dFollow.x, y = dFollow.y, z = dFollow.z, dlc = nUnownedBit}})
+        BuildSync.OnPacket({nType = 0x20, nSender = 1, tData = {
+          k = "p", n = c_sPart, dlc = nUnownedBit, x = dFollow.x + 200, y = dFollow.y, z = dFollow.z,
+          yaw = 0, pitch = 0, roll = 0,
+        }})
+      end
+      -- 3) Invalid/missing prefab name -> rejected cleanly.
+      BuildSync.OnPacket({nType = 0x20, nSender = 1, tData = {
+        k = "p", n = "PZ2Coop_NoSuchDLCPart_01", x = dFollow.x + 400, y = dFollow.y, z = dFollow.z,
+        yaw = 0, pitch = 0, roll = 0,
+      }})
+      -- 4) Valid owned follow-up part -> proves the job queue is NOT wedged.
+      BuildSync.OnPacket({nType = 0x20, nSender = 1, tData = dFollow})
+      return
+    end
+    local d = bq.tDlc
+    local nElapsed = s.nStageTime - d.nStartAt
+    local nFollowPlaced = Stat("applied part " .. c_sPart) - d.nPart0
+    if (nFollowPlaced >= 1 and BuildSync.IsIdle()) or nElapsed >= 12.0 then
+      local nSkipped = Stat("skipped dlc") - d.nSkip0
+      local nRej = Stat("rejected part") - d.nRej0
+      local nPremade = Stat("applied premade") - d.nPremade0
+      local nGroup = Stat("applied group") - d.nGroup0
+      local nFails = Stat("apply failed") - d.nFails0
+      local nWantSkip = d.nUnownedBit ~= 0 and 3 or 1
+      local bOk = nSkipped >= nWantSkip and nRej >= 1 and nPremade == 0 and nGroup == 0 and nFollowPlaced == 1 and nFails == 0
+      Record("bq_dlc_guard", bOk, string.format(
+        "unownedBit=%d skippedDlc=%d rejectedPart=%d premadeApplied=%d groupApplied=%d followUp=%d fails=%d",
+        d.nUnownedBit, nSkipped, nRej, nPremade, nGroup, nFollowPlaced, nFails))
+      SetStage("bq_terrain_during_preview")
+    end
+  end
+
+  -- TER-02: Remote terrain push arriving while a real local placement preview is open must pause cleanly (no crash,
+  -- 0 terrain commits while preview is open) and resume/commit once the local preview closes.
+  local StepTerrainDuringPreview = function()
+    local BuildSync = require("PZ2Coop.BuildSync")
+    local TerrainSync = require("PZ2Coop.TerrainSync")
+    if bq.tTer == nil then
+      if not BuildSync.IsIdle() or not TerrainSync.IsIdle() then
+        return
+      end
+      local dSpot = PartData(-60)
+      local t = {
+        sPhase = "open",
+        nTerrain0 = Stat("applied terrain stroke"),
+        nFails0 = Stat("apply failed"),
+        dSpot = dSpot,
+        previewToken = nil,
+        nHoldStart = nil,
+        nCloseAt = nil,
+        nAppliedWhileOpen = 0,
+      }
+      t.coOpen = coroutine.create(function()
+        local Vector3, TransformQ, Quaternion = require("Vector3"), require("TransformQ"), require("Quaternion")
+        local SceneryEditHelper = require("Editors.Scenery.SceneryEditHelper")
+        local clh = api.world.GetWorldAPIs().editors:CreateUndoOperationsHierarchy()
+        local mo = SceneryEditHelper.Yielding_CreateNewPart_Scenery(clh, c_sPart)
+        mo:SetTransform(TransformQ.FromOrPos(Quaternion.Identity, Vector3:new(dSpot.x / 100, dSpot.y / 100, dSpot.z / 100)), {})
+        local busy, prev = api.undo.PreviewChangeList(clh:GetFullUndoChangeList())
+        while not api.undo.IsOperationComplete(busy) do
+          coroutine.yield()
+        end
+        t.previewToken = prev
+      end)
+      bq.tTer = t
+      return
+    end
+    local t = bq.tTer
+    if t.sPhase == "open" then
+      if coroutine.status(t.coOpen) ~= "dead" then
+        coroutine.resume(t.coOpen)
+      end
+      if t.previewToken ~= nil then
+        t.sPhase = "hold"
+        t.nHoldStart = s.nStageTime
+        TerrainSync.OnPacket({nType = 0x23, nSender = 1, tData = {
+          k = "terrain",
+          dabs = {{
+            op = "pushpull",
+            x = t.dSpot.x + 1500, y = t.dSpot.y, z = t.dSpot.z + 1500,
+            sz = 400, int = 300, p = 0, l = 0,
+          }},
+        }})
+      elseif s.nStageTime >= 8.0 then
+        Record("bq_terrain_during_preview", false, "failed to open local placement preview")
+        SetStage("bq_flood")
+      end
+    elseif t.sPhase == "hold" then
+      if s.nStageTime - t.nHoldStart >= 2.0 then
+        t.nAppliedWhileOpen = Stat("applied terrain stroke") - t.nTerrain0
+        t.sPhase = "closing"
+        t.coClose = coroutine.create(function()
+          local waitTok = api.undo.CancelPreview(t.previewToken)
+          while not api.undo.IsOperationComplete(waitTok) do
+            coroutine.yield()
+          end
+          t.previewToken = nil
+        end)
+      end
+    elseif t.sPhase == "closing" then
+      if coroutine.status(t.coClose) ~= "dead" then
+        coroutine.resume(t.coClose)
+      end
+      if t.previewToken == nil then
+        t.sPhase = "resume"
+        t.nCloseAt = s.nStageTime
+      end
+    elseif t.sPhase == "resume" then
+      local nAfter = Stat("applied terrain stroke") - t.nTerrain0
+      local nFails = Stat("apply failed") - t.nFails0
+      if (nAfter >= 1 and TerrainSync.IsIdle() and BuildSync.IsIdle()) or (s.nStageTime - t.nCloseAt >= 12.0) then
+        local bOk = t.nAppliedWhileOpen == 0 and nAfter >= 1 and nFails == 0
+        Record("bq_terrain_during_preview", bOk, string.format(
+          "whilePreviewOpen=%d afterClose=%d fails=%d", t.nAppliedWhileOpen, nAfter, nFails))
         SetStage("bq_flood")
       end
     end
@@ -350,6 +511,8 @@ Plan.Register = function(ctx)
     bq_own = StepOwn,
     bq_premade = StepPremade,
     bq_burst = StepBurst,
+    bq_dlc_guard = StepDlcGuard,
+    bq_terrain_during_preview = StepTerrainDuringPreview,
     bq_flood = StepFlood,
   }
 end

@@ -48,7 +48,8 @@ struct CrashContext {
 
 CrashRing g_ring;
 CrashContext g_ctx;
-LPTOP_LEVEL_EXCEPTION_FILTER g_prevFilter = nullptr;
+std::atomic<LPTOP_LEVEL_EXCEPTION_FILTER> g_prevFilter{nullptr};
+PVOID g_vehHandle = nullptr;
 std::atomic<bool> g_installed{false};
 std::atomic<bool> g_crashing{false};
 
@@ -86,7 +87,10 @@ const char* exceptionCodeName(DWORD code) {
         case EXCEPTION_ILLEGAL_INSTRUCTION: return "EXCEPTION_ILLEGAL_INSTRUCTION";
         case EXCEPTION_IN_PAGE_ERROR: return "EXCEPTION_IN_PAGE_ERROR";
         case EXCEPTION_INT_DIVIDE_BY_ZERO: return "EXCEPTION_INT_DIVIDE_BY_ZERO";
+        case EXCEPTION_PRIV_INSTRUCTION: return "EXCEPTION_PRIV_INSTRUCTION";
         case EXCEPTION_STACK_OVERFLOW: return "EXCEPTION_STACK_OVERFLOW";
+        case 0xC0000374: return "STATUS_HEAP_CORRUPTION";
+        case 0xC0000409: return "STATUS_STACK_BUFFER_OVERRUN";
         case 0xE06D7363: return "CPP_EXCEPTION";
         case 0x40000015: return "STATUS_FATAL_APP_EXIT";
         default: return "EXCEPTION_UNKNOWN";
@@ -172,7 +176,8 @@ void writeScrubbedRaw(const RawWriter& w, const char* text, const char* user, co
     }
 }
 
-void writeCrashFileRaw(DWORD code, const void* faultAddr, const CONTEXT* cpu, const char* reasonTag) {
+void writeCrashFileRaw(DWORD code, const void* faultAddr, const CONTEXT* cpu, const char* reasonTag,
+                       const EXCEPTION_RECORD* rec = nullptr) {
     if (g_crashing.exchange(true, std::memory_order_acq_rel)) {
         return; // prevent recursive crash logging
     }
@@ -221,6 +226,21 @@ void writeCrashFileRaw(DWORD code, const void* faultAddr, const CONTEXT* cpu, co
     std::snprintf(buf, sizeof(buf), "exception: 0x%08lX (%s) at %s+0x%llX", static_cast<unsigned long>(code),
                   exceptionCodeName(code), faultMod, static_cast<unsigned long long>(faultRva));
     w.line(buf);
+
+    if (rec != nullptr && (code == EXCEPTION_ACCESS_VIOLATION || code == EXCEPTION_IN_PAGE_ERROR) &&
+        rec->NumberParameters >= 2) {
+        const ULONG_PTR op = rec->ExceptionInformation[0];
+        const char* opName = (op == 0) ? "read" : (op == 1) ? "write" : (op == 8) ? "DEP" : "access";
+        std::snprintf(buf, sizeof(buf), "access_violation: %s addr=0x%llX flags=0x%lX", opName,
+                      static_cast<unsigned long long>(rec->ExceptionInformation[1]),
+                      static_cast<unsigned long>(rec->ExceptionFlags));
+        w.line(buf);
+    } else if (rec != nullptr) {
+        std::snprintf(buf, sizeof(buf), "exception_flags: 0x%lX params=%lu",
+                      static_cast<unsigned long>(rec->ExceptionFlags),
+                      static_cast<unsigned long>(rec->NumberParameters));
+        w.line(buf);
+    }
 
     if (cpu != nullptr) {
         std::snprintf(buf, sizeof(buf), "registers: RIP=0x%llX RSP=0x%llX RBP=0x%llX",
@@ -278,12 +298,25 @@ void writeCrashFileRaw(DWORD code, const void* faultAddr, const CONTEXT* cpu, co
 LONG WINAPI unhandledExceptionFilter(EXCEPTION_POINTERS* ep) {
     if (ep != nullptr && ep->ExceptionRecord != nullptr) {
         writeCrashFileRaw(ep->ExceptionRecord->ExceptionCode, ep->ExceptionRecord->ExceptionAddress,
-                          ep->ContextRecord, "SetUnhandledExceptionFilter");
+                          ep->ContextRecord, "SetUnhandledExceptionFilter", ep->ExceptionRecord);
     } else {
         writeCrashFileRaw(0, nullptr, nullptr, "SetUnhandledExceptionFilter");
     }
-    if (g_prevFilter != nullptr) {
-        return g_prevFilter(ep);
+    LPTOP_LEVEL_EXCEPTION_FILTER prev = g_prevFilter.load(std::memory_order_acquire);
+    if (prev != nullptr && prev != &unhandledExceptionFilter) {
+        return prev(ep);
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+LONG WINAPI vectoredExceptionHandler(EXCEPTION_POINTERS* ep) {
+    if (ep != nullptr && ep->ExceptionRecord != nullptr) {
+        const EXCEPTION_RECORD* rec = ep->ExceptionRecord;
+        if (isFatalVehException(static_cast<std::uint32_t>(rec->ExceptionCode),
+                                static_cast<std::uint32_t>(rec->ExceptionFlags))) {
+            writeCrashFileRaw(rec->ExceptionCode, rec->ExceptionAddress, ep->ContextRecord, "VectoredExceptionHandler",
+                              rec);
+        }
     }
     return EXCEPTION_CONTINUE_SEARCH;
 }
@@ -374,12 +407,53 @@ std::vector<std::string> readTailLines(const std::filesystem::path& path, std::s
 
 } // namespace
 
+bool isFatalVehException(std::uint32_t code, std::uint32_t flags) {
+    // Never treat benign C++ throws, debugger notifications, or guard pages as crashes in first-chance VEH.
+    switch (code) {
+        case 0xE06D7363u: // MSVC C++ exception (sets EXCEPTION_NONCONTINUABLE even when caught)
+        case 0x406D1388u: // SetThreadName
+        case 0x40010006u: // DBG_PRINTEXCEPTION_C
+        case 0x4001000Au: // DBG_PRINTEXCEPTION_WIDE_C
+        case 0x80000001u: // STATUS_GUARD_PAGE_VIOLATION
+        case 0x80000003u: // EXCEPTION_BREAKPOINT
+        case 0x80000004u: // EXCEPTION_SINGLE_STEP
+            return false;
+        case EXCEPTION_ACCESS_VIOLATION:
+        case EXCEPTION_IN_PAGE_ERROR:
+        case EXCEPTION_ILLEGAL_INSTRUCTION:
+        case EXCEPTION_PRIV_INSTRUCTION:
+        case EXCEPTION_STACK_OVERFLOW:
+        case EXCEPTION_ARRAY_BOUNDS_EXCEEDED:
+        case EXCEPTION_INT_DIVIDE_BY_ZERO:
+        case 0xC0000374u: // STATUS_HEAP_CORRUPTION
+        case 0xC0000409u: // STATUS_STACK_BUFFER_OVERRUN
+        case 0x40000015u: // STATUS_FATAL_APP_EXIT
+            return true;
+        default:
+            break;
+    }
+    // Non-continuable NTSTATUS error codes (e.g. engine fatal RaiseException).
+    return (flags & EXCEPTION_NONCONTINUABLE) != 0 && (code & 0xC0000000u) == 0xC0000000u;
+}
+
+void rearmUnhandledExceptionFilter() {
+    if (!g_installed.load(std::memory_order_acquire)) {
+        return;
+    }
+    LPTOP_LEVEL_EXCEPTION_FILTER prev = SetUnhandledExceptionFilter(&unhandledExceptionFilter);
+    if (prev != nullptr && prev != &unhandledExceptionFilter) {
+        g_prevFilter.store(prev, std::memory_order_release);
+    }
+}
+
 void installCrashHandler() {
     if (g_installed.exchange(true, std::memory_order_acq_rel)) {
+        rearmUnhandledExceptionFilter();
         return;
     }
     initEnvNamesOnce();
-    g_prevFilter = SetUnhandledExceptionFilter(&unhandledExceptionFilter);
+    g_vehHandle = AddVectoredExceptionHandler(0, &vectoredExceptionHandler);
+    rearmUnhandledExceptionFilter();
     _set_invalid_parameter_handler(&invalidParameterHandler);
     std::set_terminate(&terminateHandler);
     std::signal(SIGABRT, &abortSignalHandler);
@@ -404,6 +478,7 @@ void setCrashContextLogDir(const std::filesystem::path& dir) {
         wcsncpy_s(g_ctx.logDir, w.c_str(), _TRUNCATE);
         releaseSpin(g_ctx.lock);
     }
+    rearmUnhandledExceptionFilter();
 }
 
 void setCrashContextVersion(std::string_view version) {
@@ -422,6 +497,7 @@ void setCrashContextMode(std::string_view mode, std::string_view scenario) {
         copyFixed(g_ctx.scenario, sizeof(g_ctx.scenario), scenario);
         releaseSpin(g_ctx.lock);
     }
+    rearmUnhandledExceptionFilter();
 }
 
 void setCrashContextRole(std::string_view role, int peerCount) {

@@ -248,6 +248,28 @@ tick(5)
 assert(#packets > nPktsAfterStroke and packets[#packets].d.k == "terrain" and
   packets[#packets].d.dabs[1].op == "flatten" and packets[#packets].d.dabs[1].y == 200,
   "terrain undo did not send pre-stroke flatten dabs:\n" .. dump())
+
+-- 7) TER-02: remote terrain push & stamp pause cleanly while local player is actively placing a building, then resume
+local tBuildMode = {sSubMode = "Placement", HasRequestedChange = function() return false end, RequestUndoOperation = function() return true end}
+tWorldAPIs.ModeHelperComponent = {GetCurrentMode = function() return tBuildMode end}
+stubs["Editors.Shared.BaseEditMode"] = {GetModeHelperEntity = function() return 1 end}
+tick(25) -- clear post-commit cooldown
+local nPrev0 = count("PreviewChangeList")
+TerrainSync.OnPacket({nType = 0x23, nSender = 1, tData = {
+  k = "terrain",
+  dabs = {{op = "pushpull", x = 2000, y = 200, z = 2000, sz = 400, int = 500, p = 0, l = 0}},
+}})
+TerrainSync.OnPacket({nType = 0x23, nSender = 1, tData = {
+  k = "terrain", op = "shapestamp", shape = "cube",
+  x = 3000, y = 200, z = 3000, yaw = 0, pitch = 0, roll = 0, sx = 400, sy = 400, sz = 400, fill = 1, ang = 0,
+}})
+tick(15)
+assert(count("PreviewChangeList") == nPrev0, "TER-02: remote terrain committed while local Placement mode was active!")
+assert(not TerrainSync.IsIdle(), "TER-02: remote terrain was dropped instead of pausing while local Placement mode was active!")
+tBuildMode.sSubMode = nil
+tick(25)
+assert(count("PreviewChangeList") >= nPrev0 + 2, "TER-02: paused terrain batch + stamp did not resume after local Placement ended")
+assert(TerrainSync.IsIdle(), "TER-02: TerrainSync queue not idle after resuming paused edits")
 return "ok: terrain sync"
 """
 

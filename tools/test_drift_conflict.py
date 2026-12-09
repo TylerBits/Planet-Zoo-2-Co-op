@@ -213,6 +213,12 @@ C.OnEdit(1, 0x20, {k = "p", n = "Lamp_Near", q = 1, b = {0, 0}, x = 1050, y = 0,
 assert(#h.reports == 0 and #h.removed == 0, "BLD-05: peer build nearby falsely conflicted with gmove")
 C.OnEdit(1, 0x20, {k = "gmove", q = 2, b = {0, 0}, mv = 12, x = 1005, y = 0, z = 1000, nx = 3000, ny = 0, nz = 1000}) -- same group moved concurrently
 assert(#h.reports == 1 and h.reports[1] == "moved object", "BLD-05: concurrent gmove with mv was skipped before EntryOf")
+-- BLD-14: host RemoveMoved repair delete carries rp=1 and never re-enters ConflictSync as a conflicting delete
+C.Reset()
+h.reports, h.removed = {}, {}
+C.OnEdit(1, 0x21, at({q = 1, b = {0, 0}, mv = 21}))
+C.OnEdit(0, 0x21, at({q = 1, b = {0, 0}, rp = 1}))
+assert(#h.reports == 0 and #h.removed == 0, "BLD-14: host rp=1 repair delete falsely triggered conflict")
 
 -- 6) ForgetSlot, lost peer
 C.Reset()
