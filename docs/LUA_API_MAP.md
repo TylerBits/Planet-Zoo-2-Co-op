@@ -3,6 +3,13 @@
 Every name below was harvested from the decompiled game scripts, not guessed. Paths are relative to
 `decompiled_lua/vanilla/`. Module `Foo.BarBaz` lives in file `<archive>/Main/foo.barbaz.lua` (luadec lowercases names).
 
+**TOC (read lines 1–25 first):**
+- §0 Provenance (`L13–27`) | §1 Lua injection (`L28–91`) | §2 Game systems (`L92–109`) | §3 Mode gating (`L110–120`)
+- §4 Undo / build pipeline (`L121–176`) | §5 Blueprints / clipboard (`L177–237`) | §6 Save handshake (`L238–248`)
+- §7 Economy / money / time (`L249–287`) | §8 Animals / exhibits (`L288–306`) | §9 Events / messaging (`L307–315`)
+- §10 Retail bridge / UI (`L316–334`) | §11 Other verified APIs (`L335–342`) | §12 Camera / walk / markers (`L343–409`)
+- §13 Part customisation / plumbing (`L410–428`) | §14 Dynamic physics objects (`L429–446`)
+
 ## 0. Provenance & confidence
 
 | Item | Value |

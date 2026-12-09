@@ -1,15 +1,8 @@
 # System Architecture & Synchronization Design (`docs/ARCHITECTURE.md`)
 
 ## 0. Status (retail reality)
-`docs/HANDOFF.md` → "Current state" is the source of truth; any public feature claim (Nexus page) must match it.
-
-| Tag | Item |
-|---|---|
-| `[IMPLEMENTED]` | Shared-memory Lua ⇄ DLL bridge (`mem_bridge.*`), Esc-menu Co-op UI, Main-menu Join Friends, Steam lobby host/join, LZ4 packet/save compression (`lz4_codec.hpp`, `kFlagLz4`), building groups (place/move/delete), loose scenery (place/delete), paths (area sync), fences & habitat walls (area sync, `c_bApplyFences` on by default; live solo, 2-PC untested), terrain brush strokes (`0x23`, `pz2coop.terrainsync.lua`), water/lakes (`0x22`, `pz2coop.watersync.lua`), staff hire/fire (`0x30`, `pz2coop.staffsync.lua`), exhibit & habitat animals + waypoints (`0x30`/`0x31`, `pz2coop.animalsync.lua`), research tier unlocks (`0x30`, `pz2coop.researchsync.lua`), career sync (`pz2coop.careersync.lua`), host cash + game speed + time-of-day ledger (`0x11`), baseline save transfer, third-person locomotion & camera polish (`pz2coop.avatar.lua`, `pz2coop.presence.lua`), Radial Emote Wheel + world object interactions + held props (`EmoteWheel.js`, `pz2coop.actions.lua`), 4-seat Research Vehicles (`0x12`/`0x13`, `pz2coop.vehicles.lua`) |
-| `[OFF]` | WebSocket `ws://127.0.0.1:27099` + named pipe (compiled out of Release DLL), verbose diagnostic IAT hooks (`PZ2COOP_DEV_DIAG=OFF` in Release), file-polling bridge (file I/O stubbed in retail) |
-| `[PLANNED]` | Conservation credits overwrite (no engine setter found), native CPU `IKHeadLook` / `IKFootPlant` prototype on skeletal `.mani` rigs |
-
-Two-PC verification: initial two-PC session passed for host/join, baseline save transfer, groups, loose scenery, and paths; newer modules (water, terrain, staff, animals, research, actions, vehicles) are offline-tested and awaiting live two-PC validation.
+[`docs/FEATURE_STATUS.md`](FEATURE_STATUS.md) is the single source of truth for feature and verification status; any public feature claim must match it.
+Build-time `[OFF]` features in Release: WebSocket `ws://127.0.0.1:27099` + named pipe, verbose diagnostic IAT hooks (`PZ2COOP_DEV_DIAG=OFF`), and file-polling bridge (stubbed in retail). `[PLANNED]`: Conservation credits overwrite (no engine setter) and native CPU `IKHeadLook`/`IKFootPlant`.
 
 ## 1. High-Level Data Flow
 Network transport (`version.dll`) is kept separate from game logic (`.ovl` Lua + UI) across a local, in-process bridge:
