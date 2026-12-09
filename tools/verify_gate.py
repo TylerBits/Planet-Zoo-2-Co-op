@@ -464,8 +464,56 @@ def guard_stamp(root: pathlib.Path, payload: dict) -> tuple[int, str]:
     return 0, ""
 
 
-def read_payload() -> dict:
+def _stdin_has_data(timeout: float = 0.15) -> bool:
     if sys.stdin is None or sys.stdin.isatty():
+        return False
+    try:
+        fd = sys.stdin.fileno()
+    except (AttributeError, OSError, ValueError):
+        return True  # in-memory stream (e.g. io.StringIO) never blocks
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+        import msvcrt
+
+        try:
+            handle = msvcrt.get_osfhandle(fd)
+        except OSError:
+            return False
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetFileType.argtypes = [wintypes.HANDLE]
+        kernel32.GetFileType.restype = wintypes.DWORD
+        kernel32.PeekNamedPipe.argtypes = [
+            wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.DWORD),
+        ]
+        kernel32.PeekNamedPipe.restype = wintypes.BOOL
+        ftype = kernel32.GetFileType(handle)
+        if ftype == 1:  # FILE_TYPE_DISK (redirected file)
+            return True
+        if ftype != 3:  # FILE_TYPE_CHAR (console/NUL) or unknown
+            return False
+        avail = wintypes.DWORD(0)
+        deadline = time.monotonic() + timeout
+        while True:
+            ok = kernel32.PeekNamedPipe(handle, None, 0, None, ctypes.byref(avail), None)
+            if not ok:
+                return False  # EOF / closed pipe
+            if avail.value > 0:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.01)
+    try:
+        import select
+        ready, _, _ = select.select([fd], [], [], timeout)
+        return bool(ready)
+    except (OSError, ValueError):
+        return False
+
+
+def read_payload() -> dict:
+    if not _stdin_has_data():
         return {}
     try:
         data = json.loads(sys.stdin.read() or "{}")

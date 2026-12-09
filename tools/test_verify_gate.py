@@ -476,6 +476,30 @@ def test_warm_reuse_guards() -> None:
     assert not live.can_warm_reuse("mirror_place", "animal_career", allow_warm=True)
 
 
+def test_verify_gate_cli_never_hangs_on_open_idle_stdin() -> None:
+    """Running verify_gate.py directly with an open, unwritten stdin pipe must exit promptly, while piped JSON still works."""
+    import json
+    proc = subprocess.Popen(
+        [sys.executable, str(ROOT / "tools" / "verify_gate.py"), "--guard-stamp"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    try:
+        rc = proc.wait(timeout=3.0)
+        assert rc == 0, f"expected 0 on idle stdin, got {rc}"
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        if proc.stdin:
+            proc.stdin.close()
+    res = subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "verify_gate.py"), "--guard-stamp"],
+        input=json.dumps({"tool_input": {"file_path": "build/verify_stamp.json"}}),
+        text=True, capture_output=True, timeout=3.0,
+    )
+    assert res.returncode == 2 and "BLOCKED:" in res.stderr, (res.returncode, res.stderr)
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0
