@@ -666,10 +666,18 @@ do
   end
   s.fnClearCoopLabels = ClearCoopLabels
 
+  local NoteLabelState = function(_sState)
+    if s.sLastLabelState ~= _sState then
+      s.sLastLabelState = _sState
+      Log("name labels: state=" .. tostring(_sState))
+    end
+  end
+
   PushLabels = function()
     local manager, nType = LabelManager()
     local mux = EnsureLabelMux(manager, nType)
     if mux == nil then
+      NoteLabelState("mux_missing")
       return
     end
     local sMode = Pref("name_tags", "always")
@@ -680,12 +688,14 @@ do
       Log("name labels: host_hide_tags=" .. tostring(bHostHide))
     end
     if bHidden then
+      NoteLabelState(bHostHide and "host_hide" or "pref_off")
       ClearCoopLabels()
       return
     end
     local sUiNow = CurrentUIMode()
     if sMode == "onfoot" then
       if sUiNow ~= "WalkingCamera" and sUiNow ~= "DriveVehicle" then
+        NoteLabelState("mode_hidden:" .. tostring(sUiNow))
         ClearCoopLabels()
         return
       end
@@ -697,9 +707,11 @@ do
       end
     end
     if #tOrder == 0 then
+      NoteLabelState("empty")
       ClearCoopLabels()
       return
     end
+    NoteLabelState("visible:" .. tostring(#tOrder))
     table.sort(tOrder, function(a, b)
       return (a.nSlot or 0) < (b.nSlot or 0)
     end)
@@ -5607,6 +5619,8 @@ Presence.Update = function(_nDt, _bActive)
       s.bLabelErrorLogged = true
       Log("name label error: " .. tostring(sError))
     end
+  elseif s.bLabelsPushed and s.fnClearCoopLabels ~= nil then
+    pcall(s.fnClearCoopLabels)
   end
   UpdateExplorePreview(_nDt)
   local bDragOk, sDragErr = pcall(s.tGuest.UpdateHostDrag, _nDt)

@@ -15,7 +15,18 @@ option(PZ2COOP_DEV_DIAG "Install verbose file/debug diagnostic IAT hooks and mem
 # Players per room: default 16 (host + 3 remote builders = 4 builders, plus up to 12 guests).
 set(PZ2COOP_LOBBY_PLAYERS 16 CACHE STRING "Players per room, host included (2-16)")
 set(PZ2COOP_MAX_BUILDERS 3 CACHE STRING "Max remote builders per room (0-15; host always builds)")
+set(PZ2COOP_MOD_VERSION "0.0.0" CACHE STRING "Mod version string from pz2coop.bridge.lua")
 add_compile_definitions(PZ2COOP_LOBBY_PLAYERS=${PZ2COOP_LOBBY_PLAYERS} PZ2COOP_MAX_BUILDERS=${PZ2COOP_MAX_BUILDERS})
+
+set(PZ2COOP_VER_MAJOR 0)
+set(PZ2COOP_VER_MINOR 0)
+set(PZ2COOP_VER_PATCH 0)
+if(PZ2COOP_MOD_VERSION MATCHES "^([0-9]+)\\.([0-9]+)\\.([0-9]+)")
+    set(PZ2COOP_VER_MAJOR "${CMAKE_MATCH_1}")
+    set(PZ2COOP_VER_MINOR "${CMAKE_MATCH_2}")
+    set(PZ2COOP_VER_PATCH "${CMAKE_MATCH_3}")
+endif()
+configure_file(version.rc.in "${CMAKE_CURRENT_BINARY_DIR}/version.rc" @ONLY)
 add_compile_options(/W4 /WX /permissive- /utf-8)
 # Release PDB (stays in build/, never shipped) so crash dumps map to source lines (tools/crashdump_info.py).
 # /DEBUG would turn off /OPT:REF,ICF, so they are set explicitly to keep the shipped code unchanged.
@@ -31,7 +42,7 @@ add_library(pz2coop_core STATIC steam_p2p.cpp file_bridge.cpp mem_bridge.cpp dia
 target_link_libraries(pz2coop_core PUBLIC ws2_32 bcrypt crypt32 winhttp shell32 ole32)
 
 # The proxy itself: drop version.dll next to PlanetZoo2.exe.
-add_library(version SHARED dllmain.cpp version.def)
+add_library(version SHARED dllmain.cpp version.def "${CMAKE_CURRENT_BINARY_DIR}/version.rc")
 target_link_libraries(version PRIVATE pz2coop_core)
 set_target_properties(version PROPERTIES OUTPUT_NAME "version" PREFIX "")
 

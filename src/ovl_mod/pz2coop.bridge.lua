@@ -45,7 +45,7 @@ local c_nLoopLimit = 200
 local c_nPlayerList, c_nSaveBegin, c_nSaveLoading = 0x04, 0x05, 0x06
 local c_nHandshakeHello, c_nSaveChunkData, c_nSaveLoadCommit, c_nCursor, c_nLedgerSync, c_nPresenceAvatar, c_nVehiclePose =
   0x01, 0x02, 0x03, 0x10, 0x11, 0x12, 0x13
-local c_sModVersion = "0.6.1"
+local c_sModVersion = "0.6.2"
 -- Offline/local park modes supported in co-op. Franchise is strictly excluded (CLAUDE.md rules 6 & 8).
 local c_tAllowedModes = {
   Sandbox = true,
@@ -84,6 +84,9 @@ if s == nil then
   }
   rawset(global, "__PZ2CoopBridgeState", s)
 end
+
+-- Forward-declared so early helpers (e.g. Bridge.GetHostHideTags) resolve the local Session() upvalue instead of global nil.
+local Session
 
 -- 8 bytes <-> one Lua integer, little-endian, with plain integer arithmetic (Lua 5.3 integer
 -- multiplication wraps; % and // floor, which extracts bytes correctly from negative values too).
@@ -1202,7 +1205,7 @@ local DefaultPrefs = function()
   }
 end
 
-local Session = function()
+Session = function()
   s.tSession = s.tSession or {sPrivacy = "friends", tFriends = {}, bFriendsAvailable = false, tInvited = {},
     tAvatars = {}, tPrefs = DefaultPrefs()}
   if s.tSession.tPrefs == nil then
@@ -1556,7 +1559,18 @@ Bridge.GetPlayerName = function(_nSlot)
     return t.sName
   end
   local sPartner = Bridge.GetSession().sPartner
-  return sPartner ~= "" and sPartner or nil
+  if sPartner == nil or sPartner == "" then
+    return nil
+  end
+  -- Only fall back to the single-partner status name when no other slot already claims it.
+  if s.tPlayers ~= nil then
+    for nOther, tOther in pairs(s.tPlayers) do
+      if nOther ~= _nSlot and tOther.sName == sPartner then
+        return nil
+      end
+    end
+  end
+  return sPartner
 end
 
 local c_tHostTypes = {[c_nSaveChunkData] = true, [c_nSaveLoadCommit] = true, [c_nPlayerList] = true, [c_nSaveBegin] = true,

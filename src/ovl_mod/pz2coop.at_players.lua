@@ -445,6 +445,16 @@ Plan.Register = function(ctx)
       Bridge.SetLoopback(false) -- the branch a real session takes
       local bOk, bHere = pcall(Bridge.IsPlayerHere, 2)
       Record("pl_here_without_loopback", bOk and bHere == true, tostring(bHere))
+      -- AVA-03/AVA-08: real non-loopback host path for GetHostHideTags() (previously crashed on nil global Session).
+      local tPrefs = Bridge.GetPrefs()
+      local bPrevHide = tPrefs.host_hide_tags
+      tPrefs.host_hide_tags = false
+      local bOkOff, bValOff = pcall(Bridge.GetHostHideTags)
+      tPrefs.host_hide_tags = true
+      local bOkOn, bValOn = pcall(Bridge.GetHostHideTags)
+      tPrefs.host_hide_tags = bPrevHide
+      Record("pl_host_hide_tags_non_loopback", bOkOff and bValOff == false and bOkOn and bValOn == true,
+        string.format("off=(%s,%s) on=(%s,%s)", tostring(bOkOff), tostring(bValOff), tostring(bOkOn), tostring(bValOn)))
       SetStage("cleanup")
     end
   end
