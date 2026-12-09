@@ -1189,6 +1189,16 @@ int main(int argc, char** argv) {
         check(!p.setOption("last_seen_crash", "..\\evil.log"), "last_seen_crash rejects path traversal");
         const pz2::CoopPrefs p2 = pz2::CoopPrefs::parse(p.serialize());
         check(p2.lastSeenCrash == "crash_20261208_093007.log", "last_seen_crash round-trips through prefs");
+
+        // CRASH-01: VEH fatal exception filter accepts fatal crashes and rejects benign C++/debug/guard exceptions.
+        check(pz2::isFatalVehException(0xC0000005u, 0) && pz2::isFatalVehException(0xC0000374u, 0) &&
+                  pz2::isFatalVehException(0xC0000409u, 0) && pz2::isFatalVehException(0x40000015u, 0) &&
+                  pz2::isFatalVehException(0xE0000001u, 1),
+              "CRASH-01: VEH accepts access violation, heap/stack corruption, fatal exit, and non-continuable errors");
+        check(!pz2::isFatalVehException(0xE06D7363u, 1) && !pz2::isFatalVehException(0x406D1388u, 0) &&
+                  !pz2::isFatalVehException(0x40010006u, 0) && !pz2::isFatalVehException(0x80000001u, 0) &&
+                  !pz2::isFatalVehException(0x80000003u, 0),
+              "CRASH-01: VEH ignores MSVC C++ throws, SetThreadName, OutputDebugString, guard pages, and breakpoints");
     }
 
     // NET-07: LobbyLivenessTracker prunes stale/closed/timed-out friend lobbies and rejects invalid IDs.

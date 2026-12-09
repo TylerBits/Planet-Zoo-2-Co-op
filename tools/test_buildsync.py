@@ -753,6 +753,113 @@ BuildSync.HandleUndoRedo(true)
 BuildSync.HandleUndoRedo(false)
 assert(#tFollowLog == 2 and tFollowLog[1] == "undo" and tFollowLog[2] == "redo",
   "BLD-12: scenery ops entry follow-up did not fire undo then redo")
+
+-- BLD-13: Unowned DLC premade, group, and part/batch are skipped cleanly without crashing or wedging.
+for _ = 1, 15 do BuildSync.Update(0.1, true) end
+local nUnownedMask = 8
+api.content = {
+  GetUnownedMask = function(mask) return (mask == nUnownedMask) and nUnownedMask or 0 end,
+  IsDLCOwned = function(mask) return mask ~= nUnownedMask end,
+}
+local dbRows = {
+  GetBlueprintContentPack = {[42] = 8},
+  GetPartDataPrefab = {DLC_Part_A = true, DLC_Part_DB = true, Rock_Owned = true},
+  GetSceneryPartDataForTestWithContentPack = {{"DLC_Part_DB", "DLC_Part_DB", 8}, {"Rock_Owned", "Rock_Owned", 0}},
+}
+api.database = {
+  GetPreparedStatementInstance = function(dbName, stmt) return {db = dbName, stmt = stmt} end,
+  BindParameter = function(ps, idx, val) ps.arg = val end,
+  BindComplete = function() end,
+  Step = function(ps)
+    if ps.stmt == "GetBlueprintContentPack" then ps.res = dbRows.GetBlueprintContentPack[ps.arg]
+    elseif ps.stmt == "GetPartDataPrefab" then ps.res = dbRows.GetPartDataPrefab[ps.arg]
+    elseif ps.stmt == "GetSceneryPartDataForTestWithContentPack" then ps.all = dbRows.GetSceneryPartDataForTestWithContentPack
+    end
+  end,
+  IsReadyForResult = function(ps) return ps.res ~= nil and ps.res ~= false end,
+  GetResultColumn = function(ps) return ps.res end,
+  GetAllResults = function(ps) return ps.all or {} end,
+}
+-- BLD-13a: unowned DLC premade skipped BEFORE LoadBlueprintFromFile (one-shot warning, zero repairs)
+loaded = nil
+local nLog0 = #log
+BuildSync.OnPacket({nType = 0x20, tData = {k = "bp", id = 42, x = 0, y = 0, z = 0, yaw = 0, pitch = 0, roll = 0}})
+BuildSync.OnPacket({nType = 0x20, tData = {k = "bp", id = 42, x = 0, y = 0, z = 0, yaw = 0, pitch = 0, roll = 0}})
+for _ = 1, 20 do BuildSync.Update(0.1, true) end
+assert(loaded == nil, "BLD-13a: unowned DLC premade called LoadBlueprintFromFile")
+local nDlcLogs = 0
+for i = nLog0 + 1, #log do
+  if string.find(log[i], "[BuildSync] skipped unowned/missing DLC asset premade:42", 1, true) then nDlcLogs = nDlcLogs + 1 end
+end
+assert(nDlcLogs == 1, "BLD-13a: expected one-shot DLC skip log for premade:42, got " .. nDlcLogs)
+-- BLD-13b: unowned DLC group skipped BEFORE LoadBlueprintFromFile (packet dlc) AND AFTER load (moveObject:GetRequiredDLC)
+loaded = nil
+BuildSync.OnPacket({nType = 0x20, sFile = "/run/PZ2Coop/rx_dlc_pkt.bin", tData = {x = 1000, y = 200, z = 1000, dlc = 8}})
+for _ = 1, 15 do BuildSync.Update(0.1, true) end
+assert(loaded == nil and has("[BuildSync] skipped unowned/missing DLC asset group:dlc:8"),
+  "BLD-13b: unowned DLC group (packet tag) loaded blueprint instead of skipping")
+local nPreviews0 = 0
+local origPreview = api.undo.PreviewChangeList
+local rawUndoPreview = tWorldAPIs.editors.CreateUndoOperationsHierarchy
+local origCreateComp = hierarchyMT.CreateCompositeObject
+hierarchyMT.CreateCompositeObject = function(self)
+  local mo = origCreateComp(self)
+  mo.GetRequiredDLC = function() return 8 end
+  return mo
+end
+local bGroupCommitted = false
+local origCommit = api.undo.CommitPreview
+BuildSync.OnPacket({nType = 0x20, sFile = "/run/PZ2Coop/rx_dlc_blob.bin", tData = {x = 2000, y = 200, z = 2000}})
+for _ = 1, 15 do BuildSync.Update(0.1, true) end
+hierarchyMT.CreateCompositeObject = origCreateComp
+assert(has("[BuildSync] skipped unowned/missing DLC asset group:/run/PZ2Coop/rx_dlc_blob.bin"),
+  "BLD-13b: unowned DLC group (moveObject:GetRequiredDLC) was not skipped")
+-- BLD-13c: unowned DLC parts (packet dlc + DB content pack) skipped; owned part in mixed batch still placed
+created = nil
+BuildSync.OnPacket({nType = 0x20, tData = {k = "p", n = "DLC_Part_A", dlc = 8, x = 500, y = 200, z = 500}})
+BuildSync.OnPacket({nType = 0x20, tData = {k = "p", n = "DLC_Part_DB", x = 600, y = 200, z = 500}})
+for _ = 1, 15 do BuildSync.Update(0.1, true) end
+assert(created == nil and has("[BuildSync] skipped unowned/missing DLC asset part:DLC_Part_A") and
+  has("[BuildSync] skipped unowned/missing DLC asset part:DLC_Part_DB"),
+  "BLD-13c: unowned DLC single parts were not skipped")
+BuildSync.OnPacket({nType = 0x20, tData = {k = "pb", x = 700, y = 200, z = 500, ex = 500, ez = 500, parts = {
+  {k = "p", n = "DLC_Part_DB", x = 700, y = 200, z = 500},
+  {k = "p", n = "Rock_Owned", x = 800, y = 200, z = 500},
+}}})
+for _ = 1, 15 do BuildSync.Update(0.1, true) end
+assert(created ~= nil and created.name == "Rock_Owned", "BLD-13c: owned part in mixed DLC batch was not placed")
+api.content, api.database = nil, nil
+
+-- BLD-14a: stale part removed between FindNear and editor RequestUndoOperation callback is skipped cleanly (no crash)
+parts[5555] = {name = "BrokenTree_Moss_HollowLog_04", pos = vec(90, 2, 90)}
+tWorldAPIs.placement.PlacementPartExists = function(_, id) return parts[id] ~= nil end
+local nDestBefore = #destroyed
+local origReq = editMode.RequestUndoOperation
+editMode.RequestUndoOperation = function(self, fn, bCp, post)
+  -- Simulate local player deleting part 5555 before editor executes queued remote delete callback
+  parts[5555] = nil
+  return origReq(self, fn, bCp, post)
+end
+BuildSync.OnPacket({nType = 0x21, tData = {k = "p", n = "BrokenTree_Moss_HollowLog_04", h = 5555, x = 9000, y = 200, z = 9000, r = 250}})
+for _ = 1, 15 do BuildSync.Update(0.1, true) end
+editMode.RequestUndoOperation = origReq
+tWorldAPIs.placement.PlacementPartExists = nil
+assert(#destroyed == nDestBefore, "BLD-14a: remote delete destroyed an already-deleted part ID")
+
+-- BLD-14b: active local BrushPlacement preview defers remote decoration until local brush finishes
+local BaseEditMode = require("Editors.Shared.BaseEditMode")
+BaseEditMode.SetNewMode("BrushPlacement")
+previewing = true
+created = nil
+local nEdBefore = editorRuns
+BuildSync.OnPacket({nType = 0x20, tData = {k = "p", n = "Fern_Concurrent", x = 9500, y = 200, z = 9500}})
+for _ = 1, 15 do BuildSync.Update(0.1, true) end
+assert(editorRuns == nEdBefore and created == nil, "BLD-14b: remote decoration interrupted active local BrushPlacement preview")
+previewing = false
+BaseEditMode.SetNewMode("Select")
+for _ = 1, 20 do BuildSync.Update(0.1, true) end
+assert(created ~= nil and created.name == "Fern_Concurrent", "BLD-14b: deferred remote decoration did not apply after local brush ended")
+
 assert(not has("job failed"), "a job failed:\n" .. table.concat(log, "\n"))
 return "ok: " .. BuildSync.Summary()
 """

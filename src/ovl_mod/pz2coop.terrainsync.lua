@@ -869,9 +869,22 @@ local PrepareTerrainOp = function(_gt, _oOp)
   end
 end
 
+local IsRemoteTerrainBlocked = function()
+  if IsLocalTerrainBusy() then
+    return true
+  end
+  if BuildSync.IsLocalBuildBusy ~= nil then
+    return BuildSync.IsLocalBuildBusy() == true
+  end
+  if BuildSync.IsEditorChangeActive ~= nil and BuildSync.IsEditorChangeActive() == true then
+    return true
+  end
+  return not BuildSync.IsUndoFree()
+end
+
 local CommitChangeListSync = function(_oChangeList)
   -- Re-verify immediately before PreviewChangeList (no yield allowed between this check and PreviewChangeList!).
-  if IsLocalTerrainBusy() or not BuildSync.IsUndoFree() then
+  if IsRemoteTerrainBlocked() then
     return nil
   end
   local undo = api.undo
@@ -959,7 +972,7 @@ local RetryOrReport = function(_tEntries)
 end
 
 local Job_ApplyTerrainBatch = function(_tBatch)
-  if IsLocalTerrainBusy() or not BuildSync.IsUndoFree() then
+  if IsRemoteTerrainBlocked() then
     -- Put dabs back at the front of the queue without dropping them.
     PutBack(_tBatch)
     return
@@ -1013,7 +1026,7 @@ end
 
 local Job_ApplyTerrainStamp = function(_tEntry)
   local _tData = _tEntry.stamp
-  if IsLocalTerrainBusy() or not BuildSync.IsUndoFree() then
+  if IsRemoteTerrainBlocked() then
     PutBack({_tEntry})
     return
   end
@@ -1079,7 +1092,7 @@ local Job_ApplyTerrainStamp = function(_tEntry)
       if not oPkg:IsReady() then
         return
       end
-      if IsLocalTerrainBusy() or not BuildSync.IsUndoFree() then
+      if IsRemoteTerrainBlocked() then
         bDeferred = true
         return
       end
@@ -1192,7 +1205,7 @@ TerrainSync.LowestWaiting = function(_nSlot)
 end
 
 local PumpRemoteQueue = function()
-  if s.bRemoteJobQueued or s.nClock < (s.nNotBefore or 0) or IsLocalTerrainBusy() or not BuildSync.IsUndoFree() then
+  if s.bRemoteJobQueued or s.nClock < (s.nNotBefore or 0) or IsRemoteTerrainBlocked() then
     return
   end
   -- Strictly in arrival order: one stamp, or the strokes up to the next stamp of the same player.

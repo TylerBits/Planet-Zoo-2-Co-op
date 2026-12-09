@@ -90,6 +90,8 @@ local c_nSettleLogLimit = 300
 local c_nToolLogLimit = 300
 local c_nProofLimit = 3
 local c_nModeOpTimeout = 30 -- seconds to wait for an idle editor / for its commit of a remote part edit
+-- Guard helpers grouped in one table to stay well below Lua's 200-local limit.
+local Guard = {nBlueprintReadyTimeout = 15.0}
 local c_nDefaultExtentCm = 5000 -- footprint of a remote building whose sender gave none
 local c_nMaxExtentCm = 100000
 local c_nEditorGoneFrames = 10
@@ -182,6 +184,7 @@ local s = {
   nToolLogs = 0,
   tProofs = {}, -- proof kind -> count
   tProofedHabitats = {},
+  tLoggedMissingDLC = {}, -- asset key -> true (one-shot DLC skip log)
   tStats = {}, -- counter name -> n (heartbeat)
 }
 
@@ -442,6 +445,14 @@ local PartKey = function(_nPartID)
     end
   end)
   tKey.fc = ReadPartFlexiColours(tWorldAPIs, _nPartID)
+  pcall(function()
+    if tWorldAPIs.placement ~= nil and tWorldAPIs.placement.GetRequiredDLC ~= nil then
+      local nDlc = tWorldAPIs.placement:GetRequiredDLC(_nPartID)
+      if type(nDlc) == "number" and nDlc ~= 0 then
+        tKey.dlc = nDlc
+      end
+    end
+  end)
   tKey.sSig = string.format("%s,%d,%d,%d,%d,%d,%d,%d|%s|%s|%s|%s|%s", tKey.sName, tKey.x, tKey.y, tKey.z, nYaw, nPitch, nRoll,
     nScale, tostring(tKey.ts), tostring(tKey.tn), tostring(tKey.st), tostring(tKey.sf), FlexiSig(tKey.fc))
   return tKey
@@ -655,6 +666,25 @@ end
 -- (HasRequestedChange() == true, before PreviewChangeList is reached) also crashes the engine (2026-12-03
 -- build_queue bq_own). So remote jobs only start, and only preview, while both undo and the editor are free.
 local GetEditMode -- defined below (part edits through the active editor)
+local IsBlueprintToolOpen -- defined below (blueprint tool hook)
+local IsBrushTool = function(_sTool)
+  local sLow = string.lower(tostring(_sTool or ""))
+  return string.find(sLow, "brush", 1, true) ~= nil or string.find(sLow, "scatter", 1, true) ~= nil
+end
+
+Guard.HasActiveCommitToken = function()
+  if s.rawUndo == nil or #s.tCommitTokens == 0 then
+    return false
+  end
+  for i = 1, #s.tCommitTokens do
+    local bOk, bDone = pcall(s.rawUndo.IsOperationComplete, s.tCommitTokens[i])
+    if not bOk or not bDone then
+      return true
+    end
+  end
+  return false
+end
+
 local IsEditorChangeActive = function()
   local mode = GetEditMode ~= nil and GetEditMode() or nil
   if mode ~= nil and type(mode.HasRequestedChange) == "function" then
@@ -680,6 +710,10 @@ local IsUndoFree = function()
     end
   end
   return true
+end
+
+Guard.IsLocalBrushActive = function()
+  return IsBrushTool(s.sTool) and not IsUndoFree()
 end
 
 -- True while the local player holds an active move/edit preview (MultiFeatureMoveMode, SceneryEdit Move,
@@ -709,12 +743,36 @@ local IsLocalMoveActive = function()
   return string.find(sLow, "move", 1, true) ~= nil
 end
 
+-- True while the local player has an active build placement, preview, move, blueprint tool, or in-flight commit
+-- (TER-02, BLD-14). Remote terrain commits pause until local building pauses cleanly so preview slots never collide.
+Guard.IsLocalBuildBusy = function()
+  if not IsUndoFree() or IsEditorChangeActive() or IsLocalMoveActive() or
+      (IsBlueprintToolOpen ~= nil and IsBlueprintToolOpen()) or Guard.HasActiveCommitToken() then
+    return true
+  end
+  if s.nClock - (s.nLastLocalCommit or -1e9) < c_nAfterLocalCommit then
+    return true
+  end
+  local mode = GetEditMode ~= nil and GetEditMode() or nil
+  if mode ~= nil then
+    local sSub = mode.sSubMode
+    if sSub == "Placement" or sSub == "OnTerrainPlacement" or sSub == "PathSnapPlacement" or
+        sSub == "BrushPlacement" or sSub == "Move" then
+      return true
+    end
+    if mode.previewToken ~= nil or mode.cMoveObject ~= nil or mode.moveObject ~= nil then
+      return true
+    end
+  end
+  return false
+end
+
 -- Waits on undo-system tokens with the raw API so replays never look like local commits. Remote jobs only.
 -- _fnAdjust runs once the preview exists (vanilla adjusts transforms at that point too) and may move the
 -- previewed objects; the commit check then re-polls until the preview has caught up.
 local Yielding_Commit = function(_hierarchy, _fnAdjust)
   local undo = s.rawUndo
-  if not IsUndoFree() or IsEditorChangeActive() then
+  if not IsUndoFree() or IsEditorChangeActive() or Guard.HasActiveCommitToken() then
     -- The player started a preview or editor RequestUndoOperation while this job was preparing: retry later.
     s.bRetry = true
     return nil
@@ -892,7 +950,7 @@ local PackPartPacket = function(_tKey, _nMv)
     x = _tKey.x, y = _tKey.y, z = _tKey.z, k = "p", n = _tKey.sName,
     yaw = _tKey.yaw, pitch = _tKey.pitch, roll = _tKey.roll,
     sc = _tKey.sc ~= nil and _tKey.sc ~= 1000 and _tKey.sc or nil,
-    mv = _nMv,
+    mv = _nMv, dlc = _tKey.dlc,
     ts = _tKey.ts, tn = _tKey.tn, st = _tKey.st, sf = _tKey.sf, fc = _tKey.fc,
   }
 end
@@ -918,11 +976,6 @@ local EstimatePartBytes = function(_tItem)
     nBytes = nBytes + #_tItem.tn + 24
   end
   return nBytes
-end
-
-local IsBrushTool = function(_sTool)
-  local sLow = string.lower(tostring(_sTool or ""))
-  return string.find(sLow, "brush", 1, true) ~= nil or string.find(sLow, "scatter", 1, true) ~= nil
 end
 
 local SendPartBatch = function(_nPacketType, _tItems)
@@ -1051,8 +1104,21 @@ Job_SendPlace = function(_obj, _tKey, _op, _bNoSend, _nTry)
     return
   end
   Count("sent group")
+  local nRequiredDLC = nil
+  pcall(function()
+    if tWorldAPIs.scenery ~= nil and tWorldAPIs.scenery.CreateBuildingPartSet ~= nil then
+      local partSet = tWorldAPIs.scenery:CreateBuildingPartSet()
+      partSet:Add(_obj)
+      if partSet.GetRequiredDLC ~= nil then
+        local nMask = partSet:GetRequiredDLC()
+        if type(nMask) == "number" and nMask ~= 0 then
+          nRequiredDLC = nMask
+        end
+      end
+    end
+  end)
   Bridge.SendPacket(c_nPlaceObject, sFile, {x = _tKey.x, y = _tKey.y, z = _tKey.z, ex = _tKey.ex, ez = _tKey.ez,
-    mv = _op and _op.mv, b = _op and _op.b})
+    mv = _op and _op.mv, b = _op and _op.b, dlc = nRequiredDLC})
 end
 
 -- h carries the sender's group/part ID as a lookup hint; the receiver only trusts it if its own object with
@@ -1725,8 +1791,146 @@ local PreShiftControlBox = function(_moveObject, _tData)
   end
 end
 
+-- ---- DLC entitlement & live entity guards (BLD-13, BLD-14) ----------------------------------------
+Guard.IsDLCMaskOwned = function(_nMask)
+  if type(_nMask) ~= "number" or _nMask == 0 then
+    return true
+  end
+  local content = api ~= nil and api.content or nil
+  if content == nil then
+    return true
+  end
+  if type(content.GetUnownedMask) == "function" then
+    local bOk, nUnowned = pcall(content.GetUnownedMask, _nMask)
+    if bOk and type(nUnowned) == "number" then
+      return nUnowned == 0
+    end
+  end
+  if type(content.IsDLCOwned) == "function" then
+    local bOk, bOwned = pcall(content.IsDLCOwned, _nMask)
+    if bOk and type(bOwned) == "boolean" then
+      return bOwned
+    end
+  end
+  return true
+end
+
+Guard.LogSkippedDLC = function(_sAssetId)
+  Count("skipped dlc")
+  local sKey = tostring(_sAssetId or "unknown")
+  if not s.tLoggedMissingDLC[sKey] then
+    s.tLoggedMissingDLC[sKey] = true
+    Bridge.Log("[BuildSync] skipped unowned/missing DLC asset " .. sKey)
+  end
+end
+
+Guard.GetBlueprintRequiredDLC = function(_nBlueprintID)
+  local bOk, nPack = pcall(function()
+    local db = api.database
+    if db == nil or db.GetPreparedStatementInstance == nil then
+      return 0
+    end
+    local ps = db.GetPreparedStatementInstance("Blueprints", "GetBlueprintContentPack")
+    if ps == nil then
+      return 0
+    end
+    db.BindParameter(ps, 1, _nBlueprintID)
+    db.BindComplete(ps)
+    db.Step(ps)
+    if db.IsReadyForResult(ps) then
+      return db.GetResultColumn(ps, 1) or 0
+    end
+    return 0
+  end)
+  return (bOk and type(nPack) == "number") and nPack or 0
+end
+
+Guard.CheckMoveObjectDLC = function(_moveObject, _sAssetId)
+  if _moveObject == nil then
+    return false
+  end
+  if type(_moveObject.GetRequiredDLC) ~= "function" then
+    return true
+  end
+  local bOk, nMask = pcall(_moveObject.GetRequiredDLC, _moveObject)
+  if bOk and type(nMask) == "number" and nMask ~= 0 and not Guard.IsDLCMaskOwned(nMask) then
+    Guard.LogSkippedDLC(_sAssetId)
+    return false
+  end
+  return true
+end
+
+Guard.GetPartContentPack = function(_sName)
+  if Guard.tPartContentPack == nil then
+    local db = api ~= nil and api.database or nil
+    if db == nil or db.GetPreparedStatementInstance == nil or db.GetAllResults == nil then
+      return 0
+    end
+    local tMap = {}
+    local bQueried = false
+    pcall(function()
+      local ps = db.GetPreparedStatementInstance("ModularScenery", "GetSceneryPartDataForTestWithContentPack")
+      if ps == nil then
+        return
+      end
+      db.BindComplete(ps)
+      db.Step(ps)
+      local tAll = db.GetAllResults(ps, false)
+      bQueried = true
+      if type(tAll) == "table" then
+        for _, part in pairs(tAll) do
+          if type(part) == "table" and type(part[3]) == "number" and part[3] ~= 0 then
+            if type(part[1]) == "string" and part[1] ~= "" then
+              tMap[part[1]] = part[3]
+            end
+            if type(part[2]) == "string" and part[2] ~= "" then
+              tMap[part[2]] = part[3]
+            end
+          end
+        end
+      end
+    end)
+    if bQueried then
+      Guard.tPartContentPack = tMap
+    end
+    return tMap[_sName] or 0
+  end
+  return Guard.tPartContentPack[_sName] or 0
+end
+
+Guard.IsPartStillAlive = function(_tWorldAPIs, _nPartID)
+  if _nPartID == nil then
+    return false
+  end
+  local pl = _tWorldAPIs ~= nil and _tWorldAPIs.placement or nil
+  if pl ~= nil and type(pl.PlacementPartExists) == "function" then
+    local bOk, bExists = pcall(pl.PlacementPartExists, pl, _nPartID)
+    if bOk and type(bExists) == "boolean" then
+      return bExists
+    end
+  end
+  return true
+end
+
+Guard.WaitBlueprintReady = function(_hierarchy, _sLabel)
+  local nStart = s.nClock
+  while not _hierarchy:IsLoadedBlueprintReadyForEditing() do
+    if s.nClock - nStart >= Guard.nBlueprintReadyTimeout then
+      Bridge.Log("build sync: blueprint ready timeout (" .. tostring(_sLabel) .. "), skipping")
+      return false
+    end
+    YieldOpen()
+  end
+  return true
+end
+
 Job_ApplyPlace = function(_sFile, _tData)
+  if IsNum(_tData.dlc) and _tData.dlc ~= 0 and not Guard.IsDLCMaskOwned(_tData.dlc) then
+    Guard.LogSkippedDLC("group:dlc:" .. tostring(_tData.dlc))
+    return
+  end
   NoteRemote(_tData.x, _tData.y, _tData.z, "place")
+  local bSkippedDLC = false
   local bCommitted, bViaEditor = Yielding_ApplyChange("group", _tData, function(hierarchy)
     PrepareBuildHierarchy(hierarchy)
     Breadcrumb("load " .. tostring(_sFile))
@@ -1736,12 +1940,19 @@ Job_ApplyPlace = function(_sFile, _tData)
       return false
     end
     Breadcrumb("wait until blueprint ready")
-    while not hierarchy:IsLoadedBlueprintReadyForEditing() do
-      YieldOpen()
+    if not Guard.WaitBlueprintReady(hierarchy, _sFile) then
+      return false
     end
     Breadcrumb("add blueprint to composite")
     local moveObject = hierarchy:CreateCompositeObject({})
+    if moveObject == nil then
+      return false
+    end
     hierarchy:AddBlueprintToCompositeObject(moveObject)
+    if not Guard.CheckMoveObjectDLC(moveObject, "group:" .. tostring(_sFile)) then
+      bSkippedDLC = true
+      return false
+    end
     Breadcrumb("position")
     moveObject:SetCompositeOriginToOBBCentre()
     -- ponytail: position only; rotation rides inside the blueprint. Verify orientation in-game.
@@ -1766,6 +1977,9 @@ Job_ApplyPlace = function(_sFile, _tData)
   end)
   if bCommitted ~= nil and not bViaEditor then
     ClearTerrainPreview()
+  end
+  if bSkippedDLC then
+    return
   end
   if bCommitted == nil or (bCommitted and bViaEditor) then
     return -- retry later, or the editor route already counted and logged it
@@ -1798,13 +2012,21 @@ local Job_ApplyPremade = function(_tData)
     sPath = bFound and type(sFound) == "string" and sFound ~= "" and sFound or nil
   end
   if sPath == nil then
-    s.tFail = {sWhy = "blueprint", bFinal = true}
+    if nID ~= nil and nID > 0 then
+      Guard.LogSkippedDLC("premade:" .. tostring(nID))
+    end
     Bridge.Log("build sync: premade blueprint " .. tostring(_tData.id) .. " not in the local database (DLC?), not placed")
+    return
+  end
+  local nPack = Guard.GetBlueprintRequiredDLC(nID)
+  if nPack ~= 0 and not Guard.IsDLCMaskOwned(nPack) then
+    Guard.LogSkippedDLC("premade:" .. nID)
     return
   end
   s.bPremadeRemote = true
   s.nPremadeID = nID
   NoteRemote(_tData.x, _tData.y, _tData.z, "place")
+  local bSkippedDLC = false
   local ApplyOnce = function(_bFlatten, _bRelaxTerrain)
     return Yielding_ApplyChange("premade", _tData, function(hierarchy)
       PrepareBuildHierarchy(hierarchy, _bRelaxTerrain)
@@ -1813,12 +2035,19 @@ local Job_ApplyPremade = function(_tData)
         Bridge.Log("build sync: premade blueprint load failed: " .. sPath)
         return false
       end
-      while not hierarchy:IsLoadedBlueprintReadyForEditing() do
-        YieldOpen()
+      if not Guard.WaitBlueprintReady(hierarchy, "premade:" .. nID) then
+        return false
       end
       Breadcrumb("add premade to composite")
       local moveObject = hierarchy:CreateCompositeObject({})
+      if moveObject == nil then
+        return false
+      end
       hierarchy:AddBlueprintToCompositeObject(moveObject)
+      if not Guard.CheckMoveObjectDLC(moveObject, "premade:" .. nID) then
+        bSkippedDLC = true
+        return false
+      end
       -- Origin & alignment set up exactly as BlueprintPlacementMode.CreateNew does (HabitatGate for habitats,
       -- ItemAligned for scenery), so rotated habitat premades share the sender's pivot/orientation frame (BLD-10).
       local SceneryUtils = require("Editors.Scenery.Utils.SceneryUtils")
@@ -1887,6 +2116,12 @@ local Job_ApplyPremade = function(_tData)
   end
   local bWantFlatten = _tData.fl ~= 0
   local bCommitted, bViaEditor = ApplyOnce(bWantFlatten, true)
+  if bSkippedDLC then
+    if bCommitted ~= nil and not bViaEditor then
+      ClearTerrainPreview()
+    end
+    return
+  end
   -- Aviary/large habitat premades can fail commit with bTerrainEditFailed on the receiver; immediately fall back
   -- once without terrain flatten so it commits cleanly without flickering 4x (BLD-11).
   if bCommitted == false and s.tLastFailReasons ~= nil and s.tLastFailReasons.bTerrainEditFailed then
@@ -1964,11 +2199,12 @@ end
 -- Not while the engine is still finishing a commit: a remote part handed over right after a 697-part
 -- aquarium commit (water still filling) crashed at PlanetZoo2.exe+0x6e75372 (2026-11-27 12:45).
 local IdleEditMode = function()
-  if IsLocalMoveActive() then
+  if IsLocalMoveActive() or Guard.IsLocalBrushActive() then
     return nil
   end
   local mode = GetEditMode()
   local bBusy = select(2, pcall(s.rawUndo.IsBusy)) == true or
+    Guard.HasActiveCommitToken() or
     s.nClock - (s.nLastLocalCommit or -1e9) < c_nAfterLocalCommit
   -- PZ2COOP_TEST_EDITOR_BUSY (autotest only): the editor itself must not be faked, its own loops poll it.
   if mode ~= nil and not bBusy and not rawget(global, "PZ2COOP_TEST_EDITOR_BUSY") and not mode:HasRequestedChange() then
@@ -2120,7 +2356,8 @@ end
 -- Returns committed (true/false) and whether the editor ran it; nil = try again later (s.bRetry set).
 Yielding_ApplyChange = function(_sWhat, _tData, _fnBuild, _bFlattenOverride)
   -- PZ2COOP_FORCE_EDITOR (autotest only): take the editor route without a live player preview.
-  if IsUndoFree() and global.rawget(global, "PZ2COOP_FORCE_EDITOR") ~= true then
+  if IsUndoFree() and not IsEditorChangeActive() and not Guard.HasActiveCommitToken() and
+      global.rawget(global, "PZ2COOP_FORCE_EDITOR") ~= true then
     local hierarchy = api.world.GetWorldAPIs().editors:CreateUndoOperationsHierarchy()
     local bBuilt, fnAdjust = _fnBuild(hierarchy)
     if not bBuilt then
@@ -2128,7 +2365,7 @@ Yielding_ApplyChange = function(_sWhat, _tData, _fnBuild, _bFlattenOverride)
     end
     return Yielding_Commit(hierarchy, fnAdjust), false
   end
-  if IsLocalMoveActive() then
+  if IsLocalMoveActive() or Guard.IsLocalBrushActive() then
     s.bRetry = true
     return nil, true
   end
@@ -2224,6 +2461,13 @@ end
 
 local BuildOnePartInClh = function(_clh, _tData)
   local moveObject = SceneryEditHelper.Yielding_CreateNewPart_Scenery(_clh, _tData.n)
+  if moveObject == nil then
+    Bridge.Log("[BuildSync] skipped unowned/missing DLC asset part:" .. tostring(_tData.n))
+    return false
+  end
+  if not Guard.CheckMoveObjectDLC(moveObject, "part:" .. tostring(_tData.n)) then
+    return false
+  end
   local vYpr = Vector3:new((_tData.yaw or 0) / 1000, (_tData.pitch or 0) / 1000, (_tData.roll or 0) / 1000)
   local vPos = Vector3:new(_tData.x / 100, _tData.y / 100, _tData.z / 100)
   moveObject:SetTransform(TransformQ.FromOrPos(Quaternion.FromYawPitchRoll(vYpr), vPos), {})
@@ -2232,12 +2476,17 @@ local BuildOnePartInClh = function(_clh, _tData)
     moveObject:SetScale(math.max(10, math.min(_tData.sc, 100000)) / 1000, {})
   end
   ApplyPartCustom(moveObject, _tData)
+  return true
 end
 
--- Only parts the scenery database knows can be created by name: CreateNewPart on anything else (the scenario
--- editor's Guest_Spawner prefab) crashed the game. Same check as AssetsShowroomDebugManager._CheckPrefabExists.
+-- Only parts the scenery database knows AND whose DLC pack is owned locally can be created by name:
+-- CreateNewPart on anything else (Guest_Spawner or unowned DLC assets, BLD-13) crashed the game.
 local tPlaceable = {}
-local IsPlaceablePart = function(_sName)
+local IsPlaceablePart = function(_sName, _nPacketDlc)
+  if IsNum(_nPacketDlc) and _nPacketDlc ~= 0 and not Guard.IsDLCMaskOwned(_nPacketDlc) then
+    Guard.LogSkippedDLC("part:" .. tostring(_sName))
+    return false
+  end
   if tPlaceable[_sName] == nil then
     local bOk, bKnown = pcall(function()
       local db = api.database
@@ -2253,15 +2502,21 @@ local IsPlaceablePart = function(_sName)
   if not tPlaceable[_sName] then
     Count("rejected part")
     Bridge.Log("build sync: WARNING remote part " .. tostring(_sName) .. " is not a placeable scenery part, skipped")
+    return false
   end
-  return tPlaceable[_sName]
+  local nPack = Guard.GetPartContentPack(_sName)
+  if nPack ~= 0 and not Guard.IsDLCMaskOwned(nPack) then
+    Guard.LogSkippedDLC("part:" .. tostring(_sName))
+    return false
+  end
+  return true
 end
 
 -- A part is re-created by name, as the asset showroom spawns scenery
 -- (managers.assetsshowroomdebugmanager.lua: Yielding_CreateNewPart_Scenery + SetTransform).
 local FindNear -- defined below (remote deletes); also finds the part just placed for its texture edit
 local Job_ApplyPlacePart = function(_tData)
-  if not IsPlaceablePart(_tData.n) then
+  if not IsPlaceablePart(_tData.n, _tData.dlc) then
     return
   end
   local bDone = Yielding_ModeOperation("part " .. tostring(_tData.n), _tData, function(clh)
@@ -2291,7 +2546,7 @@ Job_ApplyPlacePartBatch = function(_tParts, _bReplay)
   local tTodo = {}
   for _, tP in ipairs(_tParts) do
     if type(tP) == "table" and type(tP.n) == "string" and IsNum(tP.x) and IsNum(tP.y) and IsNum(tP.z) and
-        IsPlaceablePart(tP.n) then
+        IsPlaceablePart(tP.n, tP.dlc) then
       if not (_bReplay and IsAlreadyThere({bReplay = true}, tP)) then
         table.insert(tTodo, tP)
       end
@@ -2578,14 +2833,25 @@ Job_ApplyDelete = function(_tData, _bMayMiss)
   local tWorldAPIs = api.world.GetWorldAPIs()
   if IsPart(obj) then
     -- components.ui.exhibitinfopopup.lua:1818, through the active editor like a popup.
+    -- Re-verify PlacementPartExists inside the editor callback (BLD-14): concurrent local deletes can remove the
+    -- part between FindNear and the frame the editor actually executes RequestUndoOperation.
+    local bAlreadyGone = false
     local bDone = Yielding_ModeOperation("part delete", _tData, function(clh)
+      local nPartID = PartIDOf(obj)
+      if not Guard.IsPartStillAlive(tWorldAPIs, nPartID) then
+        bAlreadyGone = true
+        return
+      end
       local composite = clh:CreateCompositeObject({})
-      SceneryEditHelper.NonYielding_AddPartToDestroyIntoCompositeObject(clh, composite, PartIDOf(obj))
+      SceneryEditHelper.NonYielding_AddPartToDestroyIntoCompositeObject(clh, composite, nPartID)
       SceneryEditHelper.Yielding_DestroyCompositeContents(tWorldAPIs, clh, composite)
     end)
     -- Forgotten here: a remote-only settle no longer re-keys seen objects, and a stale key would send this
     -- delete back at the player's next own commit.
-    if bDone then
+    if bDone or bAlreadyGone then
+      if bAlreadyGone and not bDone then
+        Count("already gone")
+      end
       NoteGone(_tData, _tData.n)
       s.tKnown[obj] = nil
       s.tSeen[obj] = nil
@@ -2609,8 +2875,8 @@ Job_ApplyDelete = function(_tData, _bMayMiss)
       return false
     end
     local partSet = sc:CreateBuildingPartSet()
-    partSet:Add(obj)
-    if partSet:Count() == 0 then
+    local bAddOk = pcall(partSet.Add, partSet, obj)
+    if not bAddOk or partSet:Count() == 0 then
       return false
     end
     local composite = hierarchy:CreateCompositeObject({})
@@ -2676,18 +2942,29 @@ Job_ApplyDeletePartBatch = function(_tParts, _bReplay)
     return
   end
   local tWorldAPIs = api.world.GetWorldAPIs()
+  local nAddedLive = 0
   local bDone = Yielding_ModeOperation("part delete batch (" .. #tTargets .. ")", tTargets[1].tData, function(clh)
     local composite = clh:CreateCompositeObject({})
+    nAddedLive = 0
     for _, tT in ipairs(tTargets) do
-      SceneryEditHelper.NonYielding_AddPartToDestroyIntoCompositeObject(clh, composite, PartIDOf(tT.obj))
+      local nPartID = PartIDOf(tT.obj)
+      if Guard.IsPartStillAlive(tWorldAPIs, nPartID) then
+        SceneryEditHelper.NonYielding_AddPartToDestroyIntoCompositeObject(clh, composite, nPartID)
+        nAddedLive = nAddedLive + 1
+      end
     end
-    SceneryEditHelper.Yielding_DestroyCompositeContents(tWorldAPIs, clh, composite)
+    if nAddedLive > 0 then
+      SceneryEditHelper.Yielding_DestroyCompositeContents(tWorldAPIs, clh, composite)
+    end
   end)
   if bDone == nil then
     s.bRetry = true
     return
   end
-  if bDone then
+  if bDone or nAddedLive == 0 then
+    if nAddedLive == 0 and not bDone then
+      Count("already gone")
+    end
     for _, tT in ipairs(tTargets) do
       NoteGone(tT.tData, tT.tData.n)
       s.tKnown[tT.obj] = nil
@@ -2759,7 +3036,10 @@ local Job_ApplyGroupMove = function(_tData)
       return false
     end
     local partSet = sc:CreateBuildingPartSet()
-    partSet:Add(obj)
+    local bAddOk = pcall(partSet.Add, partSet, obj)
+    if not bAddOk or (partSet.Count ~= nil and partSet:Count() == 0) then
+      return false
+    end
     local composite = hierarchy:CreateCompositeObject({})
     SceneryEditHelper.Yielding_AddSelectionToCompositeObject(hierarchy, composite, partSet)
     composite:SetCompositeOriginToOBBCentre()
@@ -2851,7 +3131,7 @@ local HookBlueprintMode = function()
   Bridge.Log("build sync: blueprint tool hook installed")
 end
 
-local IsBlueprintToolOpen = function()
+IsBlueprintToolOpen = function()
   return next(s.tBlueprintModes) ~= nil
 end
 
@@ -2866,14 +3146,15 @@ local LogWait = function(_sReason, _bWaiting)
 end
 
 -- Jobs that can go through the player's editor (bEditorOk: building place/delete) run while the player
--- previews; the rest (paths, fences) still wait until the player stops previewing. A job never overtakes a waiting
--- one whose footprint it touches: a delete that ran before its place left the building standing (plan build_queue).
+-- previews; the rest (paths, fences, terrain, premades) wait until local building/previewing is idle. A job never
+-- overtakes a waiting one whose footprint it touches: a delete that ran before its place left the building standing (plan build_queue).
 local NextRunnableJob = function()
   local bToolOpen = IsBlueprintToolOpen()
   local bUndoFree = IsUndoFree()
   local bLocalMove = IsLocalMoveActive()
-  local bEditor = not bUndoFree and not bLocalMove and GetEditMode() ~= nil
   local bEditorIdle = IdleEditMode() ~= nil
+  local bEditor = not bUndoFree and bEditorIdle
+  local bCommitPending = Guard.HasActiveCommitToken()
   local tWaiting = {}
   for i, tJob in ipairs(s.tJobs) do
     local bDelayed = tJob.nNotBefore ~= nil and s.nClock < tJob.nNotBefore
@@ -2886,7 +3167,7 @@ local NextRunnableJob = function()
     if tJob.bEditorOnly then
       LogWait("a part waits for an idle editor", bEditorWait)
     end
-    local bPreviewWait = tJob.bPreview and not bUndoFree and not (tJob.bEditorOk and bEditor)
+    local bPreviewWait = tJob.bPreview and ((not bUndoFree and not (tJob.bEditorOk and bEditor)) or bCommitPending)
     if tJob.bSlot then
       LogWait("blueprint tool is open", bSlotWait)
     end
@@ -3448,6 +3729,7 @@ BuildSync.ResetSnapshot = function()
   s.tOutPartPlaces = {}
   s.nOutPartFlushAt = nil
   s.nOutPartFirstAt = nil
+  s.tLoggedMissingDLC = {}
 end
 
 -- Autotest (--warm / --case): drop what an earlier test case left behind (queued jobs, echo keys, the co-op
@@ -3671,7 +3953,7 @@ BuildSync.RemoveMoved = function(_d, _fnMissing)
     if not bSent then
       bSent = true
       Bridge.SendOwnEdit(c_nDeleteSpatial, nil, {h = 0, x = tDel.x, y = tDel.y, z = tDel.z, r = tDel.r,
-        k = tDel.k, n = tDel.n, ex = tDel.ex, ey = tDel.ey, ez = tDel.ez, m = tDel.m})
+        k = tDel.k, n = tDel.n, ex = tDel.ex, ey = tDel.ey, ez = tDel.ez, m = tDel.m, rp = 1})
     end
     Job_ApplyDelete(tDel, true)
   end, false, true, DeleteArea(tDel), false, bPart)
@@ -3757,6 +4039,8 @@ BuildSync.YieldOpen = YieldOpen
 BuildSync.InRemoteArea = InRemoteArea
 BuildSync.NextClipFile = NextClipFile
 BuildSync.IsUndoFree = IsUndoFree
+BuildSync.IsLocalBuildBusy = Guard.IsLocalBuildBusy
+BuildSync.IsEditorChangeActive = IsEditorChangeActive
 BuildSync.Count = Count
 -- No remote job waits or runs, and no own commit is still to be processed.
 BuildSync.IsIdle = function()

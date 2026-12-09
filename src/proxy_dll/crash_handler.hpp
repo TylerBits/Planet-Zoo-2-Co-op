@@ -35,9 +35,12 @@ struct CrashReportInput {
     std::vector<std::string> recentDiag;
 };
 
-// Installs C++ SEH (SetUnhandledExceptionFilter, chained), invalid-parameter, terminate, and SIGABRT handlers.
-// Safe to call once during startup; writes crash_<timestamp>.log locally without heap allocations during SEH.
+// Installs VEH + C++ SEH (SetUnhandledExceptionFilter, chained), invalid-parameter, terminate, and SIGABRT handlers.
+// Safe to call once during startup; writes crash_<timestamp>.log locally without heap allocations during SEH/VEH.
 void installCrashHandler();
+
+// Re-installs our top-level SEH filter above any later engine/Steam filter (chaining to it without looping).
+void rearmUnhandledExceptionFilter();
 
 // Lock-free-friendly diag ring buffer update (called by diag.cpp on every line).
 void recordDiagLineForCrash(std::string_view line);
@@ -51,6 +54,8 @@ void setCrashContextTool(std::string_view tool);
 void setCrashContextLuaError(std::string_view error);
 
 // Pure helpers (unit-tested in selftest.cpp):
+// True for fatal crash codes handled by the Vectored Exception Handler (ignores benign C++/debug/guard exceptions).
+bool isFatalVehException(std::uint32_t code, std::uint32_t flags);
 // Scrubs local Windows usernames, computer names, and optionally 17-digit Steam64 IDs.
 std::string scrubSensitiveText(std::string_view text, std::string_view userName, std::string_view computerName,
                                bool maskSteamIds = false);

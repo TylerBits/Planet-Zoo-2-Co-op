@@ -86,7 +86,7 @@ window.STATUS={
      "done": [
       "Verified between two real Steam PCs.",
       "All 9 security/code boxes checked in RELEASE_CHECKLIST.md.",
-      "V0.6.1 2-PC verified diag.log appears on friend PC (LOG-01) and Report Bug UI appears in settings (%LOCALAPPDATA%\\PZ2Coop\\logs fallback, 5 MB/50 MB caps, C++ SEH + Lua error reports, privacy scrubber, zero auto-telemetry)."
+      "V0.6.1 2-PC verified diag.log appears on friend PC (LOG-01) and Report Bug UI appears in settings (%LOCALAPPDATA%\\PZ2Coop\\logs fallback, 5 MB/50 MB caps, C++ VEH + re-armed SEH CRASH-01 + Lua error reports, privacy scrubber, zero auto-telemetry)."
      ],
      "left": [],
      "full": "Release hardening (strip dev IPC/WS/hooks, fixed rx_* paths, AppID 3219030, local crash logging)",
@@ -315,15 +315,16 @@ window.STATUS={
      "feature": "Terrain brush strokes",
      "state": "Live 2-PC",
      "kind": "w",
-     "pct": 82,
+     "pct": 86,
      "note": "Basic terrain sync works 2-PC & blue outline cleared (mp_terrain_outline)",
      "done": [
       "Verified between two real Steam PCs.",
-      "Basic terrain sync works 2-PC & blue outline cleared (mp_terrain_outline)."
+      "Basic terrain sync works 2-PC & blue outline cleared (mp_terrain_outline).",
+      "TER-02 coded & solo-verified (pauses remote terrain via BuildSync.IsLocalBuildBusy() while local placement/preview/commit is active, resumes cleanly without drops — test_terrainsync + cold live build_queue bq_terrain_during_preview PASS.",
+      "Awaiting 2-PC check).",
+      "Open: heavy friend lag while modifying terrain (PERF-03)."
      ],
-     "left": [
-      "V0.6.1 2-PC open bugs: heavy friend lag while modifying terrain (PERF-03), Host terrain push + concurrent friend build crashes friend (TER-02)."
-     ],
+     "left": [],
      "full": "Terrain brush strokes (0x23)",
      "fullstate": "Live 2-PC"
     },
@@ -348,17 +349,16 @@ window.STATUS={
      "feature": "Building groups, floors, walls & blueprints",
      "state": "Live 2-PC / Solo",
      "kind": "w",
-     "pct": 86,
-     "note": "Core works in 2-PC; v0.6.1 2-PC open P0s: Host placing DLC objects crashes non-DLC guest (BLD-13), simultaneous decoration building causes issues & crashes...",
+     "pct": 91,
+     "note": "Core works in 2-PC; BLD-13 non-DLC guard (api.content.GetUnownedMask pre-load dlc tag + moveObject:GetRequiredDLC() + 15 s ready timeout) & BLD-14 concurrent build...",
      "done": [
       "Verified between two real Steam PCs.",
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
       "Core works in 2-PC.",
-      "BLD-05/BLD-09 awaiting 2-PC re-check."
+      "BLD-13 non-DLC guard (api.content.GetUnownedMask pre-load dlc tag + moveObject:GetRequiredDLC() + 15 s ready timeout) & BLD-14 concurrent build guards (live PlacementPartExists re-check on delete, brush/commit-token deferral, RemoveMoved rp=1) coded & cold solo-verified (build_queue bq_dlc_guard / mirror_place / build_water PASS).",
+      "BLD-05/BLD-09/BLD-13/BLD-14 awaiting 2-PC re-check."
      ],
-     "left": [
-      "V0.6.1 2-PC open P0s: Host placing DLC objects crashes non-DLC guest (BLD-13), simultaneous decoration building causes issues & crashes (BLD-14)."
-     ],
+     "left": [],
      "full": "Building groups, floors, walls & blueprints (place / move / scale / delete, 0 cm drift)",
      "fullstate": "Live 2-PC / Solo"
     },
@@ -366,12 +366,13 @@ window.STATUS={
      "feature": "Single scenery pieces",
      "state": "Live 2-PC",
      "kind": "w",
-     "pct": 88,
-     "note": "Works in 2-PC (sign text sync verified 2-PC in v0.6.1); open P0s: non-DLC guest crash (BLD-13), simultaneous decoration crash (BLD-14)",
+     "pct": 92,
+     "note": "Works in 2-PC (sign text sync verified 2-PC in v0.6.1); BLD-13 non-DLC part/batch entitlement guard & BLD-14 stale-part delete + brush-contention deferral coded &...",
      "done": [
       "Verified between two real Steam PCs.",
       "Works in 2-PC (sign text sync verified 2-PC in v0.6.1).",
-      "Open P0s: non-DLC guest crash (BLD-13), simultaneous decoration crash (BLD-14)."
+      "BLD-13 non-DLC part/batch entitlement guard & BLD-14 stale-part delete + brush-contention deferral coded & cold solo-verified (build_queue bq_dlc_guard, build_water PASS.",
+      "Awaiting 2-PC re-check)."
      ],
      "left": [],
      "full": "Single scenery pieces (place / delete / rotation, incl. while walking)",
@@ -397,13 +398,14 @@ window.STATUS={
      "feature": "Part scale, custom screens, sign text, decorations, shops, water filters",
      "state": "Live 2-PC / Solo",
      "kind": "w",
-     "pct": 88,
-     "note": "Sign text verified 2-PC (v0.6.1); remaining pieces passed build_water solo (concurrent decoration crash tracked in BLD-14)",
+     "pct": 92,
+     "note": "Sign text verified 2-PC (v0.6.1); remaining pieces passed build_water solo",
      "done": [
       "Verified between two real Steam PCs.",
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
       "Sign text verified 2-PC (v0.6.1).",
-      "Remaining pieces passed build_water solo (concurrent decoration crash tracked in BLD-14)."
+      "Remaining pieces passed build_water solo.",
+      "BLD-14 concurrent decoration build/delete guards coded & solo-verified (awaiting 2-PC spam check)."
      ],
      "left": [],
      "full": "Part scale, custom screens, sign text, decorations, shops, water filters",
@@ -448,13 +450,14 @@ window.STATUS={
      "feature": "Premade game-DB blueprints sent whole — incl. rotated habitats, aviaries & unifor...",
      "state": "Live 2-PC",
      "kind": "w",
-     "pct": 96,
+     "pct": 97,
      "note": "v0.6.1 2-PC verified: placing all habitats & aquariums for host and guest works cleanly with rotation (BLD-10, BLD-11)",
      "done": [
       "Verified between two real Steam PCs.",
       "V0.6.1 2-PC verified: placing all habitats & aquariums for host and guest works cleanly with rotation (BLD-10, BLD-11).",
       "Uniform scaling (BLD-09) passed mirror_place cold solo.",
-      "Non-DLC premade guard tracked in BLD-13."
+      "BLD-13 non-DLC premade guard (GetBlueprintContentPack + moveObject:GetRequiredDLC()) coded & cold solo-verified (bq_dlc_guard PASS.",
+      "Awaiting 2-PC non-DLC guest check)."
      ],
      "left": [],
      "full": "Premade game-DB blueprints sent whole (0x20 k=\"bp\") — incl. rotated habitats, aviaries & uniform scaling",
