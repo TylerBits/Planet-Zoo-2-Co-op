@@ -1,7 +1,7 @@
 -- Terrain stroke & stamp sync (packet 0x23 ACTION_TERRAIN_STROKE, docs/ARCHITECTURE.md §3.D).
 --   detect:  1) wraps Editors.Terrain.TerrainEditMode (TransitionIn/TransitionOut/Advance) to install a
 --               metatable proxy on self.GameTerrainAPI capturing all sculpt/noise/paint/modifier dabs while
---               self.bMouseHeld == true, batched every 0.15 s or 8 dabs.
+--               self.bMouseHeld == true, coalesced and batched every 0.35 s or 48 dabs.
 --            2) wraps Editors.Terrain.TerrainShapeStampMode & TerrainHeightStampMode (TransitionIn/Out/
 --               FeaturePlaced) so large shape stamps (cube/sphere/cylinder/pyramid/wedge) and height stamps
 --               (mountains/valleys/canyons) sync cleanly across peers.
@@ -38,16 +38,34 @@ local BuildSync = require("PZ2Coop.BuildSync")
 local TerrainSync = module(...)
 
 local c_nTerrainPacket = 0x23
-local c_nFlushInterval = 0.15
-local c_nMaxDabsPerPacket = 8
-local c_nMaxReceiveDabs = 16
+local c_nFlushInterval = 0.35
+local c_nMaxDabsPerPacket = 48
+local c_nMaxPacketDabs = 64
+local c_nMaxReceiveDabs = 128
 local c_nMaxRemoteQueueDabs = 8192 -- three players sculpting while this one holds a preview for minutes
+local c_nMinCommitInterval = 0.45 -- cap remote CommitChangeListSync voxel rebuilds to ~2.2/s
+local c_nRemoteCoalesceWindow = 0.10 -- brief window so burst packets merge into one commit
+local c_nCoalesceSizeEpsCm = 10
+local c_nCoalesceMinPosEpsCm = 15
+local c_nCoalesceMaxPosEpsCm = 100
+local c_nCoalescePosFrac = 0.08
+local c_nCoalesceMaxInt = 1000
 local c_nMaxBrushSizeM = 200.0
 local c_nMinBrushSizeM = 0.1
 local c_nMaxIntensity = 5.0
 local c_nLogLimit = 300
 local c_nUndoStepM = 2.0
 local c_nUndoMaxCells = 400 -- cap pre-stroke ground samples so huge brushes stay fast
+local c_nUndoSamplePerDab = 64 -- bound synchronous raycasts per dab to avoid sender frame hitches
+
+local c_tHeightlessOps = {
+  paint = true,
+  paintgrad = true,
+  autopaint = true,
+  smoothpaint = true,
+  modifier = true,
+  modgrad = true,
+}
 
 local c_tAllowedOps = {
   pushpull = true,
@@ -84,6 +102,8 @@ local s = {
   bSending = false,
   nClock = 0,
   nFlushTimer = 0,
+  nNextCommitAt = 0,
+  nQueueFirstAt = nil,
   nLogs = 0,
   tPendingDabs = {},
   tRemoteQueue = {}, -- remote terrain edits waiting for the terrain tool, in arrival order: {dab, ox} or {stamp}, nSender
@@ -93,6 +113,14 @@ local s = {
   tStrokePre = nil, -- cell key "ix,iz" -> {ix, iz, h} sampled right before the stroke mutates voxel terrain
   nStrokeCells = 0,
   tStrokeArea = nil, -- {x0, x1, z0, z1} cm
+  tLastSampleBounds = nil,
+  nPendingMerged = 0, -- remote dabs coalesced since last committed batch
+  nStatsCommits = 0,
+  nStatsDabsApplied = 0,
+  nStatsDabsCoalesced = 0,
+  nStatsSenderCoalesced = 0,
+  nStatsPacketsSent = 0,
+  nStatsPreSamples = 0,
 }
 
 local Log = function(_s)
@@ -181,6 +209,60 @@ end
 
 TerrainSync.IsLocalTerrainBusy = IsLocalTerrainBusy
 
+local CopyDab = function(_tDab)
+  local tCopy = {}
+  for k, v in pairs(_tDab) do
+    tCopy[k] = v
+  end
+  return tCopy
+end
+
+-- Merges consecutive near-identical dabs in-place into _tPrev while preserving brush intensity & sculpt fidelity.
+-- Height-deforming ops merge only while summed intensity stays within c_nCoalesceMaxInt (1.0), so full-strength
+-- strokes and 2-pass undo flatten dabs never lose depth. Paint/modifier ops cap merged intensity at 1.0.
+local TryCoalesceDab = function(_tPrev, _tCur)
+  if type(_tPrev) ~= "table" or type(_tCur) ~= "table" or _tPrev.op ~= _tCur.op then
+    return false
+  end
+  if not (IsFinite(_tPrev.x) and IsFinite(_tPrev.y) and IsFinite(_tPrev.z) and IsFinite(_tPrev.sz) and IsFinite(_tPrev.int)
+      and IsFinite(_tCur.x) and IsFinite(_tCur.y) and IsFinite(_tCur.z) and IsFinite(_tCur.sz) and IsFinite(_tCur.int)) then
+    return false
+  end
+  if math.abs(_tPrev.sz - _tCur.sz) > c_nCoalesceSizeEpsCm then
+    return false
+  end
+  if (_tPrev.int >= 0) ~= (_tCur.int >= 0) then
+    return false
+  end
+  local nPosEps = math.max(c_nCoalesceMinPosEpsCm, math.min(c_nCoalesceMaxPosEpsCm, math.floor(math.abs(_tPrev.sz) * c_nCoalescePosFrac)))
+  if math.abs(_tPrev.x - _tCur.x) > nPosEps or math.abs(_tPrev.y - _tCur.y) > nPosEps or math.abs(_tPrev.z - _tCur.z) > nPosEps then
+    return false
+  end
+  if _tPrev.layer ~= _tCur.layer or _tPrev.keep ~= _tCur.keep or _tPrev.mod ~= _tCur.mod or _tPrev.grad ~= _tCur.grad
+      or _tPrev.tile ~= _tCur.tile or _tPrev.th ~= _tCur.th or _tPrev.bo ~= _tCur.bo or _tPrev.sl ~= _tCur.sl
+      or _tPrev.dx ~= _tCur.dx or _tPrev.dy ~= _tCur.dy or _tPrev.dz ~= _tCur.dz then
+    return false
+  end
+  if _tPrev.op == "flatten" or _tPrev.op == "chisel" then
+    if math.abs((_tPrev.ox0 or 0) - (_tCur.ox0 or 0)) > nPosEps
+        or math.abs((_tPrev.oy0 or 0) - (_tCur.oy0 or 0)) > nPosEps
+        or math.abs((_tPrev.oz0 or 0) - (_tCur.oz0 or 0)) > nPosEps then
+      return false
+    end
+  end
+  local nSum = _tPrev.int + _tCur.int
+  if c_tHeightlessOps[_tPrev.op] then
+    _tPrev.int = _tPrev.int >= 0 and math.min(c_nCoalesceMaxInt, nSum) or math.max(-c_nCoalesceMaxInt, nSum)
+  else
+    if math.abs(nSum) > c_nCoalesceMaxInt then
+      return false
+    end
+    _tPrev.int = nSum
+  end
+  _tPrev.x, _tPrev.y, _tPrev.z = _tCur.x, _tCur.y, _tCur.z
+  return true
+end
+
 local FlushPending = function()
   if #s.tPendingDabs == 0 or Bridge.IsApplying() then
     return -- kept until the remote apply ends
@@ -191,6 +273,7 @@ local FlushPending = function()
   if not s.bSending then
     return
   end
+  s.nStatsPacketsSent = (s.nStatsPacketsSent or 0) + 1
   BuildSync.Count("sent terrain stroke")
   Bridge.SendPacket(c_nTerrainPacket, nil, {
     k = "terrain",
@@ -199,17 +282,18 @@ local FlushPending = function()
   })
 end
 
-local TerrainY = function(_x, _z)
-  local bOk, y = pcall(function()
+local GetTerrainRayContext = function()
+  local bOk, vt, nTerrainId = pcall(function()
     local tWorld = api.world.GetWorldAPIs()
     if tWorld.CameraModeManager == nil or tWorld.voxelterrain == nil then
-      return nil
+      return nil, nil
     end
-    local nTerrainId = tWorld.CameraModeManager:GetVoxelTerrainID()
-    local nDist = tWorld.voxelterrain:RayCast(nTerrainId, Vector3:new(_x, 400, _z), Vector3:new(0, -1, 0), 800)
-    return type(nDist) == "number" and 400 - nDist or nil
+    return tWorld.voxelterrain, tWorld.CameraModeManager:GetVoxelTerrainID()
   end)
-  return bOk and y or nil
+  if not bOk or vt == nil or nTerrainId == nil then
+    return nil, nil, nil
+  end
+  return vt, nTerrainId, Vector3:new(0, -1, 0)
 end
 
 -- Samples un-visited 2 m cells under a terrain brush BEFORE the engine mutates voxel terrain.
@@ -228,30 +312,48 @@ local SampleBrushPre = function(_tDab)
     s.tStrokeArea.z0 = math.min(s.tStrokeArea.z0, z0)
     s.tStrokeArea.z1 = math.max(s.tStrokeArea.z1, z1)
   end
-  if s.nStrokeCells >= c_nUndoMaxCells then
+  if c_tHeightlessOps[_tDab.op] or s.nStrokeCells >= c_nUndoMaxCells then
     return
   end
-  s.tStrokePre = s.tStrokePre or {}
   local cx, cz, rM = _tDab.x / 100, _tDab.z / 100, rCm / 100
   local ix0 = math.floor((cx - rM) / c_nUndoStepM)
   local ix1 = math.ceil((cx + rM) / c_nUndoStepM)
   local iz0 = math.floor((cz - rM) / c_nUndoStepM)
   local iz1 = math.ceil((cz + rM) / c_nUndoStepM)
-  for ix = ix0, ix1 do
-    for iz = iz0, iz1 do
-      if s.nStrokeCells >= c_nUndoMaxCells then
-        return
-      end
-      local sKey = ix .. "," .. iz
-      if s.tStrokePre[sKey] == nil then
-        local wx, wz = ix * c_nUndoStepM, iz * c_nUndoStepM
-        local h = TerrainY(wx, wz)
-        if h ~= nil then
-          s.tStrokePre[sKey] = {ix = ix, iz = iz, h = h}
-          s.nStrokeCells = s.nStrokeCells + 1
+  local bLast = s.tLastSampleBounds
+  if bLast ~= nil and ix0 >= bLast.ix0 and ix1 <= bLast.ix1 and iz0 >= bLast.iz0 and iz1 <= bLast.iz1 then
+    return
+  end
+  local vt, nTerrainId, vDown = GetTerrainRayContext()
+  if vt == nil then
+    return
+  end
+  s.tStrokePre = s.tStrokePre or {}
+  local nSampledThisDab = 0
+  local bHitCap = false
+  pcall(function()
+    for ix = ix0, ix1 do
+      for iz = iz0, iz1 do
+        if s.nStrokeCells >= c_nUndoMaxCells or nSampledThisDab >= c_nUndoSamplePerDab then
+          bHitCap = true
+          return
+        end
+        local sKey = ix .. "," .. iz
+        if s.tStrokePre[sKey] == nil then
+          local wx, wz = ix * c_nUndoStepM, iz * c_nUndoStepM
+          local nDist = vt:RayCast(nTerrainId, Vector3:new(wx, 400, wz), vDown, 800)
+          nSampledThisDab = nSampledThisDab + 1
+          s.nStatsPreSamples = (s.nStatsPreSamples or 0) + 1
+          if type(nDist) == "number" then
+            s.tStrokePre[sKey] = {ix = ix, iz = iz, h = 400 - nDist}
+            s.nStrokeCells = s.nStrokeCells + 1
+          end
         end
       end
     end
+  end)
+  if not bHitCap then
+    s.tLastSampleBounds = {ix0 = ix0, ix1 = ix1, iz0 = iz0, iz1 = iz1}
   end
 end
 
@@ -313,24 +415,31 @@ local FinalizeTerrainStroke = function()
   s.tStrokePre = nil
   s.nStrokeCells = 0
   s.tStrokeArea = nil
+  s.tLastSampleBounds = nil
   if BuildSync.JournalRegion == nil then
     return
   end
   local tAfter = nil
   if tPre ~= nil then
-    local nChanged = 0
-    tAfter = {}
-    for sKey, c in pairs(tPre) do
-      local hNow = TerrainY(c.ix * c_nUndoStepM, c.iz * c_nUndoStepM)
-      if hNow ~= nil then
-        tAfter[sKey] = {ix = c.ix, iz = c.iz, h = hNow}
-        if math.abs(hNow - c.h) >= 0.02 then
-          nChanged = nChanged + 1
+    local vt, nTerrainId, vDown = GetTerrainRayContext()
+    if vt ~= nil then
+      local nChanged = 0
+      tAfter = {}
+      pcall(function()
+        for sKey, c in pairs(tPre) do
+          local nDist = vt:RayCast(nTerrainId, Vector3:new(c.ix * c_nUndoStepM, 400, c.iz * c_nUndoStepM), vDown, 800)
+          if type(nDist) == "number" then
+            local hNow = 400 - nDist
+            tAfter[sKey] = {ix = c.ix, iz = c.iz, h = hNow}
+            if math.abs(hNow - c.h) >= 0.02 then
+              nChanged = nChanged + 1
+            end
+          end
         end
+      end)
+      if nChanged == 0 then
+        tAfter = nil
       end
-    end
-    if nChanged == 0 then
-      tAfter = nil
     end
   end
   local tEntry = {tArea = tArea}
@@ -347,6 +456,11 @@ local RecordDab = function(_mode, _tDab)
     return
   end
   if _mode == nil or not _mode.bMouseHeld then
+    return
+  end
+  local tPrev = s.tPendingDabs[#s.tPendingDabs]
+  if tPrev ~= nil and TryCoalesceDab(tPrev, _tDab) then
+    s.nStatsSenderCoalesced = (s.nStatsSenderCoalesced or 0) + 1
     return
   end
   SampleBrushPre(_tDab)
@@ -1015,13 +1129,19 @@ local Job_ApplyTerrainBatch = function(_tBatch)
   if not bOk then
     Log("terrain stroke error: " .. tostring(sError))
   end
+  local nMerged = s.nPendingMerged or 0
   if bCommitted then
     s.nFails = 0
+    s.nPendingMerged = 0
+    s.nNextCommitAt = s.nClock + c_nMinCommitInterval
+    s.nStatsCommits = (s.nStatsCommits or 0) + 1
+    s.nStatsDabsApplied = (s.nStatsDabsApplied or 0) + nApplied
     BuildSync.Count("applied terrain stroke")
   elseif nApplied > 0 then
     RetryOrReport(_tBatch)
   end
-  Log(string.format("remote terrain stroke (%d dabs) %s", nApplied, bCommitted and "applied" or "rejected"))
+  Log(string.format("remote terrain stroke (%d dabs, merged=%d, q=%d) %s",
+    nApplied, nMerged, #s.tRemoteQueue, bCommitted and "applied" or "rejected"))
 end
 
 local Job_ApplyTerrainStamp = function(_tEntry)
@@ -1188,7 +1308,7 @@ TerrainSync.PacketArea = function(_d)
     return AreaOf({{stamp = _d}}), _d.y
   end
   local tEntries = {}
-  for i = 1, math.min(#_d.dabs, c_nMaxReceiveDabs) do
+  for i = 1, math.min(#_d.dabs, c_nMaxPacketDabs) do
     table.insert(tEntries, {dab = _d.dabs[i], ox = 0})
   end
   return AreaOf(tEntries), type(_d.dabs[1]) == "table" and _d.dabs[1].y or nil
@@ -1208,6 +1328,32 @@ local PumpRemoteQueue = function()
   if s.bRemoteJobQueued or s.nClock < (s.nNotBefore or 0) or IsRemoteTerrainBlocked() then
     return
   end
+  local tHead = s.tRemoteQueue[1]
+  if tHead == nil then
+    return
+  end
+  -- Cap remote stroke CommitChangeListSync cadence (~2.2/s) and wait a brief coalesce window so rapid
+  -- incoming packets merge into a single voxel/navmesh rebuild. Stamps dispatch immediately in arrival order.
+  if tHead.stamp == nil then
+    if s.nClock < (s.nNextCommitAt or 0) then
+      return
+    end
+    local nRun = 0
+    local nFirstSender = tHead.nSender
+    while nRun < c_nMaxReceiveDabs and s.tRemoteQueue[nRun + 1] ~= nil do
+      local tCur = s.tRemoteQueue[nRun + 1]
+      if tCur.stamp ~= nil or tCur.nSender ~= nFirstSender then
+        break
+      end
+      nRun = nRun + 1
+    end
+    local bBarrierAfter = s.tRemoteQueue[nRun + 1] ~= nil
+    if nRun < c_nMaxReceiveDabs and not bBarrierAfter then
+      if s.nQueueFirstAt ~= nil and s.nClock < s.nQueueFirstAt + c_nRemoteCoalesceWindow then
+        return
+      end
+    end
+  end
   -- Strictly in arrival order: one stamp, or the strokes up to the next stamp of the same player.
   local tBatch = {}
   while #tBatch < c_nMaxReceiveDabs and s.tRemoteQueue[1] ~= nil do
@@ -1219,6 +1365,11 @@ local PumpRemoteQueue = function()
   end
   if tBatch[1] == nil then
     return
+  end
+  if #s.tRemoteQueue == 0 then
+    s.nQueueFirstAt = nil
+  else
+    s.nQueueFirstAt = s.nClock
   end
   s.bRemoteJobQueued = true
   BuildSync.SetSender(tBatch[1].nSender, tBatch[1].nQ)
@@ -1247,9 +1398,19 @@ TerrainSync.Install = function()
   s.tRemoteQueue = {}
   s.bRemoteJobQueued = false
   s.nFlushTimer = 0
+  s.nNextCommitAt = 0
+  s.nQueueFirstAt = nil
   s.tStrokePre = nil
   s.nStrokeCells = 0
   s.tStrokeArea = nil
+  s.tLastSampleBounds = nil
+  s.nPendingMerged = 0
+  s.nStatsCommits = 0
+  s.nStatsDabsApplied = 0
+  s.nStatsDabsCoalesced = 0
+  s.nStatsSenderCoalesced = 0
+  s.nStatsPacketsSent = 0
+  s.nStatsPreSamples = 0
   InstallTerrainHook()
   if BuildSync.SetExternalBusyCheck ~= nil then
     BuildSync.SetExternalBusyCheck(IsLocalTerrainBusy)
@@ -1268,11 +1429,15 @@ TerrainSync.Uninstall = function()
   s.tPendingDabs = {}
   s.tRemoteQueue = {}
   s.bRemoteJobQueued = false
+  s.nNextCommitAt = 0
+  s.nQueueFirstAt = nil
   s.tActiveMode = nil
   s.tActiveStampMode = nil
   s.tStrokePre = nil
   s.nStrokeCells = 0
   s.tStrokeArea = nil
+  s.tLastSampleBounds = nil
+  s.nPendingMerged = 0
 end
 
 TerrainSync.ResetSnapshot = function()
@@ -1280,9 +1445,31 @@ TerrainSync.ResetSnapshot = function()
   s.tRemoteQueue = {}
   s.bRemoteJobQueued = false
   s.nFlushTimer = 0
+  s.nNextCommitAt = 0
+  s.nQueueFirstAt = nil
   s.tStrokePre = nil
   s.nStrokeCells = 0
   s.tStrokeArea = nil
+  s.tLastSampleBounds = nil
+  s.nPendingMerged = 0
+  s.nStatsCommits = 0
+  s.nStatsDabsApplied = 0
+  s.nStatsDabsCoalesced = 0
+  s.nStatsSenderCoalesced = 0
+  s.nStatsPacketsSent = 0
+  s.nStatsPreSamples = 0
+end
+
+TerrainSync.GetStats = function()
+  return {
+    nCommits = s.nStatsCommits or 0,
+    nDabsApplied = s.nStatsDabsApplied or 0,
+    nDabsCoalesced = s.nStatsDabsCoalesced or 0,
+    nSenderCoalesced = s.nStatsSenderCoalesced or 0,
+    nPacketsSent = s.nStatsPacketsSent or 0,
+    nQueueLen = #s.tRemoteQueue,
+    nPreSamples = s.nStatsPreSamples or 0,
+  }
 end
 
 -- Autotest stand-in for the terrain tool: _mode ({bMouseHeld = true}) becomes the active tool and the returned proxy
@@ -1349,13 +1536,23 @@ TerrainSync.OnPacket = function(_tMsg)
     end
   end
   local nOxCm = IsFinite(d.ox) and d.ox or 0
-  for i = 1, math.min(#d.dabs, c_nMaxReceiveDabs) do
-    if #s.tRemoteQueue < c_nMaxRemoteQueueDabs then
-      table.insert(s.tRemoteQueue, {dab = d.dabs[i], ox = nOxCm, nSender = _tMsg.nSender, nQ = d.q})
+  local bWasEmpty = #s.tRemoteQueue == 0
+  for i = 1, math.min(#d.dabs, c_nMaxPacketDabs) do
+    local tDab = d.dabs[i]
+    local tLast = s.tRemoteQueue[#s.tRemoteQueue]
+    if tLast ~= nil and tLast.stamp == nil and tLast.nSender == _tMsg.nSender and tLast.ox == nOxCm
+        and TryCoalesceDab(tLast.dab, tDab) then
+      s.nPendingMerged = (s.nPendingMerged or 0) + 1
+      s.nStatsDabsCoalesced = (s.nStatsDabsCoalesced or 0) + 1
+    elseif #s.tRemoteQueue < c_nMaxRemoteQueueDabs then
+      table.insert(s.tRemoteQueue, {dab = type(tDab) == "table" and CopyDab(tDab) or tDab, ox = nOxCm, nSender = _tMsg.nSender, nQ = d.q})
     else
       BuildSync.NeedRepair("terrain", nil, _tMsg.nSender)
       break
     end
+  end
+  if bWasEmpty and #s.tRemoteQueue > 0 then
+    s.nQueueFirstAt = s.nClock
   end
   PumpRemoteQueue()
   return true

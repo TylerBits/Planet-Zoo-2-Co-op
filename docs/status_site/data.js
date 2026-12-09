@@ -315,14 +315,14 @@ window.STATUS={
      "feature": "Terrain brush strokes",
      "state": "Live 2-PC",
      "kind": "w",
-     "pct": 86,
+     "pct": 92,
      "note": "Basic terrain sync works 2-PC & blue outline cleared (mp_terrain_outline)",
      "done": [
       "Verified between two real Steam PCs.",
       "Basic terrain sync works 2-PC & blue outline cleared (mp_terrain_outline).",
-      "TER-02 coded & solo-verified (pauses remote terrain via BuildSync.IsLocalBuildBusy() while local placement/preview/commit is active, resumes cleanly without drops — test_terrainsync + cold live build_queue bq_terrain_during_preview PASS.",
-      "Awaiting 2-PC check).",
-      "Open: heavy friend lag while modifying terrain (PERF-03)."
+      "TER-02 coded & solo-verified (pauses remote terrain via BuildSync.IsLocalBuildBusy() while local placement/preview/commit is active — build_queue bq_terrain_during_preview PASS).",
+      "PERF-03 coded & solo-verified (sender/receiver dab coalescing, SampleBrushPre raycast optimization, 0.45 s commit cadence cap & up to 128 dabs/CommitChangeListSync — test_terrainsync + cold live mirror_place mp_terrain_burst_perf PASS 48 dabs/12 pkts -> 4 commits, avgMs=17.4 maxMs=19.3).",
+      "Awaiting 2-PC check for TER-02 & 30 s simultaneous sculpting (PERF-03)."
      ],
      "left": [],
      "full": "Terrain brush strokes (0x23)",
