@@ -90,6 +90,12 @@ local c_tMPCases = {
   -- PERF-03: 48 rapid incoming terrain dabs across 12 packets (4 dabs/pkt every 0.10 s) coalesce into a bounded
   -- commit count (<= 5 vs 12 unbatched) while sculpting the full 20 m span within frame-time budget.
   {sName = "mp_terrain_burst_perf", sKind = "terrain_perf", nSpot = -3, nDxM = -110},
+  -- BLD-15: 9-chunk continuous sloped path synced to mirror, then upper 4 chunks moved (+0.6 m Y, +1.5 m Z):
+  -- mirror must preserve all chunks and match every chunk's Y/Z bounds within <= 15 cm (no vertical jump/disconnect).
+  {sName = "mp_sloped_path_move", sKind = "slope_move", nSpot = -6, nDxM = -110},
+  -- BLD-16: real local Null barrier (open 3 posts / 2 panels, nMaxDurability = 0.0) detected by RegionSync,
+  -- sent via SendFencePieces, and mirrored +50 m with sBoundaryType = "Null" and bHabitatWall = true.
+  {sName = "mp_null_barrier", sKind = "null_fence", nSpot = -7, nDxM = -110},
 }
 local c_nPersistS = 10.0
 
@@ -1626,6 +1632,260 @@ local StepGroupMoveCase = function(_c)
       #tOrig, #tCopy, #tOrig > 0 and nWorst or -1, nOldOwn, nOldCopy, tostring(_c.nAppliedAt), _c.nT))
 end
 
+-- ---- BLD-15 sloped path move continuity check (mp_sloped_path_move) -------------------------------------
+local SlopeChunksAt = function(_x, _y, _z)
+  local Vector3 = require("Vector3")
+  local tWorld = api.world.GetWorldAPIs()
+  local sp = tWorld.spatial
+  local hits = sp:CylinderQuery(Vector3:new(_x, _y - 10, _z + 18), Vector3:new(_x, _y + 20, _z + 18),
+    24, sp.Flag_Path, 0, 500) or {}
+  local ms = tWorld.editors:CreateMultiSelection()
+  ms:SetCanSelectPathVolumeChunks(true)
+  local byC, list = {}, {}
+  for _, h in ipairs(hits) do
+    local ok, anc = pcall(ms.GetSelectableAncestor, ms, h)
+    local bA, vMin, vMax = pcall(sp.GetShapeAABB, sp, h)
+    local k = ok and anc or h
+    if bA and vMin and vMax then
+      local cx = (vMin:GetX() + vMax:GetX()) / 2
+      local cz = (vMin:GetZ() + vMax:GetZ()) / 2
+      if math.abs(cx - _x) <= 6.0 and cz >= _z - 4.0 and cz <= _z + 44.0 then
+        if not byC[k] then
+          byC[k] = {id = k, x0 = vMin:GetX(), y0 = vMin:GetY(), z0 = vMin:GetZ(),
+            x1 = vMax:GetX(), y1 = vMax:GetY(), z1 = vMax:GetZ()}
+          list[#list + 1] = byC[k]
+        else
+          local r = byC[k]
+          r.x0, r.y0, r.z0 = math.min(r.x0, vMin:GetX()), math.min(r.y0, vMin:GetY()), math.min(r.z0, vMin:GetZ())
+          r.x1, r.y1, r.z1 = math.max(r.x1, vMax:GetX()), math.max(r.y1, vMax:GetY()), math.max(r.z1, vMax:GetZ())
+        end
+      end
+    end
+  end
+  table.sort(list, function(a, b) return a.z0 < b.z0 end)
+  return list
+end
+
+local StartSlopeMoveCase = function(_c)
+  _c.x = _c.x + (_c.tCase.nDxM or 0)
+  _c.y = RaycastGroundY(_c.x, _c.z, 0)
+  local vol = api.world.GetWorldAPIs().volumes
+  local _, sOut = pcall(function() return vol:GetVCOutlineType() end)
+  if sOut == nil or sOut == "DUMMY" then
+    OpenPathTool()
+    _c.sPhase = "sm_tool"
+    ResetCaseClock(_c)
+    return
+  end
+  _c.sPhase = "sm_build"
+  ResetCaseClock(_c)
+end
+
+local StepSlopeMoveCase = function(_c)
+  local BuildSync = require("PZ2Coop.BuildSync")
+  local RegionSync = require("PZ2Coop.RegionSync")
+  local Vector3 = require("Vector3")
+  local Quaternion = require("Quaternion")
+  local TransformQ = require("TransformQ")
+  local SceneryUtils = require("Editors.Scenery.Utils.SceneryUtils")
+  local tWorld = api.world.GetWorldAPIs()
+  local vol = tWorld.volumes
+  if _c.sPhase == "sm_tool" then
+    if _c.nT < 1.2 then
+      return
+    end
+    CloseTool()
+    _c.sPhase = "sm_build"
+    ResetCaseClock(_c)
+    return
+  end
+  if _c.sPhase == "sm_build" then
+    if _c.nT < 0.8 then
+      return
+    end
+    if not _c.bBuildQueued then
+      _c.bBuildQueued = true
+      _c.nApplied0 = Stat("applied path region=(%d+)")
+      local _, sOut = pcall(function() return vol:GetVCOutlineType() end)
+      local _, tOutS = pcall(function() return vol:GetVCOutlineStyle() end)
+      local _, sEdge = pcall(function() return vol:GetVCEdgeType() end)
+      local _, tEdgeS = pcall(function() return vol:GetVCEdgeStyle() end)
+      Bridge.SetLoopback(true)
+      BuildSync.QueueJob(function()
+        local BuildSeg = function(pA, pB)
+          local h = tWorld.editors:CreateUndoOperationsHierarchy()
+          h:SetPerformTerrainModificationsModifyVolumes(false)
+          tWorld.gameterrain:SetTerrainEditOpCollisionFlags(h:GetTerrainEditOperation(), true, false, false, true, true,
+            tWorld.gameterrain.CheckLakesMode_WhenTerrainCollisionEnabled, false)
+          h:BeginVolumeModificationsBlock()
+          local mo = vol:CreateMoveObjectForVolumeSpline(h, TransformQ.FromOrPos(Quaternion.Identity, pA), true, false, false, false)
+          vol:SetSplinePathData(mo, sOut, tOutS, sEdge, tEdgeS, 2.0, 0.4, false, 0)
+          vol:SetSplineControlPoint(mo, pA)
+          mo:SetTransform(TransformQ.FromOrPos(Quaternion.Identity, pB), {})
+          vol:SetSplineControlPoint(mo, pB)
+          h:EndVolumeModificationsBlock()
+          local busy, prev = api.undo.PreviewChangeList(h:GetFullUndoChangeList())
+          while not api.undo.IsOperationComplete(busy) do coroutine.yield() end
+          local bCan = api.undo.CanCommitPreview(prev)
+          while bCan == nil do coroutine.yield(); bCan = api.undo.CanCommitPreview(prev) end
+          local wt = bCan and api.undo.CommitPreview(prev) or api.undo.CancelPreview(prev)
+          while not api.undo.IsOperationComplete(wt) do coroutine.yield() end
+          api.undo.Checkpoint({sMode = "PZ2CoopSlopeBuild"})
+        end
+        BuildSeg(Vector3:new(_c.x, _c.y, _c.z), Vector3:new(_c.x, _c.y + 2.5, _c.z + 12))
+        BuildSeg(Vector3:new(_c.x, _c.y + 2.5, _c.z + 12), Vector3:new(_c.x, _c.y + 5.0, _c.z + 24))
+        BuildSeg(Vector3:new(_c.x, _c.y + 5.0, _c.z + 24), Vector3:new(_c.x, _c.y + 7.5, _c.z + 36))
+        _c.bBuilt = true
+      end)
+    end
+    local nApp = Stat("applied path region=(%d+)") - (_c.nApplied0 or 0)
+    if (_c.bBuilt and nApp >= 1 and BuildSync.IsIdle() and RegionSync.IsIdle()) or _c.nT >= 14.0 then
+      local tOwn = SlopeChunksAt(_c.x, _c.y, _c.z)
+      local tMir = SlopeChunksAt(_c.x + c_nMirrorDxM, _c.y, _c.z)
+      if #tOwn < 9 or #tMir ~= #tOwn then
+        FinishMPCase(false, string.format("init slope missing chunks own=%d mir=%d app=%d t=%.1fs", #tOwn, #tMir, nApp, _c.nT))
+        return
+      end
+      _c.nInitChunks = #tOwn
+      _c.nApplied1 = Stat("applied path region=(%d+)")
+      _c.sPhase = "sm_move"
+      ResetCaseClock(_c)
+      BuildSync.QueueJob(function()
+        local list = SlopeChunksAt(_c.x, _c.y, _c.z)
+        local ms = tWorld.editors:CreateMultiSelection()
+        ms:SetCanSelectPathVolumeChunks(true)
+        for i = 6, #list do
+          ms:AddEntity(list[i].id)
+        end
+        local h = tWorld.editors:CreateUndoOperationsHierarchy()
+        h:SetPerformTerrainModificationsModifyVolumes(false)
+        tWorld.gameterrain:SetTerrainEditOpCollisionFlags(h:GetTerrainEditOperation(), true, false, false, true, true,
+          tWorld.gameterrain.CheckLakesMode_WhenTerrainCollisionEnabled, false)
+        local comp = h:CreateCompositeObject({})
+        SceneryUtils.StartEditPathVolumeChunks(h, comp, ms, tWorld)
+        comp:SetCompositeOriginToOBBCentre()
+        local p = comp:GetTransform():GetPos()
+        comp:SetTransform(TransformQ.FromOrPos(Quaternion.Identity, Vector3:new(p:GetX(), p:GetY() + 0.6, p:GetZ() + 1.5)), {})
+        local busy, prev = api.undo.PreviewChangeList(h:GetFullUndoChangeList())
+        while not api.undo.IsOperationComplete(busy) do coroutine.yield() end
+        BuildSync.VanillaPlacementCommitStep(h, comp, vol:GetVCTerrainAction())
+        local bCan = api.undo.CanCommitPreview(prev)
+        while bCan == nil do coroutine.yield(); bCan = api.undo.CanCommitPreview(prev) end
+        local wt = bCan and api.undo.CommitPreview(prev) or api.undo.CancelPreview(prev)
+        while not api.undo.IsOperationComplete(wt) do coroutine.yield() end
+        api.undo.Checkpoint({sMode = "PZ2CoopSlopeMove"})
+        _c.bMoved = bCan == true
+      end)
+    end
+    return
+  end
+  if _c.sPhase == "sm_move" then
+    local nApp = Stat("applied path region=(%d+)") - (_c.nApplied1 or 0)
+    if _c.bMoved and nApp >= 1 and BuildSync.IsIdle() and RegionSync.IsIdle() and _c.nMovedSettledAt == nil then
+      _c.nMovedSettledAt = _c.nT
+    end
+    if (_c.nMovedSettledAt ~= nil and _c.nT - _c.nMovedSettledAt >= 1.5) or _c.nT >= 15.0 then
+      local tOwn = SlopeChunksAt(_c.x, _c.y, _c.z)
+      local tMir = SlopeChunksAt(_c.x + c_nMirrorDxM, _c.y, _c.z)
+      local nWorstDyCm, nWorstDzCm = 0, 0
+      local nCompare = math.min(#tOwn, #tMir)
+      for i = 1, nCompare do
+        local a, b = tOwn[i], tMir[i]
+        nWorstDyCm = math.max(nWorstDyCm, math.abs(a.y0 - b.y0) * 100, math.abs(a.y1 - b.y1) * 100)
+        nWorstDzCm = math.max(nWorstDzCm, math.abs(a.z0 - b.z0) * 100, math.abs(a.z1 - b.z1) * 100)
+      end
+      local nMovedShiftCm = (#tMir >= 6) and math.floor((tMir[6].z0 - (_c.z + 20.0)) * 100 + 0.5) or -1
+      local bOk = _c.bMoved == true and #tOwn == _c.nInitChunks and #tMir == #tOwn and nApp == 1 and
+        nWorstDyCm <= c_nPathTolCm and nWorstDzCm <= c_nPathTolCm and nMovedShiftCm >= 100
+      FinishMPCase(bOk, string.format("moved=%s own=%d mir=%d applied=%d worstDyCm=%.1f worstDzCm=%.1f shiftCm=%d t=%.1fs",
+        tostring(_c.bMoved), #tOwn, #tMir, nApp, nWorstDyCm, nWorstDzCm, nMovedShiftCm, _c.nT))
+    end
+  end
+end
+
+-- ---- BLD-16 Null barrier detection & mirror apply check (mp_null_barrier) --------------------------------
+local StartNullFenceCase = function(_c)
+  local BuildSync = require("PZ2Coop.BuildSync")
+  local Vector3 = require("Vector3")
+  _c.x = _c.x + (_c.tCase.nDxM or 0)
+  _c.y = RaycastGroundY(_c.x, _c.z, 0)
+  _c.sPhase = "nf_wait"
+  ResetCaseClock(_c)
+  Bridge.SetLoopback(true)
+  BuildSync.QueueJob(function()
+    local tWorld = api.world.GetWorldAPIs()
+    local api_hb = tWorld.habitatboundary
+    local h = tWorld.editors:CreateUndoOperationsHierarchy()
+    pcall(function() h:SetBoundaryEditPreviewModeModifyVolumes(true) end)
+    h:SetPerformTerrainModificationsModifyVolumes(false)
+    local op = h:GetTerrainEditOperation()
+    tWorld.gameterrain:SetTerrainEditOpCollisionFlags(op, true, false, false, true, true,
+      tWorld.gameterrain.CheckLakesMode_Off or 0, false)
+    local cl = h:GetHabitatBoundaryChangeList()
+    h:BeginVolumeModificationsBlock()
+    local y1 = RaycastGroundY(_c.x, _c.z, _c.y)
+    local y2 = RaycastGroundY(_c.x + 4, _c.z, _c.y)
+    local y3 = RaycastGroundY(_c.x + 8, _c.z, _c.y)
+    local p1 = api_hb:CreateNewControlPost()
+    p1:FillData({vPos = Vector3:new(_c.x, y1, _c.z), vDir = Vector3:new(1, 0, 0), sBoundaryType = "Null", nWorldHeight = y1 + 2.5})
+    cl:AddControlPost(p1)
+    local p2 = api_hb:CreateNewControlPost()
+    p2:FillData({vPos = Vector3:new(_c.x + 4, y2, _c.z), vDir = Vector3:new(1, 0, 0), sBoundaryType = "Null", nWorldHeight = y2 + 2.5})
+    cl:AddControlPost(p2)
+    local p3 = api_hb:CreateNewControlPost()
+    p3:FillData({vPos = Vector3:new(_c.x + 8, y3, _c.z), vDir = Vector3:new(1, 0, 0), sBoundaryType = "Null", nWorldHeight = y3 + 2.5})
+    cl:AddControlPost(p3)
+    local pan1 = api_hb:CreateNewPanel()
+    pan1:FillData({vBasePosStart = Vector3:new(_c.x, y1, _c.z), vDirStart = Vector3:new(1, 0, 0), nWorldHeightStart = y1 + 2.5,
+      oStartControlPost = p1, vBasePosEnd = Vector3:new(_c.x + 4, y2, _c.z), vDirEnd = Vector3:new(1, 0, 0), nWorldHeightEnd = y2 + 2.5,
+      oEndControlPost = p2, nPanelMode = 1, nHeightAngleStart = 0, nHeightAngleEnd = 0, nWindowCutDistFromBase = 0,
+      nWindowCutDistFromTop = 0, nRandomUVLengthOffset = 0, nBoundaryExtraFlags = 0, sBoundaryType = "Null",
+      bHabitatWall = true, nSmoothness = 0, nMaxDurability = 0.0})
+    cl:AddPanel(pan1)
+    local pan2 = api_hb:CreateNewPanel()
+    pan2:FillData({vBasePosStart = Vector3:new(_c.x + 4, y2, _c.z), vDirStart = Vector3:new(1, 0, 0), nWorldHeightStart = y2 + 2.5,
+      oStartControlPost = p2, vBasePosEnd = Vector3:new(_c.x + 8, y3, _c.z), vDirEnd = Vector3:new(1, 0, 0), nWorldHeightEnd = y3 + 2.5,
+      oEndControlPost = p3, nPanelMode = 1, nHeightAngleStart = 0, nHeightAngleEnd = 0, nWindowCutDistFromBase = 0,
+      nWindowCutDistFromTop = 0, nRandomUVLengthOffset = 0, nBoundaryExtraFlags = 0, sBoundaryType = "Null",
+      bHabitatWall = true, nSmoothness = 0, nMaxDurability = 0.0})
+    cl:AddPanel(pan2)
+    cl:RefreshAdjacentPosts()
+    h:EndVolumeModificationsBlock()
+    api_hb:AddCashDeltaOperation(cl, false)
+    local busy, prev = api.undo.PreviewChangeList(h:GetFullUndoChangeList())
+    while not api.undo.IsOperationComplete(busy) do coroutine.yield() end
+    local bCan = api.undo.CanCommitPreview(prev)
+    while bCan == nil do coroutine.yield(); bCan = api.undo.CanCommitPreview(prev) end
+    local wt = bCan and api.undo.CommitPreview(prev) or api.undo.CancelPreview(prev)
+    while not api.undo.IsOperationComplete(wt) do coroutine.yield() end
+    api.undo.Checkpoint({sMode = "PZ2CoopNullFence"})
+    _c.bNullCommitted = bCan == true
+  end)
+end
+
+local StepNullFenceCase = function(_c)
+  local nP1, nW1 = H.CountFenceInBox(_c.x + 4, _c.y, _c.z, 10)
+  local nP2, nW2, _, tMirPosts, tMirPanels = H.CountFenceInBox(_c.x + 4 + c_nMirrorDxM, _c.y, _c.z, 10)
+  local nNullPosts, nNullPanels, nHabWalls = 0, 0, 0
+  for _, oP in pairs(tMirPosts or {}) do
+    local d = oP:GetAllData()
+    if d ~= nil and d.sBoundaryType == "Null" then nNullPosts = nNullPosts + 1 end
+  end
+  for _, oW in pairs(tMirPanels or {}) do
+    local d = oW:GetAllData()
+    if d ~= nil and d.sBoundaryType == "Null" then
+      nNullPanels = nNullPanels + 1
+      if d.bHabitatWall == true then nHabWalls = nHabWalls + 1 end
+    end
+  end
+  local bOk = _c.bNullCommitted == true and nP1 == 3 and nW1 == 2 and nP2 == 3 and nW2 == 2 and
+    nNullPosts == 3 and nNullPanels == 2 and nHabWalls == 2
+  if bOk or _c.nT >= 12.0 then
+    FinishMPCase(bOk, string.format("local=%d/%d mirror=%d/%d null=%d/%d habWall=%d t=%.1fs",
+      nP1, nW1, nP2, nW2, nNullPosts, nNullPanels, nHabWalls, _c.nT))
+  end
+end
+
 local StepMPCase = function()
   local mp = s.mp
   local RegionSync = require("PZ2Coop.RegionSync")
@@ -1679,6 +1939,14 @@ local StepMPCase = function()
     end
     if tCase.sKind == "terrain_perf" then
       StartTerrainPerfCase(c)
+      return
+    end
+    if tCase.sKind == "slope_move" then
+      StartSlopeMoveCase(c)
+      return
+    end
+    if tCase.sKind == "null_fence" then
+      StartNullFenceCase(c)
       return
     end
     if tCase.sKind == "gdel" then
@@ -1827,6 +2095,14 @@ local StepMPCase = function()
   end
   if tCase.sKind == "terrain_perf" then
     StepTerrainPerfCase(c)
+    return
+  end
+  if tCase.sKind == "slope_move" then
+    StepSlopeMoveCase(c)
+    return
+  end
+  if tCase.sKind == "null_fence" then
+    StepNullFenceCase(c)
     return
   end
   if tCase.sKind == "gdel" then

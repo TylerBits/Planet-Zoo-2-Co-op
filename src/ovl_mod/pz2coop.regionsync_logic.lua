@@ -1,9 +1,5 @@
--- Pure region-sync logic (box math, packet field checks, which path chunks an area sends or replaces), split
--- out of pz2coop.regionsync.lua so it can be unit tested offline and hot swapped into a running game.
--- Rules (enforced by tools/test_live_game.py --hot-logic): no api.* calls, no message receivers, no undo
--- wrappers, no require, no state. Every function takes explicit arguments and returns values.
--- The functions live in one shared table in _G that RegionSync calls through on every use, so re-running this
--- file (a dev hot swap through the autotest eval bridge) replaces them in place: no second copy, no stale hooks.
+-- Pure region-sync logic (box math, packet checks, path chunk planning); hot-swappable via --hot-logic.
+-- Rules: no api.* calls, no receivers, no undo wrappers, no require, no state.
 local global = _G
 local math = global.math
 local string = global.string
@@ -108,6 +104,30 @@ Logic.ShouldCorrectPathHeight = function(_nDy, _nTolCm, _bReseat, _nBy0)
     math.abs(_nDy) > _nTolCm and math.abs(_nDy) <= Logic.c_nMaxPathHeightFixCm
 end
 
+-- BLD-15: ignore vertical dy when only one end of a sloped path shifted (adjacent seam chunk re-tessellated).
+Logic.ConsistentPathDy = function(_nDy0, _nDy1, _nTolCm)
+  if _nDy0 == nil then return nil end
+  if _nDy1 == nil then return _nDy0 end
+  local nTol = _nTolCm or 15
+  if math.abs(_nDy0) <= nTol or math.abs(_nDy1) <= nTol then return 0 end
+  if (_nDy0 > 0) ~= (_nDy1 > 0) then return 0 end
+  if math.abs(_nDy0 - _nDy1) > math.max(nTol * 2, 30) then return 0 end
+  return _nDy0
+end
+
+-- BLD-15: fallback volumes.TerrainActionType_* list after bMalformedPathPart[_Tunnel] refusal.
+Logic.PathRetryActions = function(_nTa)
+  return _nTa == 0 and {} or (_nTa == 3 and {0} or {3, 0})
+end
+
+Logic.IsValidRegion = function(_r)
+  if type(_r) ~= "table" then return false end
+  local F = Logic.IsFiniteNum
+  if not (F(_r.x0) and F(_r.y0) and F(_r.z0) and F(_r.x1) and F(_r.y1) and F(_r.z1)) then return false end
+  local m = Logic.c_nMaxRegionM * 2
+  return math.abs(_r.x1 - _r.x0) <= m and math.abs(_r.y1 - _r.y0) <= m and math.abs(_r.z1 - _r.z0) <= m
+end
+
 -- Union of _r and _r shifted vertically by -_nDyCm (the direction CorrectPathHeight moves the path).
 Logic.ShiftedRegionY = function(_r, _nDyCm)
   local nShiftM = -(_nDyCm or 0) / 100
@@ -138,7 +158,13 @@ end
 
 -- ---- packet fields --------------------------------------------------------------------------------------
 Logic.RegionFromData = function(_t)
-  return {x0 = _t.x0 / 100, y0 = _t.y0 / 100, z0 = _t.z0 / 100, x1 = _t.x1 / 100, y1 = _t.y1 / 100, z1 = _t.z1 / 100}
+  local x0, x1 = _t.x0 / 100, _t.x1 / 100
+  local y0, y1 = _t.y0 / 100, _t.y1 / 100
+  local z0, z1 = _t.z0 / 100, _t.z1 / 100
+  if Logic.IsFiniteNum(x0) and Logic.IsFiniteNum(x1) and x0 > x1 then x0, x1 = x1, x0 end
+  if Logic.IsFiniteNum(y0) and Logic.IsFiniteNum(y1) and y0 > y1 then y0, y1 = y1, y0 end
+  if Logic.IsFiniteNum(z0) and Logic.IsFiniteNum(z1) and z0 > z1 then z0, z1 = z1, z0 end
+  return {x0 = x0, y0 = y0, z0 = z0, x1 = x1, y1 = y1, z1 = z1}
 end
 
 -- wp = 1: the blueprint is placed where it was saved (+ ox, + the kdy height fix), not re-targeted to cx/cy/cz.
@@ -233,6 +259,40 @@ Logic.IsSafeBoundaryType = function(_v)
   return type(_v) == "string" and #_v > 0 and #_v <= 64 and string.match(_v, "^[%w_]+$") ~= nil
 end
 
+-- BLD-16: Null barriers ("Null") have no flexi slots, never modify terrain, and require bHabitatWall=true.
+Logic.IsNullBoundaryType = function(_v)
+  return type(_v) == "string" and string.lower(_v) == "null"
+end
+
+Logic.IsAllNullFence = function(_tData)
+  if type(_tData) ~= "table" then return false end
+  local n = 0
+  for _, tList in ipairs({_tData.posts, _tData.panels}) do
+    if type(tList) == "table" then
+      for _, tItem in ipairs(tList) do
+        local st = type(tItem) == "table" and type(tItem.f) == "table" and tItem.f.sBoundaryType or nil
+        if st ~= nil then
+          n = n + 1
+          if not Logic.IsNullBoundaryType(st) then return false end
+        end
+      end
+    end
+  end
+  return n > 0
+end
+
+Logic.NormalizeBoundaryPiece = function(_tData, _bPanel)
+  if type(_tData) ~= "table" or not Logic.IsNullBoundaryType(_tData.sBoundaryType) then return false end
+  _tData.sBoundaryType = "Null"
+  if _bPanel and _tData.bHabitatWall == nil then _tData.bHabitatWall = true end
+  return true
+end
+
+Logic.ClampHeightAbove = function(_y, _h, _minH)
+  local F = Logic.IsFiniteNum
+  return (F(_y) and F(_h) and F(_minH) and _h < _y + _minH) and (_y + _minH) or _h
+end
+
 Logic.NormDir = function(_x, _y, _z)
   local len = math.sqrt(_x * _x + _y * _y + _z * _z)
   if len > 1e-5 then
@@ -242,18 +302,11 @@ Logic.NormDir = function(_x, _y, _z)
 end
 
 -- ---- path chunks ----------------------------------------------------------------------------------------
--- Which path chunks an area query selects. In: _r the queried area, _rInside the receiver's area (nil on the
--- sender), _tOrder the chunks whose pieces overlap _r (in hit order), _tBoxByChunk chunk -> box of those
--- pieces (false = unknown), _tWholeByChunk chunk -> box of ALL its pieces seen by the wider query,
--- _fnShapeBox(chunk) -> the chunk entity's own box (fallback). _tOrder and _tBoxByChunk are extended in place.
--- Returns: chunks to select (in order), chunks added because they lie inside the grown area (sender),
--- own chunks kept because they reach outside the area (receiver).
+-- Sender: select chunks overlapping _r plus any lying inside the grown area. Receiver (_rInside): skip chunks
+-- reaching > c_nInsideTolM outside _rInside. Deduplicates chunk IDs.
 Logic.PlanPathChunks = function(_r, _rInside, _tOrder, _tBoxByChunk, _tWholeByChunk, _fnShapeBox)
   local nAdded = 0
   if _rInside == nil then
-    -- Sender: also send every chunk lying inside the grown area, until no more fit. The receiver replaces all
-    -- its chunks inside that area; one the sender left out (it did not touch the change box) was deleted
-    -- there and never came back: the gaps in a freshly drawn loop (play test 2026-11-27 14:56).
     local rArea = _r
     for _, nChunk in ipairs(_tOrder) do
       rArea = Logic.BoxUnion(rArea, _tWholeByChunk[nChunk] or _tBoxByChunk[nChunk] or nil)
@@ -275,13 +328,16 @@ Logic.PlanPathChunks = function(_r, _rInside, _tOrder, _tBoxByChunk, _tWholeByCh
   -- Receiver: skip chunks reaching more than c_nInsideTolM outside its area. Deleting a whole chunk that
   -- sticks out removes path the sender never re-sent (the "disconnected path" after a delete).
   local rTol = _rInside and Logic.Expand(_rInside, Logic.c_nInsideTolM) or nil
-  local tSelect, nKept = {}, 0
+  local tSelect, tSelected, nKept = {}, {}, 0
   for _, nChunk in ipairs(_tOrder) do
-    local tWhole = _tWholeByChunk[nChunk] or _fnShapeBox(nChunk)
-    if rTol ~= nil and tWhole ~= nil and not Logic.Inside(tWhole, rTol) then
-      nKept = nKept + 1
-    else
-      table.insert(tSelect, nChunk)
+    if not tSelected[nChunk] then
+      local tWhole = _tWholeByChunk[nChunk] or _fnShapeBox(nChunk)
+      if rTol ~= nil and tWhole ~= nil and not Logic.Inside(tWhole, rTol) then
+        nKept = nKept + 1
+      else
+        tSelected[nChunk] = true
+        table.insert(tSelect, nChunk)
+      end
     end
   end
   return tSelect, nAdded, nKept
