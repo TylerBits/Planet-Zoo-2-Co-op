@@ -208,13 +208,32 @@ assert(Bridge.GetHostWalkSpeed() == 200 and Bridge.GetHostHideTags() == true and
   "host room flags must survive DarwinEnvironment reload")
 -- 4) HandshakeHello sets initial room flags directly from host
 state.nHostWalkSpeed, state.bHostHideTags, state.nHostStepHeight = nil, nil, nil
-pump(fromPkt(0, 1, {mode = "Sandbox", ver = "0.6.1", wspd = 180, htags = true, sth = 72}))
+pump(fromPkt(0, 1, {mode = "Sandbox", ver = "0.6.2", wspd = 180, htags = true, sth = 72}))
 assert(Bridge.GetHostWalkSpeed() == 180 and Bridge.GetHostHideTags() == true and Bridge.GetHostStepHeightCm() == 72,
   "HandshakeHello must apply initial host room flags")
 -- 5) clears cleanly on left event
 pump({sKind = "event", tData = {event = "left"}})
 assert(Bridge.GetHostWalkSpeed() == nil and Bridge.GetHostHideTags() == false and Bridge.GetHostStepHeightCm() == nil,
   "host room flags must clear on disconnect/left")
+
+-- AVA-03 / AVA-08: real host (non-loopback) reads local host_hide_tags pref cleanly without throwing on Session().
+state.sRole = "host"
+state.bLoopback = false
+Bridge.GetPrefs().host_hide_tags = false
+assert(Bridge.GetHostHideTags() == false, "AVA-08: non-loopback host GetHostHideTags(false) must return false")
+Bridge.GetPrefs().host_hide_tags = true
+assert(Bridge.GetHostHideTags() == true, "AVA-08: non-loopback host GetHostHideTags(true) must return true")
+Bridge.GetPrefs().host_hide_tags = false
+-- Multi-player GetPlayerName: never fall back to another slot's sPartner name when a different slot has an empty name.
+state.tPlayers = {[0] = {nSlot = 0, sRole = "host", sId = "h", sName = "Host"},
+  [1] = {nSlot = 1, sRole = "builder", sId = "a", sName = "Alice"},
+  [2] = {nSlot = 2, sRole = "viewer", sId = "b", sName = ""}}
+Bridge.GetSession().sPartner = "Alice"
+assert(Bridge.GetPlayerName(1) == "Alice", "slot 1 name must resolve")
+assert(Bridge.GetPlayerName(2) == nil, "slot 2 with empty name must not borrow slot 1's sPartner name")
+state.tPlayers = {}
+Bridge.GetSession().sPartner = nil
+state.sRole = "none"
 
 -- NET-06: Opening an in-zoo hub (Trade Center / Animal Market / Research / Conservation Map) activates
 -- StartScreenEnvironment while DarwinEnvironment stays alive (Deactivate without Shutdown). Must NOT send

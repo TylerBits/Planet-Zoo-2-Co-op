@@ -1824,6 +1824,26 @@ do
   labels.data = nil
   Presence.Update(1.1, true)
   assert(labels.data ~= nil and #labels.data == 1, "AVA-03: name label must recover on 1.0s heartbeat")
+  -- AVA-08: real non-loopback host sees guest's name tag and toggles it cleanly via host_hide_tags.
+  __PZ2CoopBridgeState.sRole = "host"
+  __PZ2CoopBridgeState.bLoopback = false
+  __PZ2CoopBridgeState.tPlayers = {[0] = {sId = "h", sName = "Host", sRole = "host"}, [1] = {sId = "g", sName = "Alice", sRole = "viewer"}}
+  __PZ2CoopBridgeState.nSelfSlot = 0
+  Bridge.GetPrefs().host_hide_tags = false
+  labels.data = nil
+  Presence.OnPacket({nType = 0x10, nSender = 1, tData = {cx = 25, cy = 1.5, cz = 25, px = 25, py = 0, pz = 25, yaw = 0, m = 1}})
+  Presence.Update(0.1, true)
+  local bSawAlice = false
+  for _, t in ipairs(labels.data or {}) do
+    if t.sLabel == "[STRING_LITERAL:Value=|Alice|]" then bSawAlice = true end
+  end
+  assert(bSawAlice, "AVA-08: non-loopback host must render guest name tag")
+  Bridge.GetPrefs().host_hide_tags = true
+  Presence.Update(0.1, true)
+  assert(labels.data == nil, "AVA-08: host_hide_tags=true must hide tags on non-loopback host")
+  Bridge.GetPrefs().host_hide_tags = false
+  Presence.Update(0.1, true)
+  assert(labels.data ~= nil and #labels.data >= 1, "AVA-08: host_hide_tags=false must restore tags on non-loopback host")
   Bridge.IsPeerConnected = savedConn
   Presence.Update(0.1, false)
 

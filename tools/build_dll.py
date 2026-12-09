@@ -69,12 +69,21 @@ def run(cmd: list) -> None:
         sys.exit("\n".join(tail) + f"\n[build_dll] failed: {' '.join(str(c) for c in cmd)}")
 
 
+def read_mod_version() -> str:
+    bridge = REPO / "src" / "ovl_mod" / "pz2coop.bridge.lua"
+    m = re.search(r'^local c_sModVersion = "([^"]+)"', bridge.read_text(encoding="utf-8"), re.M)
+    if not m:
+        sys.exit(f"[build_dll] c_sModVersion not found in {bridge}")
+    return m.group(1)
+
+
 def main() -> int:
     cmake = ensure_cmake()
     if stale_cache():
         print("[build_dll] build/proxy_dll was set up by another CMake; reconfiguring")
         (BUILD / "CMakeCache.txt").unlink()
         shutil.rmtree(BUILD / "CMakeFiles", ignore_errors=True)
+    mod_version = read_mod_version()
     players = 16
     if "--players" in sys.argv:
         at = sys.argv.index("--players") + 1
@@ -89,10 +98,10 @@ def main() -> int:
         builders = int(sys.argv[at])
     arch = [] if (BUILD / "CMakeCache.txt").is_file() else ["-A", "x64"]
     run([cmake, "-S", SRC, "-B", BUILD, *arch, f"-DPZ2COOP_LOBBY_PLAYERS={players}",
-         f"-DPZ2COOP_MAX_BUILDERS={builders}"])
+         f"-DPZ2COOP_MAX_BUILDERS={builders}", f"-DPZ2COOP_MOD_VERSION={mod_version}"])
     run([cmake, "--build", BUILD, "--config", "Release"])
     run([BUILD / "Release" / "pz2coop_selftest.exe"])
-    print(f"[build_dll] ok: {BUILD / 'Release' / 'version.dll'} ({players} players per room, max {builders} remote builder(s))")
+    print(f"[build_dll] ok: {BUILD / 'Release' / 'version.dll'} (v{mod_version}, {players} players per room, max {builders} remote builder(s))")
     return 0
 
 
