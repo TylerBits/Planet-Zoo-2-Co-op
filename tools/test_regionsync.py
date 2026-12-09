@@ -103,7 +103,8 @@ local tWorldAPIs = {
         SetLakesInLimboEnabled = function(self, b) self.bLimbo = b call("SetLakesInLimboEnabled", b) end}
       local h = {}
       h.SetBoundaryEditPreviewModeModifyVolumes = function(_, b) call("SetBoundaryEditPreviewModeModifyVolumes", b) end
-      for _, n in ipairs({"SetPerformTerrainModificationsModifyVolumes",
+      h.SetPerformTerrainModificationsModifyVolumes = function(_, b) call("SetPerformTerrainModificationsModifyVolumes", b) end
+      for _, n in ipairs({
           "BeginVolumeModificationsBlock", "EndVolumeModificationsBlock", "SetCanCommitResultModifyVolumes",
           "AddBlueprintToCompositeObject"}) do
         h[n] = function() end
@@ -119,6 +120,7 @@ local tWorldAPIs = {
         SetTransform = function(_, t) call("SetTransform", t) end} end
       return h
     end,
+    SetTerrainActionOnMoveObject = function(_, _, nTa) call("SetTerrainActionOnMoveObject", nTa) end,
   },
   worldserialisation = {CreateSaveSelection = function()
     return {AddEntityID = function(_, e) call("AddEntityID", e) end} end},
@@ -574,6 +576,166 @@ for i = nFastUndoPkt0 + 1, #packets do
   if packets[i].n == 0x22 and packets[i].d.k == "path" and packets[i].d.n == 0 then bFastUndoSent = true end
 end
 assert(bFastUndoSent, "BLD-12: fast Ctrl+Z while path was still in s.tAcc did not flush & undo that path:\n" .. dump())
+-- 12) BLD-15a: sloped path move — adjacent re-tessellated lower seam chunk must NOT trigger CorrectPathHeight jump
+do
+  local L = _G.__PZ2CoopRegionSyncLogic
+  assert(L.ConsistentPathDy(-85, 0, 15) == 0, "BLD-15: lower seam neighbor (dy0=-85, dy1=0) must return 0")
+  assert(L.ConsistentPathDy(0, 85, 15) == 0, "BLD-15: upper seam neighbor (dy0=0, dy1=+85) must return 0")
+  assert(L.ConsistentPathDy(-85, 60, 15) == 0, "BLD-15: opposite-sign seam drift must return 0")
+  assert(L.ConsistentPathDy(-60, -55, 15) == -60, "BLD-15: uniform vertical shift must preserve dy0")
+  assert(L.ConsistentPathDy(-80, nil, 15) == -80, "BLD-15: legacy packet without by1 must preserve dy0")
+  local actions = L.PathRetryActions(2)
+  assert(#actions == 2 and actions[1] == 3 and actions[2] == 0, "BLD-15: Tunnel(2) retry actions must be {3, 0}")
+  assert(#L.PathRetryActions(3) == 1 and L.PathRetryActions(3)[1] == 0, "BLD-15: JoinPart(3) retry actions must be {0}")
+  assert(#L.PathRetryActions(0) == 0, "BLD-15: None(0) has no further retries")
+  assert(L.IsValidRegion({x0 = 0, y0 = 0, z0 = 0, x1 = 10, y1 = 5, z1 = 10}), "BLD-15: valid region rejected")
+  assert(not L.IsValidRegion({x0 = 0, y0 = 0, z0 = 0, x1 = 0/0, y1 = 5, z1 = 10}), "BLD-15: NaN region accepted")
+  local normR = L.RegionFromData({x0 = 500, x1 = 100, y0 = 300, y1 = 100, z0 = 200, z1 = -200})
+  assert(normR.x0 == 1 and normR.x1 == 5 and normR.y0 == 1 and normR.y1 == 3 and normR.z0 == -2 and normR.z1 == 2,
+    "BLD-15: inverted region bounds must normalize min<=max")
+  -- Deduplicate chunk IDs in PlanPathChunks
+  local selDup = L.PlanPathChunks({x0 = 0, y0 = 0, z0 = 0, x1 = 10, y1 = 5, z1 = 10}, nil, {111, 111},
+    {[111] = {x0 = 1, y0 = 0, z0 = 1, x1 = 3, y1 = 1, z1 = 3}},
+    {[111] = {x0 = 1, y0 = 0, z0 = 1, x1 = 3, y1 = 1, z1 = 3}}, function() return nil end)
+  assert(#selDup == 1, "BLD-15: PlanPathChunks must deduplicate chunk IDs")
+end
+-- Live-harness sloped path move: packet carries by0=140, by1=1085; placed upper chunk lands at 1.40..10.85 while
+-- re-tessellated lower seam chunk appears at 0.55..5.25 -> dy0=-85, dy1=0 -> NO bogus re-place!
+for _ = 1, 15 do tick(1) end
+calls = {}
+boxes[210] = {vec(10, 1.40, 36), vec(14, 10.85, 56)} -- moved sloped chunks landed at exact height
+boxes[211] = {vec(10, 0.55, 32), vec(14, 5.25, 36)}  -- lower seam chunk re-tessellated at joint
+queryResult[FLAG_PATH] = {}
+local savedCommit15 = api.undo.CommitPreview
+api.undo.CommitPreview = function()
+  queryResult[FLAG_PATH] = {210, 211}
+  return savedCommit15()
+end
+RegionSync.OnPacket({nType = 0x22, sFile = "/run/PZ2Coop/rx_slope_move.bin", tData = {
+  k = "path", n = 4, wp = 1, ta = 1,
+  x0 = 950, x1 = 1450, y0 = 135, y1 = 1090, z0 = 3150, z1 = 5650,
+  cx = 1200, cy = 610, cz = 4400, by0 = 140, by1 = 1085,
+}})
+tick(30)
+api.undo.CommitPreview = savedCommit15
+assert(count("LoadBlueprintFromFile") == 1,
+  "BLD-15: sloped path move with re-tessellated lower seam chunk triggered bogus vertical re-place (loads=" ..
+  count("LoadBlueprintFromFile") .. "):\n" .. dump())
+
+-- 13) BLD-15b: commit refused with bMalformedPathPart,bMalformedPathPart_Tunnel retries with fallback terrain action
+for _ = 1, 15 do tick(1) end
+calls = {}
+queryResult[FLAG_PATH] = {}
+local nPathAttempt = 0
+local savedCan15 = api.undo.CanCommitPreview
+local savedReas15 = api.undo.GetCommitFailReasons
+api.undo.CanCommitPreview = function()
+  nPathAttempt = nPathAttempt + 1
+  return nPathAttempt >= 2 -- 1st attempt (ta=2 Tunnel) refused; 2nd attempt (ta=3 PathJoinPartFlatten) succeeds
+end
+api.undo.GetCommitFailReasons = function()
+  return {bGeneric = true, bMalformedPathPart = true, bMalformedPathPart_Tunnel = true}
+end
+RegionSync.OnPacket({nType = 0x22, sFile = "/run/PZ2Coop/rx_slope_retry.bin", tData = {
+  k = "path", n = 2, wp = 1, ta = 2,
+  x0 = 2000, x1 = 2600, y0 = 0, y1 = 600, z0 = 0, z1 = 600,
+  cx = 2300, cy = 300, cz = 300, by0 = 0, by1 = 600,
+}})
+tick(30)
+api.undo.CanCommitPreview = savedCan15
+api.undo.GetCommitFailReasons = savedReas15
+assert(nPathAttempt == 2 and count("CommitPreview") == 1,
+  "BLD-15: bMalformedPathPart_Tunnel refusal did not retry with fallback terrain action (attempts=" ..
+  nPathAttempt .. ", commits=" .. count("CommitPreview") .. "):\n" .. dump())
+local tTaCalls = {}
+for _, c in ipairs(calls) do
+  if c.name == "SetTerrainActionOnMoveObject" then table.insert(tTaCalls, c.args[1]) end
+end
+assert(#tTaCalls == 2 and tTaCalls[1] == 2 and tTaCalls[2] == 3,
+  "BLD-15: expected terrain action fallback 2 -> 3, got " .. table.concat(tTaCalls, ","))
+
+-- 14) BLD-16a: Null barrier pack/unpack/apply (nMaxDurability=0, flexi=nil, bHabitatWall default, panel height clamp,
+--     no forced SetPerformTerrainModificationsModifyVolumes(true))
+do
+  local L = _G.__PZ2CoopRegionSyncLogic
+  assert(L.IsSafeBoundaryType("Null") and L.IsNullBoundaryType("Null") and L.IsNullBoundaryType("null"),
+    "BLD-16: Null boundary type must be recognized")
+  assert(not L.IsNullBoundaryType("Brick_Red"), "BLD-16: Brick_Red must not be Null")
+  local tNullPkt = {
+    k = "fence", mode = "pieces", n = 3, ox = 5000,
+    x0 = 500, y0 = -100, z0 = 500, x1 = 1000, y1 = 300, z1 = 600,
+    posts = {
+      {f = {sBoundaryType = "Null", nWorldHeight = 0.1}, v = {vPos = {5.0, 0.0, 5.0}, vDir = {1, 0, 0}}},
+      {f = {sBoundaryType = "Null", nWorldHeight = 0.1}, v = {vPos = {9.0, 0.0, 5.0}, vDir = {1, 0, 0}}},
+    },
+    panels = {
+      {s = 1, e = 2, f = {sBoundaryType = "Null", nWorldHeightStart = 0.1, nWorldHeightEnd = 0.1, nPanelMode = 1,
+        nMaxDurability = 0.0}, v = {vBasePosStart = {5.0, 0.0, 5.0}, vBasePosEnd = {9.0, 0.0, 5.0}}},
+    },
+  }
+  assert(L.IsAllNullFence(tNullPkt), "BLD-16: IsAllNullFence must be true for Null-only pieces")
+  for _ = 1, 15 do tick(1) end
+  calls = {}
+  queryResult[FLAG_FENCE] = {}
+  local savedFlexi = tWorldAPIs.habitatboundary.NewFlexiColourDataForBoundaryType
+  local nFlexiCalls = 0
+  tWorldAPIs.habitatboundary.NewFlexiColourDataForBoundaryType = function()
+    nFlexiCalls = nFlexiCalls + 1
+    return nil
+  end
+  RegionSync.OnPacket({nType = 0x22, tData = tNullPkt})
+  tick(25)
+  tWorldAPIs.habitatboundary.NewFlexiColourDataForBoundaryType = savedFlexi
+  assert(nFlexiCalls == 0, "BLD-16: Null barriers should skip NewFlexiColourDataForBoundaryType (calls=" .. nFlexiCalls .. ")")
+  assert(count("AddControlPost") == 2 and count("AddPanel") == 1,
+    "BLD-16: Null barrier did not add 2 posts + 1 panel:\n" .. dump())
+  local pAdded = lastCall("AddPanel").args[1].t
+  assert(pAdded.sBoundaryType == "Null" and pAdded.bHabitatWall == true,
+    "BLD-16: Null panel must have sBoundaryType='Null' and bHabitatWall=true")
+  assert(pAdded.nWorldHeightStart >= 0.5 and pAdded.nWorldHeightEnd >= 0.5,
+    "BLD-16: Null panel heights must clamp above baseY + GetMinHeight()")
+  local bForcedTerrain = false
+  for _, c in ipairs(calls) do
+    if c.name == "SetPerformTerrainModificationsModifyVolumes" and c.args[1] == true then
+      bForcedTerrain = true
+    end
+  end
+  assert(not bForcedTerrain, "BLD-16: Null barrier must not force SetPerformTerrainModificationsModifyVolumes(true)")
+end
+
+-- 15) BLD-16b: bDisruptsLakePlacement refusal on fence demolish (Job_ApplyFence) and pieces (Job_ApplyFencePieces)
+--     must retry with forced LakesInLimbo and relaxed terrain modification flags!
+for _ = 1, 15 do tick(1) end
+calls = {}
+openFence = false
+boxes[31] = boxes[131]
+queryResult[FLAG_FENCE] = {31}
+local savedLimboEn = tWorldAPIs.habitatboundary.IsLakesInLimboEnabled
+local savedCan16 = api.undo.CanCommitPreview
+local savedReas16 = api.undo.GetCommitFailReasons
+tWorldAPIs.habitatboundary.IsLakesInLimboEnabled = function() return false end
+local nFenceAttempt = 0
+api.undo.CanCommitPreview = function()
+  nFenceAttempt = nFenceAttempt + 1
+  if nFenceAttempt == 1 then return false end -- demolish refused with bDisruptsLakePlacement
+  return true
+end
+api.undo.GetCommitFailReasons = function()
+  return {bDisruptsLakePlacement = true, bGeneric = true}
+end
+RegionSync.OnPacket({nType = 0x22, sFile = "/run/PZ2Coop/rx_lake_fence.bin", tData = {
+  k = "fence", n = 1, ox = 5000, x0 = 400, y0 = -100, z0 = 400, x1 = 1000, y1 = 300, z1 = 600,
+  cx = 700, cy = 100, cz = 500, by0 = 0,
+}})
+tick(30)
+tWorldAPIs.habitatboundary.IsLakesInLimboEnabled = savedLimboEn
+api.undo.CanCommitPreview = savedCan16
+api.undo.GetCommitFailReasons = savedReas16
+boxes[31] = box31Local
+assert(nFenceAttempt == 3 and count("AddHabitatBoundaryLakesInLimboToChangeList") >= 1 and count("CommitPreview") == 2,
+  "BLD-16: Job_ApplyFence demolish refused with bDisruptsLakePlacement did not retry with forced LakesInLimbo (attempts=" ..
+  nFenceAttempt .. ", limbo=" .. count("AddHabitatBoundaryLakesInLimboToChangeList") .. ", commits=" .. count("CommitPreview") .. "):\n" .. dump())
+
 assert(not has("job failed") and not has("error"), dump())
 return "ok: " .. BuildSync.Summary()
 """

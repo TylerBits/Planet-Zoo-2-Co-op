@@ -397,6 +397,107 @@ local StepFWCurvedWall = function()
       },
     })
     fw.sent = false
+    fw.nullPhase = nil
+    SetStage("fw_null_barrier")
+  end
+end
+
+-- BLD-16: create a real local open "Null" barrier (3 posts, 2 panels, nMaxDurability = 0.0 as in DB),
+-- let RegionSync detect -> send -> loopback mirror +50 m, and verify posts/panels/sBoundaryType="Null" on mirror.
+local StepFWNullBarrier = function()
+  local BuildSync = require("PZ2Coop.BuildSync")
+  local RegionSync = require("PZ2Coop.RegionSync")
+  local Vector3 = require("Vector3")
+  local fw = s.fw
+  -- Reuse the fw_inspect-verified clear spot (fw_habitat_gate_blueprint already demolished its loop there).
+  local tx, tz = fw.gx, fw.gz
+  local y1 = RaycastGroundY(tx, tz, fw.gy)
+  local y2 = RaycastGroundY(tx + 4, tz, fw.gy)
+  local y3 = RaycastGroundY(tx + 8, tz, fw.gy)
+  if not fw.nullPhase then
+    if s.nStageTime < 1.5 then
+      return
+    end
+    fw.nullPhase = "placing"
+    Bridge.SetLoopback(true)
+    BuildSync.QueueJob(function()
+      local tWorld = api.world.GetWorldAPIs()
+      local api_hb = tWorld.habitatboundary
+      local h = tWorld.editors:CreateUndoOperationsHierarchy()
+      pcall(function() h:SetBoundaryEditPreviewModeModifyVolumes(true) end)
+      h:SetPerformTerrainModificationsModifyVolumes(false)
+      local op = h:GetTerrainEditOperation()
+      tWorld.gameterrain:SetTerrainEditOpCollisionFlags(op, true, false, false, true, true,
+        tWorld.gameterrain.CheckLakesMode_Off or 0, false)
+      local cl = h:GetHabitatBoundaryChangeList()
+      h:BeginVolumeModificationsBlock()
+      local p1 = api_hb:CreateNewControlPost()
+      p1:FillData({vPos = Vector3:new(tx, y1, tz), vDir = Vector3:new(1, 0, 0), sBoundaryType = "Null", nWorldHeight = y1 + 2.5})
+      cl:AddControlPost(p1)
+      local p2 = api_hb:CreateNewControlPost()
+      p2:FillData({vPos = Vector3:new(tx + 4, y2, tz), vDir = Vector3:new(1, 0, 0), sBoundaryType = "Null", nWorldHeight = y2 + 2.5})
+      cl:AddControlPost(p2)
+      local p3 = api_hb:CreateNewControlPost()
+      p3:FillData({vPos = Vector3:new(tx + 8, y3, tz), vDir = Vector3:new(1, 0, 0), sBoundaryType = "Null", nWorldHeight = y3 + 2.5})
+      cl:AddControlPost(p3)
+      local pan1 = api_hb:CreateNewPanel()
+      pan1:FillData({vBasePosStart = Vector3:new(tx, y1, tz), vDirStart = Vector3:new(1, 0, 0), nWorldHeightStart = y1 + 2.5,
+        oStartControlPost = p1, vBasePosEnd = Vector3:new(tx + 4, y2, tz), vDirEnd = Vector3:new(1, 0, 0), nWorldHeightEnd = y2 + 2.5,
+        oEndControlPost = p2, nPanelMode = 1, nHeightAngleStart = 0, nHeightAngleEnd = 0, nWindowCutDistFromBase = 0,
+        nWindowCutDistFromTop = 0, nRandomUVLengthOffset = 0, nBoundaryExtraFlags = 0, sBoundaryType = "Null",
+        bHabitatWall = true, nSmoothness = 0, nMaxDurability = 0.0})
+      cl:AddPanel(pan1)
+      local pan2 = api_hb:CreateNewPanel()
+      pan2:FillData({vBasePosStart = Vector3:new(tx + 4, y2, tz), vDirStart = Vector3:new(1, 0, 0), nWorldHeightStart = y2 + 2.5,
+        oStartControlPost = p2, vBasePosEnd = Vector3:new(tx + 8, y3, tz), vDirEnd = Vector3:new(1, 0, 0), nWorldHeightEnd = y3 + 2.5,
+        oEndControlPost = p3, nPanelMode = 1, nHeightAngleStart = 0, nHeightAngleEnd = 0, nWindowCutDistFromBase = 0,
+        nWindowCutDistFromTop = 0, nRandomUVLengthOffset = 0, nBoundaryExtraFlags = 0, sBoundaryType = "Null",
+        bHabitatWall = true, nSmoothness = 0, nMaxDurability = 0.0})
+      cl:AddPanel(pan2)
+      cl:RefreshAdjacentPosts()
+      h:EndVolumeModificationsBlock()
+      api_hb:AddCashDeltaOperation(cl, false)
+      local undo = api.undo
+      local busyToken, previewToken = undo.PreviewChangeList(h:GetFullUndoChangeList())
+      while not undo.IsOperationComplete(busyToken) do coroutine.yield() end
+      local bCan = undo.CanCommitPreview(previewToken)
+      while bCan == nil do coroutine.yield(); bCan = undo.CanCommitPreview(previewToken) end
+      local wt = bCan and undo.CommitPreview(previewToken) or undo.CancelPreview(previewToken)
+      while not undo.IsOperationComplete(wt) do coroutine.yield() end
+      undo.Checkpoint({sMode = "PZ2CoopTest"})
+      fw.nullCommitted = bCan == true
+    end)
+    return
+  end
+  local nP1, nW1 = CountFenceInBox(tx + 4, y1, tz, 10)
+  local nP2, nW2, _, tMirPosts, tMirPanels = CountFenceInBox(tx + 54, RaycastGroundY(tx + 54, tz, y1), tz, 10)
+  local nNullPosts, nNullPanels, nHabWalls = 0, 0, 0
+  for _, oP in pairs(tMirPosts or {}) do
+    local d = oP:GetAllData()
+    if d ~= nil and d.sBoundaryType == "Null" then nNullPosts = nNullPosts + 1 end
+  end
+  for _, oW in pairs(tMirPanels or {}) do
+    local d = oW:GetAllData()
+    if d ~= nil and d.sBoundaryType == "Null" then
+      nNullPanels = nNullPanels + 1
+      if d.bHabitatWall == true then nHabWalls = nHabWalls + 1 end
+    end
+  end
+  local bOk = fw.nullCommitted == true and nP1 == 3 and nW1 == 2 and nP2 == 3 and nW2 == 2 and
+    nNullPosts == 3 and nNullPanels == 2 and nHabWalls == 2
+  if bOk or s.nStageTime >= 12.0 then
+    Bridge.SetLoopback(false)
+    Record("fw_null_barrier", bOk,
+      string.format("local=%d/%d mirror=%d/%d null=%d/%d habWall=%d (t=%.1fs)",
+        nP1, nW1, nP2, nW2, nNullPosts, nNullPanels, nHabWalls, s.nStageTime))
+    -- Clean up both local and mirror Null barriers
+    RegionSync.OnPacket({nType = 0x22, tData = {k = "fence", n = 0, ox = 0,
+      x0 = math.floor((tx - 3) * 100), y0 = math.floor((y1 - 4) * 100), z0 = math.floor((tz - 3) * 100),
+      x1 = math.floor((tx + 11) * 100), y1 = math.floor((y1 + 7) * 100), z1 = math.floor((tz + 3) * 100)}})
+    RegionSync.OnPacket({nType = 0x22, tData = {k = "fence", n = 0, ox = 5000,
+      x0 = math.floor((tx - 3) * 100), y0 = math.floor((y1 - 4) * 100), z0 = math.floor((tz - 3) * 100),
+      x1 = math.floor((tx + 11) * 100), y1 = math.floor((y1 + 7) * 100), z1 = math.floor((tz + 3) * 100)}})
+    fw.sent = false
     SetStage("fw_water_roundtrip")
   end
 end
@@ -703,6 +804,7 @@ end
     fw_closed_loop = StepFWClosedLoop,
     fw_habitat_gate_blueprint = StepFWHabitatGateBlueprint,
     fw_curved_wall = StepFWCurvedWall,
+    fw_null_barrier = StepFWNullBarrier,
     fw_water_roundtrip = StepFWWaterRoundtrip,
     fw_fence_with_water = StepFWFenceWithWater,
     fw_aquarium_water = StepFWAquariumWater,

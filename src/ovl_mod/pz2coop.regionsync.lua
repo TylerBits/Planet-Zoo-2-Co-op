@@ -394,7 +394,10 @@ local ChunkOf = function(_ms, _volumes, _tPair)
     end
   end
   if bOk and nAncestor ~= nil then
-    return nAncestor, "ancestor-novolume"
+    local bEdOk, bEditable = pcall(function() return _volumes:IsEditableChunk(nAncestor) end)
+    if not bEdOk or bEditable ~= false then
+      return nAncestor, "ancestor-novolume"
+    end
   end
   return nil, nil, tCandidates
 end
@@ -406,11 +409,17 @@ local c_nWholeChunkM = 20 -- shortcut: chunks longer than this past the area edg
 
 local QueryPathChunks = function(_r, _rInside)
   local tWorldAPIs = api.world.GetWorldAPIs()
-  local volumes = tWorldAPIs.volumes
-  -- Look wider, so each chunk's whole extent is known from all its hits, not only those inside.
-  local tPairs = QueryHits(Expand(_r, c_nWholeChunkM), s.tFlags.path)
   local ms = tWorldAPIs.editors:CreateMultiSelection()
   ms:SetCanSelectPathVolumeChunks(true)
+  if _r == nil or not Logic.IsValidRegion(_r) then
+    Log("path query skipped (invalid region)")
+    return ms, {}, nil, {}
+  end
+  local volumes = tWorldAPIs.volumes
+  -- Look wider, so each chunk's whole extent is known from all its hits, not only those inside.
+  -- Receiver widens Y overlap by c_nPathMeasureExpandYM so sloped chunks shifted vertically are still replaced.
+  local rHitCheck = _rInside ~= nil and Logic.ExpandY(_r, Logic.c_nPathMeasureExpandYM) or _r
+  local tPairs = QueryHits(Expand(_r, c_nWholeChunkM), s.tFlags.path)
   local tBoxByChunk = {}
   local tWholeByChunk = {}
   local tOrder = {}
@@ -424,7 +433,7 @@ local QueryPathChunks = function(_r, _rInside)
       if tBox ~= nil then
         tWholeByChunk[nChunk] = BoxUnion(tWholeByChunk[nChunk], tBox)
       end
-      if tBox == nil or Overlaps(tBox, _r) then
+      if tBox == nil or Overlaps(tBox, rHitCheck) then
         tHow[sHow] = (tHow[sHow] or 0) + 1
         if tBoxByChunk[nChunk] == nil then
           table.insert(tOrder, nChunk)
@@ -693,16 +702,18 @@ local PrepareFenceHierarchy = function(_h)
   gameterrain:SetTerrainEditOpGridRenderingEnabled(op, false)
 end
 
-local HandleLakesInLimbo = function(_h)
+local HandleLakesInLimbo = function(_h, _bForce)
   local tWorldAPIs = api.world.GetWorldAPIs()
   local api_hb = tWorldAPIs.habitatboundary
   local gameterrain = tWorldAPIs.gameterrain
   local cl = _h:GetHabitatBoundaryChangeList()
-  local bOk, bEnabled = pcall(function()
-    return api_hb:IsLakesInLimboEnabled()
-  end)
-  if not bOk or not bEnabled then
-    return
+  if not _bForce then
+    local bOk, bEnabled = pcall(function()
+      return api_hb:IsLakesInLimboEnabled()
+    end)
+    if not bOk or not bEnabled then
+      return
+    end
   end
   local bChk, bAlready = pcall(function()
     return cl:IsLakesInLimboEnabled()
@@ -743,6 +754,7 @@ local Yielding_CommitRegion = function(_h, _fnAdjust, _bPlacement, _moveObject, 
     bCanCommit = undo.CanCommitPreview(previewToken)
   end
   local waitToken
+  local tRefuseReasons = nil
   if bCanCommit then
     waitToken = undo.CommitPreview(previewToken)
   else
@@ -755,6 +767,7 @@ local Yielding_CommitRegion = function(_h, _fnAdjust, _bPlacement, _moveObject, 
         end
       end
     end
+    tRefuseReasons = tNames
     Log("commit refused, reasons: " .. (#tNames > 0 and table.concat(tNames, ",") or "unknown"))
     waitToken = undo.CancelPreview(previewToken)
   end
@@ -766,7 +779,7 @@ local Yielding_CommitRegion = function(_h, _fnAdjust, _bPlacement, _moveObject, 
   if not global.rawget(global, "PZ2COOP_TEST_KEEP_UNDO") then
     undo.ClearHistory({})
   end
-  return bCanCommit
+  return bCanCommit, tRefuseReasons
 end
 
 local ParkLoadSaveManager = function()
@@ -1002,6 +1015,7 @@ local Yielding_CaptureRegion = function(_r)
   local c = Centre(tBox)
   tData.cx, tData.cy, tData.cz = c.x, c.y, c.z
   tData.by0 = Cm(tBox.y0)
+  tData.by1 = Cm(tBox.y1)
   tData.wp = 1
   local bTa, nTa = pcall(function() return api.world.GetWorldAPIs().volumes:GetVCTerrainAction() end)
   tData.ta = bTa and Logic.PathTerrainAction(nTa) or nil
@@ -1370,21 +1384,41 @@ end
 SendFencePieces = function(_r, _tPosts, _tPanels, _tGates, _b, _bRepair)
   CollectConnected(_tPosts, _tPanels)
   local tData = {k = "fence", mode = "pieces", posts = Arr(), panels = Arr(), gates = _tGates}
-  local tIndex, tBox = {}, nil
+  local tIndex, tPostPos, tBox = {}, {}, nil
   for key, oPost in pairs(_tPosts) do
     local bOk, tAll = pcall(function() return oPost:GetAllData() end)
     if bOk and tAll ~= nil then
       table.insert(tData.posts, Pack(tAll, c_tPostFields))
-      tIndex[key] = #tData.posts
+      local nIdx = #tData.posts
+      tIndex[key] = nIdx
+      local px, py, pz = Vec3(tAll.vPos)
+      if px ~= nil then
+        tPostPos[nIdx] = {px, py, pz}
+      end
       tBox = BoxUnion(tBox, BoundaryObjectBox(oPost))
     end
+  end
+  local FindPostByPos = function(_vPos)
+    local x, y, z = Vec3(_vPos)
+    if x == nil then
+      return nil
+    end
+    local nBest, nBestD2 = nil, 0.15 * 0.15
+    for idx, p in pairs(tPostPos) do
+      local dx, dz = p[1] - x, p[3] - z
+      local d2 = dx * dx + dz * dz
+      if d2 <= nBestD2 then
+        nBest, nBestD2 = idx, d2
+      end
+    end
+    return nBest
   end
   for _, oPanel in pairs(_tPanels) do
     local bOk, tAll = pcall(function() return oPanel:GetAllData() end)
     if bOk and tAll ~= nil then
       local tPacked = Pack(tAll, c_tPanelFields)
-      tPacked.s = tIndex[EntityOf(tAll.oStartControlPost) or tostring(tAll.oStartControlPost)]
-      tPacked.e = tIndex[EntityOf(tAll.oEndControlPost) or tostring(tAll.oEndControlPost)]
+      tPacked.s = tIndex[EntityOf(tAll.oStartControlPost) or tostring(tAll.oStartControlPost)] or FindPostByPos(tAll.vBasePosStart)
+      tPacked.e = tIndex[EntityOf(tAll.oEndControlPost) or tostring(tAll.oEndControlPost)] or FindPostByPos(tAll.vBasePosEnd)
       if tPacked.s ~= nil and tPacked.e ~= nil then
         table.insert(tData.panels, tPacked)
       end
@@ -1551,8 +1585,10 @@ local PathTerrainAction = function(_tData)
   return n
 end
 
--- Bottom of the path pieces that are new since tOld, minus the sender's bottom (cm); nil if none visible.
-local MeasurePathDy = function(_r, _tOld, _nBy0, _sRoute)
+-- Bottom/top of the path pieces that are new since tOld, minus the sender's bottom/top (cm); nil if none visible.
+-- BLD-15: cross-check top (by1) when present so a re-tessellated lower/upper seam chunk on a sloped path never
+-- triggers a bogus uniform vertical re-place that disconnects the slope.
+local MeasurePathDy = function(_r, _tOld, _nBy0, _sRoute, _nBy1)
   if _nBy0 == nil then
     return nil
   end
@@ -1568,9 +1604,16 @@ local MeasurePathDy = function(_r, _tOld, _nBy0, _sRoute)
   if tNew == nil then
     return nil
   end
-  local nDy = Cm(tNew.y0) - _nBy0
+  local nDy0 = Cm(tNew.y0) - _nBy0
+  local nDy1 = _nBy1 ~= nil and (Cm(tNew.y1) - _nBy1) or nil
+  local nDy = Logic.ConsistentPathDy(nDy0, nDy1, c_nDriftToleranceCm)
   s.nLastPathDy = nDy
-  Log(string.format("MEASURE path route=%s bottom=%d sender=%d dy=%d", _sRoute, Cm(tNew.y0), _nBy0, nDy))
+  if nDy1 ~= nil and nDy ~= nDy0 then
+    Log(string.format("MEASURE path route=%s bottom=%d sender=%d dy0=%d dy1=%d -> dy=%d (sloped seam ignored)",
+      _sRoute, Cm(tNew.y0), _nBy0, nDy0, nDy1, nDy))
+  else
+    Log(string.format("MEASURE path route=%s bottom=%d sender=%d dy=%d", _sRoute, Cm(tNew.y0), _nBy0, nDy))
+  end
   return nDy
 end
 
@@ -1591,8 +1634,9 @@ local CorrectPathHeight = function(_sFile, _tData, _nDy)
   local rOrig = Shift(RegionFromData(_tData), (_tData.ox or 0) / 100)
   local rUnion = Logic.ShiftedRegionY(rOrig, _nDy)
   IgnoreArea(rUnion, c_nIgnoreAfterApply + 2.0, true)
-  local tAgain = setmetatable({bReseat = true, nTargetBy0 = _tData.by0, by0 = _tData.by0 - _nDy, cy = (_tData.cy or 0) - _nDy,
-    kdy = (_tData.kdy or 0) - _nDy, tIgnoreY = {y0 = rUnion.y0, y1 = rUnion.y1}},
+  local tAgain = setmetatable({bReseat = true, nTargetBy0 = _tData.by0, nTargetBy1 = _tData.by1,
+    by0 = _tData.by0 - _nDy, by1 = _tData.by1 ~= nil and (_tData.by1 - _nDy) or nil,
+    cy = (_tData.cy or 0) - _nDy, kdy = (_tData.kdy or 0) - _nDy, tIgnoreY = {y0 = rUnion.y0, y1 = rUnion.y1}},
     {__index = _tData})
   Log("path landed " .. _nDy .. " cm off its target: re-placing once with the offset corrected")
   local nDx = _tData.ox or 0
@@ -1604,6 +1648,11 @@ end
 Job_ApplyPath = function(_sFile, _tData)
   local tWorldAPIs = api.world.GetWorldAPIs()
   local r = Shift(RegionFromData(_tData), (_tData.ox or 0) / 100)
+  if not Logic.IsValidRegion(r) then
+    Log("remote path region skipped (invalid bounds)")
+    BuildSync.Fail("path")
+    return
+  end
   local rQuery = _tData.tIgnoreY ~= nil and {x0 = r.x0, x1 = r.x1, z0 = r.z0, z1 = r.z1,
     y0 = math.min(r.y0, _tData.tIgnoreY.y0), y1 = math.max(r.y1, _tData.tIgnoreY.y1)} or r
   local bReseat = _tData.bReseat == true
@@ -1657,7 +1706,8 @@ Job_ApplyPath = function(_sFile, _tData)
     end
     -- This route has no drift check: measure, and (variant d) re-seat through our own change list once the
     -- player's tool frees the undo system.
-    local nDy = bDone and MeasurePathDy(r, tOld, _tData.nTargetBy0 or (tTarget and tTarget.by0), bReseat and "corrected-editor" or "editor") or nil
+    local nDy = bDone and MeasurePathDy(r, tOld, _tData.nTargetBy0 or (tTarget and tTarget.by0),
+      bReseat and "corrected-editor" or "editor", _tData.nTargetBy1 or _tData.by1) or nil
     local bReseating = CorrectPathHeight(_sFile, _tData, nDy)
     if bDone then
       BuildSync.Count("applied path region")
@@ -1671,28 +1721,50 @@ Job_ApplyPath = function(_sFile, _tData)
       ": removed " .. #tOldChunks .. ", placed " .. tostring(_tData.n or 0) .. " chunks")
     return
   end
-  local h = tWorldAPIs.editors:CreateUndoOperationsHierarchy()
-  PrepareHierarchy(h)
-  if #tOldChunks > 0 then
-    BuildSync.Breadcrumb("apply path region: remove " .. #tOldChunks .. " own chunks")
-    local SceneryUtils = require("Editors.Scenery.Utils.SceneryUtils")
-    local composite = h:CreateCompositeObject({})
-    SceneryUtils.StartDeletePathVolumeChunks(h, composite, ms, tWorldAPIs)
-    composite:Destroy()
-  end
-  local fnAdjust, moveObject = nil, nil
-  if _sFile ~= nil and (_tData.n or 0) > 0 then
-    BuildSync.Breadcrumb("apply path region: load and place " .. tostring(_sFile))
-    fnAdjust, moveObject = Yielding_PlaceBlueprint(h, _sFile, TargetOf(_tData), r, s.tFlags.path, tOld)
-    if fnAdjust == nil then
-      BuildSync.Fail("path")
-      return
+  local TryOwnCommit = function(_nTa)
+    local h = tWorldAPIs.editors:CreateUndoOperationsHierarchy()
+    PrepareHierarchy(h)
+    if #tOldChunks > 0 then
+      BuildSync.Breadcrumb("apply path region: remove " .. #tOldChunks .. " own chunks")
+      local SceneryUtils = require("Editors.Scenery.Utils.SceneryUtils")
+      local composite = h:CreateCompositeObject({})
+      SceneryUtils.StartDeletePathVolumeChunks(h, composite, ms, tWorldAPIs)
+      composite:Destroy()
     end
+    local fnAdjust, moveObject = nil, nil
+    if _sFile ~= nil and (_tData.n or 0) > 0 then
+      BuildSync.Breadcrumb("apply path region: load and place " .. tostring(_sFile))
+      fnAdjust, moveObject = Yielding_PlaceBlueprint(h, _sFile, TargetOf(_tData), r, s.tFlags.path, tOld)
+      if fnAdjust == nil then
+        return "load_failed"
+      end
+    end
+    BuildSync.Breadcrumb("apply path region: preview, commit")
+    return Yielding_CommitRegion(h, fnAdjust, true, moveObject, _nTa)
   end
-  BuildSync.Breadcrumb("apply path region: preview, commit")
-  local bCommitted = Yielding_CommitRegion(h, fnAdjust, true, moveObject, PathTerrainAction(_tData))
+  local nPrimaryTa = PathTerrainAction(_tData)
+  local bCommitted = TryOwnCommit(nPrimaryTa)
+  if bCommitted == "load_failed" then
+    BuildSync.Fail("path")
+    return
+  end
   if bCommitted == nil then
     return
+  end
+  -- BLD-15: sloped path moves with FlattenOnGround(1)/Tunnel(2) can be refused with bMalformedPathPart /
+  -- bMalformedPathPart_Tunnel; retry with PathJoinPartFlatten(3) then None(0) since tg already conformed ground.
+  if bCommitted == false and _sFile ~= nil and (_tData.n or 0) > 0 then
+    for _, nFallbackTa in ipairs(Logic.PathRetryActions(nPrimaryTa)) do
+      Log("remote path region: retrying with fallback terrain action " .. tostring(nFallbackTa))
+      local bRetry = TryOwnCommit(nFallbackTa)
+      if bRetry == nil then
+        return
+      end
+      if bRetry == true then
+        bCommitted = true
+        break
+      end
+    end
   end
   IgnoreArea(rQuery, nil, bReseat)
   if bCommitted and #tOldChunks > 0 then
@@ -1703,7 +1775,8 @@ Job_ApplyPath = function(_sFile, _tData)
   end
   local bReseating = false
   if bCommitted and type(_tData.cx) == "number" then
-    bReseating = CorrectPathHeight(_sFile, _tData, MeasurePathDy(r, tOld, _tData.nTargetBy0 or _tData.by0, bReseat and "corrected" or "own"))
+    bReseating = CorrectPathHeight(_sFile, _tData, MeasurePathDy(r, tOld, _tData.nTargetBy0 or _tData.by0,
+      bReseat and "corrected" or "own", _tData.nTargetBy1 or _tData.by1))
   end
   if bCommitted then
     BuildSync.Count("applied path region")
@@ -1787,26 +1860,39 @@ Job_ApplyFence = function(_sFile, _tData)
 
   if nOld > 0 then
     BuildSync.Breadcrumb("apply fence region: demolish " .. nOld .. " own fence pieces")
-    local h = tWorldAPIs.editors:CreateUndoOperationsHierarchy()
-    PrepareFenceHierarchy(h)
-    local cl = h:GetHabitatBoundaryChangeList()
-    h:BeginVolumeModificationsBlock()
-    api_hb:DeleteMultiSelection(selection, {oHabitatBoundaryChangeList = cl, sBoundaryType = "Brick_Red"})
-    for nRoof in pairs(tRoofs or {}) do
-      pcall(function()
-        local nHabID = api_hb:GetRoofHabitat(nRoof)
-        if nHabID ~= nil then
-          cl:RemoveRoof(nHabID)
-        end
-      end)
+    local TryDemolish = function(_bForceLimbo)
+      local h = tWorldAPIs.editors:CreateUndoOperationsHierarchy()
+      PrepareFenceHierarchy(h)
+      local cl = h:GetHabitatBoundaryChangeList()
+      h:BeginVolumeModificationsBlock()
+      api_hb:DeleteMultiSelection(selection, {oHabitatBoundaryChangeList = cl, sBoundaryType = "Brick_Red"})
+      for nRoof in pairs(tRoofs or {}) do
+        pcall(function()
+          local nHabID = api_hb:GetRoofHabitat(nRoof)
+          if nHabID ~= nil then
+            cl:RemoveRoof(nHabID)
+          end
+        end)
+      end
+      HandleLakesInLimbo(h, _bForceLimbo)
+      cl:RefreshAdjacentPosts()
+      h:EndVolumeModificationsBlock()
+      api_hb:AddCashDeltaOperation(cl, false)
+      -- Demolish never places a blueprint or flattens terrain: pass _bPlacement = false so
+      -- VanillaPlacementCommitStep does not re-enable SetPerformTerrainModificationsModifyVolumes(true)
+      -- and trigger bDisruptsLakePlacement next to water (BLD-16).
+      return Yielding_CommitRegion(h, nil, false)
     end
-    HandleLakesInLimbo(h)
-    cl:RefreshAdjacentPosts()
-    h:EndVolumeModificationsBlock()
-    api_hb:AddCashDeltaOperation(cl, false)
-    local bDeleted = Yielding_CommitRegion(h, nil, true)
+    local bDeleted = TryDemolish(false)
     if bDeleted == nil then
       return
+    end
+    if not bDeleted then
+      Log("remote fence region: retrying demolish with forced LakesInLimbo")
+      bDeleted = TryDemolish(true)
+      if bDeleted == nil then
+        return
+      end
     end
     if not bDeleted then
       BuildSync.Fail("fence")
@@ -1822,7 +1908,7 @@ Job_ApplyFence = function(_sFile, _tData)
     BuildSync.Breadcrumb("apply fence region: load and place " .. tostring(_sFile))
     local h = tWorldAPIs.editors:CreateUndoOperationsHierarchy()
     PrepareFenceHierarchy(h)
-    HandleLakesInLimbo(h)
+    HandleLakesInLimbo(h, false)
     local fnAdjust = Yielding_PlaceBlueprint(h, _sFile, TargetOf(_tData), r, s.tFlags.fence, tOldRaw, {fnMeasure = fnMeasureFence})
     if fnAdjust == nil then
       BuildSync.Fail("fence")
@@ -1834,11 +1920,11 @@ Job_ApplyFence = function(_sFile, _tData)
       return
     end
     if not bPlaced then
-      -- Retry once with relaxed terrain modification flags (glass/acrylic swaps next to existing water/paths).
+      -- Retry once with relaxed terrain modification flags and forced LakesInLimbo (glass/acrylic/Null near water).
       Log("remote fence region: retrying placement with relaxed terrain volume flags")
       local h2 = tWorldAPIs.editors:CreateUndoOperationsHierarchy()
       PrepareFenceHierarchy(h2)
-      HandleLakesInLimbo(h2)
+      HandleLakesInLimbo(h2, true)
       local fnAdjust2 = Yielding_PlaceBlueprint(h2, _sFile, TargetOf(_tData), r, s.tFlags.fence, tOldRaw, {fnMeasure = fnMeasureFence})
       if fnAdjust2 ~= nil then
         local bRetryOk = Yielding_CommitRegion(h2, fnAdjust2, false)
@@ -1893,7 +1979,7 @@ local IsFiniteNum = function(...) return Logic.IsFiniteNum(...) end
 local IsSafeBoundaryType = function(...) return Logic.IsSafeBoundaryType(...) end
 local NormDir = function(...) return Logic.NormDir(...) end
 
-local Unpack = function(_t, _nDx)
+local Unpack = function(_t, _nDx, _bPanel)
   local tData = {}
   for k, v in pairs(_t.f or {}) do
     if k == "sBoundaryType" then
@@ -1916,7 +2002,8 @@ local Unpack = function(_t, _nDx)
       end
     end
   end
-  if tData.sBoundaryType ~= nil then
+  local bIsNull = Logic.NormalizeBoundaryPiece(tData, _bPanel)
+  if tData.sBoundaryType ~= nil and not bIsNull then
     local sPrimary = HabitatTypeFor(tData.sBoundaryType)
     local sFallback = sPrimary == "Aquarium" and "Standard" or "Aquarium"
     local bOk, tFlexi = pcall(function()
@@ -1934,12 +2021,26 @@ local Unpack = function(_t, _nDx)
   return tData
 end
 
-local ClampPostHeight = function(_api_hb, _tPostData)
+local MinBoundaryHeight = function(_api_hb)
   local bMin, nMin = pcall(function() return _api_hb:GetMinHeight() end)
-  local nMinH = (bMin and IsFiniteNum(nMin)) and nMin or 0.5
+  return (bMin and IsFiniteNum(nMin)) and nMin or 0.5
+end
+
+local ClampPostHeight = function(_api_hb, _tPostData)
+  local nMinH = MinBoundaryHeight(_api_hb)
   local nBaseY = select(2, Vec3(_tPostData.vPos))
-  if nBaseY ~= nil and _tPostData.nWorldHeight < nBaseY + nMinH then
-    _tPostData.nWorldHeight = nBaseY + nMinH
+  _tPostData.nWorldHeight = Logic.ClampHeightAbove(nBaseY, _tPostData.nWorldHeight, nMinH)
+end
+
+local ClampPanelHeights = function(_api_hb, _tPanelData)
+  local nMinH = MinBoundaryHeight(_api_hb)
+  local nStartY = select(2, Vec3(_tPanelData.vBasePosStart))
+  local nEndY = select(2, Vec3(_tPanelData.vBasePosEnd))
+  if _tPanelData.nWorldHeightStart ~= nil then
+    _tPanelData.nWorldHeightStart = Logic.ClampHeightAbove(nStartY, _tPanelData.nWorldHeightStart, nMinH)
+  end
+  if _tPanelData.nWorldHeightEnd ~= nil then
+    _tPanelData.nWorldHeightEnd = Logic.ClampHeightAbove(nEndY, _tPanelData.nWorldHeightEnd, nMinH)
   end
 end
 
@@ -1964,7 +2065,7 @@ Job_ApplyFencePieces = function(_tData)
   local api_hb = tWorldAPIs.habitatboundary
   local nDx = (_tData.ox or 0) / 100
   local r = Shift(RegionFromData(_tData), nDx)
-  local tPosts, tPanels, _, _, tProps, tPillars, tRoofs = QueryFencePieces(r)
+  local tPosts, tPanels, _, _, tProps, tPillars, tRoofs = QueryFencePieces(ExpandY(r, 12))
   CollectConnected(tPosts, tPanels)
   tRoofs = RoofsOfFences(tRoofs, tPosts, tPanels)
   local selection, nOld = BuildBoundarySelection(tPosts, tPanels, tProps, tPillars, tRoofs)
@@ -1972,7 +2073,8 @@ Job_ApplyFencePieces = function(_tData)
   BuildSync.Breadcrumb("apply open fence " .. RegionText(r) .. ": remove " .. nOld .. ", add " .. #_tData.posts ..
     " posts + " .. #_tData.panels .. " panels")
   local nAddedPosts, nAddedPanels = 0, 0
-  local BuildInto = function(h)
+  local BuildInto = function(h, _bForceLimbo)
+    nAddedPosts, nAddedPanels = 0, 0
     PrepareFenceHierarchy(h)
     local cl = h:GetHabitatBoundaryChangeList()
     h:BeginVolumeModificationsBlock()
@@ -1981,7 +2083,7 @@ Job_ApplyFencePieces = function(_tData)
     end
     local tNewPosts = {}
     for i, tPost in ipairs(_tData.posts or {}) do
-      local tPostData = Unpack(tPost, nDx)
+      local tPostData = Unpack(tPost, nDx, false)
       if tPostData.vPos ~= nil and tPostData.nWorldHeight ~= nil and tPostData.sBoundaryType ~= nil then
         if tPostData.vDir == nil then
           tPostData.vDir = Vector3:new(0, 0, 1)
@@ -1995,11 +2097,12 @@ Job_ApplyFencePieces = function(_tData)
       end
     end
     for _, tPanel in ipairs(_tData.panels or {}) do
-      local tPanelData = Unpack(tPanel, nDx)
+      local tPanelData = Unpack(tPanel, nDx, true)
       tPanelData.oStartControlPost = tNewPosts[tPanel.s]
       tPanelData.oEndControlPost = tNewPosts[tPanel.e]
       if tPanelData.oStartControlPost ~= nil and tPanelData.oEndControlPost ~= nil and tPanelData.vBasePosStart ~= nil and
           tPanelData.vBasePosEnd ~= nil and tPanelData.sBoundaryType ~= nil then
+        ClampPanelHeights(api_hb, tPanelData)
         EnsurePanelDirs(tPanelData)
         local oPanel = api_hb:CreateNewPanel()
         oPanel:FillData(tPanelData)
@@ -2007,11 +2110,12 @@ Job_ApplyFencePieces = function(_tData)
         nAddedPanels = nAddedPanels + 1
       end
     end
-    HandleLakesInLimbo(h)
+    HandleLakesInLimbo(h, _bForceLimbo)
     cl:RefreshAdjacentPosts()
     h:EndVolumeModificationsBlock()
     api_hb:AddCashDeltaOperation(cl, false)
   end
+  local bAllNull = Logic.IsAllNullFence(_tData)
   local bDone
   if c_bLiveFences and not BuildSync.IsUndoFree() then
     -- The fence tool holds a preview while open: hand the rebuild to the active editor so the friend's
@@ -2020,16 +2124,24 @@ Job_ApplyFencePieces = function(_tData)
     BuildSync.Breadcrumb("apply open fence: hand to the active editor")
     bDone = BuildSync.Yielding_ModeOperation("open fence", tNote, function(clh)
       -- An error here would kill the editor's own coroutine; log it instead.
-      local bOk, sError = pcall(BuildInto, clh)
+      local bOk, sError = pcall(BuildInto, clh, false)
       if not bOk then
         Log("open fence build in the editor failed: " .. tostring(sError))
       end
     end)
   else
     local h = tWorldAPIs.editors:CreateUndoOperationsHierarchy()
-    BuildInto(h)
+    BuildInto(h, false)
     BuildSync.Breadcrumb("apply open fence: preview, commit (" .. nAddedPosts .. " posts, " .. nAddedPanels .. " panels)")
-    bDone = Yielding_CommitRegion(h, nil, true)
+    -- BLD-16: pure-Null barriers never modify terrain; forcing SetPerformTerrainModificationsModifyVolumes(true)
+    -- only triggers bDisruptsLakePlacement / terrain refusals when Null barriers cross water or rocks.
+    bDone = Yielding_CommitRegion(h, nil, not bAllNull)
+  end
+  if bDone == false then
+    Log("remote open fence: retrying with forced LakesInLimbo and relaxed terrain flags")
+    local h2 = tWorldAPIs.editors:CreateUndoOperationsHierarchy()
+    BuildInto(h2, true)
+    bDone = Yielding_CommitRegion(h2, nil, false)
   end
   if bDone == nil then
     BuildSync.RequestRetry()
@@ -2040,12 +2152,13 @@ Job_ApplyFencePieces = function(_tData)
   -- player places one; walls and gate in one change list are refused.
   local nGates = 0
   if bDone and type(_tData.gates) == "table" and #_tData.gates > 0 then
-    local PlaceGatesInto = function(h)
+    local PlaceGatesInto = function(h, _bForceLimbo)
+      nGates = 0
       PrepareFenceHierarchy(h)
       local cl = h:GetHabitatBoundaryChangeList()
       h:BeginVolumeModificationsBlock()
       for _, tGate in ipairs(_tData.gates) do
-        local t = Unpack(tGate, nDx)
+        local t = Unpack(tGate, nDx, false)
         -- Packet text: only the vanilla gate props (HabitatBoundaryEditMode tTypeMemory) are placed.
         local sName = type(tGate.f) == "table" and type(tGate.f.sPropName) == "string" and string.lower(tGate.f.sPropName) or ""
         t.sPropName = ({habitatgate = "habitatgate", guestgate = "guestgate", aquariumentrance = "aquariumentrance",
@@ -2056,7 +2169,7 @@ Job_ApplyFencePieces = function(_tData)
           local sType = "Brick_Red"
           pcall(function()
             local _, tNear = QueryFencePieces({x0 = t.vPos:GetX() - 1, x1 = t.vPos:GetX() + 1,
-              y0 = t.vPos:GetY() - 3, y1 = nTop + 3, z0 = t.vPos:GetZ() - 1, z1 = t.vPos:GetZ() + 1})
+              y0 = t.vPos:GetY() - 5, y1 = nTop + 5, z0 = t.vPos:GetZ() - 1, z1 = t.vPos:GetZ() + 1})
             for _, oNear in pairs(tNear or {}) do
               sType = oNear:GetAllData().sBoundaryType or sType
               break
@@ -2085,6 +2198,7 @@ Job_ApplyFencePieces = function(_tData)
           end
         end
       end
+      HandleLakesInLimbo(h, _bForceLimbo)
       cl:RefreshAdjacentPosts()
       h:EndVolumeModificationsBlock()
       api_hb:AddCashDeltaOperation(cl, false)
@@ -2093,15 +2207,21 @@ Job_ApplyFencePieces = function(_tData)
     if c_bLiveFences and not BuildSync.IsUndoFree() then
       local tNote = {x = Cm((r.x0 + r.x1) / 2), y = Cm((r.y0 + r.y1) / 2), z = Cm((r.z0 + r.z1) / 2)}
       bGates = BuildSync.Yielding_ModeOperation("habitat gate", tNote, function(clh)
-        local bOk, sError = pcall(PlaceGatesInto, clh)
+        local bOk, sError = pcall(PlaceGatesInto, clh, false)
         if not bOk then
           Log("habitat gate in the editor failed: " .. tostring(sError))
         end
       end)
     else
       local h = tWorldAPIs.editors:CreateUndoOperationsHierarchy()
-      PlaceGatesInto(h)
+      PlaceGatesInto(h, false)
       bGates = Yielding_CommitRegion(h, nil, true)
+    end
+    if bGates == false then
+      Log("remote habitat gates: retrying with forced LakesInLimbo and relaxed terrain flags")
+      local h2 = tWorldAPIs.editors:CreateUndoOperationsHierarchy()
+      PlaceGatesInto(h2, true)
+      bGates = Yielding_CommitRegion(h2, nil, false)
     end
     if bGates ~= true then
       Log("remote habitat gates " .. (bGates == nil and "not placed (undo system busy)" or "refused"))

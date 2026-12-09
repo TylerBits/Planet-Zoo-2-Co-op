@@ -329,20 +329,20 @@ window.STATUS={
      "fullstate": "Live 2-PC"
     },
     {
-     "feature": "Paths: draw / extend / demolish + ground height/action (tg/ta)",
+     "feature": "Paths: draw / extend / move / demolish + ground height/action (tg/ta)",
      "state": "Live 2-PC / Solo",
      "kind": "w",
-     "pct": 90,
-     "note": "Verified in Beta 0.5 2-PC & mirror_place 25/25 cold solo (BLD-08)",
+     "pct": 94,
+     "note": "Verified in Beta 0.5 2-PC & mirror_place 29/29 cold solo (BLD-08)",
      "done": [
       "Verified between two real Steam PCs.",
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
-      "Verified in Beta 0.5 2-PC & mirror_place 25/25 cold solo (BLD-08)."
+      "Verified in Beta 0.5 2-PC & mirror_place 29/29 cold solo (BLD-08).",
+      "BLD-15 sloped path move continuity (ConsistentPathDy by0/by1 seam guard, PathRetryActions bMalformedPathPart[_Tunnel] fallback, receiver Y-band query, IsValidRegion/dedup crash guard) coded & cold solo-verified (mp_sloped_path_move PASS own=9 mir=9 worstDyCm=0.0 worstDzCm=0.0 shiftCm=150.",
+      "Awaiting 2-PC sloped move confirmation)."
      ],
-     "left": [
-      "V0.6.1 2-PC open bug (BLD-15): moving sloped paths sometimes disconnects parts leaving vertical jumps."
-     ],
-     "full": "Paths: draw / extend / demolish + ground height/action (tg/ta)",
+     "left": [],
+     "full": "Paths: draw / extend / move / demolish + ground height/action (tg/ta)",
      "fullstate": "Live 2-PC / Solo"
     },
     {
@@ -432,18 +432,19 @@ window.STATUS={
      "feature": "Fences & habitat walls",
      "state": "Live Solo",
      "kind": "b",
-     "pct": 72,
-     "note": "Passes fences_water & aquarium staff gate solo; v0.6.1 2-PC open bug (BLD-16): null barriers placed by Guest do not appear on Host; PHY-01 still open",
+     "pct": 84,
+     "note": "Passes mirror_place & fences_water solo; BLD-16 Null barrier sync (NormalizeBoundaryPiece bHabitatWall=true/skip nil flexi, panel height clamping, no forced terrain...",
      "done": [
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
-      "Passes fences_water & aquarium staff gate solo.",
+      "Passes mirror_place & fences_water solo.",
+      "BLD-16 Null barrier sync (NormalizeBoundaryPiece bHabitatWall=true/skip nil flexi, panel height clamping, no forced terrain mod on Null/demolish, forced LakesInLimbo retry on bDisruptsLakePlacement) coded & cold solo-verified (mp_null_barrier & fw_null_barrier PASS local=3/2 mirror=3/2 null=3/2 habWall=2.",
+      "Awaiting 2-PC Guest -> Host confirmation).",
       "PHY-01 still open."
      ],
      "left": [
-      "Confirm between two real Steam PCs.",
-      "V0.6.1 2-PC open bug (BLD-16): null barriers placed by Guest do not appear on Host."
+      "Confirm between two real Steam PCs."
      ],
-     "full": "Fences & habitat walls (0x22 k=\"fence\", open walls + session habitats)",
+     "full": "Fences & habitat walls (0x22 k=\"fence\", open walls, Null barriers + session habitats)",
      "fullstate": "Live Solo"
     },
     {
