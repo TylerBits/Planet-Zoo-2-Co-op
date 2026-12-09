@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 
 namespace pz2 {
 
@@ -147,10 +148,131 @@ std::string base64Encode(const std::uint8_t* data, std::size_t size);
 
 void debugLog(const char* message);
 
+// Tracks Steam friend lobby liveness via RequestLobbyData / LobbyDataUpdate_t (NET-07).
+// Pure logic (no Steam API calls) so selftest verifies stale-lobby pruning deterministically.
+class LobbyLivenessTracker {
+public:
+    enum class State { Pending, Alive, Dead };
+
+    static constexpr std::int64_t kAliveRefreshMs = 4000;
+    static constexpr std::int64_t kDeadRetryMs = 15000;
+    static constexpr std::int64_t kPendingRetryMs = 2500;
+    static constexpr std::int64_t kPendingTimeoutMs = 6000;
+    static constexpr std::int64_t kEvictAfterMs = 120000;
+
+    static constexpr bool isValidLobbyId(std::uint64_t lobby) {
+        return lobby != 0 && (lobby & 0xFFFFFFFF00000000ULL) == kLobbyIdPrefix;
+    }
+
+    bool shouldProbe(std::uint64_t lobby, std::int64_t nowMs) const {
+        if (!isValidLobbyId(lobby)) {
+            return false;
+        }
+        const auto it = entries_.find(lobby);
+        if (it == entries_.end()) {
+            return true;
+        }
+        const Entry& e = it->second;
+        if (e.state == State::Alive) {
+            return nowMs - e.lastProbeMs >= kAliveRefreshMs;
+        }
+        if (e.state == State::Dead) {
+            return nowMs - e.lastProbeMs >= kDeadRetryMs;
+        }
+        return nowMs - e.lastProbeMs >= kPendingRetryMs;
+    }
+
+    void noteProbeSent(std::uint64_t lobby, std::int64_t nowMs) {
+        if (!isValidLobbyId(lobby)) {
+            return;
+        }
+        auto [it, inserted] = entries_.emplace(lobby, Entry{State::Pending, nowMs, nowMs, nowMs});
+        if (!inserted) {
+            it->second.lastProbeMs = nowMs;
+            it->second.lastTouchMs = nowMs;
+            if (it->second.state == State::Dead) {
+                // Keep Dead until a positive LobbyDataUpdate proves the lobby came back; only refresh lastProbeMs.
+                return;
+            }
+        }
+    }
+
+    // Returns true if the lobby's visible-in-Join-Friends state changed.
+    bool noteDataUpdate(std::uint64_t lobby, bool success, bool closedFlag, bool hasCode, std::int64_t nowMs) {
+        if (!isValidLobbyId(lobby)) {
+            return false;
+        }
+        const bool wasVisible = isVisible(lobby, nowMs);
+        const bool live = success && !closedFlag && hasCode;
+        auto& e = entries_[lobby];
+        e.state = live ? State::Alive : State::Dead;
+        e.firstPendingMs = nowMs;
+        e.lastProbeMs = nowMs;
+        e.lastTouchMs = nowMs;
+        return wasVisible != live;
+    }
+
+    // Marks a lobby immediately dead (e.g. JoinLobby failed or lobby was abandoned/empty).
+    bool markDead(std::uint64_t lobby, std::int64_t nowMs) {
+        if (!isValidLobbyId(lobby)) {
+            return false;
+        }
+        const bool wasVisible = isVisible(lobby, nowMs);
+        auto& e = entries_[lobby];
+        e.state = State::Dead;
+        e.lastProbeMs = nowMs;
+        e.lastTouchMs = nowMs;
+        return wasVisible;
+    }
+
+    bool isVisible(std::uint64_t lobby, std::int64_t nowMs) const {
+        if (!isValidLobbyId(lobby)) {
+            return false;
+        }
+        const auto it = entries_.find(lobby);
+        if (it == entries_.end()) {
+            return true; // brand-new lobby before first probe reply
+        }
+        const Entry& e = it->second;
+        if (e.state == State::Alive) {
+            return true;
+        }
+        if (e.state == State::Dead) {
+            return false;
+        }
+        return (nowMs - e.firstPendingMs) < kPendingTimeoutMs;
+    }
+
+    void pruneOld(std::int64_t nowMs) {
+        for (auto it = entries_.begin(); it != entries_.end();) {
+            if (nowMs - it->second.lastTouchMs > kEvictAfterMs) {
+                it = entries_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    std::size_t size() const { return entries_.size(); }
+
+private:
+    struct Entry {
+        State state = State::Pending;
+        std::int64_t firstPendingMs = 0;
+        std::int64_t lastProbeMs = 0;
+        std::int64_t lastTouchMs = 0;
+    };
+    std::unordered_map<std::uint64_t, Entry> entries_;
+};
+
 // Starts the Steam networking thread (polls steam_api64.dll until SteamAPI is initialised).
 void startSteamP2P();
 
-// Lua sent "quitting" (the game is shutting down): no more Steam calls off the main thread, no more Lua-table scans.
+// Lua sent "quitting" or DLL_PROCESS_DETACH fired: no more Steam calls off the main thread, no more scans.
 bool gameQuitting();
+// True once PlanetZoo2.exe has called SteamAPI_RunCallbacks at least once on its main thread (past SteamAPI_Init).
+bool steamMainLoopStarted();
+// Pure atomic signal called from DLL_PROCESS_DETACH.
+void markProcessDetaching();
 
 } // namespace pz2

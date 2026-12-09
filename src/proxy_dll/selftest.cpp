@@ -39,9 +39,12 @@ void check(bool ok, const char* what) {
 int main(int argc, char** argv) {
     // Offline run of the in-game UI overlay build (tools/test_ui_overlay.py compares it with the Python reference):
     //   pz2coop_selftest --ui-overlay <game dir> <pack UI dir>
-    if (argc == 4 && std::strcmp(argv[1], "--ui-overlay") == 0) {
+    //   pz2coop_selftest --ui-overlay-cached <game dir> <pack UI dir>
+    if (argc == 4 &&
+        (std::strcmp(argv[1], "--ui-overlay") == 0 || std::strcmp(argv[1], "--ui-overlay-cached") == 0)) {
+        const bool useCache = std::strcmp(argv[1], "--ui-overlay-cached") == 0;
         std::string error;
-        const bool ok = pz2::buildUiOverlay(argv[2], argv[3], false, error);
+        const bool ok = pz2::buildUiOverlay(argv[2], argv[3], useCache, error);
         std::printf("ui overlay: %s %s\n", ok ? "ok" : "FAILED", error.c_str());
         return ok ? 0 : 1;
     }
@@ -1186,6 +1189,88 @@ int main(int argc, char** argv) {
         check(!p.setOption("last_seen_crash", "..\\evil.log"), "last_seen_crash rejects path traversal");
         const pz2::CoopPrefs p2 = pz2::CoopPrefs::parse(p.serialize());
         check(p2.lastSeenCrash == "crash_20261208_093007.log", "last_seen_crash round-trips through prefs");
+    }
+
+    // NET-07: LobbyLivenessTracker prunes stale/closed/timed-out friend lobbies and rejects invalid IDs.
+    {
+        pz2::LobbyLivenessTracker tracker;
+        const std::uint64_t badId = 0x0110000100000001ULL; // user SteamID, not a lobby
+        const std::uint64_t lobbyA = pz2::kLobbyIdPrefix | 0x1111ULL;
+        const std::uint64_t lobbyB = pz2::kLobbyIdPrefix | 0x2222ULL;
+        const std::uint64_t lobbyC = pz2::kLobbyIdPrefix | 0x3333ULL;
+        const std::uint64_t lobbyD = pz2::kLobbyIdPrefix | 0x4444ULL;
+
+        check(!pz2::LobbyLivenessTracker::isValidLobbyId(badId) && !tracker.isVisible(badId, 1000) &&
+                  !tracker.shouldProbe(badId, 1000),
+              "NET-07: non-lobby SteamID rejected by LobbyLivenessTracker");
+
+        // Fresh lobby: visible initially, probe sent, verified live.
+        check(tracker.isVisible(lobbyA, 1000) && tracker.shouldProbe(lobbyA, 1000), "NET-07: new lobby probed");
+        tracker.noteProbeSent(lobbyA, 1000);
+        check(!tracker.shouldProbe(lobbyA, 2000), "NET-07: pending lobby throttled before retry interval");
+        check(!tracker.noteDataUpdate(lobbyA, true, false, true, 1200), "NET-07: live reply keeps lobby visible");
+        check(tracker.isVisible(lobbyA, 5000) && !tracker.shouldProbe(lobbyA, 4000) &&
+                  tracker.shouldProbe(lobbyA, 5300),
+              "NET-07: live lobby re-probed after refresh interval");
+
+        // Host closes lobby -> closed flag prunes immediately and reports visibility change.
+        check(tracker.noteDataUpdate(lobbyA, true, true, true, 5400), "NET-07: pz2coop_closed=1 flips visibility");
+        check(!tracker.isVisible(lobbyA, 5500), "NET-07: closed lobby hidden");
+
+        // Steam reports LobbyDataUpdate success=false (host crashed/quit and Steam GC'd lobby).
+        tracker.noteProbeSent(lobbyB, 1000);
+        check(tracker.noteDataUpdate(lobbyB, false, false, false, 1500), "NET-07: failed LobbyDataUpdate prunes lobby");
+        check(!tracker.isVisible(lobbyB, 1600), "NET-07: dead lobby hidden");
+
+        // Missing pz2coop_code on a lobby clears it.
+        tracker.noteProbeSent(lobbyC, 1000);
+        check(tracker.noteDataUpdate(lobbyC, true, false, false, 1500), "NET-07: lobby without pz2coop_code pruned");
+        check(!tracker.isVisible(lobbyC, 1600), "NET-07: codeless lobby hidden");
+
+        // Unanswered RequestLobbyData times out after kPendingTimeoutMs.
+        tracker.noteProbeSent(lobbyD, 1000);
+        check(tracker.isVisible(lobbyD, 6999) && !tracker.isVisible(lobbyD, 7000),
+              "NET-07: unanswered pending lobby hides after timeout");
+
+        // markDead immediately hides an alive lobby (e.g. failed or abandoned JoinLobby).
+        tracker.noteDataUpdate(lobbyD, true, false, true, 8000);
+        check(tracker.isVisible(lobbyD, 8100) && tracker.markDead(lobbyD, 8200) && !tracker.isVisible(lobbyD, 8300),
+              "NET-07: markDead immediately hides abandoned lobby");
+
+        // Old entries evicted by pruneOld.
+        tracker.pruneOld(8300 + pz2::LobbyLivenessTracker::kEvictAfterMs + 1000);
+        check(tracker.size() == 0, "NET-07: stale tracker entries evicted");
+    }
+
+    // UI-03: validateUiOverlayFile rejects missing, empty, truncated, and bad-header files.
+    {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        const fs::path dir = fs::temp_directory_path(ec) / "pz2coop_ui_validate_selftest";
+        fs::remove_all(dir, ec);
+        fs::create_directories(dir, ec);
+        std::string reason;
+        const fs::path missing = dir / "missing.ovl";
+        check(!pz2::validateUiOverlayFile(missing, 0, reason) && !reason.empty(),
+              "UI-03: missing OVL rejected");
+
+        const fs::path emptyFile = dir / "empty.ovl";
+        {
+            std::ofstream out(emptyFile, std::ios::binary);
+        }
+        check(!pz2::validateUiOverlayFile(emptyFile, 0, reason), "UI-03: 0-byte OVL rejected");
+
+        const fs::path badMagic = dir / "badmagic.ovl";
+        {
+            std::ofstream out(badMagic, std::ios::binary);
+            std::string junk(256, 'X');
+            out.write(junk.data(), static_cast<std::streamsize>(junk.size()));
+        }
+        check(!pz2::validateUiOverlayFile(badMagic, 0, reason) && reason.find("OVL") != std::string::npos,
+              "UI-03: corrupt/non-FRES OVL rejected");
+        check(!pz2::validateUiOverlayFile(badMagic, 512, reason) && reason.find("size") != std::string::npos,
+              "UI-03: size mismatch OVL rejected");
+        fs::remove_all(dir, ec);
     }
 
     std::printf("selftest: %d check(s) failed\n", g_failures);

@@ -48,7 +48,7 @@ export function joinPill(json) {
     if (s.friendsAvailable !== true) {
         return { text: 'Offline', live: false };
     }
-    const count = (s.friends || []).filter((f) => f.lobby).length;
+    const count = (s.friends || []).filter((f) => Boolean(f.lobby) && f.playing !== false).length;
     return { text: `${count} Online`, live: count > 0 };
 }
 
@@ -303,9 +303,9 @@ export const JoinFriendsModal = Focusable.decorate(class JoinFriendsModal extend
             return preact.h(Empty, { text: 'Steam friends offline', subText: 'Check Steam and press Refresh, or join with a room code.' });
         }
         const friends = this.filtered(s.friends || []);
-        const hosting = friends.filter((f) => f.lobby);
+        const hosting = friends.filter((f) => Boolean(f.lobby) && f.playing !== false);
         const playing = friends.filter((f) => !f.lobby && f.playing);
-        const total = (s.friends || []).filter((f) => f.lobby || f.playing).length;
+        const total = (s.friends || []).filter((f) => (Boolean(f.lobby) && f.playing !== false) || f.playing).length;
         return preact.h("div", { className: 'CoopMenu_section' },
             preact.h(SectionHeader, { text: 'Friends hosting a zoo' }),
             total > 6 &&

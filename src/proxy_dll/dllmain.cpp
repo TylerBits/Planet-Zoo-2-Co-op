@@ -164,6 +164,9 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID /*reserved*/) {
             pz2::startIpcBridge();
             pz2::startSteamP2P();
         }
+    } else if (reason == DLL_PROCESS_DETACH) {
+        // Pure atomic flag only (loader lock held): halts background Steam/patch polling during teardown.
+        pz2::markProcessDetaching();
     }
     return TRUE;
 }

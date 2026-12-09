@@ -29,6 +29,9 @@ void waitForUiOverlayIfOurs(const wchar_t* path);
 // The whole build; returns false with a reason on any problem (and removes a stale output then).
 bool buildUiOverlay(const std::filesystem::path& gameDir, const std::filesystem::path& packUiDir, bool useCache,
                     std::string& error);
+// Verifies a built PZ2CoopUI.ovl on disk: non-empty, exact expected size (when expectedSize != 0),
+// valid OVL v20 FRES header, valid stored zlib segments, valid Adler-32 checksum, and zero unpatched slots.
+bool validateUiOverlayFile(const std::filesystem::path& path, std::size_t expectedSize, std::string& reason);
 
 // Pieces, exposed for the self-test.
 bool applyAnchorPatch(std::string_view vanilla, std::string_view patch, std::string& out, std::string& error);
