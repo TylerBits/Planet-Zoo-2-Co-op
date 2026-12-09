@@ -1,12 +1,7 @@
 # Wire Protocol & Steamworks P2P Specification (`docs/NETWORK_PROTOCOL.md`)
 
 ## 0. Status
-Protocol `kProtocolVersion = 0x04` (not compatible with the released 0x02 or with 0x03; another version is disconnected). v3 and v4 are offline-tested and solo-regressed only, NOT verified between two PCs. Core packets (`0x02`/`0x03`, `0x11`, `0x20`, `0x21`, `0x22` paths) crossed two real PCs on 2026-11-25; newer sync modules are offline-tested / solo-verified. Feature claims: `docs/HANDOFF.md`.
-
-| Tag | Packets |
-|---|---|
-| `[IMPLEMENTED]` | `0x01` hello (mod version + host game mode `Sandbox`/`Challenge`), `0x02`/`0x03` save transfer (**with LZ4 `kFlagLz4` block compression**), `0x11` ledger (cash + game speed + time of day), `0x20` place (groups, loose parts), `0x21` delete, `0x22` area sync (paths, fences / habitat walls (2-PC untested), water add/remove), **`0x23` terrain strokes** (batched brush dabs: push/pull, flatten, chisel, smooth, roughen, terrace, gradient, attract, curl, sharpen, paint, autopaint), **`0x30` staff hire/fire, exhibit add/remove, habitat animal contraceptive/remove, & research tier unlocks**, **`0x30 k="roster"` + `0x31` staff & animal mirror**, `0x10` presence (camera pose + walk mode), `0x12` presence avatar + **whitelisted player actions (`k = "action"`: emotes, props, sitting, world interactions)** + **4-seat vehicle events (`k = "vehicle"`: seat/swap, headlights, recall, respawn)**, **`0x13` 20 Hz driver vehicle pose (`VEHICLE_POSE_20HZ`)** |
-| `[PLANNED]` | Conservation credits setter (no engine API found) |
+Protocol `kProtocolVersion = 0x04` (not compatible with `0x02` or `0x03`; another version is disconnected). Live feature and verification status: [`docs/FEATURE_STATUS.md`](FEATURE_STATUS.md).
 
 Security rule: no incoming field (`0x02`, `0x20`, `0x22` or any other) may name a local path. Attachments and saves are
 written only to fixed names (`rx_<n>.bin`, `rx_save.bin`) in `<game>\PZ2Coop\`.
@@ -71,7 +66,7 @@ struct PacketHeader {
 - A viewer may send `0x01 0x10 0x12`. Kinds inside JSON that only the host may send (`roster`, `crowd`, `mobs`, session
   `rep` / `host_left_world`) are refused by the receiving Lua (`pz2coop.bridge.lua`).
 - A guest joins as `viewer`, unless it is a Steam friend of the host (`HasFriend`) or the host made it `builder` before
-  (kept in `coop_prefs.txt`; `set_role viewer` forgets it). A Steam friend made `viewer` is a `builder` again on rejoining.
+  (kept in `coop_prefs.txt`). A Steam friend demoted via `set_role viewer` is remembered in `coop_prefs.txt` and stays `viewer` across rejoin (`NET-04`).
 - Host commands by Steam ID (a slot may change owner meanwhile): `set_role`, `kick`, `ban`, `unban` (section 5). A kicked
   or banned guest's connection is closed with reason 1001 / 1002, which its game shows. A banned Steam ID is refused before
   it is accepted; Steam has no way to remove someone from the lobby itself, so a modified client could keep a lobby slot.
@@ -162,7 +157,7 @@ sent position (or of the shared position it recorded when it placed the copy); p
 (CLAUDE.md rule 3).
 Loose-part & group-move extensions (`0x20`/`0x21`, `pz2coop.buildsync.lua`):
 - `k = "p"`: single loose part with optional `sc` (scale x1000), `ts`/`tn` (provided custom texture), `st`/`sf` (sign text/font), and `fc` (flat flexicolour array `[tag, r, g, b, ...]`, 0..1000).
-- `k = "pb"`: batched loose parts (`parts = [...]`, up to 16 per packet, bounding box `x, y, z, ex, ez`) applied in one editor `RequestUndoOperation` with 1-by-1 fallback on refusal.
+- `k = "pb"`: batched loose parts (`parts = [...]`, up to 64 parts / 20 KB wire cap per packet, bounding box `x, y, z, ex, ez`); receiver coalesces consecutive `p`/`pb` jobs up to 256 parts per `RequestUndoOperation` commit (with 16-part intermediate chunk fallback before 1-by-1 on refusal).
 - `k = "gmove"` (`0x20` only): transform-only translation move for an existing building group (`{h, x, y, z, nx, ny, nz, ex, ez, r, mv}`), avoiding blueprint delete+re-upload when part count and orientation are unchanged.
 
 ### `ACTION_PATH_STAMP` 0x22 — area replace for paths and fences `[IMPLEMENTED]`, fences 2-PC untested (Channel 0 — JSON + optional blueprint)
