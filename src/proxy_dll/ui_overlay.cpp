@@ -25,7 +25,7 @@ constexpr std::uint32_t kCompressionZlib = 1;
 constexpr std::uint32_t kCompressionOodle = 4;
 constexpr char kSlotTag[] = "/*PZ2COOP_SLOT ";
 // Bump when the build logic changes, so cached outputs from an older DLL are rebuilt.
-constexpr char kStampVersion[] = "pz2coop-ui-1";
+constexpr char kStampVersion[] = "pz2coop-ui-2";
 
 HANDLE g_buildDone = nullptr; // manual-reset event, set when the build thread has finished (ok or not)
 std::atomic<int> g_buildStatus{0}; // 0 = pending, 1 = ready, -1 = failed
@@ -286,16 +286,45 @@ std::string fileStamp(const std::filesystem::path& path) {
            std::to_string(ec ? 0 : time.time_since_epoch().count()) + "\n";
 }
 
-bool writeFileAtomic(const std::filesystem::path& path, const void* data, std::size_t size) {
+bool writeFileAtomic(const std::filesystem::path& path, const void* data, std::size_t size, std::string& error) {
     const std::filesystem::path tmp = path.wstring() + L".tmp";
     {
         std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        out.write(static_cast<const char*>(data), static_cast<std::streamsize>(size));
         if (!out) {
+            error = "can't open temp file " + tmp.string();
+            return false;
+        }
+        out.write(static_cast<const char*>(data), static_cast<std::streamsize>(size));
+        out.flush();
+        if (!out.good()) {
+            error = "short write to " + tmp.string();
+            out.close();
+            std::error_code ec;
+            std::filesystem::remove(tmp, ec);
             return false;
         }
     }
-    return MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+    std::error_code ec;
+    const auto writtenSize = std::filesystem::file_size(tmp, ec);
+    if (ec || writtenSize != size) {
+        error = "temp file size mismatch for " + path.filename().string();
+        std::filesystem::remove(tmp, ec);
+        return false;
+    }
+    DWORD lastErr = 0;
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        if (MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0) {
+            return true;
+        }
+        lastErr = GetLastError();
+        if (lastErr != ERROR_SHARING_VIOLATION && lastErr != ERROR_ACCESS_DENIED) {
+            break;
+        }
+        Sleep(50);
+    }
+    std::filesystem::remove(tmp, ec);
+    error = "can't replace " + path.filename().string() + " (win32 err=" + std::to_string(lastErr) + ")";
+    return false;
 }
 
 bool build(const std::filesystem::path& gameDir, const std::filesystem::path& uiDir, bool useCache,
@@ -305,6 +334,13 @@ bool build(const std::filesystem::path& gameDir, const std::filesystem::path& ui
     const auto templatePath = uiDir / L"PZ2CoopUI.template";
     const auto outPath = uiDir / L"PZ2CoopUI.ovl";
     const auto stampPath = uiDir / L"PZ2CoopUI.stamp";
+
+    // Clean any leftover .tmp files from an earlier crash mid-write (UI-03).
+    {
+        std::error_code ec;
+        std::filesystem::remove(outPath.wstring() + L".tmp", ec);
+        std::filesystem::remove(stampPath.wstring() + L".tmp", ec);
+    }
 
     auto templ = readFile(templatePath);
     if (!templ) {
@@ -355,8 +391,12 @@ bool build(const std::filesystem::path& gameDir, const std::filesystem::path& ui
     }
     if (useCache && std::filesystem::exists(outPath)) {
         if (auto old = readFile(stampPath); old && std::string(old->begin(), old->end()) == stamp) {
-            diagLog("ui overlay: up to date (cached)");
-            return true;
+            std::string badReason;
+            if (validateUiOverlayFile(outPath, templ->size(), badReason)) {
+                diagLog("ui overlay: up to date (cached, verified)");
+                return true;
+            }
+            diagLog("ui overlay: cached output invalid (" + badReason + "), rebuilding");
         }
     }
 
@@ -408,11 +448,18 @@ bool build(const std::filesystem::path& gameDir, const std::filesystem::path& ui
     const std::uint8_t be[4] = {std::uint8_t(sum >> 24), std::uint8_t(sum >> 16), std::uint8_t(sum >> 8),
                                 std::uint8_t(sum)};
     std::memcpy(templ->data() + sumAt, be, 4);
-    if (!writeFileAtomic(outPath, templ->data(), templ->size())) {
-        error = "can't write " + outPath.string();
+    if (!writeFileAtomic(outPath, templ->data(), templ->size(), error)) {
         return false;
     }
-    writeFileAtomic(stampPath, stamp.data(), stamp.size());
+    std::string verifyErr;
+    if (!validateUiOverlayFile(outPath, templ->size(), verifyErr)) {
+        error = "post-write verify failed: " + verifyErr;
+        return false;
+    }
+    std::string stampErr;
+    if (!writeFileAtomic(stampPath, stamp.data(), stamp.size(), stampErr)) {
+        diagLog("ui overlay: warning: stamp not written (" + stampErr + ")");
+    }
     diagLog("ui overlay: built from the game's UI package (" + std::to_string(slots.size()) + " patched files)");
     return true;
 }
@@ -520,6 +567,63 @@ bool applyAnchorPatch(std::string_view vanilla, std::string_view patch, std::str
         out += line + "\n";
     }
     out += text;
+    return true;
+}
+
+bool validateUiOverlayFile(const std::filesystem::path& path, std::size_t expectedSize, std::string& reason) {
+    auto ovl = readFile(path);
+    if (!ovl || ovl->empty()) {
+        reason = "missing or empty file";
+        return false;
+    }
+    if (expectedSize != 0 && ovl->size() != expectedSize) {
+        reason = "size mismatch (" + std::to_string(ovl->size()) + " != " + std::to_string(expectedSize) + ")";
+        return false;
+    }
+    Header h;
+    if (!parseHeader(*ovl, h, reason)) {
+        return false;
+    }
+    if (h.compression != kCompressionZlib) {
+        reason = "unexpected compression";
+        return false;
+    }
+    std::vector<Segment> segs;
+    if (!storedSegments(*ovl, h.eof, h.staticArchive.compressedSize, segs)) {
+        reason = "corrupt zlib blocks";
+        return false;
+    }
+    Bytes data(static_cast<std::size_t>(h.staticArchive.uncompressedSize));
+    std::size_t total = 0;
+    for (const Segment& s : segs) {
+        if (s.dataPos + s.length > data.size()) {
+            reason = "segment overflow";
+            return false;
+        }
+        std::memcpy(data.data() + s.dataPos, ovl->data() + s.filePos, s.length);
+        total += s.length;
+    }
+    if (total != data.size()) {
+        reason = "uncompressed size mismatch";
+        return false;
+    }
+    const std::size_t sumAt = h.eof + h.staticArchive.compressedSize - 4;
+    if (sumAt + 4 > ovl->size()) {
+        reason = "missing adler32 trailer";
+        return false;
+    }
+    const std::uint32_t storedSum = (std::uint32_t((*ovl)[sumAt]) << 24) |
+                                    (std::uint32_t((*ovl)[sumAt + 1]) << 16) |
+                                    (std::uint32_t((*ovl)[sumAt + 2]) << 8) | std::uint32_t((*ovl)[sumAt + 3]);
+    const std::uint32_t actualSum = adler32(data.data(), data.size());
+    if (storedSum != actualSum) {
+        reason = "adler32 checksum mismatch";
+        return false;
+    }
+    if (!findSlots(data).empty()) {
+        reason = "unpatched template slot remains";
+        return false;
+    }
     return true;
 }
 

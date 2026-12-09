@@ -128,6 +128,90 @@ Plan.Register = function(ctx)
     local bOk = nApplied == 0.777 and nAfterCalc == 0.777 and nEdu == 0.555 and nRestored ~= 0.777
     Record("sl_rep_overlay", bOk, string.format("before=%s applied=%s afterCalc=%s edu=%s restored=%s",
       tostring(nBefore), tostring(nApplied), tostring(nAfterCalc), tostring(nEdu), tostring(nRestored)))
+    SetStage("sl_hub")
+  end
+
+  -- NET-06: Entering an in-zoo hub (Trade Center / Animal Market / Research / Conservation Map) activates
+  -- StartScreenEnvironment while DarwinEnvironment stays alive: must NOT emit host_left_world, and resuming
+  -- the same park must set WasLastResumeFromHub()=true. Genuine Return to Main Menu MUST emit host_left_world.
+  local StepHub = function()
+    local tState = global.rawget(global, "__PZ2CoopBridgeState")
+    if type(tState) ~= "table" then
+      return Fail("sl_hub_no_kick", "no __PZ2CoopBridgeState")
+    end
+    -- Snapshot live Bridge state so we test real NoteEnvironment without disturbing the live park.
+    local tSavedEnvs = {}
+    for k, v in global.pairs(tState.tLiveEnvironments or {}) do
+      tSavedEnvs[k] = {sPrototype = v.sPrototype, bActive = v.bActive}
+    end
+    local bSavedLoop = tState.bLoopback
+    local bSavedConn = tState.bPeerConnected
+    local sSavedRole = tState.sRole
+    local bSavedGuest = tState.bGuestWorld
+    local bSavedHub = tState.bInZooHub
+    local bSavedResume = tState.bLastResumeFromHub
+    local bSavedReturn = tState.bReturningToMainMenu
+    local fnOrigSend = Bridge.SendPacket
+    local nHubKicks, nMenuKicks = 0, 0
+    local sPhase = "hub"
+    Bridge.SendPacket = function(_nType, _sPayload, _tData)
+      if type(_tData) == "table" and _tData.k == "session" and _tData.op == "host_left_world" then
+        if sPhase == "hub" then
+          nHubKicks = nHubKicks + 1
+        else
+          nMenuKicks = nMenuKicks + 1
+        end
+        return true
+      end
+      return fnOrigSend(_nType, _sPayload, _tData)
+    end
+    local tPark, tStart = {}, {}
+    local bOkRun, sErr = pcall(function()
+      tState.tLiveEnvironments = {}
+      tState.sRole = "host"
+      tState.bPeerConnected = true
+      tState.bLoopback = false
+      tState.bGuestWorld = true
+      Bridge.NoteEnvironment(tStart, "Environments.StartScreenEnvironment", "Init")
+      Bridge.NoteEnvironment(tPark, "Environments.DarwinEnvironment", "Init")
+      Bridge.NoteEnvironment(tPark, "Environments.DarwinEnvironment", "Activate")
+      -- 1) Open Trade Center / Hub (Darwin Deactivate -> StartScreen Activate, no MODE_HOME)
+      Bridge.NoteEnvironment(tPark, "Environments.DarwinEnvironment", "Deactivate")
+      Bridge.NoteEnvironment(tStart, "Environments.StartScreenEnvironment", "Activate")
+    end)
+    local bInHub = Bridge.IsInZooHub ~= nil and Bridge.IsInZooHub()
+    local bGuestKept = tState.bGuestWorld == true
+    local bResumeHub = false
+    if bOkRun then
+      bOkRun, sErr = pcall(function()
+        -- 2) Close Trade Center -> return to same live park
+        Bridge.NoteEnvironment(tStart, "Environments.StartScreenEnvironment", "Deactivate")
+        Bridge.NoteEnvironment(tPark, "Environments.DarwinEnvironment", "Activate")
+        bResumeHub = Bridge.WasLastResumeFromHub ~= nil and Bridge.WasLastResumeFromHub()
+        -- 3) Actual Return to Main Menu (NoteReturningToMainMenu -> Deactivate -> StartScreen Activate)
+        sPhase = "menu"
+        Bridge.NoteReturningToMainMenu()
+        Bridge.NoteEnvironment(tPark, "Environments.DarwinEnvironment", "Deactivate")
+        Bridge.NoteEnvironment(tStart, "Environments.StartScreenEnvironment", "Activate")
+      end)
+    end
+    local bGuestCleared = tState.bGuestWorld == false
+    -- Restore live Bridge state cleanly before quit stage.
+    Bridge.SendPacket = fnOrigSend
+    tState.tLiveEnvironments = tSavedEnvs
+    tState.bLoopback = bSavedLoop
+    tState.bPeerConnected = bSavedConn
+    tState.sRole = sSavedRole
+    tState.bGuestWorld = bSavedGuest
+    tState.bInZooHub = bSavedHub
+    tState.bLastResumeFromHub = bSavedResume
+    tState.bReturningToMainMenu = bSavedReturn
+
+    local bPass = bOkRun and nHubKicks == 0 and bInHub and bGuestKept and bResumeHub and nMenuKicks == 1 and bGuestCleared
+    Record("sl_hub_no_kick", bPass, string.format(
+      "ok=%s hubKicks=%d inHub=%s guestKept=%s resumeHub=%s menuKicks=%d guestCleared=%s err=%s",
+      tostring(bOkRun), nHubKicks, tostring(bInHub), tostring(bGuestKept), tostring(bResumeHub),
+      nMenuKicks, tostring(bGuestCleared), tostring(sErr)))
     SetStage("sl_quit")
   end
 
@@ -164,6 +248,7 @@ Plan.Register = function(ctx)
     sl_speed = StepSpeed,
     sl_tod = StepTod,
     sl_rep = StepRep,
+    sl_hub = StepHub,
     sl_quit = StepQuit,
   }
 end

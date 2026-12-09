@@ -201,6 +201,7 @@ constexpr int kPersonaStateOffline = 0;
 constexpr int kCallbackGameLobbyJoinRequested = 333;        // k_iSteamFriendsCallbacks + 33
 constexpr int kCallbackGameRichPresenceJoinRequested = 337; // k_iSteamFriendsCallbacks + 37
 constexpr int kCallbackLobbyEnter = 504;                    // k_iSteamMatchmakingCallbacks + 4
+constexpr int kCallbackLobbyDataUpdate = 505;               // k_iSteamMatchmakingCallbacks + 5
 constexpr int kCallbackLobbyCreated = 513;                  // k_iSteamMatchmakingCallbacks + 13
 constexpr std::uint32_t kChatRoomEnterSuccess = 1;
 constexpr std::int32_t kIdentityTypeSteamID = 16;
@@ -289,6 +290,12 @@ struct LobbyEnter {
     std::uint32_t enterResponse;
 };
 
+struct LobbyDataUpdate {
+    std::uint64_t lobby;
+    std::uint64_t member;
+    std::uint8_t success;
+};
+
 static_assert(sizeof(SteamNetworkingIPAddr) == 18);
 static_assert(sizeof(SteamNetworkingIdentity) == 136);
 static_assert(offsetof(SteamNetConnectionInfo, state) == 176);
@@ -297,6 +304,7 @@ static_assert(offsetof(SteamNetConnectionStatusChangedCallback, info) + offsetof
 static_assert(sizeof(SteamNetworkingConfigValue) == 16);
 static_assert(sizeof(LobbyCreated) == 16);
 static_assert(sizeof(LobbyEnter) == 24);
+static_assert(sizeof(LobbyDataUpdate) == 24);
 
 // ISteamFriends::GetFriendGamePlayed output (8-byte packing).
 struct FriendGameInfo {
@@ -389,6 +397,9 @@ struct Api {
     bool (*SetLobbyType)(void*, std::uint64_t, std::int32_t) = nullptr;
     bool (*SetLobbyJoinable)(void*, std::uint64_t, bool) = nullptr;
     bool (*SetLobbyData)(void*, std::uint64_t, const char*, const char*) = nullptr;
+    const char* (*GetLobbyData)(void*, std::uint64_t, const char*) = nullptr;
+    bool (*DeleteLobbyData)(void*, std::uint64_t, const char*) = nullptr;
+    bool (*RequestLobbyData)(void*, std::uint64_t) = nullptr;
     void (*RegisterCallback)(CallbackBase*, int) = nullptr;
     std::int32_t (*GetConnectionRealTimeStatus)(void*, HSteamNetConnection, RealTimeStatus*, int, void*) = nullptr;
     std::uint32_t (*GetAppID)(void*) = nullptr;
@@ -456,6 +467,9 @@ bool resolve(Api& api) {
     load(api.SetLobbyType, "SteamAPI_ISteamMatchmaking_SetLobbyType");
     load(api.SetLobbyJoinable, "SteamAPI_ISteamMatchmaking_SetLobbyJoinable");
     load(api.SetLobbyData, "SteamAPI_ISteamMatchmaking_SetLobbyData");
+    load(api.GetLobbyData, "SteamAPI_ISteamMatchmaking_GetLobbyData");
+    load(api.DeleteLobbyData, "SteamAPI_ISteamMatchmaking_DeleteLobbyData");
+    load(api.RequestLobbyData, "SteamAPI_ISteamMatchmaking_RequestLobbyData");
     load(api.RegisterCallback, "SteamAPI_RegisterCallback");
     load(api.GetConnectionRealTimeStatus, "SteamAPI_ISteamNetworkingSockets_GetConnectionRealTimeStatus");
     load(api.GetAppID, "SteamAPI_ISteamUtils_GetAppID");
@@ -499,6 +513,12 @@ std::mutex g_statusMutex;
 std::vector<StatusEvent> g_statusEvents;
 std::mutex g_inviteMutex;
 std::uint64_t g_pendingInviteLobby = 0;
+struct LobbyDataEvent {
+    std::uint64_t lobby;
+    bool success;
+};
+std::mutex g_lobbyDataMutex;
+std::vector<LobbyDataEvent> g_lobbyDataEvents;
 
 void queueInviteLobby(std::uint64_t lobby, const char* source) {
     if (lobby == 0) {
@@ -540,8 +560,26 @@ public:
     int GetCallbackSizeBytes() override { return static_cast<int>(sizeof(steam::GameRichPresenceJoinRequested)); }
 };
 
+class LobbyDataUpdateCallback final : public steam::CallbackBase {
+public:
+    void Run(void* pvParam) override {
+        if (pvParam == nullptr) {
+            return;
+        }
+        const auto* cb = static_cast<const steam::LobbyDataUpdate*>(pvParam);
+        if (cb->lobby == 0) {
+            return;
+        }
+        std::lock_guard lock(g_lobbyDataMutex);
+        g_lobbyDataEvents.push_back({cb->lobby, cb->success != 0});
+    }
+    void Run(void* pvParam, bool, steam::SteamAPICall_t) override { Run(pvParam); }
+    int GetCallbackSizeBytes() override { return static_cast<int>(sizeof(steam::LobbyDataUpdate)); }
+};
+
 LobbyJoinCallback g_lobbyJoinCallback;
 RichPresenceJoinCallback g_richPresenceJoinCallback;
+LobbyDataUpdateCallback g_lobbyDataUpdateCallback;
 
 void checkCommandLineInvite() {
     const wchar_t* cmd = GetCommandLineW();
@@ -596,9 +634,13 @@ void emitError(const char* code) { emit(std::string(R"({"event":"error","code":"
 // a >250 ms fallback before the hook attaches or during blocking loads.
 std::recursive_mutex g_steamMutex;
 using RunCallbacksFn = void (*)();
+using SteamShutdownFn = void (*)();
 void* g_gameRunCallbacks = nullptr;
+void* g_gameSteamShutdown = nullptr;
 std::atomic<bool> g_hookInstalled{false};
+std::atomic<bool> g_mainLoopStarted{false};
 std::atomic<std::int64_t> g_lastMainTickMs{0};
+std::atomic<std::int64_t> g_bootStartMs{0};
 // During the quit teardown the game stops calling SteamAPI_RunCallbacks; the fallback pump would then call Steam
 // concurrently with the game's own Steam shutdown (a quit dump showed it inside steamclient's crash handler).
 std::atomic<bool> g_gameQuitting{false};
@@ -612,12 +654,35 @@ std::int64_t steadyNowMs() {
 }
 
 void stepSessionFromMainThread();
+void shutdownSessionFromMainThread();
 
 void hkRunCallbacks() {
     std::lock_guard lock(g_steamMutex);
     reinterpret_cast<RunCallbacksFn>(g_gameRunCallbacks)();
-    g_lastMainTickMs.store(steadyNowMs(), std::memory_order_release);
-    stepSessionFromMainThread();
+    const std::int64_t nowMs = steadyNowMs();
+    g_lastMainTickMs.store(nowMs, std::memory_order_release);
+    if (!g_mainLoopStarted.exchange(true, std::memory_order_acq_rel)) {
+        const std::int64_t bootMs = g_bootStartMs.load(std::memory_order_acquire);
+        const std::int64_t delta = bootMs > 0 ? (nowMs - bootMs) : 0;
+        diagLog("steam: first main-thread SteamAPI_RunCallbacks tick (+" + std::to_string(delta) + " ms)");
+    }
+    if (!g_gameQuitting.load(std::memory_order_acquire)) {
+        stepSessionFromMainThread();
+    }
+}
+
+void hkSteamShutdown() {
+    {
+        std::lock_guard lock(g_steamMutex);
+        if (!g_gameQuitting.load(std::memory_order_acquire)) {
+            diagLog("steam: SteamAPI_Shutdown intercepted; leaving lobby and stopping Steam pump");
+            shutdownSessionFromMainThread();
+        }
+        flushDiagLog();
+    }
+    if (g_gameSteamShutdown != nullptr) {
+        reinterpret_cast<SteamShutdownFn>(g_gameSteamShutdown)();
+    }
 }
 
 // Called as soon as steam_api64.dll is loaded so even initial interface resolution & SDR init run on the main thread.
@@ -630,9 +695,13 @@ void hookGameRunCallbacks() {
     }
     patchExeImport("steam_api64.dll", "SteamAPI_RunCallbacks", reinterpret_cast<void*>(&hkRunCallbacks),
                    g_gameRunCallbacks);
+    patchExeImport("steam_api64.dll", "SteamAPI_Shutdown", reinterpret_cast<void*>(&hkSteamShutdown),
+                   g_gameSteamShutdown);
     g_hookInstalled.store(true, std::memory_order_release);
     diagLog(g_gameRunCallbacks != nullptr ? "steam: game's SteamAPI_RunCallbacks now shares our Steam lock (main-thread Steam pump)"
                                           : "steam: SteamAPI_RunCallbacks import not found; using fallback thread");
+    diagLog(g_gameSteamShutdown != nullptr ? "steam: SteamAPI_Shutdown hooked for clean lobby teardown"
+                                           : "steam: SteamAPI_Shutdown import not found");
 }
 
 std::optional<std::uint64_t> parseU64(const std::string& text) {
@@ -678,18 +747,48 @@ public:
 
     [[noreturn]] void run() {
         using namespace std::chrono_literals;
+        g_bootStartMs.store(steadyNowMs(), std::memory_order_release);
+        bool warnedNoMainTick = false;
         for (;;) {
+            if (g_gameQuitting.load(std::memory_order_acquire)) {
+                std::this_thread::sleep_for(50ms);
+                continue;
+            }
             if (!g_hookInstalled.load(std::memory_order_acquire)) {
                 std::lock_guard lock(g_steamMutex);
                 hookGameRunCallbacks();
             }
+            const std::int64_t nowMs = steadyNowMs();
+            const std::int64_t bootMs = g_bootStartMs.load(std::memory_order_acquire);
             const std::int64_t lastMain = g_lastMainTickMs.load(std::memory_order_acquire);
-            const bool mainActive = g_gameRunCallbacks != nullptr && lastMain != 0 && (steadyNowMs() - lastMain) < 250;
+            // NET-08: When SteamAPI_RunCallbacks is hooked, NEVER touch Steamworks from this background thread
+            // before the game's first main-thread SteamAPI_RunCallbacks() tick (otherwise steam::resolve /
+            // RegisterCallback races the game's own SteamAPI_Init() at +516 ms and kills startup).
+            if (g_gameRunCallbacks != nullptr && lastMain == 0) {
+                if (nowMs - bootMs < 60000) {
+                    std::this_thread::sleep_for(10ms);
+                    continue;
+                }
+                if (!warnedNoMainTick) {
+                    warnedNoMainTick = true;
+                    diagLog("steam: warning: no main-thread SteamAPI_RunCallbacks tick after 60 s; enabling fallback");
+                }
+            } else if (g_gameRunCallbacks == nullptr && nowMs - bootMs < 2000) {
+                std::this_thread::sleep_for(25ms);
+                continue;
+            }
+            const bool mainActive = g_gameRunCallbacks != nullptr && lastMain != 0 && (nowMs - lastMain) < 250;
             if (!mainActive && !g_gameQuitting.load(std::memory_order_acquire)) {
                 step();
             }
             std::this_thread::sleep_for(mainActive ? 25ms : 5ms);
         }
+    }
+
+    void onProcessShutdown() {
+        std::lock_guard lock(g_steamMutex);
+        leave(false);
+        g_gameQuitting.store(true, std::memory_order_release);
     }
 
     void step() {
@@ -708,8 +807,9 @@ public:
                 if (api_.RegisterCallback && !inviteCallbacksRegistered_) {
                     api_.RegisterCallback(&g_lobbyJoinCallback, steam::kCallbackGameLobbyJoinRequested);
                     api_.RegisterCallback(&g_richPresenceJoinCallback, steam::kCallbackGameRichPresenceJoinRequested);
+                    api_.RegisterCallback(&g_lobbyDataUpdateCallback, steam::kCallbackLobbyDataUpdate);
                     inviteCallbacksRegistered_ = true;
-                    diagLog("steam: registered invite join callbacks (333, 337)");
+                    diagLog("steam: registered invite & lobby callbacks (333, 337, 505)");
                 }
                 emit(R"({"event":"steam_ready"})");
             }
@@ -717,6 +817,7 @@ public:
         if (ready_) {
             api_.RunCallbacks(api_.sockets);
             pollPendingCall();
+            processLobbyDataEvents();
             processStatusEvents(now);
             receive();
             std::uint64_t inviteLobby = 0;
@@ -912,7 +1013,7 @@ private:
         }
     }
 
-    // Online Steam friends, Planet Zoo 2 players first; "lobby" is set when the friend sits in a lobby
+    // Online Steam friends, Planet Zoo 2 players first; "lobby" is set when the friend sits in a live lobby
     // of this game (= a co-op room), which the Join list offers directly.
     // ponytail: capped at 40 entries, no paging; add search if friend lists outgrow it.
     void emitFriends() {
@@ -921,6 +1022,8 @@ private:
             return;
         }
         const std::uint32_t appId = api_.GetAppID(api_.utils);
+        const std::int64_t nowMs = steadyNowMs();
+        lobbyLiveness_.pruneOld(nowMs);
         struct Entry {
             std::uint64_t id;
             bool playing;
@@ -937,7 +1040,21 @@ private:
             steam::FriendGameInfo game{};
             const bool inGame = api_.GetFriendGamePlayed(api_.friends, id, &game) &&
                                 (game.gameId & 0xFFFFFFu) == appId;
-            list.push_back({id, inGame, inGame ? game.lobby : 0, jsonQuote(api_.GetFriendPersonaName(api_.friends, id))});
+            std::uint64_t liveLobby = 0;
+            if (inGame && LobbyLivenessTracker::isValidLobbyId(game.lobby)) {
+                if (game.lobby == lobby_) {
+                    liveLobby = game.lobby;
+                } else {
+                    if (api_.RequestLobbyData && lobbyLiveness_.shouldProbe(game.lobby, nowMs)) {
+                        api_.RequestLobbyData(api_.matchmaking, game.lobby);
+                        lobbyLiveness_.noteProbeSent(game.lobby, nowMs);
+                    }
+                    if (lobbyLiveness_.isVisible(game.lobby, nowMs)) {
+                        liveLobby = game.lobby;
+                    }
+                }
+            }
+            list.push_back({id, inGame, liveLobby, jsonQuote(api_.GetFriendPersonaName(api_.friends, id))});
         }
         std::stable_sort(list.begin(), list.end(), [](const Entry& a, const Entry& b) {
             return (a.lobby != 0) > (b.lobby != 0) || ((a.lobby != 0) == (b.lobby != 0) && a.playing > b.playing);
@@ -1034,8 +1151,43 @@ private:
             emitError("join_lobby_failed");
             return;
         }
+        pendingJoinLobby_ = lobby;
         role_ = Role::Client;
         pending_ = Pending::JoinLobby;
+    }
+
+    void processLobbyDataEvents() {
+        std::vector<LobbyDataEvent> batch;
+        {
+            std::lock_guard lock(g_lobbyDataMutex);
+            batch.swap(g_lobbyDataEvents);
+        }
+        if (batch.empty()) {
+            return;
+        }
+        const std::int64_t nowMs = steadyNowMs();
+        bool changed = false;
+        for (const LobbyDataEvent& ev : batch) {
+            if (ev.lobby == 0 || ev.lobby == lobby_) {
+                continue;
+            }
+            bool closed = false;
+            bool hasCode = false;
+            if (ev.success && api_.GetLobbyData) {
+                const char* closedVal = api_.GetLobbyData(api_.matchmaking, ev.lobby, "pz2coop_closed");
+                const char* codeVal = api_.GetLobbyData(api_.matchmaking, ev.lobby, "pz2coop_code");
+                closed = closedVal != nullptr && std::strcmp(closedVal, "1") == 0;
+                hasCode = codeVal != nullptr && codeVal[0] != '\0';
+            }
+            if (lobbyLiveness_.noteDataUpdate(ev.lobby, ev.success, closed, hasCode, nowMs)) {
+                diagLog("steam: friend lobby " + std::to_string(ev.lobby) +
+                        (ev.success && !closed && hasCode ? " verified live" : " pruned as stale/closed"));
+                changed = true;
+            }
+        }
+        if (changed) {
+            emitFriends();
+        }
     }
 
     void updateRichPresence() {
@@ -1059,6 +1211,11 @@ private:
             }
             if (api_.SetLobbyData && !code.empty()) {
                 api_.SetLobbyData(api_.matchmaking, lobby_, "pz2coop_code", code.c_str());
+                if (api_.DeleteLobbyData) {
+                    api_.DeleteLobbyData(api_.matchmaking, lobby_, "pz2coop_closed");
+                } else {
+                    api_.SetLobbyData(api_.matchmaking, lobby_, "pz2coop_closed", "");
+                }
             }
             diagLog("steam: updateRichPresence done");
         } else if (api_.ClearRichPresence) {
@@ -1089,12 +1246,22 @@ private:
             api_.CloseListenSocket(api_.sockets, listen_);
         }
         if (lobby_ != 0) {
+            if (role_ == Role::Host) {
+                if (api_.SetLobbyJoinable) {
+                    api_.SetLobbyJoinable(api_.matchmaking, lobby_, false);
+                }
+                if (api_.SetLobbyData) {
+                    api_.SetLobbyData(api_.matchmaking, lobby_, "pz2coop_closed", "1");
+                    api_.SetLobbyData(api_.matchmaking, lobby_, "pz2coop_code", "");
+                }
+            }
             api_.LeaveLobby(api_.matchmaking, lobby_);
         }
         // A still-pending CreateLobby/JoinLobby is left running; pollPendingCall() leaves that
         // lobby as soon as it resolves because role_ is None by then.
         role_ = Role::None;
         lobby_ = 0;
+        pendingJoinLobby_ = 0;
         hostId_ = 0;
         listen_ = 0;
         hostConn_ = 0;
@@ -1302,17 +1469,35 @@ private:
             }
             return;
         }
+        const std::uint64_t attemptedLobby = pendingJoinLobby_;
+        pendingJoinLobby_ = 0;
         if (!ok) {
             role_ = Role::None;
+            if (attemptedLobby != 0 && lobbyLiveness_.markDead(attemptedLobby, steadyNowMs())) {
+                emitFriends();
+            }
             emitError("join_lobby_failed");
             return;
         }
         lobby_ = result.lobby;
         hub_.reset(false);
+        const std::uint64_t selfId = (api_.user && api_.GetSteamID) ? api_.GetSteamID(api_.user) : 0;
+        const std::uint64_t ownerId = api_.GetLobbyOwner(api_.matchmaking, lobby_);
+        const int memberCount = api_.GetNumLobbyMembers(api_.matchmaking, lobby_);
+        if (ownerId == 0 || (selfId != 0 && ownerId == selfId) || memberCount < 2) {
+            diagLog("steam: joined abandoned/empty lobby " + std::to_string(lobby_) + " (members=" +
+                    std::to_string(memberCount) + "); leaving and pruning");
+            const std::uint64_t deadLobby = lobby_;
+            leave(false);
+            lobbyLiveness_.markDead(deadLobby, steadyNowMs());
+            emitError("join_lobby_failed");
+            emitFriends();
+            return;
+        }
         steam::SteamNetworkingIdentity host{};
         host.type = steam::kIdentityTypeSteamID;
         host.size = sizeof(std::uint64_t);
-        host.u.steamID64 = api_.GetLobbyOwner(api_.matchmaking, lobby_);
+        host.u.steamID64 = ownerId;
         hostId_ = host.u.steamID64;
         const auto option = statusCallbackOption();
         hostConn_ = api_.ConnectP2P(api_.sockets, &host, steam::kVirtualPort, 1, &option);
@@ -1578,8 +1763,10 @@ private:
     Pending pending_ = Pending::None;
     steam::SteamAPICall_t call_ = 0;
     std::uint64_t lobby_ = 0;
+    std::uint64_t pendingJoinLobby_ = 0;
     std::uint64_t hostId_ = 0; // client: the lobby owner
     std::int32_t lobbyType_ = steam::kLobbyTypeFriendsOnly;
+    LobbyLivenessTracker lobbyLiveness_;
     std::unordered_set<std::uint64_t> avatarsSent_;
     steam::HSteamListenSocket listen_ = 0;
     steam::HSteamNetConnection hostConn_ = 0; // client: the connection to the host, also before it is up
@@ -1604,9 +1791,19 @@ void stepSessionFromMainThread() {
     }
 }
 
+void shutdownSessionFromMainThread() {
+    if (g_session != nullptr) {
+        g_session->onProcessShutdown();
+    } else {
+        g_gameQuitting.store(true, std::memory_order_release);
+    }
+}
+
 } // namespace
 
 bool gameQuitting() { return g_gameQuitting.load(std::memory_order_acquire); }
+bool steamMainLoopStarted() { return g_mainLoopStarted.load(std::memory_order_acquire); }
+void markProcessDetaching() { g_gameQuitting.store(true, std::memory_order_release); }
 
 void startSteamP2P() {
     // Intentionally leaked: the thread lives for the whole process and must never be joined

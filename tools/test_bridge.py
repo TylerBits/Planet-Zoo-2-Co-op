@@ -215,6 +215,71 @@ assert(Bridge.GetHostWalkSpeed() == 180 and Bridge.GetHostHideTags() == true and
 pump({sKind = "event", tData = {event = "left"}})
 assert(Bridge.GetHostWalkSpeed() == nil and Bridge.GetHostHideTags() == false and Bridge.GetHostStepHeightCm() == nil,
   "host room flags must clear on disconnect/left")
+
+-- NET-06: Opening an in-zoo hub (Trade Center / Animal Market / Research / Conservation Map) activates
+-- StartScreenEnvironment while DarwinEnvironment stays alive (Deactivate without Shutdown). Must NOT send
+-- host_left_world and must NOT clear bGuestWorld; genuine return to Main Menu MUST send host_left_world.
+local origSendPacket = Bridge.SendPacket
+local sentOps = {}
+Bridge.SendPacket = function(nType, sPayload, tData)
+  if type(tData) == "table" and tData.k == "session" then
+    table.insert(sentOps, tData.op)
+  end
+  return origSendPacket(nType, sPayload, tData)
+end
+local tStartEnv, tParkEnv = {}, {}
+state.tLiveEnvironments = {}
+state.sRole = "host"
+state.bPeerConnected = true
+state.bLoopback = false
+state.bGuestWorld = true
+-- 1) Initial boot -> park loaded -> open Trade Center (Darwin Deactivate -> StartScreen Activate)
+Bridge.NoteEnvironment(tStartEnv, "Environments.StartScreenEnvironment", "Init")
+Bridge.NoteEnvironment(tStartEnv, "Environments.StartScreenEnvironment", "Activate")
+sentOps = {}
+Bridge.NoteEnvironment(tStartEnv, "Environments.StartScreenEnvironment", "Deactivate")
+Bridge.NoteEnvironment(tParkEnv, "Environments.DarwinEnvironment", "Init")
+Bridge.NoteEnvironment(tParkEnv, "Environments.DarwinEnvironment", "Activate")
+state.bGuestWorld = true
+Bridge.NoteEnvironment(tParkEnv, "Environments.DarwinEnvironment", "Deactivate")
+Bridge.NoteEnvironment(tStartEnv, "Environments.StartScreenEnvironment", "Activate")
+assert(#sentOps == 0, "NET-06: opening in-zoo hub (Trade Center) must NOT send host_left_world")
+assert(Bridge.IsInZooHub() == true, "NET-06: opening in-zoo hub sets IsInZooHub()=true")
+assert(state.bGuestWorld == true, "NET-06: opening in-zoo hub must NOT clear bGuestWorld")
+-- 2) Closing Trade Center returns to same park (StartScreen Deactivate -> Darwin Activate)
+Bridge.NoteEnvironment(tStartEnv, "Environments.StartScreenEnvironment", "Deactivate")
+Bridge.NoteEnvironment(tParkEnv, "Environments.DarwinEnvironment", "Activate")
+assert(Bridge.IsInZooHub() == false and Bridge.WasLastResumeFromHub() == true,
+  "NET-06: closing hub marks WasLastResumeFromHub()=true so host skips baseline resend")
+-- 3) Returning to Main Menu from inside the Hub DOES send host_left_world and clears bGuestWorld
+Bridge.NoteEnvironment(tParkEnv, "Environments.DarwinEnvironment", "Deactivate")
+Bridge.NoteEnvironment(tStartEnv, "Environments.StartScreenEnvironment", "Activate")
+assert(#sentOps == 0 and Bridge.IsInZooHub() == true, "NET-06: re-opening hub does not kick")
+Bridge.NoteReturningToMainMenu()
+assert(#sentOps == 1 and sentOps[1] == "host_left_world" and Bridge.IsInZooHub() == false and state.bGuestWorld == false,
+  "NET-06: returning to main menu from inside hub must send host_left_world and clear bGuestWorld")
+-- 4) Returning to Main Menu directly from park (SetupHUDForReturnToStartScreen -> Deactivate -> Activate)
+sentOps = {}
+Bridge.NoteEnvironment(tStartEnv, "Environments.StartScreenEnvironment", "Deactivate")
+Bridge.NoteEnvironment(tParkEnv, "Environments.DarwinEnvironment", "Activate")
+state.bGuestWorld = true
+Bridge.NoteReturningToMainMenu()
+Bridge.NoteEnvironment(tParkEnv, "Environments.DarwinEnvironment", "Deactivate")
+Bridge.NoteEnvironment(tStartEnv, "Environments.StartScreenEnvironment", "Activate")
+assert(#sentOps == 1 and sentOps[1] == "host_left_world" and state.bGuestWorld == false,
+  "NET-06: Pause -> Return to Main Menu must send host_left_world and clear bGuestWorld")
+-- 5) Unloading park (Darwin Shutdown -> StartScreen Activate) also sends host_left_world
+sentOps = {}
+Bridge.NoteEnvironment(tStartEnv, "Environments.StartScreenEnvironment", "Deactivate")
+Bridge.NoteEnvironment(tParkEnv, "Environments.DarwinEnvironment", "Init")
+Bridge.NoteEnvironment(tParkEnv, "Environments.DarwinEnvironment", "Activate")
+state.bGuestWorld = true
+Bridge.NoteEnvironment(tParkEnv, "Environments.DarwinEnvironment", "Shutdown")
+Bridge.NoteEnvironment(tStartEnv, "Environments.StartScreenEnvironment", "Activate")
+assert(#sentOps == 1 and sentOps[1] == "host_left_world" and state.bGuestWorld == false,
+  "NET-06: DarwinEnvironment Shutdown -> StartScreen Activate must send host_left_world")
+Bridge.SendPacket = origSendPacket
+
 return "ok: " .. N .. " lines (" .. #text .. " bytes) through a 65536 byte ring"
 """
 

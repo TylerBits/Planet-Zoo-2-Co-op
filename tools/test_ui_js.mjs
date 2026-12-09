@@ -506,5 +506,7 @@ assert.doesNotMatch(joinSrc, /diag\.log/, 'JoinFriends.js must not show diag.log
 
 assert.deepEqual(joinPill(JSON.stringify({ friendsAvailable: false })), { text: 'Offline', live: false });
 assert.deepEqual(joinPill(JSON.stringify({ friendsAvailable: true, friends: [{ lobby: '123' }, { lobby: '' }] })), { text: '1 Online', live: true });
+assert.deepEqual(joinPill(JSON.stringify({ friendsAvailable: true, friends: [{ lobby: '123', playing: false }, { lobby: '456', playing: true }] })), { text: '1 Online', live: true });
+assert.deepEqual(joinPill(JSON.stringify({ friendsAvailable: true, friends: [{ lobby: '123', playing: false }] })), { text: '0 Online', live: false });
 
 console.log('ok: UI JS syntax, focus invariants, and state helpers');

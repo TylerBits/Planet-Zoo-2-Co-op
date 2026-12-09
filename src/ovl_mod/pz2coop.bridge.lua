@@ -1024,29 +1024,96 @@ Bridge.IsPeerConnected = function()
 end
 
 -- Live environments by prototype name (fed by the Environment.Init/Shutdown hook in the database module).
--- The main menu shows a real Sandbox park behind the start screen, so "start screen alive" = not in a park.
+-- The main menu shows a real Sandbox park behind the start screen, AND in-zoo hub screens (Trade Center /
+-- Animal Market / Research / Conservation Map) also activate StartScreenEnvironment while DarwinEnvironment
+-- stays alive (Deactivate without Shutdown, NET-06). Only genuine returns to the main menu (no live park
+-- environment, or explicit SetupHUDForReturnToStartScreen / ReturnToMainMenu -> MODE_HOME) leave the world.
+local HasLiveParkEnvironment = function()
+  for _, tEnv in pairs(s.tLiveEnvironments or {}) do
+    if tEnv.sPrototype == "Environments.DarwinEnvironment" then
+      return true
+    end
+  end
+  return false
+end
+
+local IsBackgroundReturningHome = function()
+  local bOk, sMode = pcall(function()
+    local env = api.game and api.game.GetEnvironment and api.game.GetEnvironment()
+    if env == nil or env.RequestInterface == nil then
+      return nil
+    end
+    local bg = env:RequestInterface("Interfaces.IBackgroundWorldDataManager")
+    if bg ~= nil and bg.GetInitialFrontendMode ~= nil then
+      return bg:GetInitialFrontendMode()
+    end
+    return nil
+  end)
+  return bOk and sMode == "home"
+end
+
+local NotifyHostLeftWorld = function(_sReason)
+  s.bGuestWorld = false
+  if s.sRole == "host" and s.bPeerConnected and not s.bLoopback then
+    Bridge.Log((_sReason or "host left world") .. ": telling friend to return to main menu")
+    Bridge.SendPacket(c_nPresenceAvatar, nil, {k = "session", op = "host_left_world"})
+  end
+end
+
+Bridge.IsInZooHub = function()
+  return s.bInZooHub == true
+end
+
+Bridge.WasLastResumeFromHub = function()
+  return s.bLastResumeFromHub == true
+end
+
+-- Called by SaveGuard when the player explicitly triggers a return to the main menu (Pause Menu, Career
+-- fanfare, Save error, or Return to Main Menu from inside the Hub / Trade Center).
+Bridge.NoteReturningToMainMenu = function()
+  s.bReturningToMainMenu = true
+  if Bridge.IsStartScreenActive() and s.bInZooHub == true then
+    s.bInZooHub = false
+    s.bReturningToMainMenu = false
+    NotifyHostLeftWorld("host left world from hub")
+  end
+end
+
 -- _sEvent: "Init" | "Activate" | "Deactivate" | "Shutdown". An environment counts as active from Init or
 -- Activate until Deactivate or Shutdown.
 Bridge.NoteEnvironment = function(_tEnvironment, _sPrototypeModule, _sEvent)
   s.tLiveEnvironments = s.tLiveEnvironments or {}
   if _sEvent == "Shutdown" then
     s.tLiveEnvironments[_tEnvironment] = nil
-    if _sPrototypeModule == "Environments.StartScreenEnvironment" then
+    if _sPrototypeModule == "Environments.DarwinEnvironment" then
+      s.bInZooHub = false
+    elseif _sPrototypeModule == "Environments.StartScreenEnvironment" then
       Bridge.Detach()
     end
   else
     s.tLiveEnvironments[_tEnvironment] = {sPrototype = _sPrototypeModule, bActive = _sEvent ~= "Deactivate"}
   end
-  -- Returning to the main menu unloads the host's world, restoring normal saving/autosaving for solo play.
+  if _sPrototypeModule == "Environments.DarwinEnvironment" and (_sEvent == "Init" or _sEvent == "Activate") then
+    s.bLastResumeFromHub = (_sEvent == "Activate") and (s.bInZooHub == true) or false
+    s.bInZooHub = false
+    s.bReturningToMainMenu = false
+    return
+  end
+  -- Returning to the main menu unloads/leaves the host's world, restoring normal saving/autosaving for solo play.
+  -- Entering an in-zoo hub screen (Trade Center / Animal Market / Research / Conservation Map) activates
+  -- StartScreenEnvironment while DarwinEnvironment stays alive and MODE_HOME was NOT requested: keep the session!
   if _sPrototypeModule == "Environments.StartScreenEnvironment" and _sEvent == "Activate" then
-    -- At the main menu we are never inside a host's park (resets stale bGuestWorld across rejoins, NET-03).
-    s.bGuestWorld = false
-    -- A host back at the main menu keeps the room open (loading a zoo sends it to the friend again), but the
-    -- friend must not stay in a world nobody hosts any more.
-    if s.sRole == "host" and s.bPeerConnected and not s.bLoopback then
-      Bridge.Log("host left world: telling friend to return to main menu")
-      Bridge.SendPacket(c_nPresenceAvatar, nil, {k = "session", op = "host_left_world"})
+    local bParkAlive = HasLiveParkEnvironment()
+    local bReturningHome = (s.bReturningToMainMenu == true) or IsBackgroundReturningHome()
+    local bInZooHub = bParkAlive and not bReturningHome
+    s.bInZooHub = bInZooHub
+    if bInZooHub then
+      Bridge.Log("in-zoo hub opened (DarwinEnvironment still alive): keeping session and guest world intact")
+      return
     end
+    s.bReturningToMainMenu = false
+    -- At the main menu we are never inside a host's park (resets stale bGuestWorld across rejoins, NET-03).
+    NotifyHostLeftWorld("host left world")
   end
 end
 

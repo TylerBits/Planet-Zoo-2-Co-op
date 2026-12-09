@@ -235,6 +235,9 @@ local InstallSaveAgentHooks = function()
     return
   end
   WrapMethod(SaveAgent, "OnPauseMenu_ReturnToStartScreen", function(_fnOrig, self, _hudUI, _bSuppressSave, _bTakeScreenshot, ...)
+    if Bridge.NoteReturningToMainMenu ~= nil then
+      Bridge.NoteReturningToMainMenu()
+    end
     if Bridge.IsGuestWorld() then
       Log("exit to main menu without saving host zoo")
       if Bridge.GetRole() == "client" then
@@ -371,6 +374,9 @@ end
 -- other path that returns to the main menu, without firing when opening the Conservation Map / Animal Market.
 local InstallReturnToMenuHooks = function()
   local fnWrap = function(_fnOrig, self, ...)
+    if Bridge.NoteReturningToMainMenu ~= nil then
+      Bridge.NoteReturningToMainMenu()
+    end
     if Bridge.GetRole() == "host" then
       Log("host leaving world to start screen: closing co-op room")
       Bridge.SendCommand("leave")
@@ -391,6 +397,22 @@ local InstallReturnToMenuHooks = function()
   end)
   if bEnvOk and type(oBg) == "table" then
     WrapMethod(oBg, "SetupHUDForReturnToStartScreen", fnWrap)
+  end
+  local bHudOk, StartScreenHUD = pcall(require, "StartScreen.Shared.StartScreenHUD")
+  if bHudOk and type(StartScreenHUD) == "table" then
+    WrapMethod(StartScreenHUD, "ReturnToMainMenu", function(_fnOrig, self, ...)
+      if Bridge.IsInZooHub ~= nil and Bridge.IsInZooHub() then
+        if Bridge.NoteReturningToMainMenu ~= nil then
+          Bridge.NoteReturningToMainMenu()
+        end
+        if Bridge.GetRole() == "host" then
+          Log("host returning to main menu from hub: closing co-op room")
+          Bridge.SendCommand("leave")
+          Bridge.Flush(true)
+        end
+      end
+      return _fnOrig(self, ...)
+    end)
   end
 end
 

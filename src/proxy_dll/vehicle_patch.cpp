@@ -1,6 +1,7 @@
 #include "vehicle_patch.hpp"
 
 #include "diag.hpp"
+#include "steam_p2p.hpp"
 
 #include <windows.h>
 
@@ -743,9 +744,20 @@ void startOutpostPatch() {
     HANDLE h = CreateThread(
         nullptr, 0,
         [](LPVOID) -> DWORD {
-            // Brief yield so DllMain loader lock is fully released before touching VirtualProtect / diagLog.
-            Sleep(50);
-            setMultipleOutpostsAllowed(true);
+            // Wait until the game's main loop has started (past early Steam/DRM init, NET-08) or a 5 s fallback
+            // before scanning .text and toggling VirtualProtect.
+            for (int i = 0; i < 100; ++i) {
+                if (gameQuitting()) {
+                    return 0;
+                }
+                if (steamMainLoopStarted()) {
+                    break;
+                }
+                Sleep(50);
+            }
+            if (!gameQuitting()) {
+                setMultipleOutpostsAllowed(true);
+            }
             return 0;
         },
         nullptr, 0, nullptr);

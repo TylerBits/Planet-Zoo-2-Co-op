@@ -22,8 +22,9 @@ PACK_UI = ROOT / "build" / "ovl_mod" / "PZ2Coop" / "UI"
 REFERENCE = build_ovl_mod.TMP_ROOT / "check" / "PZ2CoopUI.ovl"
 
 
-def run(game: Path, ui: Path) -> subprocess.CompletedProcess:
-    return subprocess.run([str(SELFTEST), "--ui-overlay", str(game), str(ui)], capture_output=True, text=True)
+def run(game: Path, ui: Path, cached: bool = False) -> subprocess.CompletedProcess:
+    flag = "--ui-overlay-cached" if cached else "--ui-overlay"
+    return subprocess.run([str(SELFTEST), flag, str(game), str(ui)], capture_output=True, text=True)
 
 
 def build_reference(game: Path) -> bytes:
@@ -51,6 +52,28 @@ def main() -> int:
         out = work / "PZ2CoopUI.ovl"
         ok = result.returncode == 0 and out.is_file() and out.read_bytes() == ref_bytes
         print(("ok   " if ok else "FAIL ") + "DLL build matches the Python reference: " + result.stdout.strip())
+        failures += not ok
+
+        # UI-03: cached run with valid OVL + matching stamp succeeds.
+        result = run(game, work, cached=True)
+        ok = result.returncode == 0 and out.is_file() and out.read_bytes() == ref_bytes
+        print(("ok   " if ok else "FAIL ") + "cached valid OVL stays valid: " + result.stdout.strip())
+        failures += not ok
+
+        # UI-03: truncated (0-byte) OVL with matching stamp MUST auto-rebuild byte-identically.
+        out.write_bytes(b"")
+        result = run(game, work, cached=True)
+        ok = result.returncode == 0 and out.is_file() and out.read_bytes() == ref_bytes
+        print(("ok   " if ok else "FAIL ") + "UI-03: 0-byte OVL with matching stamp auto-rebuilds: " + result.stdout.strip())
+        failures += not ok
+
+        # UI-03: partial/corrupted OVL (flipped byte breaking Adler-32) with matching stamp MUST auto-rebuild.
+        corrupt = bytearray(ref_bytes)
+        corrupt[-1] ^= 0xFF
+        out.write_bytes(bytes(corrupt))
+        result = run(game, work, cached=True)
+        ok = result.returncode == 0 and out.is_file() and out.read_bytes() == ref_bytes
+        print(("ok   " if ok else "FAIL ") + "UI-03: corrupted OVL with matching stamp auto-rebuilds: " + result.stdout.strip())
         failures += not ok
 
         (work / "patch0.js").write_text("@@ after this anchor does not exist\nX\n", encoding="utf-8")

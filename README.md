@@ -18,7 +18,7 @@ Unofficial peer-to-peer multiplayer co-op mod for *Planet Zoo 2* (Sandbox and Ch
 
 | Feature | Status | Notes |
 |---|---|---|
-| Steam lobbies, room codes (`PZ-xxxxxx`), friend invites & main-menu join | Beta | Works via Steam Datagram Relay; two-PC polish ongoing |
+| Steam lobbies, room codes (`PZ-xxxxxx`), friend invites & main-menu join | Beta | Works via Steam Datagram Relay with stale-lobby pruning and crash-resilient UI overlay recovery; two-PC polish ongoing |
 | Baseline zoo save transfer on join | Beta | Chunked reliable transfer with LZ4 compression |
 | Building groups & blueprints (place, move, delete) | Working | Zero-ID spatial addressing with preview drift correction |
 | Loose scenery pieces (place, delete, rotation) | Working | Applied via engine undo operations |
