@@ -87,6 +87,9 @@ local c_tMPCases = {
   -- BLD-12: scenery-set placement creating embedded path chunks: one Ctrl+Z undoes BOTH scenery + path on sender & mirror,
   -- and one Ctrl+Y redoes BOTH cleanly with zero duplicates or echo loops.
   {sName = "mp_scenery_set_path_undo", sKind = "path", bUndo = true, bScenerySet = true, nSpot = -4, nDxM = -110},
+  -- PERF-03: 48 rapid incoming terrain dabs across 12 packets (4 dabs/pkt every 0.10 s) coalesce into a bounded
+  -- commit count (<= 5 vs 12 unbatched) while sculpting the full 20 m span within frame-time budget.
+  {sName = "mp_terrain_burst_perf", sKind = "terrain_perf", nSpot = -3, nDxM = -110},
 }
 local c_nPersistS = 10.0
 
@@ -655,6 +658,98 @@ local StepTerrainCase = function(_c)
     _c.nLocEdit, _c.nMirEdit, nLocCm, nMirCm, c_nGroundTolCm, tostring(_c.bStroked), tostring(_c.sUndoErr))
   FinishMPCase(bPass, sDetail, sDetail .. string.format(" editTimeout=%s undoTimeout=%s",
     tostring(_c.bEditTimeout), tostring(not bSettled)))
+end
+
+-- ---- PERF-03 terrain burst coalescing benchmark (mp_terrain_burst_perf) -----------------------------------
+local c_nTPerfPackets = 12
+local c_nTPerfDabsPerPkt = 4
+local c_nTPerfInterval = 0.10
+local c_nTPerfSpanM = 20.0
+local c_nTPerfMaxCommits = 5
+local c_nTPerfMaxFrameS = 1.5
+local c_nTPerfWait = 12.0
+
+local StartTerrainPerfCase = function(_c)
+  local TerrainSync = require("PZ2Coop.TerrainSync")
+  _c.x = _c.x + (_c.tCase.nDxM or 0)
+  _c.y = RaycastGroundY(_c.x, _c.z, 0)
+  _c.tSpanBase = {
+    left = RaycastGroundY(_c.x - c_nTPerfSpanM * 0.5, _c.z, 0) or _c.y,
+    mid = RaycastGroundY(_c.x, _c.z, 0) or _c.y,
+    right = RaycastGroundY(_c.x + c_nTPerfSpanM * 0.5, _c.z, 0) or _c.y,
+  }
+  local tSt = TerrainSync.GetStats and TerrainSync.GetStats() or {}
+  _c.nCommits0 = tSt.nCommits or 0
+  _c.nApplied0 = tSt.nDabsApplied or 0
+  _c.nCoalesced0 = tSt.nDabsCoalesced or 0
+  _c.tSpy = SpyTerrainPreview()
+  _c.nSentPkts = 0
+  _c.nNextSendAt = 0
+  _c.nPrevFrameT = s.nStageTime
+  _c.nMaxDt = 0
+  _c.nSumDt = 0
+  _c.nFrames = 0
+  _c.sPhase = "tperf"
+  ResetCaseClock(_c)
+end
+
+local StepTerrainPerfCase = function(_c)
+  local TerrainSync = require("PZ2Coop.TerrainSync")
+  local nDt = s.nStageTime - (_c.nPrevFrameT or s.nStageTime)
+  _c.nPrevFrameT = s.nStageTime
+  if nDt > 0 and nDt < 10 then
+    _c.nMaxDt = math.max(_c.nMaxDt or 0, nDt)
+    _c.nSumDt = (_c.nSumDt or 0) + nDt
+    _c.nFrames = (_c.nFrames or 0) + 1
+  end
+  local nTotalDabs = c_nTPerfPackets * c_nTPerfDabsPerPkt
+  if _c.nSentPkts < c_nTPerfPackets and _c.nT >= _c.nNextSendAt then
+    local tDabs = {}
+    local nYCm = math.floor(_c.y * 100 + 0.5)
+    local nZCm = math.floor(_c.z * 100 + 0.5)
+    local nPlaneYCm = math.floor((_c.y - 1.2) * 100 + 0.5)
+    for j = 1, c_nTPerfDabsPerPkt do
+      local nIdx = _c.nSentPkts * c_nTPerfDabsPerPkt + j
+      local nX = _c.x - c_nTPerfSpanM * 0.5 + (nIdx - 1) * (c_nTPerfSpanM / (nTotalDabs - 1))
+      local nXCm = math.floor(nX * 100 + 0.5)
+      table.insert(tDabs, {
+        op = "chisel", x = nXCm, y = nYCm, z = nZCm, sz = 500, int = 1000,
+        dx = 0, dy = 1000, dz = 0, ox0 = nXCm, oy0 = nPlaneYCm, oz0 = nZCm,
+      })
+    end
+    TerrainSync.OnPacket({nType = 0x23, nSender = 2, tData = {k = "terrain", dabs = tDabs}})
+    _c.nSentPkts = _c.nSentPkts + 1
+    _c.nNextSendAt = _c.nT + c_nTPerfInterval
+    return
+  end
+  if _c.nSentPkts < c_nTPerfPackets then
+    return
+  end
+  if not TerrainSync.IsIdle() and _c.nT < c_nTPerfWait then
+    return
+  end
+  if _c.nIdleAt == nil then
+    _c.nIdleAt = _c.nT
+  end
+  if _c.nT - _c.nIdleAt < 0.35 and _c.nT < c_nTPerfWait then
+    return
+  end
+  local tSt = TerrainSync.GetStats and TerrainSync.GetStats() or {}
+  local nCommits = (tSt.nCommits or 0) - (_c.nCommits0 or 0)
+  local nApplied = (tSt.nDabsApplied or 0) - (_c.nApplied0 or 0)
+  local nCoalesced = (tSt.nDabsCoalesced or 0) - (_c.nCoalesced0 or 0)
+  local nDropL = math.floor(((_c.tSpanBase.left - (RaycastGroundY(_c.x - c_nTPerfSpanM * 0.5, _c.z, 0) or _c.tSpanBase.left)) * 100) + 0.5)
+  local nDropM = math.floor(((_c.tSpanBase.mid - (RaycastGroundY(_c.x, _c.z, 0) or _c.tSpanBase.mid)) * 100) + 0.5)
+  local nDropR = math.floor(((_c.tSpanBase.right - (RaycastGroundY(_c.x + c_nTPerfSpanM * 0.5, _c.z, 0) or _c.tSpanBase.right)) * 100) + 0.5)
+  local nAvgMs = (_c.nFrames or 0) > 0 and (_c.nSumDt / _c.nFrames * 1000) or 0
+  local nMaxMs = (_c.nMaxDt or 0) * 1000
+  local bCovered = math.min(nDropL, nDropM, nDropR) >= 40
+  local bBounded = nCommits >= 1 and nCommits <= c_nTPerfMaxCommits and (_c.nMaxDt or 0) <= c_nTPerfMaxFrameS
+  local bCleanOutline = not SpyLeft(_c.tSpy)
+  local bPass = TerrainSync.IsIdle() and bBounded and bCovered and bCleanOutline and (nApplied + nCoalesced) == nTotalDabs
+  local sDetail = string.format("pkts=%d dabs=%d applied=%d merged=%d commits=%d/%d dropCm=%d/%d/%d avgMs=%.1f maxMs=%.1f t=%.2fs %s",
+    _c.nSentPkts, nTotalDabs, nApplied, nCoalesced, nCommits, c_nTPerfMaxCommits, nDropL, nDropM, nDropR, nAvgMs, nMaxMs, _c.nT, SpyText(_c.tSpy))
+  FinishMPCase(bPass, sDetail, sDetail)
 end
 
 -- P0 #2 (play test 2026-12-04): a friend deleted one roof piece of their building; the receiver deleted another group
@@ -1582,6 +1677,10 @@ local StepMPCase = function()
       StartTerrainCase(c)
       return
     end
+    if tCase.sKind == "terrain_perf" then
+      StartTerrainPerfCase(c)
+      return
+    end
     if tCase.sKind == "gdel" then
       StartGroupDeleteCase(c, nX, nY, nZ)
       return
@@ -1724,6 +1823,10 @@ local StepMPCase = function()
   end
   if tCase.sKind == "terrain" then
     StepTerrainCase(c)
+    return
+  end
+  if tCase.sKind == "terrain_perf" then
+    StepTerrainPerfCase(c)
     return
   end
   if tCase.sKind == "gdel" then

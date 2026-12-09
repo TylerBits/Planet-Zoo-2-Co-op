@@ -270,6 +270,100 @@ tBuildMode.sSubMode = nil
 tick(25)
 assert(count("PreviewChangeList") >= nPrev0 + 2, "TER-02: paused terrain batch + stamp did not resume after local Placement ended")
 assert(TerrainSync.IsIdle(), "TER-02: TerrainSync queue not idle after resuming paused edits")
+
+-- 8) PERF-03a: 100 rapid incoming terrain dabs across 25 packets (4 dabs/pkt every 0.05 s)
+--    coalesce into a bounded commit count (<= 5 vs 25 unbatched) without losing final sculpt coverage.
+calls, log = {}, {}
+local nStartX, nStepM = 100, 1.0 -- 100 distinct positions along X (100 m .. 199 m)
+for pktIdx = 0, 24 do
+  local tDabs = {}
+  for j = 1, 4 do
+    local nIdx = pktIdx * 4 + j
+    local nXCm = (nStartX + (nIdx - 1) * nStepM) * 100
+    table.insert(tDabs, {op = "pushpull", x = nXCm, y = 200, z = 4000, sz = 400, int = 1000})
+  end
+  assert(TerrainSync.OnPacket({nType = 0x23, nSender = 2, tData = {k = "terrain", dabs = tDabs}}) == true)
+  tick(1) -- 0.05 s per packet (1.25 s total burst)
+end
+tick(40) -- let final batch drain cleanly
+assert(TerrainSync.IsIdle(), "PERF-03a: queue did not drain after 100-dab burst")
+local nBurstCommits = count("CommitPreview")
+local nBurstApplied = count("AddPushPull")
+assert(nBurstCommits >= 1 and nBurstCommits <= 5,
+  "PERF-03a: expected <= 5 commits for 100 rapid dabs, got " .. nBurstCommits)
+assert(nBurstApplied == 100,
+  "PERF-03a: sculpt coverage lost! expected 100 distinct dabs applied, got " .. nBurstApplied)
+local nMinX, nMaxX = 1e9, -1e9
+for _, c in ipairs(calls) do
+  if c.name == "AddPushPull" then
+    nMinX = math.min(nMinX, c.args[1])
+    nMaxX = math.max(nMaxX, c.args[1])
+  end
+end
+assert(math.abs(nMinX - 100.0) < 0.05 and math.abs(nMaxX - 199.0) < 0.05,
+  string.format("PERF-03a: sculpt span truncated [%.2f, %.2f]", nMinX, nMaxX))
+
+-- 9) PERF-03b: Sender-side coalescing merges near-identical consecutive half-intensity dabs
+--    (preserving cumulative intensity), thins redundant paint dabs, and skips RayCast on paint strokes.
+local nRayCasts = 0
+tWorldAPIs.voxelterrain = {
+  RayCast = function(_, _, _, _, _)
+    nRayCasts = nRayCasts + 1
+    return 400.0 - 2.0
+  end,
+}
+packets = {}
+local tCoalMode = {bMouseHeld = true}
+TerrainEditMode.TransitionIn(tCoalMode)
+for _ = 1, 6 do
+  -- 6 rapid dabs at almost the exact same spot with intensity 0.25 -> merges into 2 dabs (1.0 + 0.5)
+  tCoalMode.GameTerrainAPI:AddPushPullWithLakeSupportToChangeList({}, nil, nil, vec(50.0, 2.0, 50.0), 4.0, 0.25, 0)
+end
+local nRaysAfterSculpt = nRayCasts
+-- Painting at a fresh spot should do ZERO height raycasts and coalesce repeated identical dabs
+for _ = 1, 10 do
+  tCoalMode.GameTerrainAPI:AddPaintVoxelColoursToChangeList({}, vec(80.0, 2.0, 80.0), 4.0, 0.5, 1, 2, 1, 1, false)
+end
+local nRaysAfterPaint = nRayCasts
+tCoalMode.bMouseHeld = false
+tick(2)
+assert(nRaysAfterPaint == nRaysAfterSculpt,
+  string.format("PERF-03b: paint stroke did unnecessary height raycasts (%d -> %d)", nRaysAfterSculpt, nRaysAfterPaint))
+assert(#packets == 1, "PERF-03b: expected 1 batched sender packet, got " .. #packets)
+local nSumPushInt, nPushCount, nPaintCount = 0, 0, 0
+for _, d in ipairs(packets[1].d.dabs) do
+  if d.op == "pushpull" then
+    nPushCount = nPushCount + 1
+    nSumPushInt = nSumPushInt + d.int
+  elseif d.op == "paint" then
+    nPaintCount = nPaintCount + 1
+  end
+end
+assert(nPushCount == 2 and nSumPushInt == 1500,
+  string.format("PERF-03b: expected 2 merged pushpull dabs totaling 1500 milli, got count=%d sum=%d", nPushCount, nSumPushInt))
+assert(nPaintCount == 1, "PERF-03b: expected 10 identical paint dabs to coalesce to 1, got " .. nPaintCount)
+
+-- 10) PERF-03c: Concurrent sculpting (IsLocalTerrainBusy) queues 64 incoming dabs without committing,
+--     then drains smoothly in 1 bounded commit once local brush releases.
+calls = {}
+tCoalMode.bMouseHeld = true
+for pktIdx = 0, 15 do
+  local tDabs = {}
+  for j = 1, 4 do
+    local nIdx = pktIdx * 4 + j
+    table.insert(tDabs, {op = "pushpull", x = (200 + nIdx) * 100, y = 200, z = 5000, sz = 400, int = 1000})
+  end
+  TerrainSync.OnPacket({nType = 0x23, nSender = 2, tData = {k = "terrain", dabs = tDabs}})
+  tick(1)
+end
+assert(count("CommitPreview") == 0, "PERF-03c: committed while local terrain brush held!")
+tCoalMode.bMouseHeld = false
+tick(30)
+assert(TerrainSync.IsIdle(), "PERF-03c: deferred burst did not drain")
+assert(count("CommitPreview") == 1 and count("AddPushPull") == 64,
+  string.format("PERF-03c: expected 1 commit for 64 deferred dabs, got commits=%d dabs=%d",
+    count("CommitPreview"), count("AddPushPull")))
+
 return "ok: terrain sync"
 """
 
