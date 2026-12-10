@@ -26,6 +26,7 @@ import { Button } from '/js/project/components/Button.js';
 import { DialogContainer } from '/js/project/components/Dialog.js';
 import { InputField } from '/js/project/components/InputField.js';
 import { LoadingSpinner } from '/js/project/components/LoadingSpinner.js';
+import { BugReporterModal } from '/js/project/modules/PZ2Coop/BugReporter.js';
 import { literal, formatModVersion, parseCoopState, statusOf, ERRORS, CoopAvatar, StatusPanel, Notice, SectionHeader, Empty, scrollFocusedIntoView } from '/js/project/modules/PZ2Coop/CoopMenu.js';
 loadCSS('project/components/PZ2Coop/JoinFriends');
 
@@ -112,7 +113,7 @@ let dismissedCrash = '';
 export class JoinFriendsCard extends preact.Component {
     _dataHelper = new DataStoreHelper();
     _dismissedJoin = false;
-    state = { open: false };
+    state = { open: false, reporter: false };
     componentWillMount() {
         bindDSPropsToState(this, UI_CONTEXT, this._dataHelper, 'pz2coopState');
         this._dataHelper.getAllPropertiesNow();
@@ -143,7 +144,7 @@ export class JoinFriendsCard extends preact.Component {
         const pill = known ? joinPill(state.pz2coopState) : { text: 'Offline', live: false };
         const disconnectText = s.disconnectReason ? (ERRORS[s.disconnectReason] ?? `Disconnected from co-op (${s.disconnectReason}).`) : null;
         const recentCrash = !disconnectText && !state.open && s.recentCrash && s.recentCrash !== dismissedCrash ? s.recentCrash : null;
-        const update = !disconnectText && !recentCrash && !state.open && s.latestVersion !== dismissedUpdate && isNewerVersion(s.latestVersion, s.version) ? s.latestVersion : null;
+        const update = !disconnectText && !recentCrash && !state.open && !state.reporter && s.latestVersion !== dismissedUpdate && isNewerVersion(s.latestVersion, s.version) ? s.latestVersion : null;
         return preact.h("div", { className: classNames('JoinFriends_card', { fill: props.fill }) },
             preact.h(ImageButton, { rootClassName: 'HomeButtons_button', showLabelCuts: true, modifiers: 'secondary leftAlign joinFriends HomeButtons autoHeightLabel mediumLabel', labelIcon: ICON.people, label: literal('Join Friends'), disabled: !known, onSelect: this.open, imageChildren: [
                     preact.h("div", { className: 'JoinFriends_glyph', key: 'glyph' },
@@ -174,11 +175,11 @@ export class JoinFriendsCard extends preact.Component {
                     focusBarrier: Focus.Barrier.Input_Hover_Spatial,
                     header: literal('Previous Co-op Session Crashed'),
                     headerIcon: ICON.warning,
-                    primaryLabel: literal(`Saved crash log ${recentCrash}${s.recentCrashSummary ? ` (${s.recentCrashSummary})` : ''}. Click Report Bug to open your logs folder and a pre-filled GitHub issue (nothing is uploaded automatically).`),
+                    primaryLabel: literal(`Planet Zoo 2 closed unexpectedly last time${s.recentCrashSummary ? ` (${s.recentCrashSummary})` : ''}. Would you like to send the crash log to the developer? You can add a description and screenshots first.`),
                     onMouseDownBackground: this.dismissCrash,
                     onClose: this.dismissCrash,
                     items: [
-                        { label: literal('Report Bug / Open Logs'), modifiers: 'white', focusable: false, inputName: InputName.Select, onSelect: this.reportCrash },
+                        { label: literal('Submit Crash Report'), modifiers: 'white', focusable: false, inputName: InputName.Select, onSelect: this.reportCrash },
                         { label: literal('Dismiss'), focusable: false, inputName: InputName.Cancel, onSelect: this.dismissCrash },
                     ],
                 }),
@@ -197,6 +198,9 @@ export class JoinFriendsCard extends preact.Component {
                         { label: literal('Later'), focusable: false, inputName: InputName.Cancel, onSelect: this.dismissUpdate },
                     ],
                 }),
+            state.reporter &&
+                preact.h(Layer, { darkenBackground: true },
+                    preact.h(BugReporterModal, { focusableIfEmpty: true, focusBarrier: Focus.Barrier.Input_Hover_Spatial, focusModulePriority: ProjectModuleFocusPriority.GameDialog, coopState: s, send, category: 'Crash / Performance', attachCrash: true, onClose: () => this.setState({ reporter: false }) })),
             state.open &&
                 preact.h(Layer, { darkenBackground: true, onMouseDownBackground: this.close },
                     preact.h(JoinFriendsModal, { focusableIfEmpty: true, focusBarrier: Focus.Barrier.Input_Hover_Spatial, focusModulePriority: ProjectModuleFocusPriority.SaveLoadMenu, coopState: state.pz2coopState, onClose: this.close })));
@@ -210,9 +214,11 @@ export class JoinFriendsCard extends preact.Component {
         send('dismiss_crash', cur);
         this.forceUpdate();
     };
+    // Crash notice -> Issue Reporter prefilled as a Crash with the crash log attached; the notice is dismissed
+    // for good whether the report is sent or cancelled.
     reportCrash = () => {
-        send('report_bug');
         this.dismissCrash();
+        this.setState({ reporter: true });
     };
     dismissUpdate = () => {
         dismissedUpdate = parseCoopState(this.state.pz2coopState).latestVersion;
@@ -238,7 +244,7 @@ export const JoinFriendsModal = Focusable.decorate(class JoinFriendsModal extend
     _componentName = 'UI_PZ2JoinFriendsModal';
     _radialRequestName = Symbol('UI_PZ2JoinFriendsModal');
     _scrollPane = null;
-    state = { joinCode: '', search: '', joiningLobby: undefined, refreshedAt: 0 };
+    state = { joinCode: '', search: '', joiningLobby: undefined, refreshedAt: 0, reporter: false };
     componentWillMount() {
         Input.createExtendedUIControlContext(this._componentName, ControlContextPriority.SaveLoadMenu, true, () => {
             Input.getControlContext(this._componentName)?.enable();
@@ -262,7 +268,7 @@ export const JoinFriendsModal = Focusable.decorate(class JoinFriendsModal extend
     };
     // Esc closes the popup only (as My Saves does); our focus barrier keeps it from the main menu.
     handleInput(e) {
-        if (e.inputName == InputName.Cancel && e.button && e.button.isPressed() && this.props.onClose) {
+        if (e.inputName == InputName.Cancel && e.button && e.button.isPressed() && this.props.onClose && !this.state.reporter) {
             this.props.onClose();
             return true;
         }
@@ -296,7 +302,11 @@ export const JoinFriendsModal = Focusable.decorate(class JoinFriendsModal extend
                 preact.h("div", { className: 'CoopMenu_hint' }, 'Enter the code from the host.')),
             preact.h("div", { className: classNames('CoopMenu_footer', 'JoinFriends_footer') },
                 preact.h(Button, { icon: ICON.refresh, label: literal(refreshing ? 'Refreshing...' : 'Refresh'), modifiers: 'autoWidth white', disabled: refreshing, onSelect: this.refresh }),
-                preact.h(Button, { icon: ICON.back, label: literal('Back'), modifiers: 'stretch center', onSelect: props.onClose }))));
+                preact.h(Button, { icon: ICON.warning, label: literal('Report a Bug / Feedback'), modifiers: 'autoWidth white', onSelect: () => this.setState({ reporter: true }) }),
+                preact.h(Button, { icon: ICON.back, label: literal('Back'), modifiers: 'stretch center', onSelect: props.onClose })),
+            this.state.reporter &&
+                preact.h(Layer, { darkenBackground: true },
+                    preact.h(BugReporterModal, { focusableIfEmpty: true, focusBarrier: Focus.Barrier.Input_Hover_Spatial, focusModulePriority: ProjectModuleFocusPriority.GameDialog, coopState: parseCoopState(props.coopState), send, onClose: () => this.setState({ reporter: false }) }))));
     }
     renderFriends(s, joining) {
         if (s.friendsAvailable !== true) {

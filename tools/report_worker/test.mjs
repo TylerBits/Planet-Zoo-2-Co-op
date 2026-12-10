@@ -1,0 +1,215 @@
+// Offline test for the report Worker: node tools/report_worker/test.mjs (mocked fetch, no network).
+import assert from 'node:assert/strict';
+import worker, { parseReport } from './worker.js';
+import { syncStatuses, pairReport, STATUSES } from './sync.js';
+
+const env = { DISCORD_WEBHOOK: 'https://discord.test/api/webhooks/1/x', GITHUB_TOKEN: 't' };
+const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
+
+function makeRequest(meta, extra = (f) => f, headers = { 'x-pz2coop-version': '0.6.2' }) {
+    const form = new FormData();
+    form.append('meta', JSON.stringify(meta));
+    form.append('log_0', new Blob(['diag line\n']), 'diag.log');
+    extra(form);
+    return new Request('https://w.test/report', { method: 'POST', body: form, headers });
+}
+
+const calls = [];
+globalThis.fetch = async (url, init) => {
+    calls.push(String(url));
+    if (String(url).startsWith('https://cdn.discordapp.com/')) return new Response(new Blob(['png']), { status: 200 });
+    if (String(url).startsWith('https://discord.test')) {
+        if (init.method === 'PATCH') {
+            assert.ok(String(url).endsWith('/messages/42?thread_id=42'));
+            assert.equal(JSON.parse(init.body).embeds[0].url, 'https://github.com/x/1', 'post links to the issue');
+            return new Response('{}', { status: 200 });
+        }
+        const body = init.body;
+        if (String(url).includes('thread_id=')) {
+            assert.ok(String(url).endsWith('thread_id=77'));
+            assert.equal(body.get('files[0]').name, 'screenshot_1.jpg', 'screenshots go in their own message');
+            return new Response(JSON.stringify({ id: '43' }), { status: 200 });
+        }
+        assert.equal(body.get('files[0]').name, 'category.png', 'the icon is the first image: forum preview');
+        assert.equal(body.get('files[1]').name, 'diag.log');
+        assert.equal(body.get('files[2]'), null, 'no screenshot in the post banner');
+        const payload = JSON.parse(body.get('payload_json'));
+        assert.equal(payload.thread_name, 'Game froze', 'forum post needs a thread name');
+        assert.deepEqual(payload.applied_tags, ['1580370927399739450']);
+        return new Response(JSON.stringify({ id: '42', channel_id: '77' }), { status: 200 });
+    }
+    const issue = JSON.parse(init.body);
+    assert.equal(issue.title, 'Game froze');
+    assert.deepEqual(issue.labels, ['in-game-report', 'crash']);
+    assert.ok(issue.body.includes('message 42'));
+    assert.ok(!issue.body.includes('diag line'), 'logs never go to the public issue');
+    return new Response(JSON.stringify({ html_url: 'https://github.com/x/1' }), { status: 201 });
+};
+
+const good = { category: 'Crash / Performance', title: 'Game froze', description: 'placing a path', mod_version: '0.6.2', peers: 1 };
+
+let res = await worker.fetch(makeRequest(good, (f) => f.append('shot_0', new Blob([jpeg]), 'a.jpg')), env);
+assert.equal(res.status, 200);
+assert.deepEqual(await res.json(), { ok: true, issue_url: 'https://github.com/x/1' });
+assert.deepEqual(calls, ['https://cdn.discordapp.com/emojis/1580370907828854875.png', 'https://discord.test/api/webhooks/1/x?wait=true', 'https://discord.test/api/webhooks/1/x?wait=true&thread_id=77', 'https://api.github.com/repos/TylerBits/Planet-Zoo-2-Co-op/issues', 'https://discord.test/api/webhooks/1/x/messages/42?thread_id=42']);
+
+calls.length = 0;
+const rejects = [
+    [{ ...good, title: 'ab' }, undefined, 'title too short'],
+    [{ ...good, category: 'Cheat' }, undefined, 'bad category'],
+    [good, (f) => f.append('shot_0', new Blob(['notjpeg']), 'a.jpg'), 'screenshot not jpeg'],
+    [good, (f) => f.append('path', new Blob(['x']), 'x'), 'unexpected field'],
+];
+for (const [meta, extra, error] of rejects) {
+    res = await worker.fetch(makeRequest(meta, extra), env);
+    assert.equal(res.status, 400);
+    assert.equal((await res.json()).error, error);
+}
+res = await worker.fetch(makeRequest(good, undefined, {}), env);
+assert.equal(res.status, 400, 'version header required');
+assert.equal(calls.length, 0, 'rejected reports never reach Discord or GitHub');
+
+// Every category maps to its label; the forum thread name stays within 100 chars.
+const wanted = {
+    'Bug Report': 'bug',
+    'Crash / Performance': 'crash',
+    'Feature Request': 'enhancement',
+    'Co-op Sync / Multiplayer': 'desync',
+    'UI & UX Feedback': 'feedback',
+    'Question / General': 'question',
+};
+for (const [category, label] of Object.entries(wanted)) {
+    globalThis.fetch = async (url, init) => {
+        if (String(url).includes('discord')) {
+            assert.ok(JSON.parse(init.body.get('payload_json')).thread_name.length <= 100);
+            return new Response(JSON.stringify({ id: '1' }), { status: 200 });
+        }
+        const issue = JSON.parse(init.body);
+        assert.deepEqual(issue.labels, ['in-game-report', label]);
+        return new Response(JSON.stringify({ html_url: 'u' }), { status: 201 });
+    };
+    res = await worker.fetch(makeRequest({ category, title: 'x'.repeat(120) }), env);
+    assert.equal(res.status, 200, category);
+}
+
+// Older builds' category names are normalized, in any case.
+const legacy = {
+    Bug: 'Bug Report', CRASH: 'Crash / Performance', Performance: 'Crash / Performance', Visuals: 'Bug Report',
+    'Co-op Sync': 'Co-op Sync / Multiplayer', desync: 'Co-op Sync / Multiplayer', sync: 'Co-op Sync / Multiplayer',
+    feature: 'Feature Request', Suggestion: 'Feature Request', ui: 'UI & UX Feedback', UX: 'UI & UX Feedback',
+    other: 'Question / General', general: 'Question / General', 'bug report': 'Bug Report',
+};
+for (const [category, canonical] of Object.entries(legacy)) {
+    const form = new FormData();
+    form.append('meta', JSON.stringify({ category, title: 'old build' }));
+    assert.equal((await parseReport(form)).meta?.category, canonical, category);
+}
+
+// A rejected tag is retried untagged instead of losing the report.
+const tagTries = [];
+globalThis.fetch = async (url, init) => {
+    if (!String(url).includes('discord')) return new Response(JSON.stringify({ html_url: 'u' }), { status: 201 });
+    const tags = JSON.parse(init.body.get('payload_json')).applied_tags;
+    tagTries.push(tags.length);
+    return new Response(JSON.stringify({ id: '1' }), { status: tags.length ? 400 : 200 });
+};
+assert.equal((await worker.fetch(makeRequest(good), env)).status, 200);
+assert.deepEqual(tagTries, [1, 0]);
+
+// Rate limit: in-memory KV stand-in.
+const store = new Map();
+const rateEnv = { ...env, RATE: { get: async (k) => store.get(k), put: async (k, v) => store.set(k, v) } };
+globalThis.fetch = async (url) =>
+    new Response(JSON.stringify(String(url).includes('discord') ? { id: '1' } : { html_url: 'u' }), { status: 200 });
+for (let i = 0; i < 5; ++i) assert.equal((await worker.fetch(makeRequest(good), rateEnv)).status, 200);
+assert.equal((await worker.fetch(makeRequest(good), rateEnv)).status, 429);
+
+// Status sync: GitHub -> Discord, then Discord -> GitHub, then nothing to do.
+const kv = new Map();
+const syncEnv = { GITHUB_TOKEN: 't', DISCORD_BOT_TOKEN: 'b', RATE: { get: async (k) => kv.get(k), put: async (k, v) => kv.set(k, v) } };
+const tagOf = (s) => STATUSES[s][0];
+const issue = { number: 7, state: 'closed', state_reason: 'completed', labels: [{ name: 'bug' }], body: 'x private reports channel (message 111111111111111111)' };
+const thread = { id: '111111111111111111', parent_id: '1580335065907601428', applied_tags: ['cat', tagOf('Open')] };
+let writes = [];
+globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    if (init.method === 'PATCH') {
+        const body = JSON.parse(init.body);
+        writes.push(u.includes('github') ? 'github' : 'discord');
+        if (u.includes('github')) Object.assign(issue, body, { labels: body.labels.map((name) => ({ name })) });
+        else thread.applied_tags = body.applied_tags;
+        return new Response('{}', { status: 200 });
+    }
+    return new Response(JSON.stringify(u.includes('github') ? [issue] : { threads: [thread] }), { status: 200 });
+};
+await syncStatuses(syncEnv);
+assert.deepEqual(writes, ['discord']);
+assert.deepEqual(thread.applied_tags, ['cat', tagOf('Fixed')]);
+
+writes = [];
+thread.applied_tags = ['cat', tagOf('Fixed'), tagOf('In Progress')];
+await syncStatuses(syncEnv);
+assert.deepEqual(writes, ['github', 'discord']);
+assert.equal(issue.state, 'open');
+assert.deepEqual(issue.labels.map((l) => l.name), ['bug', 'in-progress']);
+assert.deepEqual(thread.applied_tags, ['cat', tagOf('In Progress')]);
+
+writes = [];
+await syncStatuses(syncEnv);
+assert.deepEqual(writes, [], 'agreed statuses are left alone');
+
+thread.applied_tags = ['cat', tagOf("Won't Fix")];
+await syncStatuses(syncEnv);
+assert.equal(issue.state_reason, 'not_planned');
+assert.equal(issue.state, 'closed');
+
+// Deletes travel both ways; access errors delete nothing.
+const post = (id) => ({ id, parent_id: '1580335065907601428', applied_tags: [tagOf('Open')] });
+const report = (number, id) => ({ number, node_id: `N${number}`, state: 'open', labels: [], body: `private reports channel (message ${id})` });
+const posts = new Map([['222222222222222222', post('222222222222222222')], ['333333333333333333', post('333333333333333333')]]);
+const reports = new Map([[2, report(2, '222222222222222222')], [3, report(3, '333333333333333333')]]);
+let gone = 410;
+const deleted = [];
+globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    const reply = (body, status = 200) => new Response(JSON.stringify(body), { status });
+    if (u.endsWith('/graphql')) {
+        const number = Number(JSON.parse(init.body).variables.id.slice(1));
+        reports.delete(number);
+        deleted.push(`issue ${number}`);
+        return reply({ data: {} });
+    }
+    if (u.includes('/threads/active')) return reply({ threads: [...posts.values()] });
+    if (u.includes('/channels/')) {
+        const id = u.split('/').pop();
+        if (init.method === 'DELETE') {
+            posts.delete(id);
+            deleted.push(`post ${id[0]}`);
+        }
+        return posts.has(id) || init.method === 'DELETE' ? reply(posts.get(id) ?? {}) : reply({}, 404);
+    }
+    if (u.includes('?labels=')) return reply([...reports.values()]);
+    return reply({}, gone);
+};
+kv.clear();
+await syncStatuses(syncEnv);
+reports.delete(2);
+gone = 404;
+await syncStatuses(syncEnv);
+assert.deepEqual(deleted, [], 'a 404 from GitHub may be lost access');
+gone = 410;
+await syncStatuses(syncEnv);
+assert.deepEqual(deleted, ['post 2']);
+posts.delete('333333333333333333');
+await syncStatuses(syncEnv);
+assert.deepEqual(deleted, ['post 2', 'issue 3']);
+
+// A report paired at send time can be deleted before any sync run saw both sides.
+kv.clear();
+deleted.length = 0;
+posts.set('444444444444444444', post('444444444444444444'));
+await pairReport(syncEnv, 'https://github.com/x/y/issues/4', '444444444444444444');
+await syncStatuses(syncEnv);
+assert.deepEqual(deleted, ['post 4']);
+
+console.log('report_worker: PASS');

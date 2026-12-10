@@ -848,7 +848,7 @@ def main() -> int:
         game = find_game_dir()
         if game is None:
             raise SystemExit("FAIL: game not installed")
-        snap = import_snapshot(pathlib.Path(game) / "PZ2Coop" / "diag.log")
+        snap = import_snapshot(pathlib.Path(game) / "Win64" / "ovldata" / "PZ2Coop" / "logs" / "diag.log")
         SNAPSHOT.parent.mkdir(parents=True, exist_ok=True)
         SNAPSHOT.write_text(json.dumps(snap, separators=(",", ":")) + "\n", encoding="utf-8")
         print(f"wrote {SNAPSHOT.relative_to(ROOT)}: {len(snap['hits'])} hits, {len(snap['spatial'])} spatial, "

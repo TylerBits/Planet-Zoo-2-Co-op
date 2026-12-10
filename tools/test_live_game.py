@@ -43,7 +43,7 @@ META_RE = re.compile(r"AUTOTEST_META (.*)$")
 TIMING_RE = re.compile(r"AUTOTEST_TIMING (.*)$")
 SIGNATURE_RE = re.compile(r"(error|fail|warn|crash|exception|timed out|dropped|refused)", re.IGNORECASE)
 FAST_BOOT_ARGS = ["-nointro", "-skipScenarioIntro", "-disablehelppopup", "-skipComms"]
-CASE_PLANS = ("mirror_place", "build_water", "build_water_career", "avatar_ui")  # plans whose module honours ,case.<name>
+CASE_PLANS = ("mirror_place", "build_water", "build_water_career", "avatar_ui", "vehicle_coop")  # plans whose module honours ,case.<name>
 # Plans that load the game's flat Sandbox zoo, not PZ2Coop_TestZoo.bin (the user's own, changing zoo).
 FLAT_PLANS = ("mirror_place", "build_water", "players", "coop_ui", "seats", "physics_sync", "vehicle_bounds")
 QUIT_PLANS = ("session_ledger", "quit_probe")  # plans that end with api.game.Quit: the exit itself is checked
@@ -490,9 +490,11 @@ def run_single_plan(
     """Runs one plan (with auto-retry on transient Steam early-exit). Returns (all_ok, game_left_open)."""
     exe = game / "PlanetZoo2.exe"
     coop_dir = game / "PZ2Coop"
-    diag_log = coop_dir / "diag.log"
+    log_dir = game / "Win64" / "ovldata" / "PZ2Coop" / "logs"
+    diag_log = log_dir / "diag.log"
     steam_exe = game.parent.parent.parent / "steam.exe"
     coop_dir.mkdir(parents=True, exist_ok=True)
+    log_dir.mkdir(parents=True, exist_ok=True)
 
     use_warm = warm and is_game_running()
     attempts = 1 if use_warm else (max_retries + 1)
@@ -514,7 +516,7 @@ def run_single_plan(
             if diag_log.is_file():
                 try:
                     archive_diag(diag_log)  # a playtest log must survive the test launch that follows it
-                    os.replace(diag_log, coop_dir / "diag.prev.log")
+                    os.replace(diag_log, log_dir / "diag.prev.log")
                 except PermissionError:
                     start_pos = diag_log.stat().st_size
             boot_args = FAST_BOOT_ARGS if fast_boot else []

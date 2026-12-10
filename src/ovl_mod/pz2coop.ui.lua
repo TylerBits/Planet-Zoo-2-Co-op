@@ -429,6 +429,41 @@ local c_tCommands = {
   report_bug = function()
     Bridge.SendCommand("report_bug")
   end,
+  -- In-game Issue Reporter (BugReporter.js): version.dll lists screenshots / uploads the report on worker threads
+  -- (bug_report.cpp) and answers with report_info / report_result events (pz2coop.bridge.lua).
+  report_info = function()
+    local tSession = Bridge.GetSession()
+    tSession.tReportInfo = nil
+    tSession.tReportResult = nil
+    Bridge.SendCommand("report_info")
+  end,
+  -- Arg: encodeURIComponent'd "category|title|description|shot,shot|crash|logs" (no quotes or
+  -- backslashes survive it).
+  report_submit = function(_sArg)
+    if type(_sArg) ~= "string" or #_sArg > 60000 or string.find(_sArg, "[\"\\]") ~= nil then
+      return
+    end
+    local tSession = Bridge.GetSession()
+    tSession.tReportResult = {sending = true}
+    Bridge.SendCommand("report_submit", {data = _sArg})
+  end,
+  report_close = function()
+    local tSession = Bridge.GetSession()
+    tSession.tReportInfo = nil
+    tSession.tReportResult = nil
+  end,
+  report_reset = function()
+    Bridge.GetSession().tReportResult = nil
+  end,
+  report_screenshot = function()
+    Bridge.SendCommand("report_screenshot")
+  end,
+  report_open = function()
+    Bridge.SendCommand("report_open")
+  end,
+  report_copy = function()
+    Bridge.SendCommand("report_copy")
+  end,
   dismiss_crash = function(_sArg)
     local tSession = Bridge.GetSession()
     local sFile = (type(_sArg) == "string" and _sArg ~= "") and _sArg or tSession.sRecentCrash
@@ -748,6 +783,8 @@ local BuildState = function()
     latestVersion = rawget(global, "__PZ2CoopAutotestState") == nil and tSession.sLatestVersion or nil,
     recentCrash = rawget(global, "__PZ2CoopAutotestState") == nil and tSession.sRecentCrash or nil,
     recentCrashSummary = rawget(global, "__PZ2CoopAutotestState") == nil and tSession.sRecentCrashSummary or nil,
+    reportInfo = tSession.tReportInfo,
+    reportResult = tSession.tReportResult,
     friendsAvailable = tSession.bFriendsAvailable,
     friends = tFriends,
     dev = (function()

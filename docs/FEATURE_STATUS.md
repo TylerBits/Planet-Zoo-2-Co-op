@@ -86,7 +86,7 @@ Single source of truth for feature verification status (auto-published to `docs/
 | Feature | State | % | Notes / Gaps |
 |---|---|---|---|
 | Radial Emote Wheel (`B` / `0x12 k="action"`) | Live 2-PC | **100%** | Verified on both screens (Social & Reactions active; Props hidden) |
-| Third-person explore on foot, animated avatars & overhead name tags (`AVA-03`, `AVA-08`, `AVA-04`, `AVA-05`, `FEAT-01`) | Live 2-PC / Partial | **88%** | Explore/clothing/`AVA-06` 2-PC; open bugs: `AVA-03`, `AVA-08`, `FEAT-01` |
+| Third-person explore on foot, animated avatars & overhead name tags (`AVA-03`, `AVA-08`, `AVA-04`, `AVA-05`, `FEAT-01`) | Live 2-PC / Partial | **88%** | Explore/clothing/`AVA-06` 2-PC; open bugs: `FEAT-01`; `AVA-03`/`AVA-08` fixed v0.6.2, pending 2-PC |
 | World interactions (photo boards, doors/gates) | Live Solo / Offline | **75%** | Doors, facility doors & vines solo PASS; needs 2-PC |
 | 4-seat Research Vehicles (`0x12`/`0x13`, `pz2coop.vehicles.lua`) | Live 2-PC / Partial | **85%** | `VEH-08`/`VEH-06`/`VEH-03` 2-PC; open bugs: `VEH-09`/`VEH-10`/`VEH-11`/`VEH-01`/`VEH-04` |
 | World seating (benches, picnic/restaurant tables, animal talk bleachers, chairs + NPC/player occupancy — `pz2coop.seats.lua`) | Live 2-PC / Partial | **80%** | NPC blocking & chair sit 2-PC; open bug: `AVA-07` stand/bench rubberband |
@@ -112,7 +112,7 @@ Single source of truth for feature verification status (auto-published to `docs/
 - **Release verification completeness:** ~70–75%
 
 ### Remaining Milestones
-1. **Finish remaining v0.6.1 fix pack (`docs/plans/v0.6.1_fixes/README.md`):** Resolve open bugs in [BUGS.md](BUGS.md) (`VEH-09`/`10`/`11`, `AVA-03`/`08`/`07`, `FEAT-01`, `ANI-06`, `SIM-04`/`05`).
+1. **Finish remaining v0.6.1 fix pack (`docs/plans/v0.6.1_fixes/README.md`):** Resolve open bugs in [BUGS.md](BUGS.md) (`VEH-09`/`10`/`11`, `AVA-07`, `FEAT-01`, `ANI-06`, `SIM-04`/`05`).
 2. **2-PC verification & cold release gate:** Confirm [PENDING_2PC.md](PENDING_2PC.md) items and [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) between two real Steam PCs, pass all required live plans cold (`verify_gate.py`), then build `dist/PZ2Coop.zip`.
 3. **Nexus pre-publish review (~1–3 days wall-clock):** VirusTotal scan, public GitHub repo, hidden Nexus upload, and `support@nexusmods.com` proxy-DLL approval.
 4. **Post-1.0:** 3–4 player cap, held props, `VEH-07`/`VEH-12`, Conservation Credits (if API found), native IK head/foot.

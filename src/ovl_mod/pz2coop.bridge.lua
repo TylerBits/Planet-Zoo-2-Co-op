@@ -45,7 +45,7 @@ local c_nLoopLimit = 200
 local c_nPlayerList, c_nSaveBegin, c_nSaveLoading = 0x04, 0x05, 0x06
 local c_nHandshakeHello, c_nSaveChunkData, c_nSaveLoadCommit, c_nCursor, c_nLedgerSync, c_nPresenceAvatar, c_nVehiclePose =
   0x01, 0x02, 0x03, 0x10, 0x11, 0x12, 0x13
-local c_sModVersion = "0.6.2"
+local c_sModVersion = "0.6.3"
 -- Offline/local park modes supported in co-op. Franchise is strictly excluded (CLAUDE.md rules 6 & 8).
 local c_tAllowedModes = {
   Sandbox = true,
@@ -240,7 +240,7 @@ Bridge.SendCommand = function(_sCmd, _tExtra)
   Queue(Encode(tMsg))
 end
 
--- Lua's only log channel in retail: lands in <game>/PZ2Coop/diag.log as "lua: ...".
+-- Lua's only log channel in retail: lands in <game>/Win64/ovldata/PZ2Coop/logs/diag.log as "lua: ...".
 Bridge.Log = function(_sMessage)
   Bridge.SendCommand("diag", {msg = (string.gsub(tostring(_sMessage), "[\"\\]", "'"))})
 end
@@ -1406,6 +1406,19 @@ local TrackSession = function(_tEvent)
   elseif sEvent == "update" then
     -- Newest released version from latest.json (version.dll update_check.cpp); "" = check failed.
     tSession.sLatestVersion = type(_tEvent.latest) == "string" and _tEvent.latest or ""
+  elseif sEvent == "report_info" then
+    -- Issue Reporter data (version.dll bug_report.cpp): log size, newest crash log, recent screenshots + thumbnails.
+    tSession.tReportInfo = {
+      logsKb = tonumber(_tEvent.logs_kb) or 0,
+      crash = type(_tEvent.crash) == "string" and _tEvent.crash or "",
+      shots = type(_tEvent.shots) == "table" and _tEvent.shots or {},
+    }
+  elseif sEvent == "report_result" then
+    tSession.tReportResult = {
+      ok = _tEvent.ok == true,
+      url = type(_tEvent.url) == "string" and _tEvent.url or "",
+      error = type(_tEvent.error) == "string" and _tEvent.error or "",
+    }
   elseif sEvent == "friends" then
     tSession.bFriendsAvailable = _tEvent.available == true
     tSession.tFriends = type(_tEvent.list) == "table" and _tEvent.list or {}

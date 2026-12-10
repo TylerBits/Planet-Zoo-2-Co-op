@@ -524,6 +524,21 @@ void setCrashContextLuaError(std::string_view error) {
     }
 }
 
+CrashReportInput currentCrashContext() {
+    CrashReportInput out;
+    if (acquireSpin(g_ctx.lock)) {
+        out.modVersion = g_ctx.modVersion;
+        out.gameMode = g_ctx.gameMode;
+        out.scenario = g_ctx.scenario;
+        out.coopRole = g_ctx.coopRole;
+        out.peerCount = g_ctx.peerCount;
+        out.activeTool = g_ctx.activeTool;
+        out.lastLuaError = g_ctx.lastLuaError;
+        releaseSpin(g_ctx.lock);
+    }
+    return out;
+}
+
 std::string scrubSensitiveText(std::string_view text, std::string_view userName, std::string_view computerName,
                                bool maskSteamIds) {
     std::string out;

@@ -23,8 +23,38 @@ local H = require("PZ2Coop.AT_Helpers")
 local Plan = module(...)
 
 Plan.Register = function(ctx)
-  local s, Log, Record, SetStage = ctx.s, ctx.Log, ctx.Record, ctx.SetStage
+  local s, Log, Record = ctx.s, ctx.Log, ctx.Record
   local RaycastGroundY = H.RaycastGroundY
+  -- --case <name>: vc_setup, then only that group of stages, then vc_cleanup (+ vc_speed only in case speed).
+  local c_tCaseStart = {seats = "vc_driver", exit = "vc_camera", outpost = "vc_multi", speed = "vc_drift_cam", rail = "vc_rail"}
+  local c_tStageCase = {vc_driver = "seats", vc_seated = "seats", vc_many = "seats", vc_lights = "seats",
+    vc_camera = "exit", vc_exit = "exit", vc_multi = "outpost", vc_solo_dup = "outpost", vc_park = "outpost",
+    vc_place = "outpost", vc_outpost_raw = "outpost", vc_drift_cam = "speed", vc_speed = "speed", vc_rail = "rail"}
+  local SetStage = function(_sStage)
+    local sCase = c_tStageCase[_sStage]
+    local vc = s.vc
+    if s.sCase ~= nil and sCase ~= nil and sCase ~= s.sCase and vc ~= nil then
+      if not vc.bCaseStarted then
+        vc.bCaseStarted = true
+        if c_tCaseStart[s.sCase] == nil then
+          Record("case_filter", false, "vehicle_coop has no case named " .. s.sCase)
+        end
+        _sStage = c_tCaseStart[s.sCase] or "vc_cleanup"
+        if _sStage == "vc_multi" and vc.nVeh ~= nil then
+          -- The full run reaches vc_multi on foot (vc_exit); start the outpost case the same way.
+          pcall(function()
+            local v = api.world.GetWorldAPIs().transform:CalculateWorldTransform(vc.nVeh):GetPos()
+            local x, y, z = v:GetX(), v:GetY(), v:GetZ()
+            require("Editors.Shared.BaseUIMode").SetNewMode("WalkingCamera", {
+              vStartingPos = require("Vector3"):new(x + 2.5, y + 1.6, z), vStartingYPR = require("Vector3"):new(0, 0, 0)})
+          end)
+        end
+      else
+        _sStage = vc.bCleaned and "cleanup" or "vc_cleanup"
+      end
+    end
+    return ctx.SetStage(_sStage)
+  end
 
   local c_nPosePacket = 0x13
   local c_nEventPacket = 0x12
@@ -89,6 +119,70 @@ Plan.Register = function(ctx)
 
   local EndsWith = function(_s, _sSuffix)
     return type(_s) == "string" and string.sub(_s, -#_sSuffix) == _sSuffix
+  end
+
+  -- A remote player's seat event as the network delivers it (loopback ignores echoed seat packets by design).
+  local SendSeatNonLoopback = function(_nSlot, _nSeat, _sVid, _tExtra)
+    local tData = {k = "vehicle", op = "seat", seat = _nSeat, vid = _sVid}
+    for k, v in pairs(_tExtra or {}) do
+      tData[k] = v
+    end
+    local fnOrig = Bridge.IsLoopback
+    Bridge.IsLoopback = function() return false end
+    pcall(Vehicles().OnPacket, {nType = c_nEventPacket, nSender = _nSlot, tData = tData})
+    Bridge.IsLoopback = fnOrig
+  end
+
+  -- VEH-10: every vehicle entity in the park (FirstPersonInteraction list + registry), grouped by its owning
+  -- VehicleSpawnPoint. Exactly one per spawn point is right; two at one spawn point is the outpost duplication.
+  local OutpostCensus = function()
+    local tWorld = api.world.GetWorldAPIs()
+    local tVehs = {}
+    local fpi = tWorld.FirstPersonInteraction
+    if fpi ~= nil and type(fpi.tEntities) == "table" then
+      for nEnt, tInfo in pairs(fpi.tEntities) do
+        if type(tInfo) == "table" and tInfo.sType == "Vehicle" then
+          tVehs[tInfo.nParentEntityID or nEnt] = true
+        end
+      end
+    end
+    for _, t in pairs(Vehicles().GetVehicles()) do
+      if t.nVehicle ~= nil then
+        tVehs[t.nVehicle] = true
+      end
+    end
+    local tBySp, nSpawns, nVehs, nWorst, tDup = {}, 0, 0, 0, {}
+    for nVeh in pairs(tVehs) do
+      local nSp = nil
+      pcall(function()
+        if tWorld.transform:HasTransform(nVeh) == true then
+          nSp = tWorld.vehicles:GetSpawnPoint(nVeh)
+          if nSp ~= nil and tWorld.transform:HasTransform(nSp) ~= true then
+            nSp = nil
+          end
+        end
+      end)
+      if nSp ~= nil then
+        nVehs = nVehs + 1
+        if tBySp[nSp] == nil then
+          nSpawns = nSpawns + 1
+          tBySp[nSp] = {}
+        end
+        table.insert(tBySp[nSp], nVeh)
+        nWorst = math.max(nWorst, #tBySp[nSp])
+      end
+    end
+    for nSp, t in pairs(tBySp) do
+      if #t > 1 then
+        local x, y, z = -1, -1, -1
+        pcall(function()
+          local v = tWorld.transform:CalculateWorldTransform(nSp):GetPos()
+          x, y, z = v:GetX(), v:GetY(), v:GetZ()
+        end)
+        tDup[#tDup + 1] = string.format("sp%s(%.0f,%.0f,%.0f)=%d", tostring(nSp), x, y, z, #t)
+      end
+    end
+    return nSpawns, nVehs, nWorst, table.concat(tDup, " ")
   end
 
   local StepSetup = function()
@@ -601,14 +695,8 @@ Plan.Register = function(ctx)
     local tM = vc.tMulti
     if tM == nil or tM.v1 == nil or tM.v2 == nil then
       Record("veh_solo_driver_no_dup", false, "skipped: multi-outpost vehicles unavailable")
-      SetStage("vc_place")
+      SetStage("vc_park")
       return
-    end
-    local SendSeatNonLoopback = function(_nSlot, _nSeat, _sVid)
-      local fnOrig = Bridge.IsLoopback
-      Bridge.IsLoopback = function() return false end
-      pcall(V.OnPacket, {nType = c_nEventPacket, nSender = _nSlot, tData = {k = "vehicle", op = "seat", seat = _nSeat, vid = _sVid}})
-      Bridge.IsLoopback = fnOrig
     end
     local sd = vc.tSoloDup
     if sd == nil then
@@ -674,6 +762,70 @@ Plan.Register = function(ctx)
         string.format("rig=%s bodyHidden=%s visCount=%s offsetMoved=%.2fm v2Moved=%.2fm restoredOnExit=%s",
           tostring(sd.bRigReady), tostring(sd.bBodyHidden), tostring(sd.nVisCount),
           sd.nMoved1 or -1, sd.nMoved2 or -1, tostring(bRestored)))
+      V.OnPeerDisconnected(1)
+      SetStage("vc_park")
+    end
+  end
+
+  -- VEH-09: the friend drives outpost vehicle 1 about 8 m away and exits (seat = 0 carrying the final parked pose, as
+  -- DriveVehicleUIMode.TransitionOut sends it). With no more poses arriving, the vehicle must stay parked there on
+  -- our screen for 6 s, never snapping back to its outpost's VehicleSpawnPoint (2-PC: it did on the guest).
+  local c_nParkDist = 8.0
+  local StepPark = function()
+    local vc = s.vc
+    local V = Vehicles()
+    local tM = vc.tMulti
+    if tM == nil or tM.v1 == nil or tM.v1.nVehicle == nil then
+      Record("veh_remote_exit_parks", false, "skipped: no outpost vehicle")
+      SetStage("vc_place")
+      return
+    end
+    local tRec = tM.v1
+    local pk = vc.tPark
+    if pk == nil then
+      pk = {sPhase = "drive", nAt = s.nStageTime, nMaxErr = 0, nMaxSpDist = 0}
+      pk.x0, pk.y0, pk.z0, pk.yaw0 = VehPose(tRec.nVehicle)
+      pk.sx, pk.sz = tRec.sx or pk.x0, tRec.sz or pk.z0
+      vc.tPark = pk
+      SendSeatNonLoopback(1, 1, tRec.sVid)
+      Log(string.format("vc_park: friend drives %s from (%.1f,%.1f)", tostring(tRec.sVid), pk.x0, pk.z0))
+      return
+    end
+    local nT = s.nStageTime - pk.nAt
+    if pk.sPhase == "drive" then
+      local nStep = math.min(c_nParkDist, nT * 4.0)
+      local x = pk.x0 + math.sin(pk.yaw0) * nStep
+      local z = pk.z0 + math.cos(pk.yaw0) * nStep
+      local y = RaycastGroundY(x, z, pk.y0) or pk.y0
+      V.OnPacket({nType = c_nPosePacket, nSender = 1, tData = {k = "vpose", vid = tRec.sVid, x = x, y = y, z = z,
+        yaw = pk.yaw0, pitch = 0, roll = 0, spd = (nStep < c_nParkDist) and 4.0 or 0, steer = 0}})
+      pk.px, pk.py, pk.pz = x, y, z
+      if nT >= c_nParkDist / 4.0 + 0.3 then
+        -- The driver's exit: the seat release carries the final parked transform (cm / milli-rad).
+        SendSeatNonLoopback(1, 0, tRec.sVid, {px = math.floor(x * 100 + 0.5), py = math.floor(y * 100 + 0.5),
+          pz = math.floor(z * 100 + 0.5), pyaw = math.floor(pk.yaw0 * 1000 + 0.5), ppitch = 0, proll = 0})
+        pk.bSeatFreed = tRec.tSeats[1] == nil
+        pk.sPhase, pk.nAt = "hold", s.nStageTime
+      end
+      return
+    end
+    local x, _, z = VehPose(tRec.nVehicle)
+    if x ~= nil and nT >= 0.3 then
+      local nErr = math.sqrt((x - pk.px) ^ 2 + (z - pk.pz) ^ 2)
+      if nErr > pk.nMaxErr then
+        pk.nMaxErr = nErr
+        pk.nMaxErrAt = nT
+        pk.nSpDistAtMax = math.sqrt((x - pk.sx) ^ 2 + (z - pk.sz) ^ 2)
+      end
+      pk.nEndErr = nErr
+    end
+    if nT >= 6.0 then
+      local bOk = pk.bSeatFreed == true and pk.nMaxErr < 0.5 and (pk.nEndErr or 99) < 0.5
+      Record("veh_remote_exit_parks", bOk, string.format(
+        "seatFreed=%s parkedAt=(%.1f,%.1f) %.1fm from spawn: maxErr=%.2fm at t=%.1fs (spawnDist there %.1fm) endErr=%.2fm " ..
+        "over 6 s (want < 0.5)", tostring(pk.bSeatFreed), pk.px or -1, pk.pz or -1,
+        math.sqrt(((pk.px or 0) - pk.sx) ^ 2 + ((pk.pz or 0) - pk.sz) ^ 2), pk.nMaxErr, pk.nMaxErrAt or -1,
+        pk.nSpDistAtMax or -1, pk.nEndErr or -1))
       V.OnPeerDisconnected(1)
       SetStage("vc_place")
     end
@@ -835,6 +987,12 @@ Plan.Register = function(ctx)
         string.format("committed=%s liveNewVehicles=%d (want true, 1; refusal reasons in diag.log)", tostring(r.bCan), nNew))
       Record("veh_no_preview_vid", r.sPhase == "done" and nPrev == 0,
         string.format("vids registered while only the preview stood=%d (want 0) phase=%s", nPrev, tostring(r.sPhase)))
+      -- VEH-10: after the outposts placed by this plan (two in vc_multi, vc_place's rotated one and this one, with
+      -- outpost vehicle 1 left parked away from its outpost by vc_park), every outpost holds exactly one vehicle.
+      local nSpawns, nVehs, nWorst, sDup = OutpostCensus()
+      Record("veh_one_per_outpost", nSpawns >= 2 and nWorst == 1 and nVehs == nSpawns,
+        string.format("spawnPoints=%d vehicles=%d mostAtOneSpawn=%d (want 1) %s", nSpawns, nVehs, nWorst,
+          sDup ~= "" and ("dup: " .. sDup) or ""))
       SetStage("vc_drift_cam")
     end
   end
@@ -946,7 +1104,7 @@ Plan.Register = function(ctx)
         string.format("wrapped=%s maxCamDist=%.2fm(<=7.2) maxVel=(%.1f,%.1f) yawLag=%.2frad 1P=%s 3P=%s",
           tostring(bWrapped), dc.nMaxCamDist, dc.nMaxVelX, dc.nMaxVelZ, dc.nYawLag or -1,
           tostring(dc.bSaw1P), tostring(bSaw3P)))
-      SetStage("vc_cleanup")
+      SetStage("vc_rail")
     end
   end
 
@@ -1163,6 +1321,116 @@ Plan.Register = function(ctx)
     end
   end
 
+  local StepRail = function()
+    local tWorld = api.world.GetWorldAPIs()
+    local Vector3 = require("Vector3")
+    local Quaternion = require("Quaternion")
+    local TransformQ = require("TransformQ")
+    local BaseUIMode = require("Editors.Shared.BaseUIMode")
+    local Vehicles = require("PZ2Coop.Vehicles")
+    local Presence = require("PZ2Coop.Presence")
+    local vc = s.vc
+    vc.rl = vc.rl or {sPhase = "spawn", nAt = s.nStageTime}
+    local rl = vc.rl
+    local nT = s.nStageTime - rl.nAt
+    if rl.sPhase == "spawn" then
+      if rl.nVeh == nil then
+        local ph = api.physics
+        local nPhys = api.entity.FindEntityByName("MainPhysicsWorld")
+        local nSolid = 0
+        for _, k in ipairs(c_tSolidFlags) do nSolid = nSolid | (ph[k] or 0) end
+        local tP = Presence.GetClosedRailingPieces(-471.0, 24.38, -4.0, 20.0, {})
+        local best = nil
+        for _, p in pairs(tP or {}) do
+          -- Try both normals perpendicular to the railing segment (yaw = atan(dx, dz), so normal = (cos(yaw), -sin(yaw)))
+          local nx0, nz0 = math.cos(p.yaw), -math.sin(p.yaw)
+          for _, sign in ipairs({1, -1}) do
+            local dx, dz = nx0 * sign, nz0 * sign -- travel direction TOWARD the railing
+            local sx, sz = p.x - dx * 7.0, p.z - dz * 7.0
+            local sy = RaycastGroundY(sx, sz, p.y)
+            local my = RaycastGroundY(p.x - dx * 3.5, p.z - dz * 3.5, p.y)
+            if sy ~= nil and my ~= nil and math.abs(sy - p.y) < 0.5 and math.abs(my - p.y) < 0.5 then
+              local bS, tH = pcall(ph.SphereSweep, nPhys, Vector3:new(sx, sy + 0.9, sz),
+                Vector3:new(p.x - dx * 0.5, p.y + 0.9, p.z - dz * 0.5), 1.3, nSolid, 4)
+              if bS and (type(tH) ~= "table" or tH[1] == nil) then
+                best = {sx = sx, sy = sy, sz = sz, rx = p.x, ry = p.y, rz = p.z, dx = dx, dz = dz, yaw = math.atan(dx, dz)}
+                break
+              end
+            end
+          end
+          if best ~= nil then break end
+        end
+        if best == nil then
+          Record("veh_path_railing", false, "no railing piece with clear 7 m run-up")
+          SetStage("vc_cleanup")
+          return
+        end
+        rl.best = best
+        local bOk, nV = pcall(api.entity.InstantiatePrefab, "VEH_Staff_Buggy", "AutotestRailBuggy", nil,
+          TransformQ.FromOrPos(Quaternion.FromYawPitchRoll(Vector3:new(best.yaw, 0, 0)), Vector3:new(best.sx, best.sy + 0.25, best.sz)),
+          api.entity.NullEntityID, true, {})
+        rl.nVeh = bOk and nV or nil
+        Log(string.format("vc_rail: spawned buggy=%s at (%.1f,%.2f,%.1f) -> rail (%.1f,%.2f,%.1f) dir=(%.2f,%.2f)",
+          tostring(rl.nVeh), best.sx, best.sy, best.sz, best.rx, best.ry, best.rz, best.dx, best.dz))
+        return
+      end
+      if tWorld.transform:HasTransform(rl.nVeh) and nT >= 0.5 then
+        BaseUIMode.SetNewMode("DriveVehicle", {nVehicle = rl.nVeh, bThirdPersonCamera = true})
+        rl.sPhase, rl.nAt = "enter", s.nStageTime
+      elseif nT >= 10.0 then
+        Record("veh_path_railing", false, "buggy never got a transform")
+        SetStage("vc_cleanup")
+      end
+      return
+    end
+    if rl.sPhase == "enter" then
+      if nT >= 0.8 then
+        local vst = Vehicles.GetState()
+        local nBodies = 0
+        for _ in pairs(vst.tRailBodies or {}) do nBodies = nBodies + 1 end
+        rl.nBodies0 = nBodies
+        Log(string.format("vc_rail: entering drive seat=%s veh=%s railBodies=%d ghost=%s",
+          tostring(vst.nLocalSeat), tostring(vst.nVehicle), nBodies, tostring(vst.bVehPortalGhost)))
+        Bridge.SendCommand("autotest_drive", {on = "1"})
+        Bridge.SendCommand("autotest_drive", {on = "0"})
+        Bridge.SendCommand("autotest_drive", {on = "1"})
+        rl.sPhase, rl.nAt, rl.maxAlong, rl.maxSpd, rl.bGhost = "drive", s.nStageTime, -999, 0, false
+      end
+      return
+    end
+    if rl.sPhase == "drive" then
+      local tr = tWorld.transform:CalculateWorldTransform(rl.nVeh)
+      local vst = Vehicles.GetState()
+      local b = rl.best
+      if tr ~= nil then
+        local p = tr:GetPos()
+        -- Signed distance past the railing plane along travel direction (starts at -7.0, rail is at 0.0)
+        local nAlong = (p:GetX() - b.rx) * b.dx + (p:GetZ() - b.rz) * b.dz
+        local spd = tWorld.vehicles:GetVehicleSpeed(rl.nVeh) or 0
+        if nAlong > rl.maxAlong then rl.maxAlong = nAlong end
+        if spd > rl.maxSpd then rl.maxSpd = spd end
+        if vst.bVehPortalGhost then rl.bGhost = true end
+      end
+      if nT >= 3.0 then
+        Bridge.SendCommand("autotest_drive", {on = "0"})
+        local nBodies = 0
+        for _ in pairs(vst.tRailBodies or {}) do nBodies = nBodies + 1 end
+        local bReached = rl.maxAlong >= -3.5
+        local bStopped = rl.maxAlong <= 0.2
+        Record("veh_path_railing", rl.maxSpd > 1.0 and bReached and bStopped,
+          string.format("bodies0=%d bodies=%d maxAlong=%.2f (rail=0.0, start=-7.0) maxSpd=%.2f ghost=%s",
+            rl.nBodies0 or 0, nBodies, rl.maxAlong, rl.maxSpd, tostring(rl.bGhost)))
+        pcall(BaseUIMode.SetNewMode, "Select")
+        rl.sPhase, rl.nAt = "exit", s.nStageTime
+      end
+      return
+    end
+    if nT >= 0.5 then
+      if rl.nVeh ~= nil then pcall(api.entity.DestroyEntity, rl.nVeh) end
+      SetStage("vc_cleanup")
+    end
+  end
+
   return {
     vc_setup = StepSetup,
     vc_driver = StepDriver,
@@ -1173,6 +1441,7 @@ Plan.Register = function(ctx)
     vc_exit = StepExit,
     vc_multi = StepMulti,
     vc_solo_dup = StepSoloDup,
+    vc_park = StepPark,
     vc_place = StepPlace,
     vc_outpost_raw = StepOutpostRaw,
     vc_drift_cam = StepDriftCam,
@@ -1180,5 +1449,6 @@ Plan.Register = function(ctx)
     vc_speed = StepSpeed,
     vc_guest = StepGuest,
     vc_guest_only = StepGuestOnly,
+    vc_rail = StepRail,
   }
 end

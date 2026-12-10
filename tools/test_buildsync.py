@@ -860,6 +860,98 @@ BaseEditMode.SetNewMode("Select")
 for _ = 1, 20 do BuildSync.Update(0.1, true) end
 assert(created ~= nil and created.name == "Fern_Concurrent", "BLD-14b: deferred remote decoration did not apply after local brush ended")
 
+-- P0 crash 1 (Host AV +0x7042DFE): MultiFeatureMove drops its preview between frames; the wait flags cleared and a
+-- remote delete ran at once while the move tool still held the group. It must wait out a post-preview cooldown.
+for _ = 1, 20 do BuildSync.Update(0.1, true) end
+parts[6101] = {name = "pl_crate_mfm", pos = vec(120, 0, 120)}
+BaseEditMode.SetNewMode("MultiFeatureMove")
+previewing = true
+BuildSync.Update(0.1, true)
+local nDesMfm = #destroyed
+BuildSync.OnPacket({nType = 0x21, tData = {k = "p", n = "pl_crate_mfm", h = 0, x = 12000, y = 0, z = 12000, r = 250}})
+BuildSync.Update(0.1, true)
+assert(#destroyed == nDesMfm, "P0-1: remote delete ran during the MultiFeatureMove preview")
+previewing = false -- "player is moving objects" / "previewing a change" drop while the tool is still open
+for _ = 1, 3 do BuildSync.Update(0.1, true) end
+assert(#destroyed == nDesMfm, "P0-1: remote delete ran right after the MultiFeatureMove preview dropped")
+for _ = 1, 20 do BuildSync.Update(0.1, true) end
+assert(#destroyed == nDesMfm + 1 and destroyed[#destroyed] == 6101,
+  "P0-1: remote delete never ran after the move cooldown:\n" .. table.concat(log, "\n"))
+BaseEditMode.SetNewMode("Select")
+for _ = 1, 20 do BuildSync.Update(0.1, true) end
+
+-- P0 crash 2 (Client AV +0x1B1A5C3): a local commit message (part 2537) cleared the wait flags before its settle; a
+-- remote path region apply started, and the local settle fired mid-apply. Remote jobs wait for the settle, and no
+-- settle runs while a remote job is in flight.
+local nSettles = 0
+BuildSync.SetSettleListener(function() nSettles = nSettles + 1 end)
+parts[2537] = {name = "pl_path_post", pos = vec(130, 0, 130)}
+BuildSync.HoldSettle(0.35)
+receivers.MsgType_PlacementPartCommittedMessage({{nPlacementPartID = 2537}})
+local tRun = {}
+BuildSync.QueueRemote(function()
+  tRun.nStartSettles = nSettles
+  Bridge.EndApply() -- the editor route drops the guard mid-job (Yielding_ModeOperation)
+  receivers.MsgType_PlacementPartCommittedMessage({{nPlacementPartID = 2537}})
+  for _ = 1, 3 do coroutine.yield() end
+  tRun.nEndSettles = nSettles
+  Bridge.BeginApply()
+end, false, true, nil)
+for _ = 1, 3 do BuildSync.Update(0.1, true) end
+assert(tRun.nStartSettles == nil, "P0-2: remote job started while the local commit settle was pending")
+for _ = 1, 10 do BuildSync.Update(0.1, true) end
+assert(tRun.nStartSettles ~= nil and tRun.nStartSettles >= 1, "P0-2: remote job ran before the local settle")
+assert(tRun.nEndSettles == tRun.nStartSettles, "P0-2: a local settle fired mid remote apply")
+for _ = 1, 10 do BuildSync.Update(0.1, true) end
+assert(nSettles > tRun.nEndSettles, "P0-2: the deferred local settle never ran after the remote job")
+-- a local blueprint save queued behind a remote job runs first; a pending RegionSync capture holds remote jobs
+local tOrder = {}
+BuildSync.QueueRemote(function() table.insert(tOrder, "remote") end, false, true, nil)
+BuildSync.QueueJob(function() table.insert(tOrder, "save") end, true)
+for _ = 1, 5 do BuildSync.Update(0.1, true) end
+assert(tOrder[1] == "save" and tOrder[2] == "remote", "P0-2: remote job overtook a pending blueprint save: " ..
+  table.concat(tOrder, ","))
+local bCapture = true
+BuildSync.SetLocalPendingCheck(function() return bCapture end)
+local bRan = false
+BuildSync.QueueRemote(function() bRan = true end, false, true, nil)
+for _ = 1, 10 do BuildSync.Update(0.1, true) end
+assert(not bRan and has("remote action waits: local commit settle or blueprint save"),
+  "P0-2: remote job ran while a path/fence capture was pending")
+bCapture = false
+for _ = 1, 3 do BuildSync.Update(0.1, true) end
+assert(bRan, "P0-2: remote job never ran after the capture finished")
+-- deadlock fallback: a capture that never finishes holds a remote job only for a bounded time
+bCapture, bRan = true, false
+BuildSync.QueueRemote(function() bRan = true end, false, true, nil)
+for _ = 1, 100 do BuildSync.Update(0.1, true) end
+assert(not bRan, "P0-2: settle gate timed out too early")
+for _ = 1, 150 do BuildSync.Update(0.1, true) end
+assert(bRan and has("wait timed out"), "P0-2: settle gate has no deadlock fallback")
+BuildSync.SetLocalPendingCheck(nil)
+BuildSync.SetSettleListener(nil)
+
+-- P0 crash 3 (Host, no log): a remote delete/place and its undo ClearHistory ran during the Host's Terrain paint stroke.
+local bStroke = false
+local nClears = 0
+getmetatable(api.undo).__index.ClearHistory = function() nClears = nClears + 1 end
+BuildSync.SetExternalBusyCheck(function() return bStroke end)
+BaseEditMode.SetNewMode("Terrain")
+parts[6202] = {name = "pl_crate_terrain", pos = vec(140, 0, 140)}
+bStroke = true
+local nDesT = #destroyed
+BuildSync.OnPacket({nType = 0x21, tData = {k = "p", n = "pl_crate_terrain", h = 0, x = 14000, y = 0, z = 14000, r = 250}})
+for _ = 1, 10 do BuildSync.Update(0.1, true) end
+assert(#destroyed == nDesT, "P0-3: remote delete ran during the local terrain stroke")
+BuildSync.ClearUndoHistory()
+assert(nClears == 0, "P0-3: undo history cleared during the local terrain stroke")
+bStroke = false
+for _ = 1, 20 do BuildSync.Update(0.1, true) end
+assert(#destroyed == nDesT + 1 and destroyed[#destroyed] == 6202, "P0-3: remote delete never ran after the stroke")
+assert(nClears >= 2, "P0-3: deferred undo history clear never ran (" .. nClears .. ")")
+BuildSync.SetExternalBusyCheck(nil)
+BaseEditMode.SetNewMode("Select")
+
 assert(not has("job failed"), "a job failed:\n" .. table.concat(log, "\n"))
 return "ok: " .. BuildSync.Summary()
 """

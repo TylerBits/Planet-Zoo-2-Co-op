@@ -1067,8 +1067,61 @@ do
     "sweep runs 3 m behind to 3 m + 0.15 s ahead")
   solidHits = {{nEntityID = 900}, {nEntityID = 77}}
   assert(Vehicles.IsNpcPassThrough(p, 1, 0, 0, 0, 1, 0, 10) == false, "a wall in the path keeps the chassis solid")
+  -- Even when the forward sweep is clear, a nearby path railing (<= 2.5 m) keeps chassis solid while passing guests.
+  solidHits = {{nEntityID = 900}}
+  vst.tRailPos = {rail1 = {x = 0, y = 0, z = 1.8}}
+  assert(Vehicles.IsNpcPassThrough(p, 1, 0, 0, 0, 1, 0, 10) == false,
+    "path railing within 2.5 m must keep chassis solid even with a guest near")
+  vst.tRailPos = {rail1 = {x = 0, y = 0, z = 4.0}}
+  assert(Vehicles.IsNpcPassThrough(p, 1, 0, 0, 0, 1, 0, 10) == true,
+    "distant path railing (> 2.5 m) still lets car pass a guest")
+  vst.tRailPos = nil
   npcBodies, solidHits, p.SphereSweep = {}, {}, nil
   vst.nVehPhysEnt = savedPhys
+end
+
+-- Guest (client role) driving on a fenced path: spawns railing colliders even if GetParkBoundary errors, tight lateral
+-- clearance (1.3 m) spawns colliders on 4 m paths, and tRailOpen cache expires after 2 s for live path edits.
+do
+  local vst = Vehicles.GetState()
+  local savedSeat, savedVeh, savedGet, savedRole = vst.nLocalSeat, vst.nVehicle, Presence.GetClosedRailingPieces, role
+  local savedPark = api.world.GetWorldAPIs().park
+  role = "client"
+  local vPos = api.world.GetWorldAPIs().transform:CalculateWorldTransform(vehId):GetPos()
+  local px, py, pz = vPos:GetX(), vPos:GetY(), vPos:GetZ()
+  local tPieces = {
+    inside = {x = px + 0.5, y = py, z = pz + 0.5, yaw = 0},
+    side4m = {x = px + 1.3, y = py, z = pz, yaw = 0},
+  }
+  local nOpenClears = 0
+  Presence.GetClosedRailingPieces = function(_, _, _, _, tOpen)
+    if next(tOpen) == nil then nOpenClears = nOpenClears + 1 end
+    tOpen["stale_join"] = true
+    return tPieces
+  end
+  api.world.GetWorldAPIs().park = {GetParkBoundary = function() error("boundary unavailable") end}
+  local Count = function(sName)
+    local n = 0
+    for _, c in ipairs(calls) do
+      if c.name == sName and (sName ~= "InstantiatePrefab" or c.args[1] == "PZ2CoopRailCollider") then n = n + 1 end
+    end
+    return n
+  end
+  vst.nLocalSeat, vst.nVehicle, vst.tRailBodies, vst.tRailPos, vst.tRailOpen, vst.nRailTimer, vst.nRailOpenAge =
+    1, vehId, nil, nil, nil, nil, nil
+  calls = {}
+  Vehicles.Update(0.3, true)
+  assert(Count("InstantiatePrefab") == 2,
+    "client driver must spawn side 4 m path railing even if park boundary throws, got " .. Count("InstantiatePrefab"))
+  assert(vst.tRailPos ~= nil and vst.tRailPos.side4m ~= nil, "active railing position tracked for IsNpcPassThrough")
+  -- Advance 8 x 0.3 s (= 2.4 s > 2.0 s TTL) and verify tRailOpen is refreshed.
+  for _ = 1, 8 do Vehicles.Update(0.3, true) end
+  assert(nOpenClears >= 2, "tRailOpen must expire periodically while driving so live path edits get colliders")
+  vst.nLocalSeat = nil
+  Vehicles.Update(0.05, true)
+  assert(vst.tRailBodies == nil and vst.tRailPos == nil, "exiting driver seat clears rail bodies and positions")
+  api.world.GetWorldAPIs().park = savedPark
+  role, vst.nLocalSeat, vst.nVehicle, Presence.GetClosedRailingPieces = savedRole, savedSeat, savedVeh, savedGet
 end
 
 -- Phase 2C: VEH-05 (slight outpost offset, moved outpost re-key, pending seat replay, multi-outpost non-crosstalk)

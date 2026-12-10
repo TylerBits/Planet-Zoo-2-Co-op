@@ -3,7 +3,7 @@ window.STATUS={
  "code": "90–95",
  "ver": "70–75",
  "milestones": [
-  "Finish remaining v0.6.1 fix pack (docs/plans/v0.6.1_fixes/README.md): Resolve open bugs in BUGS.md (VEH-09/10/11, AVA-03/08/07, FEAT-01, ANI-06, SIM-04/05).",
+  "Finish remaining v0.6.1 fix pack (docs/plans/v0.6.1_fixes/README.md): Resolve open bugs in BUGS.md (VEH-09/10/11, AVA-07, FEAT-01, ANI-06, SIM-04/05).",
   "2-PC verification & cold release gate: Confirm PENDING_2PC.md items and RELEASE_CHECKLIST.md between two real Steam PCs, pass all required live plans cold (verify_gate.py), then build dist/PZ2Coop.zip.",
   "Nexus pre-publish review (~1–3 days wall-clock): VirusTotal scan, public GitHub repo, hidden Nexus upload, and support@nexusmods.com proxy-DLL approval.",
   "Post-1.0: 3–4 player cap, held props, VEH-07/VEH-12, Conservation Credits (if API found), native IK head/foot."
@@ -758,14 +758,15 @@ window.STATUS={
      "state": "Live 2-PC / Partial",
      "kind": "o",
      "pct": 88,
-     "note": "Explore/clothing/AVA-06 2-PC; open bugs: AVA-03, AVA-08, FEAT-01",
+     "note": "Explore/clothing/AVA-06 2-PC; open bugs: FEAT-01; AVA-03/AVA-08 fixed v0.6.2, pending 2-PC",
      "done": [
       "Verified between two real Steam PCs.",
       "Explore/clothing/AVA-06 2-PC."
      ],
      "left": [
       "Not shipping in v1.0 as-is: blocked, planned or cut.",
-      "Open bugs: AVA-03, AVA-08, FEAT-01."
+      "Open bugs: FEAT-01.",
+      "AVA-03/AVA-08 fixed v0.6.2, pending 2-PC."
      ],
      "full": "Third-person explore on foot, animated avatars & overhead name tags (AVA-03, AVA-08, AVA-04, AVA-05, FEAT-01)",
      "fullstate": "Live 2-PC / Partial"

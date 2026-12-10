@@ -52,6 +52,8 @@ void setCrashContextMode(std::string_view mode, std::string_view scenario);
 void setCrashContextRole(std::string_view role, int peerCount);
 void setCrashContextTool(std::string_view tool);
 void setCrashContextLuaError(std::string_view error);
+// Snapshot of the context above (version, mode, scenario, role, peers, tool, last Lua error) for in-game reports.
+CrashReportInput currentCrashContext();
 
 // Pure helpers (unit-tested in selftest.cpp):
 // True for fatal crash codes handled by the Vectored Exception Handler (ignores benign C++/debug/guard exceptions).

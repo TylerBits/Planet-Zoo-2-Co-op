@@ -330,7 +330,7 @@ code → **inspect at runtime**). Sync-relevant types:
 | Game re-runs module files during boot (package cache resets): per-module state must live in `_G` | overlay load / hook install logged ~40× in the first second |
 | Frontier Lua TValue is **24 bytes** (stock 5.3: 16); integers, `//`, `%`, wrap-around multiply behave as stock 5.3 | mem bridge discovery + codec self-test |
 
-**Working transport:** a Lua integer table used as shared memory (`src/proxy_dll/mem_bridge.hpp`, `src/ovl_mod/pz2coop.bridge.lua`). Lua→DLL logging lands in `<game>/PZ2Coop/diag.log` as `lua: ...`. Useful JSON/UI helpers: `api.json.Stringify(t[, bPretty])` → `(bOK, sJson)`, `api.json.Parse(s)`, `api.json.GetArrayMetatable()`, and `api.ui2.RequestTriggerEvent / TriggerEventAtNextAdvance / RegisterForEvent / RequestRegisterForEvent`.
+**Working transport:** a Lua integer table used as shared memory (`src/proxy_dll/mem_bridge.hpp`, `src/ovl_mod/pz2coop.bridge.lua`). Lua→DLL logging lands in `<game>/Win64/ovldata/PZ2Coop/logs/diag.log` as `lua: ...`. Useful JSON/UI helpers: `api.json.Stringify(t[, bPretty])` → `(bOK, sJson)`, `api.json.Parse(s)`, `api.json.GetArrayMetatable()`, and `api.ui2.RequestTriggerEvent / TriggerEventAtNextAdvance / RegisterForEvent / RequestRegisterForEvent`.
 
 ## 11. Other useful verified APIs
 - `api.time`: `GetDeltaTime`, `GetDeltaTimeUnscaled`, `GetTotalTimeUnscaled`, `Pause`, `Unpause`, `SetTimeScaler`, `AcquireTimeScaler`.

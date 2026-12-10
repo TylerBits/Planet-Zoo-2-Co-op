@@ -15,8 +15,6 @@ Test rules: `AGENTS.md` rule 10. Active fix pack: [`docs/plans/v0.6.1_fixes/READ
 | **PHY-01** | **P1 High** | Fences have no collision in 2-PC (unreproduced solo `fw_wall_walk_block`) | `pz2coop.regionsync.lua` |
 | **VEH-07** | **P1 Limit** | No vehicle-to-vehicle collision (Cobra physics limitation; post-1.0 backlog) | `pz2coop.vehicles.lua`, `src/proxy_dll/vehicle_patch.cpp` |
 | **VEH-12** | **Backlog** | Vehicles cannot drive through aquarium guest gates (deferred post-release) | `pz2coop.vehicles.lua` |
-| **AVA-03** | **P2 UX** | Name tags inconsistently show for guests and host (`Bridge.lua:628` `Session` nil error) | `pz2coop.presence.lua`, `pz2coop.bridge.lua` · [`06_nametags_and_step_height.md`](plans/v0.6.1_fixes/06_nametags_and_step_height.md) |
-| **AVA-08** | **P2 UX** | Host cannot see guests' name tags (`Bridge.GetHostHideTags` calls nil `Session()` on 2-PC Host) | `pz2coop.bridge.lua`, `pz2coop.presence.lua` · [`06_nametags_and_step_height.md`](plans/v0.6.1_fixes/06_nametags_and_step_height.md) |
 | **AVA-07** | **P2 Polish** | Chair stand-up rubberbands; benches rubberband on both sitting and standing | `pz2coop.actions.lua`, `pz2coop.seats.lua`, `pz2coop.presence.lua` · [`07_seating_chairs_and_benches.md`](plans/v0.6.1_fixes/07_seating_chairs_and_benches.md) |
 | **SIM-05** | **P2 Sim** | Builder friend cannot change time of day (needs `tod_req` guest->host path) | `managers.pz2coopmanager.lua`, `pz2coop.bridge.lua` · [`09_builder_time_and_weather.md`](plans/v0.6.1_fixes/09_builder_time_and_weather.md) |
 | **SIM-04** | **P2 Sim** | Weather and seasons not synced; winter guest NPC outfits differ | `managers.pz2coopmanager.lua` · [`09_builder_time_and_weather.md`](plans/v0.6.1_fixes/09_builder_time_and_weather.md) |

@@ -79,7 +79,7 @@ def autotest_lines(limit: int = 10) -> list[str]:
     if game is None:
         return ["diag: game not installed"]
     for name in ("diag.log", "diag.prev.log"):
-        log = pathlib.Path(game) / "PZ2Coop" / name
+        log = pathlib.Path(game) / "Win64" / "ovldata" / "PZ2Coop" / "logs" / name
         if not log.is_file():
             continue
         hits = [ln.split("lua: ", 1)[-1].strip() for ln in log.read_text(encoding="utf-8", errors="replace").splitlines()

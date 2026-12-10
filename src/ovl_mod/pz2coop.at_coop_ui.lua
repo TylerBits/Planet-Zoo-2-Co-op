@@ -63,6 +63,37 @@ Plan.Register = function(ctx)
     Record("cu_update_check_answers", t.sLatestVersion ~= nil and not Has('"latestVersion"'),
       "latest=" .. tostring(t.sLatestVersion) .. " local=" .. tostring(Bridge.GetModVersion()) ..
       " published=" .. tostring(Has('"latestVersion"')))
+    Next("cu_report", "report_info")
+  end
+
+  -- Issue Reporter (BugReporter.js): version.dll answers report_info with log size, newest crash log and recent
+  -- Steam screenshots + thumbnails (bug_report.cpp). The submit check uses a too-short title, so the DLL refuses it
+  -- before any upload: proves the UI -> Lua -> DLL -> Lua round trip without posting a report.
+  local StepReport = function()
+    local t = Bridge.GetSession()
+    if (t.tReportInfo == nil or not Has('"reportInfo"')) and s.nStageTime < 20.0 then
+      return
+    end
+    local tInfo = t.tReportInfo or {}
+    local tShots = type(tInfo.shots) == "table" and tInfo.shots or {}
+    local tFirst = tShots[1] or {}
+    local bThumbs = #tShots == 0 or (tFirst.w == 64 and type(tFirst.rgb) == "string" and #tFirst.rgb > 1000)
+    Record("cu_report_info_answers", t.tReportInfo ~= nil and (tInfo.logsKb or 0) > 0 and Has('"reportInfo"') and bThumbs,
+      "logsKb=" .. tostring(tInfo.logsKb) .. " crash=" .. tostring(tInfo.crash) .. " shots=" .. #tShots ..
+      " thumb=" .. tostring(tFirst.w) .. "x" .. tostring(tFirst.h) .. " rgb=" .. tostring(tFirst.rgb and #tFirst.rgb))
+    Next("cu_report_result", "report_submit:Bug%20Report|ab|x||0|1")
+  end
+
+  local StepReportResult = function()
+    local t = Bridge.GetSession()
+    local tRes = t.tReportResult
+    if (tRes == nil or tRes.sending) and s.nStageTime < 10.0 then
+      return
+    end
+    Record("cu_report_submit_refused", tRes ~= nil and tRes.ok == false and tRes.error == "invalid report",
+      "ok=" .. tostring(tRes and tRes.ok) .. " error=" .. tostring(tRes and tRes.error))
+    Select("report_close")
+    Record("cu_report_close_clears", t.tReportInfo == nil and t.tReportResult == nil, "")
     Select("hudcode:off")
     Next("cu_hidden", "streamer:on")
   end
@@ -214,6 +245,8 @@ Plan.Register = function(ctx)
   return {
     cu_start = StepStart,
     cu_update = StepUpdate,
+    cu_report = StepReport,
+    cu_report_result = StepReportResult,
     cu_hidden = StepHidden,
     cu_shown = StepShown,
     cu_players = StepPlayers,

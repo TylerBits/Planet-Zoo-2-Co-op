@@ -91,7 +91,10 @@ local c_nToolLogLimit = 300
 local c_nProofLimit = 3
 local c_nModeOpTimeout = 30 -- seconds to wait for an idle editor / for its commit of a remote part edit
 -- Guard helpers grouped in one table to stay well below Lua's 200-local limit.
-local Guard = {nBlueprintReadyTimeout = 15.0}
+-- nAfterMove / nAfterStroke: seconds remote build jobs wait after the player's last move preview / terrain stroke
+-- (MultiFeatureMove drops its preview between frames; a remote delete then crashed at +0x7042DFE). nGateMaxWait: deadlock
+-- fallback for the settle/save and stroke gates in NextRunnableJob.
+local Guard = {nBlueprintReadyTimeout = 15.0, nAfterMove = 1.0, nAfterStroke = 0.5, nGateMaxWait = 20.0}
 local c_nDefaultExtentCm = 5000 -- footprint of a remote building whose sender gave none
 local c_nMaxExtentCm = 100000
 local c_nEditorGoneFrames = 10
@@ -167,6 +170,10 @@ local s = {
   worker = nil,
   fnOnLocalChange = nil,
   fnSettleListener = nil, -- RegionSync: told on every settle (a local commit or undo/redo finished)
+  fnLocalPending = nil, -- RegionSync: true while an own path/fence change waits to be captured and sent
+  nLastMove = -1e9, -- s.nClock of the player's last move preview (Guard.nAfterMove)
+  nLastStroke = -1e9, -- s.nClock of the player's last terrain stroke frame (Guard.nAfterStroke)
+  bClearPending = false, -- an undo history clear deferred until the terrain stroke ends
   fnPremadeListener = nil, -- RegionSync: told before/after a local premade blueprint commits (BLD-12)
   fnUndoFlushListener = nil, -- RegionSync: flushes pending path/premade-path buffers before Ctrl+Z runs (BLD-12)
   tOutPartPlaces = {}, -- buffered outgoing loose-part placements during rapid brush/nature strokes (PERF-02)
@@ -743,6 +750,79 @@ local IsLocalMoveActive = function()
   return string.find(sLow, "move", 1, true) ~= nil
 end
 
+-- True while the player's terrain stroke runs (TerrainSync's busy check: mouse held or its preview/commit in flight).
+Guard.IsStrokeActive = function()
+  if s.fnExternalBusy == nil then
+    return false
+  end
+  local bOk, bBusy = pcall(s.fnExternalBusy)
+  return bOk and bBusy == true
+end
+
+-- Runs every frame: when the player last moved objects / painted terrain (cooldowns in NextRunnableJob), and the undo
+-- history clear deferred by Guard.ClearUndoHistory once the stroke is over.
+Guard.StampActivity = function()
+  if IsLocalMoveActive() then
+    s.nLastMove = s.nClock
+  end
+  if Guard.IsStrokeActive() then
+    s.nLastStroke = s.nClock
+  elseif s.bClearPending and IsUndoFree() then
+    s.bClearPending = false
+    s.rawUndo.ClearHistory({})
+    Bridge.Log("build sync: deferred undo history clear ran (terrain stroke ended)")
+  end
+end
+
+-- Remote applies clear the local undo history; mid terrain stroke that crashed the Host (remote undo during Terrain
+-- paint), so the clear waits for the stroke to end.
+Guard.ClearUndoHistory = function()
+  if Guard.IsStrokeActive() then
+    if not s.bClearPending then
+      Bridge.Log("build sync: undo history clear deferred (terrain stroke active)")
+    end
+    s.bClearPending = true
+    return
+  end
+  s.rawUndo.ClearHistory({})
+end
+
+-- An own commit not yet settled or sent: its commit messages / undo-redo timer, a queued own blueprint save (bSave),
+-- or RegionSync's pending path/fence capture. A remote job started then raced the settle (Client AV +0x1B1A5C3).
+Guard.IsLocalSettlePending = function()
+  if #s.tTouched > 0 or #s.tCommitTokens > 0 or s.nUndoRedoTimer ~= nil then
+    return true
+  end
+  for _, tJob in ipairs(s.tJobs) do
+    if tJob.bSave then
+      return true
+    end
+  end
+  if s.fnLocalPending ~= nil then
+    local bOk, bPending = pcall(s.fnLocalPending)
+    return bOk and bPending == true
+  end
+  return false
+end
+
+-- Deadlock fallback: a gate that holds the same job longer than Guard.nGateMaxWait lets it through (logged once).
+-- shortcut: a stuck busy flag lets the job run into the state it guards against; upgrade if the timeout ever logs live.
+Guard.GateWait = function(_tJob, _sKey, _bBlocked, _sWhat)
+  if not _bBlocked then
+    _tJob[_sKey] = nil
+    return false
+  end
+  _tJob[_sKey] = _tJob[_sKey] or s.nClock
+  if s.nClock - _tJob[_sKey] < Guard.nGateMaxWait then
+    return true
+  end
+  if not _tJob[_sKey .. "Logged"] then
+    _tJob[_sKey .. "Logged"] = true
+    Bridge.Log("build sync: wait timed out after " .. Guard.nGateMaxWait .. " s (" .. _sWhat .. "), remote action proceeds")
+  end
+  return false
+end
+
 -- True while the local player has an active build placement, preview, move, blueprint tool, or in-flight commit
 -- (TER-02, BLD-14). Remote terrain commits pause until local building pauses cleanly so preview slots never collide.
 Guard.IsLocalBuildBusy = function()
@@ -842,7 +922,7 @@ local Yielding_Commit = function(_hierarchy, _fnAdjust)
   -- The engine has no undo-free commit, so a replayed remote action would land in this player's undo
   -- history and Ctrl+Z could undo the friend's work (diag.log 2026-11-12 08:18). Chosen behaviour: a remote
   -- action clears the local undo history, as the game itself does at checkpoints (worlds.darwinworld.lua).
-  undo.ClearHistory({})
+  Guard.ClearUndoHistory()
   Bridge.Log("build sync: undo history cleared (remote action applied)")
   return bCanCommit
 end
@@ -1207,7 +1287,7 @@ local Emit = function(_sWhat, _obj, _tKey, _bSending, _nMv, _tBatch)
       table.insert(s.tPendingOps, op)
       s.tNetKey[_obj] = nil
       if not IsPart(_obj) then
-        table.insert(s.tJobs, {fn = function() Job_SendPlace(_obj, _tKey, op, true) end})
+        table.insert(s.tJobs, {fn = function() Job_SendPlace(_obj, _tKey, op, true) end, bSave = true})
       end
       return true
     end
@@ -1243,7 +1323,7 @@ local Emit = function(_sWhat, _obj, _tKey, _bSending, _nMv, _tBatch)
         SendPlacePart(_obj, _tKey, _nMv)
       end
     else
-      table.insert(s.tJobs, {fn = function() Job_SendPlace(_obj, _tKey, op) end})
+      table.insert(s.tJobs, {fn = function() Job_SendPlace(_obj, _tKey, op) end, bSave = true})
     end
   end
   return true
@@ -2243,7 +2323,7 @@ local Yielding_ModeOperation = function(_sWhat, _tData, _fnChange)
         NoteRemote(_tData.x, _tData.y, _tData.z, sNote, _tData.n)
         -- PZ2COOP_TEST_KEEP_UNDO: autotest stand-in for the player's own edit (see Yielding_CommitRegion).
         if not rawget(global, "PZ2COOP_TEST_KEEP_UNDO") then
-          s.rawUndo.ClearHistory({})
+          Guard.ClearUndoHistory()
         end
         tState.bDone = true
         if tState.bAppliedGuard then
@@ -3155,12 +3235,25 @@ local NextRunnableJob = function()
   local bEditorIdle = IdleEditMode() ~= nil
   local bEditor = not bUndoFree and bEditorIdle
   local bCommitPending = Guard.HasActiveCommitToken()
+  local bSettlePending = Guard.IsLocalSettlePending()
+  local bMoveCooling = s.nClock - s.nLastMove < Guard.nAfterMove
+  local bStrokeCooling = s.nClock - s.nLastStroke < Guard.nAfterStroke
   local tWaiting = {}
   for i, tJob in ipairs(s.tJobs) do
     local bDelayed = tJob.nNotBefore ~= nil and s.nClock < tJob.nNotBefore
     local bMoveWait = tJob.bRemote == true and bLocalMove
     if tJob.bRemote then
       LogWait("player is moving objects", bMoveWait)
+    end
+    -- Build/region edits (not animal/staff events) also wait for the player's own settle/save, a terrain stroke, and
+    -- the cooldown after a move preview (the move tool still holds its objects between preview frames).
+    if tJob.bRemote and not tJob.bEvent then
+      local bSettleWait = Guard.GateWait(tJob, "nSettleSince", bSettlePending, "local commit settle or blueprint save")
+      LogWait("local commit settle or blueprint save", bSettleWait)
+      local bStrokeWait = Guard.GateWait(tJob, "nStrokeSince", bStrokeCooling, "terrain stroke")
+      LogWait("player is painting terrain", bStrokeWait)
+      LogWait("move tool settling", bMoveCooling and not bMoveWait)
+      bMoveWait = bMoveWait or bMoveCooling or bSettleWait or bStrokeWait
     end
     local bSlotWait = tJob.bSlot and bToolOpen
     local bEditorWait = tJob.bEditorOnly and not bEditorIdle
@@ -3881,8 +3974,9 @@ BuildSync.Uninstall = function()
 end
 
 -- ---- shared with RegionSync (paths and fences): one job queue, so blueprint loads never overlap ----
-BuildSync.QueueJob = function(_fn)
-  table.insert(s.tJobs, {fn = _fn})
+-- _bSave: an own blueprint save / send; remote build jobs wait until it ran (Guard.IsLocalSettlePending).
+BuildSync.QueueJob = function(_fn, _bSave)
+  table.insert(s.tJobs, {fn = _fn, bSave = _bSave == true})
 end
 -- A remote animal, staff or research event. Waits for jobs touching _tArea (cm), e.g. the habitat it needs; retried and
 -- reported like an edit. Guards its own engine calls, needs neither the editor nor the undo system.
@@ -4056,6 +4150,11 @@ end
 BuildSync.SetSettleListener = function(_fn)
   s.fnSettleListener = _fn
 end
+-- RegionSync: _fn() true while an own path/fence change is still being captured (remote build jobs wait).
+BuildSync.SetLocalPendingCheck = function(_fn)
+  s.fnLocalPending = _fn
+end
+BuildSync.ClearUndoHistory = Guard.ClearUndoHistory
 BuildSync.SetPremadeListener = function(_fn)
   s.fnPremadeListener = _fn
 end
@@ -4269,6 +4368,7 @@ BuildSync.Update = function(_nDeltaTime, _bSending)
   HookBlueprintMode()
   HookToolTracker()
   HookUndoKeys()
+  Guard.StampActivity()
   -- Flush debounced brush loose-part bursts on idle gap, max-hold cap, or tool switch (PERF-02).
   if #s.tOutPartPlaces > 0 and (
       (s.nOutPartFlushAt ~= nil and s.nClock >= s.nOutPartFlushAt) or
@@ -4393,7 +4493,9 @@ BuildSync.Update = function(_nDeltaTime, _bSending)
       table.remove(s.tRemoteAreas, i)
     end
   end
-  if Bridge.IsApplying() or s.nClock < s.nSettleHoldUntil then
+  -- No settle while a remote build/region job is in flight: its guard can drop mid-job (editor route), and a local
+  -- settle fired mid "apply path region" crashed the Client (AV +0x1B1A5C3). It settles once the job ends.
+  if Bridge.IsApplying() or s.nClock < s.nSettleHoldUntil or s.tWorkerArea ~= nil then
     return
   end
 

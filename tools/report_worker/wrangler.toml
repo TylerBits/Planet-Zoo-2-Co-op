@@ -1,0 +1,12 @@
+name = "pz2coop-reports"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+# Per-IP rate limit (5 reports/hour), created with: npx wrangler kv namespace create RATE
+[[kv_namespaces]]
+binding = "RATE"
+id = "cc96dec626a647c09934b2212f97f9a3"
+
+# Two-way status sync between GitHub issues and Discord posts (sync.js).
+[triggers]
+crons = ["*/2 * * * *"]

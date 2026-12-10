@@ -1,4 +1,5 @@
 // Runtime checks for the pure logic in the proxy (run via `ctest` or directly).
+#include "bug_report.hpp"
 #include "coop_prefs.hpp"
 #include "crash_handler.hpp"
 #include "diag_rotate.hpp"
@@ -12,6 +13,11 @@
 #include "update_check.hpp"
 #include "ui_overlay.hpp"
 #include "vehicle_patch.hpp"
+
+#include <windows.h>
+#include <wincodec.h>
+#include <wrl/client.h>
+#undef small // rpcndr.h (via wincodec.h) defines it as char; the queue tests use it as a name
 
 #include <algorithm>
 #include <array>
@@ -1140,6 +1146,128 @@ int main(int argc, char** argv) {
         }
         check(crashCount <= pz2::kCrashArchives && totalBytes <= 20000, "crash logs pruned and total dir size capped");
         fs::remove_all(dir, ec);
+    }
+
+    // In-game issue reporter: UI payload parsing, screenshot names (never paths), multipart body, size budget.
+    {
+        check(pz2::isSafeScreenshotName("20261209123456_1.jpg"), "report: Steam screenshot name accepted");
+        check(!pz2::isSafeScreenshotName("..\\20261209123456_1.jpg") && !pz2::isSafeScreenshotName("2026120912345_1.jpg") &&
+                  !pz2::isSafeScreenshotName("20261209123456_1.png") && !pz2::isSafeScreenshotName("2026120912345a_1.jpg") &&
+                  !pz2::isSafeScreenshotName("20261209123456_/.jpg"),
+              "report: path-like or malformed screenshot names rejected");
+        check(pz2::screenshotTimeLabel("20261209123456_1.jpg") == "2026-12-09 12:34", "report: screenshot time label");
+        check(pz2::urlDecode("a%20b%7C%22%E2%9C%93%") == "a b|\"\xE2\x9C\x93%", "report: urlDecode utf-8 and stray %");
+
+        const auto req = pz2::parseReportRequest("Co-op%20Sync%20%2F%20Multiplayer|Path%20%22vanished%22|line1%0Aline2|"
+                                                 "20261209123456_1.jpg,20261209123500_2.jpg|1|0");
+        check(req && req->category == "Co-op Sync / Multiplayer" && req->title == "Path \"vanished\"" &&
+                  req->description == "line1\nline2" && req->shots.size() == 2 && req->includeCrash && !req->includeLogs,
+              "report: UI payload parsed");
+        check(pz2::parseReportRequest("Bug%20Report|Title|d||0|1") && !pz2::parseReportRequest("Cheat|Title|d||0|1") &&
+                  !pz2::parseReportRequest("Bug%20Report|ab|d||0|1") &&
+                  !pz2::parseReportRequest("Bug%20Report|Title|d|..%5Cx.jpg|0|1") &&
+                  !pz2::parseReportRequest("Bug%20Report|Title|d||2|1") &&
+                  !pz2::parseReportRequest("Bug%20Report|Title|d||0|2") &&
+                  !pz2::parseReportRequest("Bug%20Report|Title|d|") &&
+                  !pz2::parseReportRequest("Bug%20Report|Title|d|20261209123456_1.jpg,20261209123456_2.jpg,"
+                                           "20261209123456_3.jpg,20261209123456_4.jpg,20261209123456_5.jpg,"
+                                           "20261209123456_6.jpg|0|1"),
+              "report: bad category, short title, path, flag, field count and too many shots rejected");
+
+        const std::string meta = pz2::buildReportMeta(*req, "0.6.3", "Sandbox", "host", 1, 0);
+        check(meta.find(R"("title":"Path \"vanished\"")") != std::string::npos &&
+                  meta.find(R"("description":"line1\nline2")") != std::string::npos &&
+                  meta.find(R"("peers":1)") != std::string::npos,
+              "report: meta JSON escapes quotes and newlines");
+
+        std::vector<pz2::ReportAttachment> atts = {{"log_0", "diag.log", "text/plain", std::string(100, 'L')},
+                                                   {"shot_1", "a.jpg", "image/jpeg", std::string(500, 'A')},
+                                                   {"shot_2", "b.jpg", "image/jpeg", std::string(300, 'B')}};
+        check(pz2::fitReportBudget(atts, 450) == 1 && atts.size() == 2 && atts[1].field == "shot_2",
+              "report: largest screenshot dropped first to fit budget");
+        check(pz2::fitReportBudget(atts, 50) == 1 && atts.size() == 1 && atts[0].field == "log_0",
+              "report: logs are never dropped by the budget");
+
+        const std::string body = pz2::buildMultipart(R"({"x":1})", atts, "BND");
+        check(body == "--BND\r\nContent-Disposition: form-data; name=\"meta\"\r\n\r\n{\"x\":1}\r\n"
+                      "--BND\r\nContent-Disposition: form-data; name=\"log_0\"; filename=\"diag.log\"\r\n"
+                      "Content-Type: text/plain\r\n\r\n" + std::string(100, 'L') + "\r\n--BND--\r\n",
+              "report: multipart body format");
+
+        const auto okRes = pz2::parseReportResponse(200, R"({"ok":true,"issue_url":"https://github.com/x/y/issues/7"})");
+        const auto badUrl = pz2::parseReportResponse(200, R"({"ok":true,"issue_url":"https://evil.test/"})");
+        const auto rate = pz2::parseReportResponse(429, R"({"ok":false,"error":"rate limited, try again later"})");
+        const auto offline = pz2::parseReportResponse(0, "");
+        check(okRes.ok && okRes.issueUrl == "https://github.com/x/y/issues/7" && badUrl.ok && badUrl.issueUrl.empty() &&
+                  !rate.ok && rate.error == "rate limited, try again later" && !offline.ok &&
+                  offline.error == "could not reach the report server",
+              "report: worker responses parsed, non-GitHub links dropped");
+        check(pz2::reportResultEvent({false, "", "a\"b"}) ==
+                  R"({"event":"report_result","ok":false,"url":"","error":"a\"b"})",
+              "report: result event JSON");
+
+        // Thumbnail: a 160x90 JPEG (left half red, right half blue) written with WIC becomes a 64x36 RGB thumbnail.
+        namespace fs = std::filesystem;
+        std::error_code tec;
+        const fs::path dir = fs::temp_directory_path(tec) / "pz2coop_selftest_thumb";
+        fs::create_directories(dir, tec);
+        const fs::path jpg = dir / "20261209123456_1.jpg";
+        bool wrote = false;
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        {
+            Microsoft::WRL::ComPtr<IWICImagingFactory> f;
+            Microsoft::WRL::ComPtr<IWICStream> stream;
+            Microsoft::WRL::ComPtr<IWICBitmapEncoder> enc;
+            Microsoft::WRL::ComPtr<IWICBitmapFrameEncode> frame;
+            std::vector<BYTE> px(160 * 90 * 3);
+            for (UINT y = 0; y < 90; ++y) {
+                for (UINT x = 0; x < 160; ++x) {
+                    BYTE* p = &px[(y * 160 + x) * 3]; // BGR
+                    p[0] = x < 80 ? 0 : 255;
+                    p[2] = x < 80 ? 255 : 0;
+                }
+            }
+            WICPixelFormatGUID fmt = GUID_WICPixelFormat24bppBGR;
+            wrote = SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&f))) &&
+                    SUCCEEDED(f->CreateStream(&stream)) &&
+                    SUCCEEDED(stream->InitializeFromFilename(jpg.c_str(), GENERIC_WRITE)) &&
+                    SUCCEEDED(f->CreateEncoder(GUID_ContainerFormatJpeg, nullptr, &enc)) &&
+                    SUCCEEDED(enc->Initialize(stream.Get(), WICBitmapEncoderNoCache)) &&
+                    SUCCEEDED(enc->CreateNewFrame(&frame, nullptr)) && SUCCEEDED(frame->Initialize(nullptr)) &&
+                    SUCCEEDED(frame->SetSize(160, 90)) && SUCCEEDED(frame->SetPixelFormat(&fmt)) &&
+                    SUCCEEDED(frame->WritePixels(90, 160 * 3, static_cast<UINT>(px.size()), px.data())) &&
+                    SUCCEEDED(frame->Commit()) && SUCCEEDED(enc->Commit());
+        }
+        CoUninitialize();
+        unsigned tw = 0;
+        unsigned th = 0;
+        const std::string b64 = pz2::screenshotThumbnail(jpg, tw, th);
+        const auto rgbAt = [&](unsigned x, unsigned y) {
+            // Decode just the 3 bytes of one pixel: base64 4-char groups map to 3 bytes.
+            const std::size_t byte = (static_cast<std::size_t>(y) * tw + x) * 3;
+            static constexpr char kB64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            std::array<int, 3> out{};
+            for (int c = 0; c < 3; ++c) {
+                const std::size_t b = byte + c;
+                const std::size_t group = b / 3 * 4;
+                std::uint32_t v = 0;
+                for (int k = 0; k < 4; ++k) {
+                    v = (v << 6) | static_cast<std::uint32_t>(std::strchr(kB64, b64[group + k]) - kB64);
+                }
+                out[c] = static_cast<int>((v >> (16 - 8 * (b % 3))) & 0xFF);
+            }
+            return out;
+        };
+        const bool sized = wrote && tw == 64 && th == 36 && b64.size() == 64 * 36 * 3 / 3 * 4;
+        const auto left = sized ? rgbAt(4, 18) : std::array<int, 3>{};
+        const auto right = sized ? rgbAt(60, 18) : std::array<int, 3>{};
+        check(sized && left[0] > 200 && left[2] < 60 && right[2] > 200 && right[0] < 60,
+              "report: WIC thumbnail is 64x36 RGB with colours in place");
+        unsigned bw = 1;
+        unsigned bh = 1;
+        check(pz2::screenshotThumbnail(dir / "missing.jpg", bw, bh).empty() && bw == 0 && bh == 0,
+              "report: missing image gives no thumbnail");
+        fs::remove_all(dir, tec);
     }
 
     // Crash handler pure helpers: privacy scrubbing, crash report formatting, GitHub URL builder, crash discovery.

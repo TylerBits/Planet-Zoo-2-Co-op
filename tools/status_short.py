@@ -43,7 +43,7 @@ SHORT = [
     ('Exhibit & habitat animal add / remove / contraceptives', 'Live Solo / Partial', 'o', 'ANI-02 solo-verified (needs 2-PC); open bug: aquarium/DLC fish (ANI-06)'),
     ('Staff hire / fire sync', 'Live Solo', 'b', 'NPC-02 preview-ghost fix solo-verified (needs 2-PC); relocate/patrol not synced'),
     ('Radial Emote Wheel', 'Live 2-PC', 'w', 'Verified on both screens (Social & Reactions active; Props hidden)'),
-    ('Third-person explore on foot, animated avatars & overhead name tags', 'Live 2-PC / Partial', 'o', 'Explore/clothing/AVA-06 2-PC; open bugs: AVA-03, AVA-08, FEAT-01'),
+    ('Third-person explore on foot, animated avatars & overhead name tags', 'Live 2-PC / Partial', 'o', 'Explore/clothing/AVA-06 2-PC; open bugs: FEAT-01; AVA-03/AVA-08 fixed v0.6.2, pending 2-PC'),
     ('World interactions', 'Live Solo / Offline', 'b', 'Doors, facility doors & vines solo PASS; needs 2-PC'),
     ('4-seat Research Vehicles', 'Live 2-PC / Partial', 'o', 'VEH-08/VEH-06/VEH-03 2-PC; open bugs: VEH-09/VEH-10/VEH-11/VEH-01/VEH-04'),
     ('World seating', 'Live 2-PC / Partial', 'o', 'NPC blocking & chair sit 2-PC; open bug: AVA-07 stand/bench rubberband'),

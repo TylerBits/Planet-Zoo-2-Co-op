@@ -32,5 +32,5 @@ python tools/run_all_tests.py                     # runs the full offline Lua, U
 python tools/build_ovl_mod.py --install           # pack + version.dll into the game; --uninstall removes
 ```
 
-Logs: `<game>\PZ2Coop\diag.log` (+ `diag.prev.log`). Include the relevant lines in bug reports, never the whole save.
+Logs: `<game>\Win64\ovldata\PZ2Coop\logs\diag.log` (+ `diag.prev.log`). Include the relevant lines in bug reports, never the whole save.
 Architecture: `docs/ARCHITECTURE.md`; wire format: `docs/NETWORK_PROTOCOL.md`.
