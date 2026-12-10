@@ -989,7 +989,7 @@ Avatar.UpdateAnimation = function(_tAnim, _nAvatarID, _nSpeed, _nDt, _bInWater, 
 
   -- Instant move-cancel for stationary one-shot fidgets/emotes when the character starts moving.
   if _tAnim.bOneShotActive and not _tAnim.bOneShotAllowMove and
-    (_tAnim.nSmoothSpeed >= c_nWalkEnter or nRawSpeed >= c_nWalkEnter) and _tAnim.sOverrideSuffix == nil then
+    _tAnim.nRealSpeed >= c_nWalkEnter and _tAnim.sOverrideSuffix == nil then
     Avatar.CancelOneShot(_tAnim, _nAvatarID)
   end
 

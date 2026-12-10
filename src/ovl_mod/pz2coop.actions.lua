@@ -44,6 +44,7 @@ local c_nExhibitScanRadiusM = 3.2 -- idle exhibit viewing radius (never shows a 
 local c_nExhibitIdleDelay = 30.0 -- seconds standing completely idle near an exhibit before smoothly watching it
 local c_nExhibitBlendIn = 0.45 -- smooth crossfade into exhibit watching idle
 local c_nExhibitBlendOut = 0.16 -- snappy crossfade out when moving away
+local c_nEmoteMaxSeconds = 60 -- upper bound only; IsOneShotPlayingNow ends the move-cancel window when the clip ends
 local c_nStandEyeHeight = 1.55
 local c_nApproachWalkSpeed = 1.75 -- m/s natural NPC walk-up pace to chairs/benches
 local c_nApproachTurnRate = 10.0 -- rad/s facing walk direction while approaching
@@ -938,14 +939,14 @@ Actions.PlayEmote = function(_sId)
   if tBody ~= nil and tBody.tAnim ~= nil and tBody.nAvatar ~= nil then
     if bVehiclePass then
       -- While seated inside the Research Vehicle, play emotes as one-shots so the avatar stays cleanly seated ($SitBenchIdle).
-      Avatar.PlayOneShot(tBody.tAnim, tBody.nAvatar, sClip)
+      Avatar.PlayOneShot(tBody.tAnim, tBody.nAvatar, sClip, c_nEmoteMaxSeconds)
     elseif tE.loop then
       s.sActiveLoopEmote = _sId
       Avatar.SetBaseOverride(tBody.tAnim, tBody.nAvatar, sClip, 0.22)
     else
       s.sActiveLoopEmote = nil
       Avatar.ClearBaseOverride(tBody.tAnim, tBody.nAvatar)
-      Avatar.PlayOneShot(tBody.tAnim, tBody.nAvatar, sClip)
+      Avatar.PlayOneShot(tBody.tAnim, tBody.nAvatar, sClip, c_nEmoteMaxSeconds)
     end
   end
   SendAction({op = "emote", id = _sId, moving = bMoving})
@@ -2430,7 +2431,7 @@ local ApplyFriendAction = function(_tData, _nSlot)
         Avatar.SetBaseOverride(tBody.tAnim, tBody.nAvatar, sClip, 0.22)
       else
         Avatar.ClearBaseOverride(tBody.tAnim, tBody.nAvatar)
-        Avatar.PlayOneShot(tBody.tAnim, tBody.nAvatar, sClip)
+        Avatar.PlayOneShot(tBody.tAnim, tBody.nAvatar, sClip, c_nEmoteMaxSeconds)
       end
     end
   elseif sOp == "sit" then
@@ -2844,7 +2845,8 @@ Actions.Update = function(_nDt, _bActive)
           (inp.GetKeyPressed and inp:GetKeyPressed("ToggleRotationSnap"))
       end)
       bMoved = bOkMove and bMoveNow == true
-      if bMoved then
+      -- Gamepad stick movement has no key to read, so a loop emote also ends on real body speed.
+      if bMoved or (s.sActiveLoopEmote ~= nil and tOwn ~= nil and tOwn.tAnim ~= nil and (tOwn.tAnim.nRealSpeed or 0) >= 0.4) then
         if s.sExhibitIdleKind ~= nil then
           s.nExhibitIdleTimer = 0
           ClearExhibitIdle(false, c_nExhibitBlendOut)
