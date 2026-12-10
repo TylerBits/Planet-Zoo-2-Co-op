@@ -120,6 +120,7 @@ api = {
     SetPlaybackRate = function(id, rate) call("SetPlaybackRate", id, rate) end,
     QueueOneShotAnimation = function(id, clip) call("QueueOneShot", id, clip) end,
     ClearOneShotQueueAndForceStopOneShot = function(id) call("CancelOneShot", id) end,
+    IsOneShotPlayingNow = function() return bOneShotPlaying end,
   },
   json = {Stringify = function() return true, "{}" end, Parse = function() return true, {} end},
   time = {GetTotalTimeUnscaled = function() return mockTime end},
@@ -243,6 +244,29 @@ calls, packets = {}, {}
 assert(Actions.PlayEmote("cheer") == true)
 assert(lastCall("QueueOneShot").args[2] == "TM$StandReactCheer")
 assert(#packets == 1 and packets[1].n == 0x12 and packets[1].d.k == "action" and packets[1].d.op == "emote" and packets[1].d.id == "cheer")
+
+-- Moving cancels an emote for as long as its clip plays (not just 2.5 s), own and friend body; turning does not.
+bOneShotPlaying = true
+Actions.OnPacket({nType = 0x12, tData = {k = "action", op = "emote", id = "cheer"}})
+for _, t in ipairs({{ownAnim, 101}, {friendAnim, 202}}) do
+  calls = {}
+  for _ = 1, 40 do Avatar.UpdateAnimation(t[1], t[2], 0.0, 0.1, false, "clear") end
+  for _ = 1, 10 do Avatar.UpdateAnimation(t[1], t[2], 0.0, 0.1, false, "clear", false, false, 2.5) end
+  assert(count("CancelOneShot") == 0, "standing/turning must not cancel the emote")
+  Avatar.UpdateAnimation(t[1], t[2], 2.0, 0.1, false, "clear")
+  assert(count("CancelOneShot") == 1, "moving 4 s into an emote must cancel it")
+  for _ = 1, 15 do Avatar.UpdateAnimation(t[1], t[2], 0.0, 0.1, false, "clear") end
+end
+bOneShotPlaying = nil
+
+-- Loop emote also cancels on movement without WASD (gamepad stick).
+assert(Actions.PlayEmote("dance") == true and ownAnim.sOverrideSuffix ~= nil)
+packets = {}
+ownAnim.nRealSpeed = 2.0
+Actions.Update(0.05, true)
+assert(ownAnim.sOverrideSuffix == nil, "stick movement must cancel the loop emote")
+assert(#packets >= 1 and packets[#packets].d.op == "clear", "friend must be told the loop emote ended")
+ownAnim.nRealSpeed = 0
 
 -- Default build has props disabled: verify PlayEmote/ClassifyResourceName/TriggerInteraction all block props & items
 assert(Actions.IsPropsEnabled() == false, "props must default to disabled in the build")

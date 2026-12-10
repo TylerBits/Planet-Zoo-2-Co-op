@@ -24,10 +24,10 @@ Plan.Register = function(ctx)
   s.au = nil -- per-run state (Register runs once per Autotest.Start)
   -- --case <name>: run only that group of stages, then clean up.
   local c_tCaseStart = {door = "au_door", fac_door = "au_fac_door", vine = "au_vine", hat = "au_hat_inject",
-    label = "au_label_setup", label_mux = "au_label_mux", hover_exit = "au_hover_exit", holdr = "au_holdr", holdr_clear = "au_holdr_clear", holdr_open = "au_holdr_open", props = "au_props"}
+    label = "au_label_setup", label_mux = "au_label_mux", hover_exit = "au_hover_exit", holdr = "au_holdr", holdr_clear = "au_holdr_clear", holdr_open = "au_holdr_open", props = "au_props", emote = "au_emote"}
   local c_tStageCase = {au_door = "door", au_fac_door = "fac_door", au_vine = "vine", au_hat_inject = "hat",
     au_hat_check = "hat", au_label_setup = "label", au_label_seated = "label", au_label_mux = "label_mux",
-    au_hover_exit = "hover_exit", au_holdr = "holdr", au_holdr_clear = "holdr_clear", au_holdr_open = "holdr_open", au_props = "props"}
+    au_hover_exit = "hover_exit", au_holdr = "holdr", au_holdr_clear = "holdr_clear", au_holdr_open = "holdr_open", au_props = "props", au_emote = "emote"}
   local SetStage = function(_sStage)
     local sCase = c_tStageCase[_sStage]
     if s.sCase ~= nil and sCase ~= nil then
@@ -1314,7 +1314,7 @@ Plan.Register = function(ctx)
         Record("prop_disabled_clean", bAllOff, string.format(
           "equipBlocked=%s vm=%s shop=%s bin=%s tree=%s",
           tostring(bEquipBlocked), tostring(kVm), tostring(kShop), tostring(kBin), tostring(kTree)))
-        SetStage("au_cleanup")
+        SetStage("au_emote")
         return
       end
       p = {sPhase = "wait_body", t = s.nStageTime, idx = 1, results = {}, okCount = 0}
@@ -1430,9 +1430,74 @@ Plan.Register = function(ctx)
           tostring(p.binKind), tostring(p.binTrig), tostring(p.binAnimPlaying),
           tostring(p.binHeldMidSwing), tostring(stAfter.activeProp), tostring(bDetached)))
         CleanProps(p)
-        SetStage("au_cleanup")
+        SetStage("au_emote")
       end
     end
+  end
+
+  -- Emote move-cancel: an emote still playing past 2.8 s must stop as soon as the body moves. The movement is one
+  -- UpdateAnimation frame with walking speed (the same call Presence makes from the position delta).
+  local StepEmote = function()
+    s.au = s.au or {}
+    local e = s.au.emote
+    local c_tIds = {"cheer", "phone", "calm", "sick", "taunt", "photo"}
+    if e == nil then
+      e = {idx = 0, t = s.nStageTime, tSeen = {}}
+      s.au.emote = e
+      pcall(function()
+        local BaseUIMode = require("Editors.Shared.BaseUIMode")
+        local tWorld = api.world.GetWorldAPIs()
+        if tWorld.ModeHelperComponent:GetCurrentModeName(BaseUIMode.GetModeHelperEntity()) ~= "WalkingCamera" then
+          BaseUIMode.SetNewMode("WalkingCamera", {vStartingPos = tWorld.CameraModeManager:GetPosYPRZoom()})
+        end
+      end)
+      return
+    end
+    local tBody = Presence().GetOwnBody()
+    if tBody == nil or tBody.nAvatar == nil or tBody.tAnim == nil or not tBody.tAnim.bAnimated then
+      if s.nStageTime - e.t >= 10.0 then
+        Record("emote_move_cancel", false, "own avatar not ready")
+        SetStage("au_cleanup")
+      end
+      return
+    end
+    local Playing = function()
+      local bOk, b = pcall(api.animationcontrol.IsOneShotPlayingNow, tBody.nAvatar)
+      return bOk and b == true
+    end
+    if e.nMovedAt ~= nil then
+      if s.nStageTime - e.nMovedAt >= 0.5 then
+        local bStill = Playing()
+        Record("emote_move_cancel", not bStill, string.format("%s playingAfterMove=%s %s",
+          c_tIds[e.idx], tostring(bStill), table.concat(e.tSeen, " ")))
+        SetStage("au_cleanup")
+      end
+      return
+    end
+    local nAge = s.nStageTime - e.t
+    if e.idx > 0 and nAge < 2.8 then
+      return
+    end
+    if e.idx > 0 then
+      local bPlaying = Playing()
+      table.insert(e.tSeen, string.format("%s(playingAt2.8=%s,flag=%s)", c_tIds[e.idx], tostring(bPlaying),
+        tostring(tBody.tAnim.bOneShotActive)))
+      if bPlaying then
+        require("PZ2Coop.Avatar").UpdateAnimation(tBody.tAnim, tBody.nAvatar, 2.0, 0.05, false, "clear")
+        e.nMovedAt = s.nStageTime
+        return
+      end
+    elseif nAge < 2.0 then
+      return
+    end
+    e.idx = e.idx + 1
+    if e.idx > #c_tIds then
+      Record("emote_move_cancel", false, "no emote clip outlasted 2.8 s: " .. table.concat(e.tSeen, " "))
+      SetStage("au_cleanup")
+      return
+    end
+    require("PZ2Coop.Actions").PlayEmote(c_tIds[e.idx])
+    e.t = s.nStageTime
   end
 
   local StepCleanup = function()
@@ -1468,6 +1533,7 @@ Plan.Register = function(ctx)
     au_holdr_clear = StepHoldRClear,
     au_holdr_open = StepHoldROpen,
     au_props = StepProps,
+    au_emote = StepEmote,
     au_cleanup = StepCleanup,
   }
 end
