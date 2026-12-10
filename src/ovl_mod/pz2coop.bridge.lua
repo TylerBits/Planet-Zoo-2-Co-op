@@ -1259,6 +1259,7 @@ local SetPlayers = function(_tData)
   for _, t in ipairs(type(_tData.list) == "table" and _tData.list or {}) do
     if type(t) == "table" and type(t.slot) == "number" and type(t.role) == "string" then
       tPlayers[t.slot] = {nSlot = t.slot, sRole = t.role, sId = tostring(t.id), sName = tostring(t.name)}
+      Session().tInvited[tostring(t.id)] = nil -- the invite was used: offer Invite again after they leave
     end
   end
   for nSlot in pairs(s.tPeerAvatars or {}) do

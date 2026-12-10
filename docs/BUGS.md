@@ -13,6 +13,8 @@ Test rules: `AGENTS.md` rule 10. Active fix pack: [`docs/plans/v0.6.1_fixes/READ
 | **ANI-06** | **P1 Sync** | Aquarium / DLC fish fail to sync between Host and Guest (0 animal sync events logged) | `pz2coop.animalsync.lua`, `pz2coop.mobsync.lua` · [`08_aquarium_fish_sync.md`](plans/v0.6.1_fixes/08_aquarium_fish_sync.md) |
 | **VEH-01** | **P1 Crit** | Passenger leaving guest-driven vehicle teleports/breaks (unreproduced solo; check 2-PC) | `pz2coop.vehicles.lua` |
 | **PHY-01** | **P1 High** | Fences have no collision in 2-PC (unreproduced solo `fw_wall_walk_block`) | `pz2coop.regionsync.lua` |
+| **BLD-17** | **P1 Sync** | Redo of own undo sometimes leaves gaps in paths (2-PC); undo/redo also a bit laggy | `pz2coop.buildsync.lua` |
+| **TER-03** | **P1 Sync** | Redo of own undo does not restore terrain 1:1 (2-PC) | `pz2coop.terrainsync.lua` |
 | **VEH-07** | **P1 Limit** | No vehicle-to-vehicle collision (Cobra physics limitation; post-1.0 backlog) | `pz2coop.vehicles.lua`, `src/proxy_dll/vehicle_patch.cpp` |
 | **VEH-12** | **Backlog** | Vehicles cannot drive through aquarium guest gates (deferred post-release) | `pz2coop.vehicles.lua` |
 | **AVA-07** | **P2 Polish** | Chair stand-up rubberbands; benches rubberband on both sitting and standing | `pz2coop.actions.lua`, `pz2coop.seats.lua`, `pz2coop.presence.lua` · [`07_seating_chairs_and_benches.md`](plans/v0.6.1_fixes/07_seating_chairs_and_benches.md) |

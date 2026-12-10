@@ -125,6 +125,11 @@ pump({sKind = "event", tData = {event = "players", self = 0, list = {{slot = 0, 
 local tHostList, nHostSelf = Bridge.GetPlayers()
 assert(nHostSelf == 0 and tHostList[1] ~= nil and tHostList[1].sRole == "viewer", "host does not know its own players")
 assert(not from(1, 0x20, {}), "host accepts edits of a viewer")
+-- A joined friend's invite is used up (Invite returns after they leave); an unanswered one stays.
+pump({sKind = "event", tData = {event = "invited", id = "8"}}, {sKind = "event", tData = {event = "invited", id = "6"}})
+pump({sKind = "event", tData = {event = "players", self = 0, list = {{slot = 0, role = "host", id = "9", name = "H"},
+  {slot = 1, role = "viewer", id = "8", name = "B"}}}})
+assert(Bridge.GetSession().tInvited["8"] == nil and Bridge.GetSession().tInvited["6"] == true, "used invite not cleared")
 local function list(sRole)
   return packet(4, {self = 1, list = {{slot = 0, role = "host", id = "9", name = "H"}, {slot = 1, role = sRole, id = "8", name = "B"}}})
 end

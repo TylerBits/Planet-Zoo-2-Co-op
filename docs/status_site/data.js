@@ -1,14 +1,14 @@
 window.STATUS={
- "date": "2026-12-09",
+ "date": "2026-12-11",
  "code": "90–95",
  "ver": "70–75",
  "milestones": [
   "Finish remaining v0.6.1 fix pack (docs/plans/v0.6.1_fixes/README.md): Resolve open bugs in BUGS.md (VEH-09/10/11, AVA-07, FEAT-01, ANI-06, SIM-04/05).",
   "2-PC verification & cold release gate: Confirm PENDING_2PC.md items and RELEASE_CHECKLIST.md between two real Steam PCs, pass all required live plans cold (verify_gate.py), then build dist/PZ2Coop.zip.",
-  "Nexus pre-publish review (~1–3 days wall-clock): VirusTotal scan, public GitHub repo, hidden Nexus upload, and support@nexusmods.com proxy-DLL approval.",
+  "Nexus publish: page images and screenshots, VirusTotal scan, upload.",
   "Post-1.0: 3–4 player cap, held props, VEH-07/VEH-12, Conservation Credits (if API found), native IK head/foot."
  ],
- "bottom": "Core sync and Phase 1–4 fixes pass solo live plans; remaining work is the 5 remaining v0.6.1 fix-pack docs, one 2-PC confirmation pass, and Nexus pre-publish review.",
+ "bottom": "Core sync and Phase 1–4 fixes pass solo live plans; remaining work is the 5 remaining v0.6.1 fix-pack docs, one 2-PC confirmation pass, and Nexus page images.",
  "sections": [
   {
    "num": "01",
@@ -143,14 +143,14 @@ window.STATUS={
      "state": "Live 2-PC / Solo",
      "kind": "w",
      "pct": 94,
-     "note": "NET-03 rejoin & NET-06 Trade Center hub guard solo-verified; pending 2-PC",
+     "note": "NET-03 rejoin verified 2-PC; NET-06 Trade Center hub guard solo-verified, pending 2-PC",
      "done": [
       "Verified between two real Steam PCs.",
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
-      "NET-03 rejoin & NET-06 Trade Center hub guard solo-verified."
+      "NET-03 rejoin verified 2-PC."
      ],
      "left": [
-      "Pending 2-PC."
+      "NET-06 Trade Center hub guard solo-verified, pending 2-PC."
      ],
      "full": "Host returns to main menu / host quits cleanly (NET-01, NET-03, NET-06)",
      "fullstate": "Live 2-PC / Solo"
@@ -177,15 +177,13 @@ window.STATUS={
      "state": "Live 2-PC / Solo",
      "kind": "w",
      "pct": 94,
-     "note": "UI-02 verified 2-PC; ANI-02 resync isolation solo-verified, needs 2-PC",
+     "note": "UI-02, Guest resync (ANI-02) verified 2-PC",
      "done": [
       "Verified between two real Steam PCs.",
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
-      "UI-02 verified 2-PC."
+      "UI-02, Guest resync (ANI-02) verified 2-PC."
      ],
-     "left": [
-      "ANI-02 resync isolation solo-verified, needs 2-PC."
-     ],
+     "left": [],
      "full": "Join step progress, 0x01 mode/version mismatch, Host Resync Zoo & Guest Resync zoo",
      "fullstate": "Live 2-PC / Solo"
     }
@@ -214,13 +212,13 @@ window.STATUS={
      "state": "Live 2-PC",
      "kind": "w",
      "pct": 96,
-     "note": "IMP-06 layout & UI-01 fast overlay discovery solo-verified; pending 2-PC",
+     "note": "IMP-06 layout & UI-01 solo-verified, pending 2-PC; UI-04 re-invite button offline only",
      "done": [
       "Verified between two real Steam PCs."
      ],
      "left": [
-      "IMP-06 layout & UI-01 fast overlay discovery solo-verified.",
-      "Pending 2-PC."
+      "IMP-06 layout & UI-01 solo-verified, pending 2-PC.",
+      "UI-04 re-invite button offline only."
      ],
      "full": "Esc Co-op menu & Join HUD (src/ovl_ui/CoopMenu.js)",
      "fullstate": "Live 2-PC"
@@ -316,10 +314,11 @@ window.STATUS={
      "state": "Live 2-PC / Solo",
      "kind": "w",
      "pct": 94,
-     "note": "BLD-08 & BLD-15 sloped path move solo-verified; pending 2-PC",
+     "note": "Path sync 2-PC, no crashes; BLD-08 & BLD-15 sloped path move solo-verified; pending 2-PC",
      "done": [
       "Verified between two real Steam PCs.",
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
+      "Path sync 2-PC, no crashes.",
       "BLD-08 & BLD-15 sloped path move solo-verified."
      ],
      "left": [
@@ -333,14 +332,15 @@ window.STATUS={
      "state": "Live 2-PC / Solo",
      "kind": "w",
      "pct": 91,
-     "note": "Core 2-PC; BLD-05/BLD-09/BLD-13/BLD-14 solo-verified, pending 2-PC",
+     "note": "Core 2-PC; BLD-05/BLD-09/BLD-13/BLD-14 solo-verified, pending 2-PC; BLD-18 move-selection crash guard (v0.6.3) needs 2-PC",
      "done": [
       "Verified between two real Steam PCs.",
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
       "Core 2-PC."
      ],
      "left": [
-      "BLD-05/BLD-09/BLD-13/BLD-14 solo-verified, pending 2-PC."
+      "BLD-05/BLD-09/BLD-13/BLD-14 solo-verified, pending 2-PC.",
+      "BLD-18 move-selection crash guard (v0.6.3) needs 2-PC."
      ],
      "full": "Building groups, floors, walls & blueprints (place / move / scale / delete, 0 cm drift)",
      "fullstate": "Live 2-PC / Solo"
@@ -413,20 +413,21 @@ window.STATUS={
     },
     {
      "feature": "Fences & habitat walls",
-     "state": "Live Solo",
-     "kind": "b",
-     "pct": 84,
-     "note": "BLD-16 Null barriers solo-verified (pending 2-PC); PHY-01 open bug",
+     "state": "Live 2-PC / Partial",
+     "kind": "o",
+     "pct": 88,
+     "note": "Habitat sync 2-PC, no crashes; BLD-16 Null barriers solo-verified (pending 2-PC); PHY-01 open bug",
      "done": [
-      "Verified in retail PlanetZoo2.exe via tools/test_live_game.py."
+      "Verified between two real Steam PCs.",
+      "Habitat sync 2-PC, no crashes."
      ],
      "left": [
-      "Confirm between two real Steam PCs.",
+      "Not shipping in v1.0 as-is: blocked, planned or cut.",
       "BLD-16 Null barriers solo-verified (pending 2-PC).",
       "PHY-01 open bug."
      ],
      "full": "Fences & habitat walls (0x22 k=\"fence\", open walls, Null barriers + session habitats)",
-     "fullstate": "Live Solo"
+     "fullstate": "Live 2-PC / Partial"
     },
     {
      "feature": "Premade game-DB blueprints sent whole — incl. rotated habitats, aviaries & unifor...",
@@ -463,21 +464,21 @@ window.STATUS={
     },
     {
      "feature": "Per-player Undo / Redo (Ctrl+Z/Ctrl+Y) — groups, loose parts, paths, scenery-set...",
-     "state": "Live Solo + Offline",
-     "kind": "b",
-     "pct": 80,
-     "note": "BLD-12 paths & scenery-set paths solo-verified (needs 2-PC); TER-01 deferred",
+     "state": "Live 2-PC / Partial",
+     "kind": "o",
+     "pct": 75,
+     "note": "Undo works 2-PC (some lag); redo open bugs: terrain (TER-03), path gaps (BLD-17); TER-01 deferred",
      "done": [
-      "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
-      "Passes offline unit / E2E tests.",
+      "Verified between two real Steam PCs.",
+      "Undo works 2-PC (some lag).",
       "TER-01 deferred."
      ],
      "left": [
-      "Confirm between two real Steam PCs.",
-      "BLD-12 paths & scenery-set paths solo-verified (needs 2-PC)."
+      "Not shipping in v1.0 as-is: blocked, planned or cut.",
+      "Redo open bugs: terrain (TER-03), path gaps (BLD-17)."
      ],
      "full": "Per-player Undo / Redo (Ctrl+Z/Ctrl+Y) — groups, loose parts, paths, scenery-set paths, water, fences, terrain, slot pinning & partner-edit conflict blocking",
-     "fullstate": "Live Solo + Offline"
+     "fullstate": "Live 2-PC / Partial"
     },
     {
      "feature": "Live partner build-intent ghost ring & [Tool] label",
@@ -702,14 +703,14 @@ window.STATUS={
      "state": "Live Solo / Partial",
      "kind": "o",
      "pct": 70,
-     "note": "ANI-02 solo-verified (needs 2-PC); open bug: aquarium/DLC fish (ANI-06)",
+     "note": "ANI-02 resync verified 2-PC; open bug: aquarium/DLC fish (ANI-06)",
      "done": [
-      "Verified in retail PlanetZoo2.exe via tools/test_live_game.py."
+      "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
+      "ANI-02 resync verified 2-PC."
      ],
      "left": [
       "Confirm between two real Steam PCs.",
       "Not shipping in v1.0 as-is: blocked, planned or cut.",
-      "ANI-02 solo-verified (needs 2-PC).",
       "Open bug: aquarium/DLC fish (ANI-06)."
      ],
      "full": "Exhibit & habitat animal add / remove / contraceptives (ANI-01, ANI-02, ANI-06)",
@@ -717,20 +718,21 @@ window.STATUS={
     },
     {
      "feature": "Staff hire / fire sync",
-     "state": "Live Solo",
-     "kind": "b",
-     "pct": 88,
-     "note": "NPC-02 preview-ghost fix solo-verified (needs 2-PC); relocate/patrol not synced",
+     "state": "Live 2-PC / Solo",
+     "kind": "w",
+     "pct": 92,
+     "note": "Hire & positions verified 2-PC; NPC-02 preview-ghost fix solo-verified; relocate/patrol not synced",
      "done": [
-      "Verified in retail PlanetZoo2.exe via tools/test_live_game.py."
+      "Verified between two real Steam PCs.",
+      "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
+      "Hire & positions verified 2-PC.",
+      "NPC-02 preview-ghost fix solo-verified."
      ],
      "left": [
-      "Confirm between two real Steam PCs.",
-      "NPC-02 preview-ghost fix solo-verified (needs 2-PC).",
       "Relocate/patrol not synced."
      ],
      "full": "Staff hire / fire sync (NPC-01, NPC-02, pz2coop.staffsync.lua)",
-     "fullstate": "Live Solo"
+     "fullstate": "Live 2-PC / Solo"
     }
    ]
   },
@@ -918,7 +920,7 @@ window.STATUS={
      "state": "Live Solo / Offline",
      "kind": "b",
      "pct": 85,
-     "note": "PERF-01 solo-verified (0.4 us/frame, spatialVol=0); needs 2-PC 10-min check",
+     "note": "PERF-01 solo-verified (0.4 us/frame, spatialVol=0); needs 2-PC 10-min check (2-PC play laggy at times, cause unknown: mod or device)",
      "done": [
       "Verified in retail PlanetZoo2.exe via tools/test_live_game.py.",
       "Passes offline unit / E2E tests.",
@@ -926,7 +928,7 @@ window.STATUS={
      ],
      "left": [
       "Confirm between two real Steam PCs.",
-      "Needs 2-PC 10-min check."
+      "Needs 2-PC 10-min check (2-PC play laggy at times, cause unknown: mod or device)."
      ],
      "full": "Periodic zoo drift checker (pz2coop.driftsync.lua) & runtime perf (PERF-01)",
      "fullstate": "Live Solo / Offline"

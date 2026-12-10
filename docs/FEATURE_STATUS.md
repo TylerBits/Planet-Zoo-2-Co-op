@@ -1,4 +1,4 @@
-# PZ2-Coop — Feature Status & v1.0 Release Estimate (2026-12-09)
+# PZ2-Coop — Feature Status & v1.0 Release Estimate (2026-12-11)
 
 Single source of truth for feature verification status (auto-published to `docs/status_site/`). Public claims must match **Live 2-PC** / **Live Solo** states; **Offline Only** items are **NOT verified in game** yet. See [BUGS.md](BUGS.md) for open bugs, [PENDING_2PC.md](PENDING_2PC.md) for solo-verified fixes awaiting 2-PC, and [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) for the release gate.
 
@@ -21,9 +21,9 @@ Single source of truth for feature verification status (auto-published to `docs/
 | Steam P2P (`ISteamNetworkingSockets` / SDR) & LZ4 compression | Live 2-PC | **95%** | `g_steamMutex` wraps callbacks; monitor rare `steamclient64.dll` AV in 2-PC |
 | Clean quit without crash reporter | Live Solo | **95%** | Unloads UI overlay & detaches bridge (`session_ledger` verified) |
 | Lobby hosting, room codes (`PZ-xxxxxx`), UI join | Live 2-PC | **98%** | Room-code, Join Friends, and `NET-02` invite verified 2-PC; `NET-07` pending 2-PC |
-| Host returns to main menu / host quits cleanly (`NET-01`, `NET-03`, `NET-06`) | Live 2-PC / Solo | **94%** | `NET-03` rejoin & `NET-06` Trade Center hub guard solo-verified; pending 2-PC |
+| Host returns to main menu / host quits cleanly (`NET-01`, `NET-03`, `NET-06`) | Live 2-PC / Solo | **94%** | `NET-03` rejoin verified 2-PC; `NET-06` Trade Center hub guard solo-verified, pending 2-PC |
 | Baseline save transfer & load on join (`0x02`) | Live 2-PC / Offline | **85%** | Save fence passes solo (`join_hold`); `save_fail` recovery offline only, needs 2-PC |
-| Join step progress, `0x01` mode/version mismatch, Host **Resync Zoo** & Guest **Resync zoo** | Live 2-PC / Solo | **94%** | `UI-02` verified 2-PC; `ANI-02` resync isolation solo-verified, needs 2-PC |
+| Join step progress, `0x01` mode/version mismatch, Host **Resync Zoo** & Guest **Resync zoo** | Live 2-PC / Solo | **94%** | `UI-02`, Guest resync (`ANI-02`) verified 2-PC |
 
 ---
 
@@ -31,7 +31,7 @@ Single source of truth for feature verification status (auto-published to `docs/
 | Feature | State | % | Notes / Gaps |
 |---|---|---|---|
 | Overhead camera **Jump to Friend** / **Walk Beside** | Live 2-PC | **100%** | Jump to Friend, Walk-Beside, and Hold `R` (`AVA-06`) verified 2-PC |
-| Esc Co-op menu & Join HUD (`src/ovl_ui/CoopMenu.js`) | Live 2-PC | **96%** | `IMP-06` layout & `UI-01` fast overlay discovery solo-verified; pending 2-PC |
+| Esc Co-op menu & Join HUD (`src/ovl_ui/CoopMenu.js`) | Live 2-PC | **96%** | `IMP-06` layout & `UI-01` solo-verified, pending 2-PC; `UI-04` re-invite button offline only |
 | Streamer mode (hide/show room code) & persistent `coop_prefs.txt` | Live Solo | **94%** | `AVA-04`/`AVA-05` solo-verified (needs 2-PC); `FEAT-01` open bug |
 | Roles (Builder / Guest), Steam-friend auto-Builder, Kick / Ban / Unban | Live 2-PC | **98%** | Roles, Ban/Unban & `NET-04` verified 2-PC; `maxBuilders` handoff offline only |
 | Controller / Steam Deck menu focus support | Live Solo / Offline | **92%** | Gamepad focus works; auto-scroll (`scrollFocusedIntoView`) offline only, needs eye-check |
@@ -43,16 +43,16 @@ Single source of truth for feature verification status (auto-published to `docs/
 |---|---|---|---|
 | Cursor-jump guard during remote apply (`SetCursorPos` hook) | Live 2-PC | **100%** | Verified in 2-PC |
 | Terrain brush strokes (`0x23`) | Live 2-PC | **92%** | Basic sync 2-PC; `TER-02` crash guard & `PERF-03` coalescing pending 2-PC |
-| Paths: draw / extend / move / demolish + ground height/action (`tg`/`ta`) | Live 2-PC / Solo | **94%** | `BLD-08` & `BLD-15` sloped path move solo-verified; pending 2-PC |
-| Building groups, floors, walls & blueprints (place / move / scale / delete, 0 cm drift) | Live 2-PC / Solo | **91%** | Core 2-PC; `BLD-05`/`BLD-09`/`BLD-13`/`BLD-14` solo-verified, pending 2-PC |
+| Paths: draw / extend / move / demolish + ground height/action (`tg`/`ta`) | Live 2-PC / Solo | **94%** | Path sync 2-PC, no crashes; `BLD-08` & `BLD-15` sloped path move solo-verified; pending 2-PC |
+| Building groups, floors, walls & blueprints (place / move / scale / delete, 0 cm drift) | Live 2-PC / Solo | **91%** | Core 2-PC; `BLD-05`/`BLD-09`/`BLD-13`/`BLD-14` solo-verified, pending 2-PC; `BLD-18` move-selection crash guard (v0.6.3) needs 2-PC |
 | Single scenery pieces (place / delete / rotation, incl. while walking) | Live 2-PC | **92%** | Sign text 2-PC; `BLD-13` DLC guard & `BLD-14` concurrent guards pending 2-PC |
 | Water lakes: creation (`0x22`) | Live 2-PC | **90%** | Creation verified 2-PC; removal edge cases need 2-PC |
 | Part scale, custom screens, sign text, decorations, shops, water filters | Live 2-PC / Solo | **92%** | Sign text 2-PC; `BLD-14` concurrent decoration guards pending 2-PC |
 | Water treatment plumbing (junctions, pipes, deletes) | Live Solo | **85%** | Passed `build_water` solo; needs 2-PC |
-| Fences & habitat walls (`0x22 k="fence"`, open walls, Null barriers + session habitats) | Live Solo | **84%** | `BLD-16` Null barriers solo-verified (pending 2-PC); `PHY-01` open bug |
+| Fences & habitat walls (`0x22 k="fence"`, open walls, Null barriers + session habitats) | Live 2-PC / Partial | **88%** | Habitat sync 2-PC, no crashes; `BLD-16` Null barriers solo-verified (pending 2-PC); `PHY-01` open bug |
 | Premade game-DB blueprints sent whole (`0x20 k="bp"`) — incl. rotated habitats, aviaries & uniform scaling | Live 2-PC | **97%** | `BLD-10`/`BLD-11` verified 2-PC; `BLD-09` scale & `BLD-13` DLC guard pending 2-PC |
 | Recent building speed & fidelity upgrades (`k="pb"` batching, `k="gmove"` transform move, loose-part flexicolours `fc`, pre-commit OBB shift, lazy group snapshots, gated breadcrumb stalls, `tLive` fast scan) | Live Solo | **88%** | `PERF-02` (64/20 KB wire, 256-part commit) solo-verified; needs 2-PC |
-| Per-player Undo / Redo (`Ctrl+Z`/`Ctrl+Y`) — groups, loose parts, paths, scenery-set paths, water, fences, terrain, slot pinning & partner-edit conflict blocking | Live Solo + Offline | **80%** | `BLD-12` paths & scenery-set paths solo-verified (needs 2-PC); `TER-01` deferred |
+| Per-player Undo / Redo (`Ctrl+Z`/`Ctrl+Y`) — groups, loose parts, paths, scenery-set paths, water, fences, terrain, slot pinning & partner-edit conflict blocking | Live 2-PC / Partial | **75%** | Undo works 2-PC (some lag); redo open bugs: terrain (`TER-03`), path gaps (`BLD-17`); `TER-01` deferred |
 | Live partner build-intent ghost ring & `[Tool]` label (`0x13 k="bintent"`) | Offline Only | **65%** | Coded & unit-tested; NOT verified in game |
 | Dynamic physics / enrichment object sync (`IMP-01`) | Live Solo | **82%** | `physics_sync` solo PASS; 3 s parked-walker drop & glide offline only; needs 2-PC |
 
@@ -77,8 +77,8 @@ Single source of truth for feature verification status (auto-published to `docs/
 |---|---|---|---|
 | Staff & habitat animal live movement mirror (`0x30`/`0x31`, `pz2coop.mobsync.lua`) | Live 2-PC + Offline upgrades | **85%** | Movement verified 2-PC; distance-tiering & shutdown fix offline only; `mob_sync_career` solo PASS |
 | Park visitor crowd mirror (`0x30`/`0x31`, `pz2coop.visitorsync.lua`, 120 m / 200 peeps) | Live 2-PC + Offline upgrades | **85%** | Verified 2-PC; `visitor_sync_career` solo PASS (10.5 us/peep); time-slice upgrades offline only |
-| Exhibit & habitat animal add / remove / contraceptives (`ANI-01`, `ANI-02`, `ANI-06`) | Live Solo / Partial | **70%** | `ANI-02` solo-verified (needs 2-PC); open bug: aquarium/DLC fish (`ANI-06`) |
-| Staff hire / fire sync (`NPC-01`, `NPC-02`, `pz2coop.staffsync.lua`) | Live Solo | **88%** | `NPC-02` preview-ghost fix solo-verified (needs 2-PC); relocate/patrol not synced |
+| Exhibit & habitat animal add / remove / contraceptives (`ANI-01`, `ANI-02`, `ANI-06`) | Live Solo / Partial | **70%** | `ANI-02` resync verified 2-PC; open bug: aquarium/DLC fish (`ANI-06`) |
+| Staff hire / fire sync (`NPC-01`, `NPC-02`, `pz2coop.staffsync.lua`) | Live 2-PC / Solo | **92%** | Hire & positions verified 2-PC; `NPC-02` preview-ghost fix solo-verified; relocate/patrol not synced |
 
 ---
 
@@ -101,7 +101,7 @@ Single source of truth for feature verification status (auto-published to `docs/
 |---|---|---|---|
 | Multi-slot player table (`pz2coop.presence.lua` / `pz2coop.vehicles.lua`) | Live Solo | **80%** | Tested with synthetic players solo; release cap stays 2 players |
 | Conflict detection & host repair (`pz2coop.conflictsync.lua`) | Offline Only | **76%** | `BLD-05` `gmove` & `rp=1` repair fixes offline only; needs 2-PC |
-| Periodic zoo drift checker (`pz2coop.driftsync.lua`) & runtime perf (`PERF-01`) | Live Solo / Offline | **85%** | `PERF-01` solo-verified (`0.4 us/frame`, `spatialVol=0`); needs 2-PC 10-min check |
+| Periodic zoo drift checker (`pz2coop.driftsync.lua`) & runtime perf (`PERF-01`) | Live Solo / Offline | **85%** | `PERF-01` solo-verified (`0.4 us/frame`, `spatialVol=0`); needs 2-PC 10-min check (2-PC play laggy at times, cause unknown: mod or device) |
 | Raising lobby cap to 3–4 players (post-1.0 roadmap) | Deferred / Post-1.0 | **45%** | `--players 4` flag exists; `make_installer.py` locks v1.0 to 2 players |
 
 ---
@@ -114,7 +114,7 @@ Single source of truth for feature verification status (auto-published to `docs/
 ### Remaining Milestones
 1. **Finish remaining v0.6.1 fix pack (`docs/plans/v0.6.1_fixes/README.md`):** Resolve open bugs in [BUGS.md](BUGS.md) (`VEH-09`/`10`/`11`, `AVA-07`, `FEAT-01`, `ANI-06`, `SIM-04`/`05`).
 2. **2-PC verification & cold release gate:** Confirm [PENDING_2PC.md](PENDING_2PC.md) items and [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) between two real Steam PCs, pass all required live plans cold (`verify_gate.py`), then build `dist/PZ2Coop.zip`.
-3. **Nexus pre-publish review (~1–3 days wall-clock):** VirusTotal scan, public GitHub repo, hidden Nexus upload, and `support@nexusmods.com` proxy-DLL approval.
+3. **Nexus publish:** page images and screenshots, VirusTotal scan, upload.
 4. **Post-1.0:** 3–4 player cap, held props, `VEH-07`/`VEH-12`, Conservation Credits (if API found), native IK head/foot.
 
-**Bottom line:** Core sync and Phase 1–4 fixes pass solo live plans; remaining work is the 5 remaining v0.6.1 fix-pack docs, one 2-PC confirmation pass, and Nexus pre-publish review.
+**Bottom line:** Core sync and Phase 1–4 fixes pass solo live plans; remaining work is the 5 remaining v0.6.1 fix-pack docs, one 2-PC confirmation pass, and Nexus page images.

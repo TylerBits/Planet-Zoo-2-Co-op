@@ -854,6 +854,7 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
         const copied = now - this.state.copiedAt < 2000;
         const friends = this.filtered(s.friends || []);
         const players = playersOf(s);
+        players.forEach((p) => delete this.state.invitedNow[p.id]); // invite used: button returns if they leave
         const free = Math.max(0, (s.maxPlayers || 2) - players.length);
         const maxTotal = players.length + free;
         const builders = players.filter((p) => p.role === 'host' || p.role === 'builder').length;
