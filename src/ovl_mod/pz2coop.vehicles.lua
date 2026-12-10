@@ -1670,11 +1670,24 @@ local c_tNpcSolidFlags = {"Flag_Building", "Flag_Scenery", "Flag_NonStaticScener
   "Flag_Tree_trunk", "Flag_Facility", "Flag_Ride", "Flag_Car_OffTrack", "Flag_Exhibit", "Flag_StaticEnrichment",
   "Flag_Enrichment"}
 
+local c_nNpcRailSolidDist = 2.5 -- never ghost chassis when a path railing is within 2.5 m of the car centre
+
 local IsNpcPassThrough = function(_p, _nPhys, _vx, _vy, _vz, _fx, _fz, _nSpd)
   s.nCharacterFlag = s.nCharacterFlag or _p.GetFlagValueFromName("Character")
   local tNpc = _p.IntersectSphere(_nPhys, Vector3:new(_vx, _vy + 0.9, _vz), c_nNpcGhostRadius, s.nCharacterFlag)
   if type(tNpc) ~= "table" or next(tNpc) == nil then
     return false
+  end
+  -- Keep chassis solid whenever a path railing is alongside/near the car so steering or drifting near guests on a
+  -- fenced path never lets the vehicle clip through the railing.
+  if type(s.tRailPos) == "table" then
+    local nR2 = c_nNpcRailSolidDist * c_nNpcRailSolidDist
+    for _, rp in pairs(s.tRailPos) do
+      local rdx, rdz = rp.x - _vx, rp.z - _vz
+      if rdx * rdx + rdz * rdz <= nR2 and math.abs(rp.y - _vy) <= 2.0 then
+        return false
+      end
+    end
   end
   if s.nNpcSolidFlags == nil then
     local n = 0
@@ -1828,6 +1841,8 @@ local c_nRailRange = 16.0     -- metres around the car (13.4 m/s top speed, refr
 local c_nRailRefresh = 0.25
 local c_tRailHeights = {0.45, 0.90} -- capsule centres above the deck
 
+local c_nRailOpenTTL = 2.0    -- clear cached open joins so live path edits while driving get colliders
+
 local DestroyRailColliders = function()
   for _, t in pairs(s.tRailBodies or {}) do
     for _, nId in ipairs(t) do
@@ -1835,7 +1850,9 @@ local DestroyRailColliders = function()
     end
   end
   s.tRailBodies = nil
+  s.tRailPos = nil
   s.tRailOpen = nil
+  s.nRailOpenAge = nil
   s.nRailTimer = nil
 end
 
@@ -1896,7 +1913,8 @@ local AddParkBorderPieces = function(_vx, _vz, _tPieces)
 end
 
 local StepRailColliders = function(_nDt)
-  if s.nLocalSeat ~= 1 or s.nVehicle == nil or Presence.GetClosedRailingPieces == nil then
+  local nVeh = (s.tDriveModeSelf ~= nil and s.tDriveModeSelf.nVehicle) or s.nVehicle
+  if s.nLocalSeat ~= 1 or nVeh == nil or Presence.GetClosedRailingPieces == nil then
     if s.tRailBodies ~= nil then
       DestroyRailColliders()
     end
@@ -1907,21 +1925,29 @@ local StepRailColliders = function(_nDt)
     return
   end
   s.nRailTimer = c_nRailRefresh
+  s.nRailOpenAge = (s.nRailOpenAge or 0) + c_nRailRefresh
+  if s.nRailOpenAge >= c_nRailOpenTTL then
+    s.nRailOpenAge = 0
+    s.tRailOpen = {}
+  end
   local bOk, sErr = pcall(function()
-    local vx, vy, vz, fx, fz = ExtractPortalBasis(WorldAPIs().transform:CalculateWorldTransform(s.nVehicle))
+    local vx, vy, vz, fx, fz = ExtractPortalBasis(WorldAPIs().transform:CalculateWorldTransform(nVeh))
     if vx == nil then
       return
     end
     s.tRailBodies = s.tRailBodies or {}
+    s.tRailPos = s.tRailPos or {}
     s.tRailOpen = s.tRailOpen or {}
     local tPieces = Presence.GetClosedRailingPieces(vx, vy, vz, c_nRailRange, s.tRailOpen)
-    AddParkBorderPieces(vx, vz, tPieces)
+    -- Keep border colliders isolated so a park-boundary query error can never prevent path railing colliders.
+    pcall(AddParkBorderPieces, vx, vz, tPieces)
     for sKey, t in pairs(s.tRailBodies) do
       if tPieces[sKey] == nil then
         for _, nId in ipairs(t) do
           pcall(api.entity.DestroyEntity, nId)
         end
         s.tRailBodies[sKey] = nil
+        s.tRailPos[sKey] = nil
       end
     end
     for sKey, p in pairs(tPieces) do
@@ -1929,8 +1955,11 @@ local StepRailColliders = function(_nDt)
         -- Never spawn inside the chassis (the engine would throw the car out); retried once it has moved off.
         local dx, dz = p.x - vx, p.z - vz
         local nFwd, nLat = dx * fx + dz * fz, dx * fz - dz * fx
-        if math.abs(nFwd) > 2.6 or math.abs(nLat) > 1.6 then
+        if math.abs(nFwd) > 2.2 or math.abs(nLat) > 1.15 then
           s.tRailBodies[sKey] = SpawnRailCollider(p)
+          if string.sub(sKey, 1, 7) ~= "border|" then
+            s.tRailPos[sKey] = {x = p.x, y = p.y, z = p.z}
+          end
         end
       end
     end
@@ -2712,6 +2741,7 @@ Vehicles.RecallVehicle = function(_bToOutpost)
     ShowToast("Your friend is currently driving the vehicle", "Red")
     return false
   end
+  tV.tParkedPose = nil
 
   local bMovedNearPlayer = false
   local nNewX, nNewY, nNewZ, nNewYaw = nil, nil, nil, 0
@@ -2951,10 +2981,23 @@ local InstallDriveModeWrap = function()
     s.bInPhotoFromVehicle = false
     s.bSwapKeyWasDown = false
     s.bLightsKeyWasDown = false
+    if nSeat == 1 and tV ~= nil then
+      tV.tParkedPose = nil
+    end
     local tSession = Bridge.GetSession()
     AssignPeerToSeat("local", nSeat, tSession and tSession.sSelf or "You", tV)
 
     local r = fnOrigIn(self, tParams, ...)
+
+    if self.nVehicle ~= nil and s.nVehicle == nil then
+      s.nVehicle = self.nVehicle
+      s.bHasVehicle = true
+      local tBackfill = EnsureVehicleRecord(self.nVehicle)
+      if tBackfill ~= nil and s.sLocalVid == nil then
+        s.sLocalVid = tBackfill.sVid
+        s.sLastLocalVid = tBackfill.sVid
+      end
+    end
 
     if self.compassAPI ~= nil and self.compassAPI ~= c_tNoCompass and Vehicles.HidesCompass() then
       pcall(self.compassAPI.HideZooMarkers, self.compassAPI, {"Icon_ResearchOutpost"})
@@ -2995,7 +3038,27 @@ local InstallDriveModeWrap = function()
     self.nAvatar = nil
     local bToPhoto = s.bInPhotoFromVehicle == true
     if not bToPhoto then
+      local bWasLocalDriver = s.nLocalSeat == 1
+      local nExitVeh = self.nVehicle or s.nVehicle
       local sExitVid = s.sLocalVid or (self.nVehicle ~= nil and s.tEntToVid[self.nVehicle] or nil)
+      local tExitEv = {op = "seat", seat = 0, vid = sExitVid}
+      if bWasLocalDriver and nExitVeh ~= nil then
+        pcall(function()
+          local tWorld = WorldAPIs()
+          local tr = tWorld ~= nil and tWorld.transform ~= nil and tWorld.transform:HasTransform(nExitVeh) == true and
+            tWorld.transform:CalculateWorldTransform(nExitVeh) or nil
+          local x, y, z = ReadVec3(tr and (tr.GetPos and tr:GetPos() or tr:Pos()))
+          if x ~= nil then
+            local yaw, pitch, roll = ExtractTransformYPR(tr)
+            tExitEv.px = math.floor(x * 100 + 0.5)
+            tExitEv.py = math.floor(y * 100 + 0.5)
+            tExitEv.pz = math.floor(z * 100 + 0.5)
+            tExitEv.pyaw = math.floor((yaw or 0) * 1000 + 0.5)
+            tExitEv.ppitch = math.floor((pitch or 0) * 1000 + 0.5)
+            tExitEv.proll = math.floor((roll or 0) * 1000 + 0.5)
+          end
+        end)
+      end
       ReleaseAutoGate()
       RestoreVehicleIgnoredCollisions(self.nVehicle)
       if Presence.SetVehicleOwnOverride ~= nil then
@@ -3005,7 +3068,7 @@ local InstallDriveModeWrap = function()
       s.nLocalSeat = nil
       s.sLocalVid = nil
       s.tCamGlide = nil
-      SendVehicleEvent({op = "seat", seat = 0, vid = sExitVid})
+      SendVehicleEvent(tExitEv)
     end
     s.bSwapKeyWasDown = false
     s.bLightsKeyWasDown = false
@@ -3574,7 +3637,18 @@ Vehicles.ValidateEventPacket = function(_d)
     if nSeat == nil or math.floor(nSeat) ~= nSeat or nSeat < 0 or nSeat > 4 then
       return nil
     end
-    return {op = "seat", seat = nSeat, vid = sVid}
+    local tRes = {op = "seat", seat = nSeat, vid = sVid}
+    local px, py, pz = tonumber(_d.px), tonumber(_d.py), tonumber(_d.pz)
+    if IsFinite(px) and IsFinite(py) and IsFinite(pz) then
+      local pyaw = tonumber(_d.pyaw)
+      local ppitch = tonumber(_d.ppitch)
+      local proll = tonumber(_d.proll)
+      tRes.px, tRes.py, tRes.pz = px, py, pz
+      tRes.pyaw = IsFinite(pyaw) and pyaw or 0
+      tRes.ppitch = IsFinite(ppitch) and ppitch or 0
+      tRes.proll = IsFinite(proll) and proll or 0
+    end
+    return tRes
   elseif sOp == "lights" then
     return {op = "lights", on = _d.on == true, vid = sVid}
   elseif sOp == "respawn" or sOp == "seats" then
@@ -3628,10 +3702,22 @@ local SendDriverPose = function()
 end
 
 local StepRemoteVehiclePose = function(_nDt, _tV)
-  if type(_tV) ~= "table" or _tV.tRemotePose == nil or _tV.nVehicle == nil then
+  if type(_tV) ~= "table" or _tV.nVehicle == nil then
     return
   end
   if s.nLocalSeat == 1 and s.sLocalVid == _tV.sVid then
+    return
+  end
+  if _tV.tRemotePose == nil then
+    local pp = _tV.tParkedPose
+    if pp ~= nil then
+      pcall(function()
+        local trApi = WorldAPIs() and WorldAPIs().transform
+        if trApi ~= nil and trApi.SetTransform ~= nil then
+          trApi:SetTransform(_tV.nVehicle, PoseTransform(pp.x, pp.y, pp.z, pp.yaw, pp.pitch, pp.roll))
+        end
+      end)
+    end
     return
   end
   local nAge = (s.nClock or 0) - (_tV.tRemotePose.rxAt or 0)
@@ -3853,6 +3939,9 @@ Vehicles.OnPeerDisconnected = function(_nSlot)
       DestroyFriendDriver(tV, "peer disconnected")
       tV.tRemotePose = nil
       tV.tSmoothPose = nil
+      if _nSlot == nil then
+        tV.tParkedPose = nil
+      end
     end
   end
   if next(s.tVehicles) == nil or _nSlot == nil then
@@ -4057,6 +4146,7 @@ Vehicles.OnPacket = function(_tMsg)
         ApplyRemoteSeatClaim(nSender, 1, tV, false)
       end
     end
+    tV.tParkedPose = nil
     tPose.rxAt = s.nClock or 0
     tV.tRemotePose = tPose
     SyncActiveVehicleAliases(true)
@@ -4093,11 +4183,40 @@ Vehicles.OnPacket = function(_tMsg)
         if type(s.tPendingRemoteSeats) == "table" then
           s.tPendingRemoteSeats[nSlot] = nil
         end
-        local bWasDriver = (s.tSeats[1] ~= nil and s.tSeats[1].peer == nSlot)
+        local tDriverV = nil
+        if tV ~= nil and tV.tSeats[1] ~= nil and tV.tSeats[1].peer == nSlot then
+          tDriverV = tV
+        else
+          for _, tCand in pairs(s.tVehicles) do
+            if tCand.tSeats[1] ~= nil and tCand.tSeats[1].peer == nSlot then
+              tDriverV = tCand
+              break
+            end
+          end
+        end
+        local bWasDriver = (tDriverV ~= nil) or (s.tSeats[1] ~= nil and s.tSeats[1].peer == nSlot)
         ClearPeerFromSeats(nSlot)
         if bWasDriver then
           s.tRemotePose = nil
           s.tSmoothPose = nil
+        end
+        if tEv.op == "seat" and tEv.seat == 0 and tEv.px ~= nil and tEv.py ~= nil and tEv.pz ~= nil then
+          local tParkV = tDriverV or tV
+          if tParkV ~= nil and not (s.nLocalSeat == 1 and s.sLocalVid == tParkV.sVid) then
+            local tPark = {
+              x = tEv.px / 100.0, y = tEv.py / 100.0, z = tEv.pz / 100.0,
+              yaw = (tEv.pyaw or 0) / 1000.0, pitch = (tEv.ppitch or 0) / 1000.0, roll = (tEv.proll or 0) / 1000.0,
+            }
+            tParkV.tParkedPose = tPark
+            if tParkV.nVehicle ~= nil then
+              pcall(function()
+                local trApi = WorldAPIs() and WorldAPIs().transform
+                if trApi ~= nil and trApi.SetTransform ~= nil then
+                  trApi:SetTransform(tParkV.nVehicle, PoseTransform(tPark.x, tPark.y, tPark.z, tPark.yaw, tPark.pitch, tPark.roll))
+                end
+              end)
+            end
+          end
         end
         if Presence.SetVehicleFriendOverride ~= nil then
           Presence.SetVehicleFriendOverride(nil, nSlot)
@@ -4137,6 +4256,7 @@ Vehicles.OnPacket = function(_tMsg)
         end)
         tV.tRemotePose = nil
         tV.tSmoothPose = nil
+        tV.tParkedPose = nil
         SyncActiveVehicleAliases()
       end
     elseif tEv.op == "recall" then
@@ -4152,6 +4272,11 @@ Vehicles.OnPacket = function(_tMsg)
         end)
         tV.tRemotePose = nil
         tV.tSmoothPose = nil
+        if tEv.outpost then
+          tV.tParkedPose = nil
+        elseif IsFinite(tEv.x) and IsFinite(tEv.y) and IsFinite(tEv.z) then
+          tV.tParkedPose = {x = tEv.x, y = tEv.y, z = tEv.z, yaw = IsFinite(tEv.yaw) and tEv.yaw or 0, pitch = 0, roll = 0}
+        end
         SyncActiveVehicleAliases()
       end
     end

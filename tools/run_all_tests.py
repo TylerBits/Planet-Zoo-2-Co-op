@@ -35,6 +35,7 @@ import verify_gate  # noqa: E402
 FAST_CHECK_MAP: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("proxy_dll/", ("cpp selftest", "ui overlay (DLL vs Py)", "lua lint rules")),
     ("ovl_ui/", ("ui overlay (DLL vs Py)", "ui JS headless")),
+    ("report_worker/", ("report worker",)),
     ("bridge", ("bridge ring", "two-peer E2E wire")),
     ("buildsync", ("buildsync", "two-peer E2E wire")),
     ("regionsync", ("regionsync", "mutation smoke check")),
@@ -210,6 +211,7 @@ def main() -> int:
         ("two-peer E2E wire", [py, "tools/test_two_peer_e2e.py"]),
         ("four-peer E2E wire", [py, "tools/test_four_peer_e2e.py"]),
         ("ui JS headless", [shutil.which("node"), "tools/test_ui_js.mjs"] if shutil.which("node") else None),
+        ("report worker", [shutil.which("node"), "tools/report_worker/test.mjs"] if shutil.which("node") else None),
         ("verify gate + live stamp", [py, "tools/test_verify_gate.py"]),
         ("autotest learning", [py, "tools/test_autotest_learn.py"]),
         ("mutation smoke check", [py, "tools/test_assertion_quality.py"]),

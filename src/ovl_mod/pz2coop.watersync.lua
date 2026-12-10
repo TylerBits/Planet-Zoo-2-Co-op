@@ -346,7 +346,7 @@ local Yielding_CommitChangeList = function(_oChangeList, _fnExtraCheck)
     coroutine.yield()
   end
   undo.Checkpoint({sMode = "PZ2Coop"})
-  undo.ClearHistory({})
+  BuildSync.ClearUndoHistory() -- deferred while the player's terrain stroke runs
   return bCanCommit
 end
 

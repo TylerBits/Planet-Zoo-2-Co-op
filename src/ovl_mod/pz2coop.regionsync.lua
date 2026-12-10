@@ -777,7 +777,7 @@ local Yielding_CommitRegion = function(_h, _fnAdjust, _bPlacement, _moveObject, 
   undo.Checkpoint({sMode = "PZ2Coop"})
   -- PZ2COOP_TEST_KEEP_UNDO (autotest only): this apply stands in for the player's own edit, so it stays undoable.
   if not global.rawget(global, "PZ2COOP_TEST_KEEP_UNDO") then
-    undo.ClearHistory({})
+    BuildSync.ClearUndoHistory() -- deferred while the player's terrain stroke runs
   end
   return bCanCommit, tRefuseReasons
 end
@@ -1712,7 +1712,7 @@ Job_ApplyPath = function(_sFile, _tData)
     if bDone then
       BuildSync.Count("applied path region")
       if _tData.bSendAfter and not bReseating then
-        BuildSync.QueueJob(function() Job_SendPath(Logic.RegionFromData(_tData), true) end)
+        BuildSync.QueueJob(function() Job_SendPath(Logic.RegionFromData(_tData), true) end, true)
       end
     else
       BuildSync.Fail("path")
@@ -1781,7 +1781,7 @@ Job_ApplyPath = function(_sFile, _tData)
   if bCommitted then
     BuildSync.Count("applied path region")
     if _tData.bSendAfter and not bReseating then
-      BuildSync.QueueJob(function() Job_SendPath(Logic.RegionFromData(_tData), true) end)
+      BuildSync.QueueJob(function() Job_SendPath(Logic.RegionFromData(_tData), true) end, true)
     end
   else
     BuildSync.Fail("path")
@@ -2251,7 +2251,7 @@ end
 -- Autotest: send the path chunks in an area for real (the local-edit route), and measure the lowest path
 -- piece bottom in an area (cm), the same way on both copies.
 RegionSync.TestSendPath = function(_r)
-  BuildSync.QueueJob(function() Job_SendPath(_r) end)
+  BuildSync.QueueJob(function() Job_SendPath(_r) end, true)
 end
 -- Second value: how many path pieces the area holds (a re-applied copy must not lose any).
 RegionSync.TestPathBottom = function(_r)
@@ -2377,7 +2377,7 @@ RegionSync.SendRepair = function(_r, _bPath, _bFence, _fnReport)
   BuildSync.Count("sent repair")
   local r = Expand(_r, c_nMarginM)
   if _bPath then
-    BuildSync.QueueJob(function() Job_SendPath(r, true, nil, nil, true) end)
+    BuildSync.QueueJob(function() Job_SendPath(r, true, nil, nil, true) end, true)
   end
   if _bFence then
     BuildSync.QueueJob(function()
@@ -2394,7 +2394,7 @@ RegionSync.SendRepair = function(_r, _bPath, _bFence, _fnReport)
   if nTiles > c_nGroundMaxTiles then
     _fnReport("terrain")
   else
-    BuildSync.QueueJob(function() Job_SendGround(rGround) end)
+    BuildSync.QueueJob(function() Job_SendGround(rGround) end, true)
   end
 end
 
@@ -2623,7 +2623,7 @@ local FlushPendingForUndo = function()
     s.tPremadePathBox = nil
     s.tPremadePathWatch = nil
     s.nPremadePathLast = -1
-    BuildSync.QueueJob(function() Job_JournalPremadePath(rPath, tWatch) end)
+    BuildSync.QueueJob(function() Job_JournalPremadePath(rPath, tWatch) end, true)
     bFlushed = true
   end
   if s.tAcc.path ~= nil then
@@ -2631,7 +2631,7 @@ local FlushPendingForUndo = function()
     local b = s.tAccBase.path
     s.tAcc.path = nil
     s.tAccBase.path = nil
-    BuildSync.QueueJob(function() Job_SendPath(r, false, nil, b) end)
+    BuildSync.QueueJob(function() Job_SendPath(r, false, nil, b) end, true)
     bFlushed = true
   end
   return bFlushed
@@ -2692,6 +2692,8 @@ RegionSync.Install = function()
   end)
   BuildSync.SetPremadeListener(OnPremadeEvent)
   BuildSync.SetUndoFlushListener(FlushPendingForUndo)
+  -- Remote build/region jobs wait while an own path/fence change is still being captured (Client AV +0x1B1A5C3).
+  BuildSync.SetLocalPendingCheck(function() return not RegionSync.IsIdle() end)
   s.bInstalled = true
   Log("installed, spatial flags Path=" .. tostring(s.tFlags.path) .. " HabitatBoundary=" .. tostring(s.tFlags.fence))
 end
@@ -2712,6 +2714,7 @@ RegionSync.Uninstall = function()
   BuildSync.SetSettleListener(nil)
   BuildSync.SetPremadeListener(nil)
   BuildSync.SetUndoFlushListener(nil)
+  BuildSync.SetLocalPendingCheck(nil)
   s.bInstalled = false
 end
 
@@ -2745,7 +2748,7 @@ RegionSync.Update = function(_nDeltaTime, _bSending)
     s.tPremadePathBox = nil
     s.tPremadePathWatch = nil
     s.nPremadePathLast = -1
-    BuildSync.QueueJob(function() Job_JournalPremadePath(rPath, tWatch) end)
+    BuildSync.QueueJob(function() Job_JournalPremadePath(rPath, tWatch) end, true)
   end
   if next(s.tAcc) == nil then
     s.bSettled = false
@@ -2768,9 +2771,9 @@ RegionSync.Update = function(_nDeltaTime, _bSending)
     Log(sKind .. " change detected in " .. RegionText(r) .. " (settled=" .. tostring(s.bSettled) .. ", flags " ..
       table.concat(tSeen, " ") .. ")")
     if sKind == "path" then
-      BuildSync.QueueJob(function() Job_SendPath(r, false, nil, b) end)
+      BuildSync.QueueJob(function() Job_SendPath(r, false, nil, b) end, true)
     else
-      BuildSync.QueueJob(function() Job_SendFence(r, nil, b) end)
+      BuildSync.QueueJob(function() Job_SendFence(r, nil, b) end, true)
     end
   end
   s.tAcc = {}

@@ -37,6 +37,8 @@ import { ToggleSwitch } from '/js/project/components/ToggleSwitch.js';
 import { LoadingSpinner } from '/js/project/components/LoadingSpinner.js';
 import { CheckBoxListItem, ListStepperListItem, SliderListItem } from '/js/project/modules/ListItems/ListItem.js';
 import { ProjectModuleFocusPriority } from '/js/project/utils/ProjectModuleFocusPriority.js';
+import { Layer } from '/js/common/components/Layer.js';
+import { BugReporterModal } from '/js/project/modules/PZ2Coop/BugReporter.js';
 loadCSS('project/components/PZ2Coop/CoopMenu');
 
 const ICON = {
@@ -550,7 +552,7 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
     _radialRequestName = Symbol('UI_PZ2CoopMenu');
     _tabsFK = Symbol('CoopMenu:Tabs');
     _scrollPane = null;
-    state = { tab: 0, joinCode: '', search: '', privacyChoice: undefined, privacyAt: 0, invitedNow: {}, copiedAt: 0, resyncedAt: {}, roleChoice: {}, prefChoice: {}, confirm: undefined, bansOpen: false };
+    state = { tab: 0, joinCode: '', search: '', privacyChoice: undefined, privacyAt: 0, invitedNow: {}, copiedAt: 0, resyncedAt: {}, roleChoice: {}, prefChoice: {}, confirm: undefined, bansOpen: false, reporter: false };
     componentWillMount() {
         bindDSPropsToState(this, UI_CONTEXT, this._dataHelper, 'pz2coopState');
         this._dataHelper.getAllPropertiesNow();
@@ -578,7 +580,7 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
     // Esc only closes this screen (the session keeps running). Our focus barrier stops input from
     // reaching PauseMenuModule, so Cancel is handled here as retail SaveLoadMenu does.
     handleInput(e) {
-        if (!e.button || !e.button.isPressed()) {
+        if (!e.button || !e.button.isPressed() || this.state.reporter) {
             return false;
         }
         if (!this.state.confirm && Focus.getFocusable(this._tabsFK)?.handleInput(e)) {
@@ -665,11 +667,15 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
                 !onSettings && s.role === 'client' && this.renderClient(s),
                 onSettings && this.renderSettings(s)),
             state.confirm && this.renderConfirm(state.confirm),
-            !onSettings && inSession &&
-                preact.h("div", { className: 'CoopMenu_footer' },
-                    preact.h(Button, { icon: ICON.leave, label: literal(s.role === 'host' ? 'Close room' : 'Leave Co-op'), modifiers: 'stretch negative center', onSelect: () => this.send('leave') })),
-            onSettings &&
-                preact.h("div", { className: 'CoopMenu_footer CoopMenu_footerRight' },
+            state.reporter &&
+                preact.h(Layer, { darkenBackground: true },
+                    preact.h(BugReporterModal, { focusableIfEmpty: true, focusBarrier: Focus.Barrier.Input_Hover_Spatial, focusModulePriority: ProjectModuleFocusPriority.GameDialog, coopState: s, send: (cmd, arg) => this.send(cmd, arg), onClose: () => this.setState({ reporter: false }) })),
+            // Always visible on both tabs, so players can find the reporter.
+            preact.h("div", { className: 'CoopMenu_footer CoopMenu_footerRight' },
+                preact.h(Button, { icon: ICON.warning, label: literal('Report a Bug / Feedback'), modifiers: 'autoWidth white', onSelect: () => this.setState({ reporter: true }) }),
+                !onSettings && inSession &&
+                    preact.h(Button, { icon: ICON.leave, label: literal(s.role === 'host' ? 'Close room' : 'Leave Co-op'), modifiers: 'stretch negative center', onSelect: () => this.send('leave') }),
+                onSettings &&
                     preact.h(Button, { icon: ICON.reset, label: literal('Reset to defaults'), modifiers: 'autoWidth white', onSelect: () => this.setState({ confirm: { cmd: 'resetprefs' } }) }))));
     }
     // ---- rows ------------------------------------------------------------------------------------
@@ -1037,9 +1043,6 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
                 checkbox('host_hide_tags', 'Hide name tags for everyone', 'Hides the floating name tags for every player in rooms you host, whatever their own name tag setting.')),
             preact.h(InnerPanel, { rootClassName: 'CoopMenu_settingsGroup', modifiers: 'mediumSpacing' },
                 this.renderStreamer(s)),
-            preact.h(InnerPanel, { rootClassName: 'CoopMenu_settingsGroup', modifiers: 'mediumSpacing', headerText: literal('Diagnostics and Bug Reporting') },
-                preact.h("div", { className: 'CoopMenu_hint' }, 'Opens your local logs folder, copies a scrubbed summary (no username), and opens a pre-filled GitHub issue page. Nothing is uploaded automatically.'),
-                preact.h(Button, { icon: ICON.warning, label: literal('Report Bug / Open Logs'), modifiers: 'stretch', onSelect: () => this.send('report_bug') })),
             (s.bans || []).length > 0 &&
                 preact.h(InnerPanel, { rootClassName: 'CoopMenu_settingsGroup', modifiers: 'mediumSpacing' },
                     this.renderBans(s)));

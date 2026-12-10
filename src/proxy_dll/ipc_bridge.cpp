@@ -1,5 +1,6 @@
 #include "ipc_bridge.hpp"
 
+#include "bug_report.hpp"
 #include "crash_handler.hpp"
 #include "diag.hpp"
 #include "file_bridge.hpp"
@@ -20,6 +21,7 @@
 #include <chrono>
 #include <cstring>
 #include <fstream>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -127,6 +129,7 @@ public:
             pumpMessages();
             forwardIncoming();
             pollUpdateCheck();
+            pollReportEvents();
             outgoing_.flush();
         }
     }
@@ -164,6 +167,50 @@ private:
             if (cmd == "report_bug") {
                 flushDiagLog();
                 openBugReportHelper(diagLogDir());
+                return;
+            }
+            if (cmd == "report_info") {
+                runReportJob([] { return buildReportInfoEvent(); });
+                return;
+            }
+            if (cmd == "report_submit") {
+                const auto req = parseReportRequest(jsonGetString(data, "data"));
+                if (!req) {
+                    queueReportEvent(reportResultEvent({false, "", "invalid report"}));
+                    return;
+                }
+                runReportJob([this, r = *req] {
+                    const ReportResult result = submitReport(r);
+                    {
+                        const std::lock_guard<std::mutex> lock(reportMu_);
+                        issueUrl_ = result.issueUrl;
+                    }
+                    return reportResultEvent(result);
+                });
+                return;
+            }
+            if (cmd == "report_screenshot") {
+                runReportJob([] {
+                    takeSteamScreenshot();
+                    return buildReportInfoEvent();
+                });
+                return;
+            }
+            // Only the issue URL the report server returned (already checked to be a GitHub link), never UI text.
+            if (cmd == "report_open" || cmd == "report_copy") {
+                std::string url;
+                {
+                    const std::lock_guard<std::mutex> lock(reportMu_);
+                    url = issueUrl_;
+                }
+                if (url.empty()) {
+                    return;
+                }
+                if (cmd == "report_copy") {
+                    setClipboardText(url);
+                } else {
+                    openReportUrl(url);
+                }
                 return;
             }
             if (cmd == "lua_error") {
@@ -245,6 +292,32 @@ private:
         msg.kind = MsgKind::Json;
         msg.data.assign(json.begin(), json.end());
         files_.forward(msg);
+    }
+
+    // Issue reporter: screenshot thumbnails and the HTTPS upload run off this thread; their event lines are
+    // forwarded to Lua from pollReportEvents.
+    template <typename Fn>
+    void runReportJob(Fn fn) {
+        std::thread([this, fn = std::move(fn)] { queueReportEvent(fn()); }).detach();
+    }
+
+    void queueReportEvent(std::string json) {
+        const std::lock_guard<std::mutex> lock(reportMu_);
+        reportEvents_.push_back(std::move(json));
+    }
+
+    void pollReportEvents() {
+        std::vector<std::string> events;
+        {
+            const std::lock_guard<std::mutex> lock(reportMu_);
+            events.swap(reportEvents_);
+        }
+        for (const std::string& json : events) {
+            NetMessage msg;
+            msg.kind = MsgKind::Json;
+            msg.data.assign(json.begin(), json.end());
+            files_.forward(msg);
+        }
     }
 
     // Copy button of the co-op screen: Lua sends {"cmd":"clipboard","text":"PZ-xxxxxx"}.
@@ -751,6 +824,9 @@ private:
     bool updateStarted_ = false;
     std::atomic<bool> updateDone_{false};
     std::string updateLatest_; // written by the worker before updateDone_
+    std::mutex reportMu_;
+    std::vector<std::string> reportEvents_; // report_info / report_result lines from worker threads
+    std::string issueUrl_;                  // last sent report, guarded by reportMu_
     Clock::time_point nextAutotest_ = Clock::now();
     bool exploreKeyDown_ = false;
 };

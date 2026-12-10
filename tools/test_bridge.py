@@ -208,7 +208,7 @@ assert(Bridge.GetHostWalkSpeed() == 200 and Bridge.GetHostHideTags() == true and
   "host room flags must survive DarwinEnvironment reload")
 -- 4) HandshakeHello sets initial room flags directly from host
 state.nHostWalkSpeed, state.bHostHideTags, state.nHostStepHeight = nil, nil, nil
-pump(fromPkt(0, 1, {mode = "Sandbox", ver = "0.6.2", wspd = 180, htags = true, sth = 72}))
+pump(fromPkt(0, 1, {mode = "Sandbox", ver = "0.6.3", wspd = 180, htags = true, sth = 72}))
 assert(Bridge.GetHostWalkSpeed() == 180 and Bridge.GetHostHideTags() == true and Bridge.GetHostStepHeightCm() == 72,
   "HandshakeHello must apply initial host room flags")
 -- 5) clears cleanly on left event

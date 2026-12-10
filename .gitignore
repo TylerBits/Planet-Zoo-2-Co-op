@@ -78,3 +78,5 @@ tools/slice_discord_assets.py
 .idea/
 .DS_Store
 Thumbs.db
+
+.wrangler/

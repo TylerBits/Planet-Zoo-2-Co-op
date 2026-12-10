@@ -38,8 +38,8 @@ if(PZ2COOP_DEV_DIAG)
 endif()
 
 # Networking + IPC core, shared by the DLL and the self-test.
-add_library(pz2coop_core STATIC steam_p2p.cpp file_bridge.cpp mem_bridge.cpp diag.cpp crash_handler.cpp ipc_bridge.cpp ui_overlay.cpp vehicle_patch.cpp update_check.cpp)
-target_link_libraries(pz2coop_core PUBLIC ws2_32 bcrypt crypt32 winhttp shell32 ole32)
+add_library(pz2coop_core STATIC steam_p2p.cpp file_bridge.cpp mem_bridge.cpp diag.cpp crash_handler.cpp ipc_bridge.cpp ui_overlay.cpp vehicle_patch.cpp update_check.cpp bug_report.cpp)
+target_link_libraries(pz2coop_core PUBLIC ws2_32 bcrypt crypt32 winhttp shell32 ole32 windowscodecs advapi32)
 
 # The proxy itself: drop version.dll next to PlanetZoo2.exe.
 add_library(version SHARED dllmain.cpp version.def "${CMAKE_CURRENT_BINARY_DIR}/version.rc")

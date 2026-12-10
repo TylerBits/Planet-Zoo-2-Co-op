@@ -68,6 +68,8 @@ UI_NEW_FILES = {
     "css/project/components/PZ2Coop/CoopMenu.css": "CoopMenu.css",
     "js/project/modules/PZ2Coop/JoinFriends.js": "JoinFriends.js",
     "css/project/components/PZ2Coop/JoinFriends.css": "JoinFriends.css",
+    "js/project/modules/PZ2Coop/BugReporter.js": "BugReporter.js",
+    "css/project/components/PZ2Coop/BugReporter.css": "BugReporter.css",
     "js/project/modules/PZ2Coop/EmoteWheel.js": "EmoteWheel.js",
     "css/project/components/PZ2Coop/EmoteWheel.css": "EmoteWheel.css",
     "img/icons/PZ2Coop_Cheer.svg": "icons/PZ2Coop_Cheer.svg",
@@ -80,6 +82,7 @@ UI_NEW_FILES = {
     "img/icons/PZ2Coop_Calm.svg": "icons/PZ2Coop_Calm.svg",
     "img/icons/PZ2Coop_Umbrella.svg": "icons/PZ2Coop_Umbrella.svg",
     "img/icons/PZ2Coop_Coffee.svg": "icons/PZ2Coop_Coffee.svg",
+    "img/icons/PZ2Coop_Torn.svg": "icons/PZ2Coop_Torn.svg",
     "img/icons/PZ2Coop_IceCream.svg": "icons/PZ2Coop_IceCream.svg",
     "img/icons/PZ2Coop_Balloon.svg": "icons/PZ2Coop_Balloon.svg",
 }

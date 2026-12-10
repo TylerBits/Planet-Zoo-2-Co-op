@@ -1016,7 +1016,7 @@ local CommitChangeListSync = function(_oChangeList)
     coroutine.yield()
   end
   undo.Checkpoint({sMode = "PZ2Coop"})
-  undo.ClearHistory({})
+  BuildSync.ClearUndoHistory() -- deferred while the player's terrain stroke runs
   -- Vanilla clears the terrain preview geometry when a tool exits; a remote commit has no tool exit.
   pcall(function()
     local tWorld = api.world.GetWorldAPIs()

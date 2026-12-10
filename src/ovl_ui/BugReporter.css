@@ -1,0 +1,315 @@
+/* PZ2-Coop Feedback & Issue Reporter (BugReporter.js): parchment #FAF3E3 + olive #3E4A26. */
+.BugReporter_modal {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 auto;
+  position: relative;
+  width: 60rem;
+  background-color: #FAF3E3;
+  color: #2B261E;
+  border-radius: 0.6rem;
+  font-size: 1rem;
+  pointer-events: auto;
+}
+.BugReporter_header {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  padding: 0.9rem 1.2rem 0.4rem;
+  background-color: #3E4A26;
+  color: #FAF3E3;
+  border-top-left-radius: 0.6rem;
+  border-top-right-radius: 0.6rem;
+}
+.BugReporter_headerIcon {
+  width: 2.2rem;
+  height: 2.2rem;
+  margin-right: 0.8rem;
+}
+.BugReporter_headerText {
+  flex: 1 1 auto;
+}
+.BugReporter_heading {
+  font-size: 1.6rem;
+  font-weight: bold;
+}
+.BugReporter_subheading {
+  opacity: 0.8;
+}
+.BugReporter_close {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.2rem;
+  height: 2.2rem;
+  border-radius: 1.1rem;
+  background-color: #FAF3E3;
+  color: #3E4A26;
+  font-size: 1.6rem;
+}
+.BugReporter_torn {
+  width: 100%;
+  height: 0.8rem;
+  margin-top: -1px;
+}
+.BugReporter_body {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-start;
+  padding: 0.4rem 1.2rem 0.8rem;
+}
+.BugReporter_left {
+  display: flex;
+  flex-direction: column;
+  width: 68%;
+  padding-right: 1.2rem;
+}
+.BugReporter_right {
+  display: flex;
+  flex-direction: column;
+  width: 32%;
+  position: relative;
+}
+.BugReporter_label {
+  font-weight: bold;
+  margin: 0.4rem 0 0.25rem;
+}
+.BugReporter_labelRow {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+.BugReporter_counter,
+.BugReporter_hint {
+  font-size: 0.85rem;
+  color: #6B614F;
+}
+.BugReporter_input {
+  background-color: #F5EEDB;
+  border: 1px solid #B8A98A;
+  border-radius: 0.5rem;
+  color: #2B261E;
+}
+.BugReporter_input * {
+  background-color: transparent;
+  color: #2B261E;
+}
+.BugReporter_description {
+  height: 8rem;
+}
+.BugReporter_card {
+  display: flex;
+  flex-direction: column;
+  margin-top: 0.7rem;
+  padding: 0.3rem 0.7rem 0.6rem;
+  background-color: #F3E9D4;
+  border: 1px solid #D6C8AC;
+  border-radius: 8px;
+}
+.BugReporter_shots {
+  display: flex;
+  flex-direction: row;
+  margin: 0.3rem 0;
+}
+.BugReporter_shot,
+.BugReporter_slot {
+  position: relative;
+  width: 6.4rem;
+  height: 3.8rem;
+  margin-right: 0.6rem;
+}
+.BugReporter_slot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px dashed #B8A98A;
+  border-radius: 0.3rem;
+  color: #B8A98A;
+  font-size: 1.6rem;
+}
+.BugReporter_shots.recent .BugReporter_shot {
+  height: 3rem;
+  width: 5rem;
+}
+.BugReporter_pick,
+.BugReporter_thumb,
+.BugReporter_thumbCanvas {
+  width: 100%;
+  height: 100%;
+}
+.BugReporter_thumb {
+  background-color: #E8DEC6;
+}
+.BugReporter_thumbEmpty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  font-size: 0.8rem;
+  opacity: 0.6;
+}
+.BugReporter_remove {
+  position: absolute;
+  top: -0.4rem;
+  right: -0.4rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.3rem;
+  height: 1.3rem;
+  border-radius: 0.65rem;
+  background-color: #3E4A26;
+  color: #FAF3E3;
+}
+.BugReporter_check {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  margin-top: 0.4rem;
+}
+.BugReporter_box {
+  display: flex;
+  flex: 0 0 20px;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-right: 0.5rem;
+  background-color: #FAF3E3;
+  border: 2px solid #4B5E2A;
+  border-radius: 4px;
+}
+.BugReporter_box.on {
+  background-color: #5A702D;
+}
+.BugReporter_boxTick {
+  width: 14px;
+  height: 14px;
+}
+.BugReporter_typeButton,
+.BugReporter_option {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  padding: 0.5rem 0.7rem;
+}
+.BugReporter_typeButton {
+  background-color: #E8DEC6;
+  border: 1px solid #B8A98A;
+  border-radius: 0.5rem;
+}
+.BugReporter_typeIcon {
+  width: 1.2rem;
+  height: 1.2rem;
+  margin-right: 0.5rem;
+  background-color: #3E4A26;
+  border-radius: 0.2rem;
+}
+.BugReporter_typeName {
+  flex: 1 1 auto;
+}
+.BugReporter_menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 4.6rem;
+  z-index: 1000;
+  background-color: #FAF3E3;
+  border: 1px solid #B8A98A;
+  border-radius: 0.5rem;
+  box-shadow: 0 0.4rem 1rem rgba(0, 0, 0, 0.35);
+}
+.BugReporter_option.active,
+.BugReporter_option:hover {
+  background-color: #E6DCC4;
+}
+.BugReporter_footer {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  padding: 0.7rem 1.2rem;
+  background-color: #EFE5CF;
+  border-top: 1px solid #D6C8AC;
+  border-bottom-left-radius: 0.6rem;
+  border-bottom-right-radius: 0.6rem;
+}
+.BugReporter_status {
+  flex: 1 1 auto;
+  text-align: center;
+  color: #7A705D;
+}
+.BugReporter_pill {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  padding: 0.45rem 1.2rem;
+  margin: 0 0.25rem;
+  border: 2px solid #3E4A26;
+  border-radius: 2rem;
+  color: #3E4A26;
+  font-weight: bold;
+}
+.BugReporter_pill.solid {
+  background-color: #637A34;
+  border-color: #637A34;
+  color: #FAF3E3;
+}
+.BugReporter_pill.small {
+  padding: 0.2rem 0.8rem;
+  font-size: 0.9rem;
+}
+.BugReporter_pill.disabled,
+.BugReporter_check.disabled,
+.BugReporter_typeButton.disabled {
+  opacity: 0.45;
+}
+.BugReporter_pillIcon {
+  width: 1rem;
+  height: 1rem;
+  margin-right: 0.4rem;
+}
+.BugReporter_pillIcon.dark {
+  background-color: #3E4A26;
+}
+.BugReporter_close:focus,
+.BugReporter_pill:focus,
+.BugReporter_check:focus,
+.BugReporter_typeButton:focus,
+.BugReporter_option:focus,
+.BugReporter_pick:focus,
+.BugReporter_remove:focus,
+.BugReporter_pill:hover,
+.BugReporter_typeButton:hover {
+  box-shadow: 0 0 0 2px #C9A227;
+}
+.BugReporter_sending {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  color: #3E4A26;
+}
+.BugReporter_result {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 18rem;
+  padding: 1.2rem;
+  text-align: center;
+}
+.BugReporter_resultTitle {
+  font-size: 1.6rem;
+  font-weight: bold;
+  color: #3E4A26;
+  margin-bottom: 0.8rem;
+}
+.BugReporter_resultTitle.error {
+  color: #c0392b;
+}
+.BugReporter_linkRow {
+  display: flex;
+  flex-direction: row;
+  margin-top: 0.8rem;
+}

@@ -11,7 +11,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const UI_DIR = path.join(ROOT, 'src', 'ovl_ui');
 
 // 1. Check ES module syntax on CoopMenu.js, JoinFriends.js, and EmoteWheel.js
-for (const name of ['CoopMenu.js', 'JoinFriends.js', 'EmoteWheel.js']) {
+for (const name of ['CoopMenu.js', 'JoinFriends.js', 'EmoteWheel.js', 'BugReporter.js']) {
     const file = path.join(UI_DIR, name);
     execFileSync(process.execPath, ['--input-type=module', '--check'], {
         input: fs.readFileSync(file, 'utf8'),
@@ -443,9 +443,42 @@ for (const [latest, current, want] of [
 }
 assert.match(joinSrc, /send\('update_check'\)/, 'main menu card must ask for the update check');
 assert.match(joinSrc, /send\('open_update'\)/, 'update popup must open the Nexus page through version.dll');
-assert.match(coopSrc, /this\.send\('report_bug'\)/, 'CoopMenu must expose user-initiated report_bug helper');
-assert.match(joinSrc, /send\('report_bug'\)/, 'JoinFriends crash notice must expose user-initiated report_bug helper');
-assert.match(joinSrc, /send\('dismiss_crash'/, 'JoinFriends crash notice must dismiss persisted crash file');
+// In-game Issue Reporter (BugReporter.js): opened from the Co-op menu and the crash notice, payload packing, thumbnails.
+{
+    const bugSrc = fs.readFileSync(path.join(UI_DIR, 'BugReporter.js'), 'utf8');
+    const bugCss = fs.readFileSync(path.join(UI_DIR, 'BugReporter.css'), 'utf8');
+    assert.match(coopSrc, /BugReporterModal/, 'CoopMenu must open the Issue Reporter');
+    assert.match(joinSrc, /BugReporterModal, \{[^}]*category: 'Crash \/ Performance', attachCrash: true/, 'crash notice must open the reporter prefilled as a Crash with the crash log');
+    assert.match(joinSrc, /send\('dismiss_crash'/, 'JoinFriends crash notice must dismiss persisted crash file');
+    assert.match(bugSrc, /Focusable\.decorate/, 'BugReporterModal must be Focusable.decorate');
+    assert.match(bugSrc, /InputName\.Cancel/, 'BugReporterModal must handle Cancel (Esc/B)');
+    assert.match(bugSrc, /createExtendedUIControlContext/, 'BugReporterModal must create a control context');
+    assert.match(bugSrc, /requestRadialDisable/, 'BugReporterModal must disable the radial menu');
+    assert.match(bugSrc, /defaultFocus:\s*true/, 'BugReporterModal must set defaultFocus for controllers');
+    assert.match(bugSrc, /multiline:\s*true/, 'description must be a multiline InputField');
+    for (const cmd of ['report_screenshot', 'report_open', 'report_copy', 'report_info', 'report_submit', 'report_close', 'report_reset', 'report_bug']) {
+        assert.ok(bugSrc.includes(`'${cmd}'`), `BugReporter must send ${cmd}`);
+    }
+    assert.doesNotMatch(bugSrc, /from '\/js\/project\/modules\/PZ2Coop\/CoopMenu\.js'/, 'BugReporter must not import CoopMenu (circular import)');
+    assert.match(bugSrc, /personal info removed/, 'log checkbox must say logs are scrubbed');
+    assert.match(bugCss, /\.BugReporter_modal/, 'BugReporter.css must size the modal');
+
+    const bugHelpers = new Function([
+        extractFn(bugSrc, 'canSubmitReport'),
+        extractFn(bugSrc, 'packReport'),
+        extractFn(bugSrc, 'decodeBase64Bytes'),
+        'return { canSubmitReport, packReport, decodeBase64Bytes };',
+    ].join('\n'))();
+    assert.equal(bugHelpers.canSubmitReport('  ab '), false);
+    assert.equal(bugHelpers.canSubmitReport('abc'), true);
+    const packed = bugHelpers.packReport({ category: 'Co-op Sync', title: ' Path "x" | y ', description: 'a\\b\nc', shots: ['20261209123456_1.jpg', '..\\evil.jpg'], includeCrash: true });
+    assert.equal(packed, 'Co-op%20Sync|Path%20%22x%22%20%7C%20y|a%5Cb%0Ac|20261209123456_1.jpg|1|0');
+    assert.doesNotMatch(packed, /["\\]/, 'packed report must carry no quotes or backslashes through Lua/JSON');
+    assert.equal(packed.split('|').length, 6, 'user text must never add field separators');
+    const many = Array.from({ length: 7 }, (_, i) => `2026120912345${i}_1.jpg`);
+    assert.equal(bugHelpers.packReport({ category: 'Bug', title: 'abc', shots: many }).split('|')[3].split(',').length, 5, 'at most 5 screenshots');
+    assert.deepEqual(bugHelpers.decodeBase64Bytes('AAECA/8='), [0, 1, 2, 3, 255]);
+}
 const streaming = { role: 'host', streamer: true, hudCode: true, code: 'PZ-abc123' };
 assert.equal(hudRoomCode(JSON.stringify(streaming)), 'PZ-abc123');
 for (const off of [{ streamer: false }, { hudCode: false }, { role: 'client' }, { code: undefined }]) {

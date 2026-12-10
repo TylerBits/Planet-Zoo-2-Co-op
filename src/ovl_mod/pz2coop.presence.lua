@@ -2074,8 +2074,10 @@ local CollectRailingSegments = function(_nX, _nZ, _nFeetY, _nR)
   local sp, vol = tWorld and tWorld.spatial, tWorld and tWorld.volumes
   if sp ~= nil and vol ~= nil and sp.CylinderQuery ~= nil and type(sp.Flag_Path) == "number" and
     vol.GetVolumeIDFromEntityID ~= nil and vol.GetVolumeOutline ~= nil then
-    local bQ, tHits = pcall(sp.CylinderQuery, sp, Vector3:new(_nX, _nFeetY - 2.0, _nZ), Vector3:new(_nX, _nFeetY + 2.0, _nZ),
-      _nR or 8.0, sp.Flag_Path, 0, 64)
+    local nHalfH = _nR ~= nil and 4.0 or 2.0
+    local nMaxHits = _nR ~= nil and 256 or 64
+    local bQ, tHits = pcall(sp.CylinderQuery, sp, Vector3:new(_nX, _nFeetY - nHalfH, _nZ), Vector3:new(_nX, _nFeetY + nHalfH, _nZ),
+      _nR or 8.0, sp.Flag_Path, 0, nMaxHits)
     local tVols = {}
     for _, nEnt in ipairs(bQ and type(tHits) == "table" and tHits or {}) do
       local bV, nVol = pcall(vol.GetVolumeIDFromEntityID, vol, nEnt)

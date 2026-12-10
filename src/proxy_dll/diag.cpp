@@ -87,7 +87,7 @@ std::filesystem::path resolveWritableLogDir() {
     const DWORD len = GetModuleFileNameW(nullptr, path, MAX_PATH);
     if (len > 0 && len < MAX_PATH) {
         const std::filesystem::path exeDir = std::filesystem::path(std::wstring(path, len)).parent_path();
-        const std::filesystem::path gameLogDir = exeDir / L"PZ2Coop";
+        const std::filesystem::path gameLogDir = exeDir / L"Win64" / L"ovldata" / L"PZ2Coop" / L"logs";
         if (canWriteDir(gameLogDir)) {
             return gameLogDir;
         }
