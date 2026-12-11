@@ -350,6 +350,7 @@ Seats.DiscoverSeats = function(_tWorld, _nRootEnt, _sKind, _sResName, _nPartID, 
     end
     table.insert(tSlots, BuildSlotFromAnchor(1, "chair", _sAvatarGroup, ax, ay, az, aYaw, nil, sLowRes,
       tDec.nFwdOverride, tDec.nEntryDist))
+    tSlots[#tSlots].bOmniDir = tDec.bOmniDir == true
     return tSlots, "chair"
   end
 
