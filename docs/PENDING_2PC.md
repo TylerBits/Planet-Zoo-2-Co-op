@@ -13,7 +13,6 @@ Fixes coded and solo-verified (offline + live `PlanetZoo2.exe`), awaiting confir
 - [ ] **UI-03** — Main-menu multiplayer UI auto-recovers on next launch after a crash (no reinstall needed).
 - [ ] **PERF-03** — 30 s simultaneous Host + Guest terrain sculpting runs smoothly without heavy lag.
 - [ ] **BLD-15** — Moving sloped paths between Host and Guest preserves continuity with no vertical jumps.
-- [ ] **AVA-03 / AVA-08** — Host sees Guest name tags (and vice versa) consistently across build/explore/vehicle/lobby transitions on real P2P (v0.6.2).
 - [ ] **UI-01** — Co-op / Join Friends UI appears reliably on main menu after closing and reopening the game.
 - [ ] **BLD-08** — Elevated/sloped path placement does not flicker, rubberband, or stack duplicates.
 - [ ] **BLD-05** — Moving objects while partner is building does not rubberband moved objects back.

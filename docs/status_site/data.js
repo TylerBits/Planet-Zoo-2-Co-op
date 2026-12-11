@@ -742,7 +742,7 @@ window.STATUS={
     },
     {
      "feature": "Name tags above players",
-     "level": 2,
+     "level": 3,
      "solo": false,
      "backlog": false,
      "jobs": []
