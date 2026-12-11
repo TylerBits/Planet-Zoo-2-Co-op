@@ -1,5 +1,5 @@
 window.STATUS={
- "date": "2026-12-11",
+ "date": "2026-12-12",
  "milestones": [
   "Fix the known problems: vehicles, sitting on benches, the step height slider, aquarium fish, time of day and weather.",
   "Test everything on two PCs: confirm what has only been tried on one PC, then build the final download.",
@@ -137,7 +137,7 @@ window.STATUS={
     },
     {
      "feature": "Host opening the market, research or map does not kick friends out",
-     "level": 2,
+     "level": 3,
      "solo": false,
      "backlog": false,
      "jobs": []
@@ -223,7 +223,9 @@ window.STATUS={
      "level": 1,
      "solo": false,
      "backlog": false,
-     "jobs": []
+     "jobs": [
+      "Fix: the invite button does not come back after you kick a friend"
+     ]
     },
     {
      "feature": "Hiding the room code",
@@ -310,7 +312,7 @@ window.STATUS={
     },
     {
      "feature": "Sculpting while your friend builds does not crash",
-     "level": 2,
+     "level": 3,
      "solo": false,
      "backlog": false,
      "jobs": []
@@ -366,7 +368,7 @@ window.STATUS={
     },
     {
      "feature": "Moving a copied selection does not crash",
-     "level": 2,
+     "level": 3,
      "solo": false,
      "backlog": false,
      "jobs": []
@@ -380,7 +382,7 @@ window.STATUS={
     },
     {
      "feature": "Both players decorating at once",
-     "level": 2,
+     "level": 3,
      "solo": false,
      "backlog": false,
      "jobs": []
@@ -422,7 +424,7 @@ window.STATUS={
     },
     {
      "feature": "Water filters",
-     "level": 2,
+     "level": 3,
      "solo": false,
      "backlog": false,
      "jobs": []
@@ -443,7 +445,7 @@ window.STATUS={
     },
     {
      "feature": "Removing lakes",
-     "level": 2,
+     "level": 3,
      "solo": false,
      "backlog": false,
      "jobs": []
@@ -454,12 +456,12 @@ window.STATUS={
      "solo": false,
      "backlog": false,
      "jobs": [
-      "Fix: fences sometimes let you walk through them"
+      "Fix: fences sometimes let you walk through them (cars already bump into them)"
      ]
     },
     {
      "feature": "Invisible barriers",
-     "level": 2,
+     "level": 3,
      "solo": false,
      "backlog": false,
      "jobs": []
@@ -484,7 +486,8 @@ window.STATUS={
      "solo": false,
      "backlog": false,
      "jobs": [
-      "Undo can be a bit laggy"
+      "Undo can be a bit laggy",
+      "Fix: when your friend undoes a whole habitat, the ground, walls and water stay"
      ]
     },
     {
@@ -524,7 +527,10 @@ window.STATUS={
      "level": 2,
      "solo": false,
      "backlog": false,
-     "jobs": []
+     "jobs": [
+      "Fix: your friend cannot knock toys around in your zoo",
+      "Fix: your friend's game can crash while joining a Career zoo"
+     ]
     }
    ]
   },
@@ -585,7 +591,7 @@ window.STATUS={
     },
     {
      "feature": "Time of day lighting",
-     "level": 2,
+     "level": 3,
      "solo": false,
      "backlog": false,
      "jobs": [
@@ -672,16 +678,25 @@ window.STATUS={
     },
     {
      "feature": "Firing staff",
-     "level": 2,
+     "level": 3,
+     "solo": false,
+     "backlog": false,
+     "jobs": [
+      "Fix: staff fired and hired again do not show up for your friend"
+     ]
+    },
+    {
+     "feature": "A newly hired person appears only once",
+     "level": 3,
      "solo": false,
      "backlog": false,
      "jobs": []
     },
     {
-     "feature": "A newly hired person appears only once",
-     "level": 2,
+     "feature": "Fired staff fade out for your friend instead of vanishing",
+     "level": 0,
      "solo": false,
-     "backlog": false,
+     "backlog": true,
      "jobs": []
     },
     {
@@ -734,7 +749,7 @@ window.STATUS={
     },
     {
      "feature": "Run speed shared with your friend",
-     "level": 2,
+     "level": 3,
      "solo": false,
      "backlog": false,
      "jobs": []
@@ -757,9 +772,18 @@ window.STATUS={
     },
     {
      "feature": "Using doors and gates",
-     "level": 2,
+     "level": 3,
      "solo": false,
      "backlog": false,
+     "jobs": [
+      "Fix: food stall staff show an Open Door button they should not have"
+     ]
+    },
+    {
+     "feature": "Opening placeable doors",
+     "level": 0,
+     "solo": false,
+     "backlog": true,
      "jobs": []
     },
     {
@@ -769,12 +793,13 @@ window.STATUS={
      "backlog": false,
      "jobs": [
       "Fix: the car jumps away when the host gets out",
-      "Fix: a passenger getting out of a friend's car can glitch"
+      "Fix: a passenger getting out of a friend's car can glitch",
+      "Fix: switching to the driver seat sends the car back to its station"
      ]
     },
     {
      "feature": "Placing a new vehicle station",
-     "level": 2,
+     "level": 3,
      "solo": false,
      "backlog": false,
      "jobs": [
@@ -805,7 +830,9 @@ window.STATUS={
      "solo": false,
      "backlog": false,
      "jobs": [
-      "Fix: you snap back and forth when standing up"
+      "Fix: you snap back and forth when standing up",
+      "Fix: the host plays the wrong animation when standing up",
+      "Fix: the Restaurant Station counts as a seat"
      ]
     },
     {
@@ -814,7 +841,8 @@ window.STATUS={
      "solo": false,
      "backlog": false,
      "jobs": [
-      "Fix: you snap back and forth on benches"
+      "Fix: you snap back and forth on benches",
+      "Fix: your friend sitting down snaps back and forth on your screen"
      ]
     },
     {
@@ -833,7 +861,7 @@ window.STATUS={
     },
     {
      "feature": "Host picking up and moving a friend who is on foot",
-     "level": 2,
+     "level": 3,
      "solo": false,
      "backlog": false,
      "jobs": []
