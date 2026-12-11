@@ -54,7 +54,7 @@ Single source of truth for feature verification status (auto-published to `docs/
 | Recent building speed & fidelity upgrades (`k="pb"` batching, `k="gmove"` transform move, loose-part flexicolours `fc`, pre-commit OBB shift, lazy group snapshots, gated breadcrumb stalls, `tLive` fast scan) | Live Solo | **88%** | `PERF-02` (64/20 KB wire, 256-part commit) solo-verified; needs 2-PC |
 | Per-player Undo / Redo (`Ctrl+Z`/`Ctrl+Y`) — groups, loose parts, paths, scenery-set paths, water, fences, terrain, slot pinning & partner-edit conflict blocking | Live 2-PC / Partial | **72%** | Undo works 2-PC (some lag; Guest lake undo OK); open bugs: Guest undo of a full habitat (`BLD-19`), redo terrain (`TER-03`), path gaps (`BLD-17`); `TER-01` deferred |
 | Live partner build-intent ghost ring & `[Tool]` label (`0x13 k="bintent"`) | Offline Only | **65%** | Coded & unit-tested; NOT verified in game |
-| Dynamic physics / enrichment object sync (`IMP-01`) | Live Solo / Partial | **70%** | `physics_sync` solo PASS; open bugs: Guest cannot hit toys (`PHY-02`), Guest Career join crash during re-seat (`CAR-02`) |
+| Dynamic physics / enrichment object sync (`IMP-01`) | Live Solo / Partial | **70%** | `physics_sync` solo PASS; open bugs: Guest cannot hit toys (`PHY-02`), Guest Career join crash during re-seat (`CAR-02`, fixed solo: no re-seat for 15 s after load or on a body under 10 s old; needs 2-PC retest) |
 
 ---
 
@@ -62,7 +62,7 @@ Single source of truth for feature verification status (auto-published to `docs/
 | Feature | State | % | Notes / Gaps |
 |---|---|---|---|
 | Host cash ledger overwrite (`0x11`) | Live Solo | **95%** | Verified live (`$8` float32 steps at `$100M`); needs 2-PC purchase check |
-| Career mode objective & cutscene sync (`pz2coop.careersync.lua`, `CAR-01`) | Live 2-PC / Partial | **85%** | `CAR-01` join verified 2-PC; open P0: Guest crash joining `Career_Zoo_02_01` (`CAR-02`); monitor `ANI-05` |
+| Career mode objective & cutscene sync (`pz2coop.careersync.lua`, `CAR-01`) | Live 2-PC / Partial | **85%** | `CAR-01` join verified 2-PC; `CAR-02` Career join crash fixed solo, needs 2-PC retest; monitor `ANI-05` |
 | Pause & game speed sync (both directions, host authoritative) (`SIM-02`) | Live 2-PC | **95%** | Verified 2-PC (both Host and Builder pause/speed work) |
 | Park Reputation overlay (`SIM-03`) | Live Solo / Offline | **80%** | Host overlay live; guest side offline only, needs 2-PC |
 | Apparent Time-of-Day lighting & weather sync (`SIM-01`, `SIM-04`, `SIM-05`) | Live 2-PC / Partial | **65%** | Host time change verified 2-PC (v0.6.3); open bugs: Builder time (`SIM-05`, re-confirmed v0.6.3), weather (`SIM-04`) |
@@ -195,7 +195,7 @@ Indented lines are problems or extra jobs still open. Ticks made on the site are
 - [0] Seeing where your friend is about to build
 - [1] Toys and other moving objects in habitats
   - Fix: your friend cannot knock toys around in your zoo
-  - Fix: your friend's game can crash while joining a Career zoo
+  - Check on two PCs that your friend can join a Career zoo without a crash (fix is in)
 
 ### Money, Time, Weather and Career
 - [1] Money matches the host's money

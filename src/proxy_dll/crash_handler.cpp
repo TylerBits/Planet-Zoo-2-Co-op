@@ -48,6 +48,8 @@ struct CrashContext {
 
 CrashRing g_ring;
 CrashContext g_ctx;
+// Thread that last wrote a Lua line: tells a crash inside our own Lua call apart from one on a game worker thread.
+std::atomic<DWORD> g_luaThreadId{0};
 std::atomic<LPTOP_LEVEL_EXCEPTION_FILTER> g_prevFilter{nullptr};
 PVOID g_vehHandle = nullptr;
 std::atomic<bool> g_installed{false};
@@ -256,6 +258,13 @@ void writeCrashFileRaw(DWORD code, const void* faultAddr, const CONTEXT* cpu, co
     w.line(buf);
     std::snprintf(buf, sizeof(buf), "coop_role: %s (peers=%d)", g_ctx.coopRole, g_ctx.peerCount);
     w.line(buf);
+    {
+        const DWORD tid = GetCurrentThreadId();
+        const DWORD luaTid = g_luaThreadId.load(std::memory_order_relaxed);
+        std::snprintf(buf, sizeof(buf), "thread: tid=%lu lua_tid=%lu (%s)", static_cast<unsigned long>(tid),
+                      static_cast<unsigned long>(luaTid), tid == luaTid ? "Lua/main thread" : "other thread");
+        w.line(buf);
+    }
     if (g_ctx.activeTool[0] != '\0') {
         std::snprintf(buf, sizeof(buf), "active_tool: %s", g_ctx.activeTool);
         w.line(buf);
@@ -460,6 +469,9 @@ void installCrashHandler() {
 }
 
 void recordDiagLineForCrash(std::string_view line) {
+    if (line.rfind("LOG  lua:", 0) == 0) {
+        g_luaThreadId.store(GetCurrentThreadId(), std::memory_order_relaxed);
+    }
     if (!acquireSpin(g_ring.lock, 500)) {
         return; // never block caller if contending
     }

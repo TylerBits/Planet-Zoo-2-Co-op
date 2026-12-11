@@ -77,6 +77,8 @@ local c_nReseatGap = 1.0       -- s between re-seat attempts of one object
 local c_nClaimPending = 0.6    -- s after a local claim during which host poses never overwrite the kicked body
 local c_nPusherClearM = 2.0    -- a re-seat destroys the old body only when the FirstPersonCollider is this far off
 local c_nAnimalClearM = 2.5    -- never destroy an enrichment toy while a habitat animal is interacting near it (CAR-01)
+local c_nJoinReseatHold = 15.0 -- s after the zoo loads before the guest re-seats anything (CAR-02: Career join crash)
+local c_nReseatMinAge = 10.0   -- s a re-seated body lives before it may be destroyed again (CAR-02: re-seat churn)
 local c_nReseatWaitMax = 3.0   -- s a loaded re-seat waits for the walker/animal; then the new body is dropped (no double body)
 local c_nRefusedGlide = 0.35   -- s glide from the locally kicked pose back to the host pose when a claim lapses
 local c_nClaimSpeed = 1.0      -- m/s of local Havok motion near our walker that claims the toy (frame-rate independent)
@@ -85,6 +87,7 @@ local s = {
   bInstalled = false,
   bTestGuest = false,
   nClock = 0,
+  nReseatHoldUntil = 0,
   nLogs = 0,
   nScanTimer = 0,
   nRosterTimer = 0,
@@ -479,7 +482,7 @@ end
 -- guest kick the host kept its body where it was. A fresh instance of the same prefab replaces the local body at the
 -- pose the toy should have (DestroyEntity + InstantiatePrefab, live-verified; the spawner does not respawn).
 -- Identity stays the handle, never the position, so the swap keeps the binding (_tMap: entity -> handle).
-local StartReseat = function(_nHandle, _m, _tPose)
+local StartReseat = function(_nHandle, _m, _tPose, _nDist)
   _m.nReseatAt = s.nClock
   local q = PoseQ(_tPose)
   if q == nil or TransformQ == nil or Vector3 == nil then
@@ -500,7 +503,8 @@ local StartReseat = function(_nHandle, _m, _tPose)
   if bNew and nNew ~= nil then
     _m.tReseat = {nEnt = nNew, oToken = oToken}
     s.tReseating[nNew] = true -- neither discovered as a new toy nor bound while it loads
-    Log(string.format("re-seat h=%s %s -> %s", tostring(_nHandle), tostring(_m.nEnt), tostring(nNew)))
+    Log(string.format("re-seat h=%s %s -> %s (%s, off %.2f m, n=%d)", tostring(_nHandle), tostring(_m.nEnt), tostring(nNew),
+      tostring(_m.sRawPrefab), _nDist or -1, (_m.nReseats or 0) + 1))
   end
 end
 
@@ -578,13 +582,15 @@ local FinishReseat = function(_nHandle, _m, _tMap, _tWorld)
     return false
   end
   local tR = _m.tReseat
-  local bOldNear = PusherNear(_tWorld, _m.nEnt) or AnimalNear(_tWorld, _m.nEnt)
+  local bOldWalker = PusherNear(_tWorld, _m.nEnt)
+  local bOldNear = bOldWalker or AnimalNear(_tWorld, _m.nEnt)
   tR.nWaitAt = tR.nWaitAt or s.nClock
   local sAct = PhysicsSync.ReseatAction(bOldNear, bOldNear and (PusherNear(_tWorld, tR.nEnt) or AnimalNear(_tWorld, tR.nEnt)), s.nClock - tR.nWaitAt)
   if sAct == "wait" then
     if not tR.bWaitLogged then
       tR.bWaitLogged = true
-      Log(string.format("re-seat h=%s waits: walker on old body %s", tostring(_nHandle), tostring(_m.nEnt)))
+      Log(string.format("re-seat h=%s waits: %s on old body %s", tostring(_nHandle), bOldWalker and "walker" or "animal",
+        tostring(_m.nEnt)))
     end
     return false
   elseif sAct == "abort" then
@@ -597,6 +603,9 @@ local FinishReseat = function(_nHandle, _m, _tMap, _tWorld)
       c_nReseatWaitMax, tostring(_m.nEnt), tostring(tR.nEnt)))
     return false
   end
+  -- Logged before the destroy so a crash report's last line names the body being destroyed.
+  Log(string.format("re-seat h=%s destroy %s (age %.1f s)", tostring(_nHandle), tostring(_m.nEnt),
+    s.nClock - (_m.nSeatedAt or 0)))
   pcall(api.entity.DestroyEntity, _m.nEnt)
   Log(string.format("re-seat h=%s done %s -> %s", tostring(_nHandle), tostring(_m.nEnt), tostring(_m.tReseat.nEnt)))
   _tMap[_m.nEnt] = nil
@@ -605,6 +614,8 @@ local FinishReseat = function(_nHandle, _m, _tMap, _tWorld)
   _tMap[_m.nEnt] = _nHandle
   _m.tReseat = nil
   _m.bReseated = true
+  _m.nSeatedAt = s.nClock
+  _m.nReseats = (_m.nReseats or 0) + 1
   _m.tPrevSim = nil
   return true
 end
@@ -1092,10 +1103,12 @@ local GuestUpdate = function(_nDt, _tWorld)
             m.tPrevSim[1], m.tPrevSim[2], m.tPrevSim[3] = sx, sy, sz
           end
           -- Not right after our own kick: the host's grant is still on its way (a refused claim is re-seated later).
+          -- CAR-02 (v0.6.3): the guest crashed after destroying a 2 s old re-seated toy body right after a Career join.
           if m.nOwner ~= nSelf and m.tTo ~= nil and m.tReseat == nil and s.nClock - (m.nMovedAt or m.nAt) >= c_nReseatSettle and
+            s.nClock >= s.nReseatHoldUntil and s.nClock - (m.nSeatedAt or -99) >= c_nReseatMinAge and
             s.nClock - (m.nReseatAt or -10) >= c_nReseatGap and s.nClock - m.nLastClaimAt >= c_nReseatGap + c_nReseatSettle and
             (sx - m.tTo[1]) ^ 2 + (sy - m.tTo[2]) ^ 2 + (sz - m.tTo[3]) ^ 2 > c_nReseatM * c_nReseatM then
-            StartReseat(nHandle, m, m.tTo)
+            StartReseat(nHandle, m, m.tTo, math.sqrt((sx - m.tTo[1]) ^ 2 + (sy - m.tTo[2]) ^ 2 + (sz - m.tTo[3]) ^ 2))
           end
         end
 
@@ -1241,6 +1254,7 @@ PhysicsSync.ResetSnapshot = function()
   end
   s.tReseating = {}
   s.nClock = 0
+  s.nReseatHoldUntil = s.bTestGuest and 0 or c_nJoinReseatHold
   s.nScanTimer = 0
   s.nRosterTimer = 0
   s.nPartTimer = 0
@@ -1276,6 +1290,7 @@ end
 
 PhysicsSync.SetTestGuest = function(_bOn)
   s.bTestGuest = _bOn == true
+  s.nReseatHoldUntil = 0 -- the test guest plays in its own zoo: no join, so no join hold
   if not s.bTestGuest then
     PhysicsSync.ResetSnapshot()
   end
