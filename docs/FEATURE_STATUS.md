@@ -1,4 +1,4 @@
-# PZ2-Coop — Feature Status & v1.0 Release Estimate (2026-12-11)
+# PZ2-Coop — Feature Status & v1.0 Release Estimate (2026-12-12)
 
 Single source of truth for feature verification status (auto-published to `docs/status_site/`). Public claims must match **Live 2-PC** / **Live Solo** states; **Offline Only** items are **NOT verified in game** yet. See [BUGS.md](BUGS.md) for open bugs, [PENDING_2PC.md](PENDING_2PC.md) for solo-verified fixes awaiting 2-PC, and [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) for the release gate.
 
@@ -21,7 +21,7 @@ Single source of truth for feature verification status (auto-published to `docs/
 | Steam P2P (`ISteamNetworkingSockets` / SDR) & LZ4 compression | Live 2-PC | **95%** | `g_steamMutex` wraps callbacks; monitor rare `steamclient64.dll` AV in 2-PC |
 | Clean quit without crash reporter | Live Solo | **95%** | Unloads UI overlay & detaches bridge (`session_ledger` verified) |
 | Lobby hosting, room codes (`PZ-xxxxxx`), UI join | Live 2-PC | **98%** | Room-code, Join Friends, and `NET-02` invite verified 2-PC; `NET-07` pending 2-PC |
-| Host returns to main menu / host quits cleanly (`NET-01`, `NET-03`, `NET-06`) | Live 2-PC / Solo | **94%** | `NET-03` rejoin verified 2-PC; `NET-06` Trade Center hub guard solo-verified, pending 2-PC |
+| Host returns to main menu / host quits cleanly (`NET-01`, `NET-03`, `NET-06`) | Live 2-PC | **96%** | `NET-03` rejoin & `NET-06` Trade Center hub guard verified 2-PC (v0.6.3) |
 | Baseline save transfer & load on join (`0x02`) | Live 2-PC / Offline | **85%** | Save fence passes solo (`join_hold`); `save_fail` recovery offline only, needs 2-PC |
 | Join step progress, `0x01` mode/version mismatch, Host **Resync Zoo** & Guest **Resync zoo** | Live 2-PC / Solo | **94%** | `UI-02`, Guest resync (`ANI-02`) verified 2-PC |
 
@@ -31,7 +31,7 @@ Single source of truth for feature verification status (auto-published to `docs/
 | Feature | State | % | Notes / Gaps |
 |---|---|---|---|
 | Overhead camera **Jump to Friend** / **Walk Beside** | Live 2-PC | **100%** | Jump to Friend, Walk-Beside, and Hold `R` (`AVA-06`) verified 2-PC |
-| Esc Co-op menu & Join HUD (`src/ovl_ui/CoopMenu.js`) | Live 2-PC | **96%** | `IMP-06` layout & `UI-01` solo-verified, pending 2-PC; `UI-04` re-invite button offline only |
+| Esc Co-op menu & Join HUD (`src/ovl_ui/CoopMenu.js`) | Live 2-PC | **96%** | `IMP-06` layout & `UI-01` solo-verified, pending 2-PC; `UI-04` re-invite fix (`d671a39`, after v0.6.3) offline only; v0.6.3 release failed after a kick |
 | Streamer mode (hide/show room code) & persistent `coop_prefs.txt` | Live Solo | **94%** | `AVA-04`/`AVA-05` solo-verified (needs 2-PC); `FEAT-01` open bug |
 | Roles (Builder / Guest), Steam-friend auto-Builder, Kick / Ban / Unban | Live 2-PC | **98%** | Roles, Ban/Unban & `NET-04` verified 2-PC; `maxBuilders` handoff offline only |
 | Controller / Steam Deck menu focus support | Live Solo / Offline | **92%** | Gamepad focus works; auto-scroll (`scrollFocusedIntoView`) offline only, needs eye-check |
@@ -42,19 +42,19 @@ Single source of truth for feature verification status (auto-published to `docs/
 | Feature | State | % | Notes / Gaps |
 |---|---|---|---|
 | Cursor-jump guard during remote apply (`SetCursorPos` hook) | Live 2-PC | **100%** | Verified in 2-PC |
-| Terrain brush strokes (`0x23`) | Live 2-PC | **92%** | Basic sync 2-PC; `TER-02` crash guard & `PERF-03` coalescing pending 2-PC |
+| Terrain brush strokes (`0x23`) | Live 2-PC | **94%** | Basic sync & `TER-02` build-while-sculpting verified 2-PC (v0.6.3); `PERF-03` coalescing pending 2-PC |
 | Paths: draw / extend / move / demolish + ground height/action (`tg`/`ta`) | Live 2-PC / Solo | **94%** | Path sync 2-PC, no crashes; `BLD-08` & `BLD-15` sloped path move solo-verified; pending 2-PC |
-| Building groups, floors, walls & blueprints (place / move / scale / delete, 0 cm drift) | Live 2-PC / Solo | **91%** | Core 2-PC; `BLD-05`/`BLD-09`/`BLD-13`/`BLD-14` solo-verified, pending 2-PC; `BLD-18` move-selection crash guard (v0.6.3) needs 2-PC |
-| Single scenery pieces (place / delete / rotation, incl. while walking) | Live 2-PC | **92%** | Sign text 2-PC; `BLD-13` DLC guard & `BLD-14` concurrent guards pending 2-PC |
-| Water lakes: creation (`0x22`) | Live 2-PC | **90%** | Creation verified 2-PC; removal edge cases need 2-PC |
-| Part scale, custom screens, sign text, decorations, shops, water filters | Live 2-PC / Solo | **92%** | Sign text 2-PC; `BLD-14` concurrent decoration guards pending 2-PC |
+| Building groups, floors, walls & blueprints (place / move / scale / delete, 0 cm drift) | Live 2-PC / Solo | **93%** | Core, duplicating, `BLD-14` & `BLD-18` verified 2-PC (v0.6.3); `BLD-05`/`BLD-09`/`BLD-13` solo-verified, pending 2-PC |
+| Single scenery pieces (place / delete / rotation, incl. while walking) | Live 2-PC | **94%** | Sign text & `BLD-14` concurrent edits 2-PC; `BLD-13` DLC guard pending 2-PC |
+| Water lakes: creation (`0x22`) | Live 2-PC | **96%** | Creation, Guest removal & undo verified 2-PC (v0.6.3) |
+| Part scale, custom screens, sign text, decorations, shops, water filters | Live 2-PC / Solo | **94%** | Sign text, water filters & `BLD-14` concurrent decorations verified 2-PC (v0.6.3) |
 | Water treatment plumbing (junctions, pipes, deletes) | Live Solo | **85%** | Passed `build_water` solo; needs 2-PC |
-| Fences & habitat walls (`0x22 k="fence"`, open walls, Null barriers + session habitats) | Live 2-PC / Partial | **88%** | Habitat sync 2-PC, no crashes; `BLD-16` Null barriers solo-verified (pending 2-PC); `PHY-01` open bug |
+| Fences & habitat walls (`0x22 k="fence"`, open walls, Null barriers + session habitats) | Live 2-PC / Partial | **90%** | Habitat sync & `BLD-16` Null barriers verified 2-PC (v0.6.3); vehicles collide with path fences 2-PC; `PHY-01` on-foot fence collision open |
 | Premade game-DB blueprints sent whole (`0x20 k="bp"`) — incl. rotated habitats, aviaries & uniform scaling | Live 2-PC | **97%** | `BLD-10`/`BLD-11` verified 2-PC; `BLD-09` scale & `BLD-13` DLC guard pending 2-PC |
 | Recent building speed & fidelity upgrades (`k="pb"` batching, `k="gmove"` transform move, loose-part flexicolours `fc`, pre-commit OBB shift, lazy group snapshots, gated breadcrumb stalls, `tLive` fast scan) | Live Solo | **88%** | `PERF-02` (64/20 KB wire, 256-part commit) solo-verified; needs 2-PC |
-| Per-player Undo / Redo (`Ctrl+Z`/`Ctrl+Y`) — groups, loose parts, paths, scenery-set paths, water, fences, terrain, slot pinning & partner-edit conflict blocking | Live 2-PC / Partial | **75%** | Undo works 2-PC (some lag); redo open bugs: terrain (`TER-03`), path gaps (`BLD-17`); `TER-01` deferred |
+| Per-player Undo / Redo (`Ctrl+Z`/`Ctrl+Y`) — groups, loose parts, paths, scenery-set paths, water, fences, terrain, slot pinning & partner-edit conflict blocking | Live 2-PC / Partial | **72%** | Undo works 2-PC (some lag; Guest lake undo OK); open bugs: Guest undo of a full habitat (`BLD-19`), redo terrain (`TER-03`), path gaps (`BLD-17`); `TER-01` deferred |
 | Live partner build-intent ghost ring & `[Tool]` label (`0x13 k="bintent"`) | Offline Only | **65%** | Coded & unit-tested; NOT verified in game |
-| Dynamic physics / enrichment object sync (`IMP-01`) | Live Solo | **82%** | `physics_sync` solo PASS; 3 s parked-walker drop & glide offline only; needs 2-PC |
+| Dynamic physics / enrichment object sync (`IMP-01`) | Live Solo / Partial | **70%** | `physics_sync` solo PASS; open bugs: Guest cannot hit toys (`PHY-02`), Guest Career join crash during re-seat (`CAR-02`) |
 
 ---
 
@@ -62,10 +62,10 @@ Single source of truth for feature verification status (auto-published to `docs/
 | Feature | State | % | Notes / Gaps |
 |---|---|---|---|
 | Host cash ledger overwrite (`0x11`) | Live Solo | **95%** | Verified live (`$8` float32 steps at `$100M`); needs 2-PC purchase check |
-| Career mode objective & cutscene sync (`pz2coop.careersync.lua`, `CAR-01`) | Live 2-PC / Solo | **90%** | `CAR-01` join verified 2-PC; monitor post-join stability & `ANI-05` |
+| Career mode objective & cutscene sync (`pz2coop.careersync.lua`, `CAR-01`) | Live 2-PC / Partial | **85%** | `CAR-01` join verified 2-PC; open P0: Guest crash joining `Career_Zoo_02_01` (`CAR-02`); monitor `ANI-05` |
 | Pause & game speed sync (both directions, host authoritative) (`SIM-02`) | Live 2-PC | **95%** | Verified 2-PC (both Host and Builder pause/speed work) |
 | Park Reputation overlay (`SIM-03`) | Live Solo / Offline | **80%** | Host overlay live; guest side offline only, needs 2-PC |
-| Apparent Time-of-Day lighting & weather sync (`SIM-01`, `SIM-04`, `SIM-05`) | Live Solo / Partial | **60%** | Host lighting live; open bugs: Builder time (`SIM-05`), weather (`SIM-04`) |
+| Apparent Time-of-Day lighting & weather sync (`SIM-01`, `SIM-04`, `SIM-05`) | Live 2-PC / Partial | **65%** | Host time change verified 2-PC (v0.6.3); open bugs: Builder time (`SIM-05`, re-confirmed v0.6.3), weather (`SIM-04`) |
 | Research tier unlocks (`0x30`, `pz2coop.researchsync.lua`) | Offline Only | **70%** | Offline only; needs live & 2-PC verification |
 | Park open/closed & guest spawner open toggles (`0x30`, `pz2coop.opensync.lua`) | Live Solo | **80%** | `coop_ui` & `mirror_place` solo PASS; needs 2-PC |
 | Conservation Credits overwrite | Blocked / Planned | **0%** | No engine setter exists (`tWorldAPIs.money` has `ModifyCash` only) |
@@ -78,7 +78,7 @@ Single source of truth for feature verification status (auto-published to `docs/
 | Staff & habitat animal live movement mirror (`0x30`/`0x31`, `pz2coop.mobsync.lua`) | Live 2-PC + Offline upgrades | **85%** | Movement verified 2-PC; distance-tiering & shutdown fix offline only; `mob_sync_career` solo PASS |
 | Park visitor crowd mirror (`0x30`/`0x31`, `pz2coop.visitorsync.lua`, 120 m / 200 peeps) | Live 2-PC + Offline upgrades | **85%** | Verified 2-PC; `visitor_sync_career` solo PASS (10.5 us/peep); time-slice upgrades offline only |
 | Exhibit & habitat animal add / remove / contraceptives (`ANI-01`, `ANI-02`, `ANI-06`) | Live Solo / Partial | **70%** | `ANI-02` resync verified 2-PC; open bug: aquarium/DLC fish (`ANI-06`) |
-| Staff hire / fire sync (`NPC-01`, `NPC-02`, `pz2coop.staffsync.lua`) | Live 2-PC / Solo | **92%** | Hire & positions verified 2-PC; `NPC-02` preview-ghost fix solo-verified; relocate/patrol not synced |
+| Staff hire / fire sync (`NPC-01`, `NPC-02`, `pz2coop.staffsync.lua`) | Live 2-PC / Partial | **88%** | Hire by both players (`NPC-02`), positions & Host firing verified 2-PC (v0.6.3); open bug: rehired staff invisible to Guest (`NPC-04`); backlog: fired staff vanish instantly on Guest (`NPC-03`); relocate/patrol not synced |
 
 ---
 
@@ -86,12 +86,12 @@ Single source of truth for feature verification status (auto-published to `docs/
 | Feature | State | % | Notes / Gaps |
 |---|---|---|---|
 | Radial Emote Wheel (`B` / `0x12 k="action"`) | Live 2-PC | **100%** | Verified on both screens (Social & Reactions active; Props hidden) |
-| Third-person explore on foot, animated avatars & overhead name tags (`AVA-03`, `AVA-08`, `AVA-04`, `AVA-05`, `FEAT-01`) | Live 2-PC / Partial | **88%** | Explore/clothing/`AVA-06` 2-PC; open bugs: `FEAT-01`; `AVA-03`/`AVA-08` fixed v0.6.2, pending 2-PC |
-| World interactions (photo boards, doors/gates) | Live Solo / Offline | **75%** | Doors, facility doors & vines solo PASS; needs 2-PC |
-| 4-seat Research Vehicles (`0x12`/`0x13`, `pz2coop.vehicles.lua`) | Live 2-PC / Partial | **85%** | `VEH-08`/`VEH-06`/`VEH-03` 2-PC; open bugs: `VEH-09`/`VEH-10`/`VEH-11`/`VEH-01`/`VEH-04` |
-| World seating (benches, picnic/restaurant tables, animal talk bleachers, chairs + NPC/player occupancy — `pz2coop.seats.lua`) | Live 2-PC / Partial | **80%** | NPC blocking & chair sit 2-PC; open bug: `AVA-07` stand/bench rubberband |
+| Third-person explore on foot, animated avatars & overhead name tags (`AVA-03`, `AVA-08`, `AVA-04`, `AVA-05`, `FEAT-01`) | Live 2-PC / Partial | **88%** | Explore/clothing/`AVA-06` & run speed (`AVA-04`) 2-PC; open bugs: `FEAT-01`; `AVA-03`/`AVA-08` fixed v0.6.2, pending 2-PC |
+| World interactions (photo boards, doors/gates) | Live 2-PC / Partial | **80%** | Staff doors & guest gates verified 2-PC (v0.6.3); open bug: food-stall staff show Open Door (`AVA-11`); backlog: placeable scenery doors to be switched off (`FEAT-02`) |
+| 4-seat Research Vehicles (`0x12`/`0x13`, `pz2coop.vehicles.lua`) | Live 2-PC / Partial | **85%** | `VEH-08`/`VEH-06`/`VEH-03` & Guest outpost place/rotate (`VEH-05`) 2-PC; open bugs: seat-swap teleport (`VEH-13`), `VEH-09`/`VEH-10`/`VEH-11`/`VEH-01`/`VEH-04` |
+| World seating (benches, picnic/restaurant tables, animal talk bleachers, chairs + NPC/player occupancy — `pz2coop.seats.lua`) | Live 2-PC / Partial | **75%** | NPC blocking & chair sit 2-PC; open bugs: `AVA-07` partner sit rubberband (re-confirmed v0.6.3), `AVA-09` Host stand-up wrong clip, `AVA-10` Restaurant Station counted as a seat |
 | Held props, shop/vending pickups & trash-bin tossing | Deferred / Disabled | **40%** | Disabled in active build (`c_bPropsEnabled = false`); revisit post-1.0 |
-| Host dragging walking Guests (`IMP-03`) | Live Solo | **85%** | `players` solo PASS; needs 2-PC |
+| Host dragging walking Guests (`IMP-03`) | Live 2-PC | **95%** | Verified 2-PC (v0.6.3) |
 | Native CPU `IKHeadLook` / `IKFootPlant` | Planned | **0%** | Post-1.0 stretch goal |
 
 ---
@@ -131,7 +131,7 @@ Indented lines are problems or extra jobs still open. Ticks made on the site are
 - [1s] Saving a crash report when the game crashes
 - [1s] Closing the game without a crash message
 - [2] Rejoining after the host goes to the main menu
-- [1] Host opening the market, research or map does not kick friends out
+- [2] Host opening the market, research or map does not kick friends out
 - [2] Sending the host's zoo to a friend who joins
 - [0] Recovering when the host's save fails during a join
 - [2] Join progress bar
@@ -145,6 +145,7 @@ Indented lines are problems or extra jobs still open. Ticks made on the site are
 - [2] Co-op menu on the Esc key
 - [1s] New co-op menu layout
 - [0] Invite button coming back after a friend leaves
+  - Fix: the invite button does not come back after you kick a friend
 - [1s] Hiding the room code
 - [1s] Remembering your settings
 - [2] Builder and guest permissions
@@ -158,7 +159,7 @@ Indented lines are problems or extra jobs still open. Ticks made on the site are
 ### Building and Undo
 - [2] Mouse cursor stays put while your friend's changes appear
 - [2] Shaping the ground
-- [1] Sculpting while your friend builds does not crash
+- [2] Sculpting while your friend builds does not crash
 - [1] Both players sculpting at once without heavy lag
 - [2] Drawing and extending paths
 - [2] Removing paths
@@ -166,25 +167,26 @@ Indented lines are problems or extra jobs still open. Ticks made on the site are
 - [2] Placing buildings, floors and walls
 - [1] Moving buildings
 - [1] Resizing buildings and blueprints
-- [1] Moving a copied selection does not crash
+- [2] Moving a copied selection does not crash
 - [2] Placing and deleting single decorations
-- [1] Both players decorating at once
+- [2] Both players decorating at once
 - [1] Friend without a DLC does not crash
 - [2] Sign text
 - [1] Resizing pieces
 - [1] Custom screens
 - [1] Shops
-- [1] Water filters
+- [2] Water filters
 - [1] Water treatment pipes
 - [2] Creating lakes
-- [1] Removing lakes
+- [2] Removing lakes
 - [2] Fences and habitat walls
-  - Fix: fences sometimes let you walk through them
-- [1] Invisible barriers
+  - Fix: fences sometimes let you walk through them (cars already bump into them)
+- [2] Invisible barriers
 - [2] Ready-made game blueprints, habitats and aviaries
 - [1] Faster building with large pieces of work
 - [2] Undo
   - Undo can be a bit laggy
+  - Fix: when your friend undoes a whole habitat, the ground, walls and water stay
 - [2] Redo for paths
   - Fix: redo sometimes leaves gaps in paths
 - [2] Redo for ground shaping
@@ -192,6 +194,8 @@ Indented lines are problems or extra jobs still open. Ticks made on the site are
 - [-b] Undo for ground stamps
 - [0] Seeing where your friend is about to build
 - [1] Toys and other moving objects in habitats
+  - Fix: your friend cannot knock toys around in your zoo
+  - Fix: your friend's game can crash while joining a Career zoo
 
 ### Money, Time, Weather and Career
 - [1] Money matches the host's money
@@ -202,7 +206,7 @@ Indented lines are problems or extra jobs still open. Ticks made on the site are
 - [2] Pause
 - [2] Game speed
 - [0] Park reputation display for friends
-- [1] Time of day lighting
+- [2] Time of day lighting
   - Fix: a friend with building rights cannot change the time of day
 - [-] Weather and seasons
 - [0] Research unlocks
@@ -217,8 +221,10 @@ Indented lines are problems or extra jobs still open. Ticks made on the site are
   - Fix: aquarium and DLC fish do not show up for your friend
 - [1] Animal birth control
 - [2] Hiring staff
-- [1] Firing staff
-- [1] A newly hired person appears only once
+- [2] Firing staff
+  - Fix: staff fired and hired again do not show up for your friend
+- [2] A newly hired person appears only once
+- [-b] Fired staff fade out for your friend instead of vanishing
 - [-] Moving staff
 - [-] Staff patrol routes
 
@@ -227,15 +233,18 @@ Indented lines are problems or extra jobs still open. Ticks made on the site are
 - [2] Walking around your zoo as a character
 - [2] Character clothing
 - [1] Name tags above players
-- [1] Run speed shared with your friend
+- [2] Run speed shared with your friend
 - [1s] Step height setting
   - Fix: the step height slider does nothing
 - [1] Using photo boards
-- [1] Using doors and gates
+- [2] Using doors and gates
+  - Fix: food stall staff show an Open Door button they should not have
+- [-b] Opening placeable doors
 - [2] Riding the four-seat safari vehicles
   - Fix: the car jumps away when the host gets out
   - Fix: a passenger getting out of a friend's car can glitch
-- [1] Placing a new vehicle station
+  - Fix: switching to the driver seat sends the car back to its station
+- [2] Placing a new vehicle station
   - Fix: placing a new vehicle station duplicates cars
 - [1] Vehicle speed matches for both players
   - Fix: cars drive at slightly different speeds
@@ -243,11 +252,14 @@ Indented lines are problems or extra jobs still open. Ticks made on the site are
   - Fix: engine sound does not follow a friend's car
 - [2] Sitting on chairs
   - Fix: you snap back and forth when standing up
+  - Fix: the host plays the wrong animation when standing up
+  - Fix: the Restaurant Station counts as a seat
 - [1] Sitting on benches
   - Fix: you snap back and forth on benches
+  - Fix: your friend sitting down snaps back and forth on your screen
 - [-b] Holding food and drinks
 - [-b] Throwing trash in bins
-- [1] Host picking up and moving a friend who is on foot
+- [2] Host picking up and moving a friend who is on foot
 - [-b] Characters turning their heads and placing feet naturally
 
 ### More Players and Keeping Zoos Matched
