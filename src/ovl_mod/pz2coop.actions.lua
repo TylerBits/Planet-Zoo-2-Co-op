@@ -35,6 +35,9 @@ local Actions = module(...)
 -- Feature flag: held props, facility/vending item pickup, and trash-bin tossing are temporarily disabled in the build
 -- (code kept intact so we can revisit and polish them later).
 local c_bPropsEnabled = false
+-- FEAT-02: placeable scenery doors and shutters get no Open Door prompt and ignore remote door packets; their doorways stay
+-- walkable as before the door feature. Staff gates, guest gates and facility doors are not affected.
+local c_bSceneryDoorsEnabled = false
 
 local c_nActionPacket = 0x12
 local c_nScanInterval = 0.15 -- proximity scanner
@@ -232,7 +235,7 @@ local c_tObjectMatchers = {
   {pat = "pew",          kind = "bench"},
   {pat = "seating",      kind = "bench"},
   {pat = "seat",         kind = "chair"},
-  {pat = "restaurant",   kind = "restaurant"},
+  {pat = "restauranttable", kind = "restaurant"}, -- AVA-10: not the Restaurant Station (FAC_Guest_Restaurant_Kitchen)
   {pat = "table",        kind = "picnic"},
   {pat = "photoboard",   kind = "photoboard"},
   {pat = "photo_board",  kind = "photoboard"},
@@ -1216,6 +1219,14 @@ Actions.IsPropsEnabled = function()
   return c_bPropsEnabled == true
 end
 
+Actions.IsSceneryDoorsEnabled = function()
+  return c_bSceneryDoorsEnabled == true
+end
+
+Actions.SetSceneryDoorsEnabled = function(_bEnabled)
+  c_bSceneryDoorsEnabled = (_bEnabled == true)
+end
+
 Actions.SetPropsEnabled = function(_bEnabled)
   c_bPropsEnabled = (_bEnabled == true)
   if not c_bPropsEnabled then
@@ -1514,6 +1525,13 @@ local RescanFacilityDoors = function()
                 -- Quarantine and animal trade centre doors stay shut: collision slab, but no open prompt.
                 if string.find(sFac, "quarantine", 1, true) ~= nil or string.find(sFac, "tradecentre", 1, true) ~= nil then
                   tLocked[n] = true
+                end
+                -- AVA-11: food stall, shop and Restaurant Station staff doors stay shut too.
+                if string.find(sFac, "fac_guest_", 1, true) == 1 then
+                  for _, tBrand in ipairs(c_tShopBrandMatchers) do
+                    tLocked[n] = tLocked[n] or string.find(sFac, tBrand.pat, 1, true) ~= nil
+                  end
+                  tLocked[n] = tLocked[n] or string.find(sFac, "restaurant", 1, true) ~= nil or nil
                 end
               end
               break
@@ -1983,6 +2001,9 @@ end
 
 -- Returns true if a CLOSED interactive modular scenery door sits at (x, y, z) so wall cutouts stay solid until opened.
 local HasClosedDoorAt = function(_x, _y, _z)
+  if not c_bSceneryDoorsEnabled then
+    return false
+  end
   local bOk, bClosed = pcall(function()
     local tWorld = WorldAPIs()
     local sp = tWorld and tWorld.spatial
@@ -2063,7 +2084,7 @@ local ScanNearbyInteraction = function()
     local sKind, sGrant = nil, nil
     local nTargetId = nRootEnt or nEnt
     if tDoorInfo ~= nil then
-      sKind = tDoorInfo.sKind
+      sKind = c_bSceneryDoorsEnabled and tDoorInfo.sKind or nil
       nTargetId = nEnt
     elseif tGateInfo ~= nil then
       sKind = tGateInfo.sKind
@@ -2487,6 +2508,9 @@ local ApplyFriendAction = function(_tData, _nSlot)
     local sWireKind = _tData.kind
     if sWireKind ~= "scenery_door" and sWireKind ~= "shutter" and sWireKind ~= "gate" and sWireKind ~= "wide_gate" and
       sWireKind ~= "facility_door" then
+      return
+    end
+    if (sWireKind == "scenery_door" or sWireKind == "shutter") and not c_bSceneryDoorsEnabled then
       return
     end
     if tBody ~= nil and tBody.tAnim ~= nil and tBody.nAvatar ~= nil then

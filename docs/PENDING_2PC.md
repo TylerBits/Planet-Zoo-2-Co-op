@@ -20,6 +20,9 @@ Fixes coded and solo-verified (offline + live `PlanetZoo2.exe`), awaiting confir
 - [ ] **BLD-09** — Full blueprint / scene uniform scaling syncs cleanly in both directions (Host <-> Guest).
 
 ## P2 / P3 — UX, Undo & Runtime Perf
+- [ ] **AVA-10** — Restaurant Station gives no Sit / Dine prompt; restaurant tables still do. Offline only (`test_actions.py`), NOT verified in game.
+- [ ] **AVA-11** — Food stall / shop staff doors show no Open Door prompt and stay solid; staff building doors still open. Offline only, NOT verified in game.
+- [ ] **FEAT-02** — Placeable scenery doors and shutters show no Open Door prompt and their doorways stay walkable; guest gates and staff doors still open.
 - [ ] **AVA-05** — Host toggling "Hide Names" hides/shows overhead name tags on Guest's screen.
 - [ ] **PERF-01** — 10-minute 2-PC playtest frametime matches v0.5.0 baseline (no `SpatialDatabase`/`DriftSync` lag).
 - [ ] **PERF-02** — Rapid 500+ part nature stamp placement syncs smoothly without queue stalls.

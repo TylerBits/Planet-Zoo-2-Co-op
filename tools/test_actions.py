@@ -275,6 +275,11 @@ assert(Actions.ClassifyResourceName("fac_guest_gulpeesoda_machine") == nil, "ven
 assert(Actions.ClassifyResourceName("fac_guest_perkypanda") == nil, "shop pickup must be disabled by default")
 assert(Actions.ClassifyResourceName("EA_Bin_01") == nil, "trash bin toss must be disabled by default")
 assert(Actions.ClassifyResourceName("FO_Tree_UmbrellaThorn_01") == nil, "umbrella trees must never grant umbrellas")
+-- AVA-10: the Restaurant Station is not a seat; restaurant tables still are
+assert(Actions.ClassifyResourceName("FAC_Guest_Restaurant_Kitchen") == nil, "Restaurant Station must not offer a seat")
+for _, sTable in ipairs({"NO_RestaurantTable_01", "PL_RestaurantTable_01", "PL_RestaurantTable_02"}) do
+  assert(Actions.ClassifyResourceName(sTable) == "restaurant", sTable .. " must stay a restaurant seat")
+end
 assert(Actions.TriggerInteraction({kind = "vending", grantProp = "prop_soda", x = 10, y = 0, z = 11}) == false)
 assert(Actions.TriggerInteraction({kind = "bin", x = 11, y = 0, z = 10}) == false)
 Actions.SetWheelPage(3)
@@ -508,6 +513,24 @@ do
     end,
   }
 
+  -- 7-) FEAT-02 default: placeable scenery doors have no prompt, no closed-door guard, and ignore remote door packets
+  assert(Actions.IsSceneryDoorsEnabled() == false, "placeable scenery doors must be switched off by default")
+  Actions.Reset()
+  Actions.Install()
+  playerPos = {10, 0, 10}
+  playerYaw = 0
+  nearbySpatialHits = {9001}
+  partResourceNames = {[9001] = "PL_Door_01"}
+  entityPosMap = {[9001] = {10, 0, 11.2, 0}}
+  packets = {}
+  Actions.Update(0.2, true)
+  assert(aState.tHovered == nil, "switched-off PL_Door_01 must not prompt Open Door")
+  assert(pState.fnHasClosedDoorAt(10, 0, 11.2) == false, "switched-off PL_Door_01 must leave its doorway walkable")
+  Actions.OnPacket({nType = 0x12, tData = {k = "action", op = "door", open = true, kind = "scenery_door", x = 1000, y = 0, z = 1120}})
+  assert(pState.tOpenPortals["door_9001"] == nil and next(setTransforms) == nil,
+    "switched-off scenery doors must ignore remote op=door")
+  Actions.SetSceneryDoorsEnabled(true)
+
   -- 7a) Single scenery door (PL_Door_01): hovered with "Open Door", toggles open via SetTransform + portal + 0x12 sync
   Actions.Reset()
   Actions.Install()
@@ -610,6 +633,7 @@ do
   entityPosMap = {[9050] = {15, 0, 15, 0}}
   Actions.OnPacket({nType = 0x12, tData = {k = "action", op = "door", open = true, kind = "scenery_door", x = 1500, y = 0, z = 1500}})
   assert(pState.tOpenPortals["door_9050"] ~= nil, "remote op=door must open local scenery door and register portal")
+  Actions.SetSceneryDoorsEnabled(false)
 
   tWorldAPIs.transform.SetTransform = origSetTr
   tWorldAPIs.motiongraph = nil
@@ -703,6 +727,14 @@ do
     tr.HasTransform = fnHas
     assert(pState.tOpenPortals[sKey] == nil and Actions.GetDoorRecord(226610 + n) == nil,
       "demolished facility must drop its open door's portal")
+  end
+  -- AVA-11: food stall / Restaurant Station staff doors keep their collision but never prompt; staff buildings still do.
+  for sFac, bWantLocked in pairs({FAC_Guest_PerkyPanda = true, FAC_Guest_Restaurant_Kitchen = true,
+    FAC_Guest_HatsFantastic = true, FAC_Staff_StaffCentre_Small = false}) do
+    partResourceNames[224000 + nShift] = sFac
+    Actions.Reset()
+    local tNear = Actions.FacilityDoorsNear(50, 0, 50, 3.0)
+    assert(#tNear == 1 and tNear[1].bLocked == bWantLocked, sFac .. " door locked must be " .. tostring(bWantLocked))
   end
   Actions.Reset()
   tr.HasTransform, tr.GetParent, tWorldAPIs.motiongraph = savedHas, savedPar, savedMG

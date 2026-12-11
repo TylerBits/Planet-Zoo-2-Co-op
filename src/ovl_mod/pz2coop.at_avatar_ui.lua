@@ -774,6 +774,7 @@ Plan.Register = function(ctx)
       return bOk and sM or "?"
     end
     local RestoreHud = function(_h)
+      require("PZ2Coop.Actions").SetSceneryDoorsEnabled(false)
       if _h ~= nil and _h.hud ~= nil then
         if _h.fnOrigShow ~= nil then
           _h.hud.ShowHelperTooltip = _h.fnOrigShow
@@ -806,6 +807,8 @@ Plan.Register = function(ctx)
       local nLen = math.sqrt(fx * fx + fz * fz)
       if nLen > 0.01 then fx, fz = fx / nLen, fz / nLen else fx, fz = 0, 1 end
       -- Place a door 0.9m in front of the player's body so Actions' proximity scanner hovers it.
+      -- Placeable doors are switched off for players (FEAT-02); this stage only needs a hover target.
+      require("PZ2Coop.Actions").SetSceneryDoorsEnabled(true)
       local x, z = bx + fx * 0.9, bz + fz * 0.9
       local y = RaycastGroundY(x, z, by + 1.0)
       local worldScript = api.world.GetScript(api.world.GetActive())
@@ -919,7 +922,12 @@ Plan.Register = function(ctx)
         Record("explore_hold_r_to_path", false, "Presence has no hold-R path return")
         return SetStage("au_props")
       end
+      -- Start beside the plan's first door spot (the saved park camera), not wherever later stages left the camera:
+      -- a start beside the 8 m plaza at (292,-131) lands on a Tier 2 spot and made explore_hold_r_centered flaky.
       local x, y, z = Eye()
+      if s.au.door ~= nil then
+        x, y, z = s.au.door.x, s.au.door.y + 2.0, s.au.door.z
+      end
       local px, py, pz = P.FindNearestPathPoint(x, RaycastGroundY(x, z, y) or y, z)
       if px == nil then
         Record("explore_hold_r_to_path", false, string.format("no path within 128 m of (%.1f,%.1f)", x, z))
@@ -931,8 +939,12 @@ Plan.Register = function(ctx)
         local gx, gz = px + math.cos(a) * 14, pz + math.sin(a) * 14
         local gy = RaycastGroundY(gx, gz, py + 10)
         if gy ~= nil and math.abs(gy - py) < 6 and not P.IsPathDeckAt(gx, gy, gz) then
-          h = {sPhase = "settle", t = s.nStageTime, gx = gx, gy = gy, gz = gz}
-          break
+          -- Another path nearer than the 5 m the check needs would make the hold-R move too short to measure.
+          local qx, _, qz = P.FindNearestPathPoint(gx, gy, gz)
+          if qx == nil or (qx - gx) ^ 2 + (qz - gz) ^ 2 > 36 then
+            h = {sPhase = "settle", t = s.nStageTime, gx = gx, gy = gy, gz = gz}
+            break
+          end
         end
       end
       if h == nil then
