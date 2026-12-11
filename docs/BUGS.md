@@ -5,7 +5,6 @@ Test rules: `AGENTS.md` rule 10. Active fix pack: [`docs/plans/v0.6.3_fixes/READ
 
 | ID | Pri | Symptom | Pointer |
 |---|---|---|---|
-| **CAR-02** | **P0 Crash** | Guest crashes joining Host's Career `Career_Zoo_02_01` during `[PhysicsSync] re-seat` (`0xC0000005` at `PlanetZoo2.exe+0x13351FEE`, issue #9) | `pz2coop.physicssync.lua` · [`09_career_join_physics_crash.md`](plans/v0.6.3_fixes/09_career_join_physics_crash.md) |
 | **CAR-01** | **P0 Watch** | Career 5s post-join stability watch (join verified 2-PC; Phase 1 guards solo-verified) | `managers.pz2coopmanager.lua`, `pz2coop.careersync.lua`, `pz2coop.physicssync.lua` |
 | **NET-05** | **P0 Boot** | Abrupt ~1 s early-boot cutoffs before `Main.ovl` (3 logs; relates to `NET-08`) | `src/proxy_dll/diag.cpp`, `src/proxy_dll/steam_p2p.cpp` |
 | **VEH-09** | **P1 Sync** | Host exiting vehicle teleports car to outpost on Guest; snaps back on re-enter | `pz2coop.vehicles.lua` · [`05_vehicles_outpost_and_speed.md`](plans/v0.6.1_fixes/05_vehicles_outpost_and_speed.md) |

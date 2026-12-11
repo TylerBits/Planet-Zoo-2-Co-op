@@ -152,6 +152,7 @@ def make_vm(role: str, self_slot: int):
     mod = lua.execute(SOURCE)
     lua.globals().PhysicsSync = mod
     mod.Install()
+    mod.GetStateForTest().nReseatHoldUntil = 0  # the CAR-02 join hold has its own test
     return lua, mod
 
 
@@ -475,6 +476,56 @@ def test_reseat_wait_is_bounded():
     print("[test_physicssync] bounded re-seat wait PASS")
 
 
+def _drifted_guest(hold):
+    """Host ball hit 12 m away; the guest body stays put. Returns (g_lua, G, m)."""
+    h_lua, H = make_vm("host", 0)
+    g_lua, G = make_vm("client", 1)
+    if hold:
+        G.GetStateForTest().nReseatHoldUntil = 15.0
+    h_lua.execute("entities[1001] = {name='_Prefab en_large_ball_Game 1', pid=nil, x=10.0, y=0.5, z=20.0, fx=0, fy=0, fz=1, ux=0, uy=1, uz=0}")
+    g_lua.execute("entities[9001] = {name='_Prefab en_large_ball_Game 2', pid=nil, x=10.0, y=0.5, z=20.0, fx=0, fy=0, fz=1, ux=0, uy=1, uz=0}")
+    parts = H.BuildRoster()
+    G.OnPacket(g_lua.table(nType=0x30, tData=wire_roundtrip(g_lua, parts[1])))
+    m = G.GetStateForTest().tClientObjs[parts[1].a[1][1]]
+    h_lua.execute("entities[1001].x = 22.0")
+    G.OnRows(wire_roundtrip(g_lua, H.TakeRows()))
+    return g_lua, G, m
+
+
+def test_no_reseat_right_after_join():
+    """CAR-02: the guest crashed after re-seating toys in the first seconds of a Career join. No re-seat may start
+    before the join hold ends; it still starts after."""
+    g_lua, G, m = _drifted_guest(hold=True)
+    for _ in range(140):  # 14 s
+        G.Update(0.1)
+    assert m.tReseat is None and not m.bReseated, "re-seat started inside the join hold"
+    for _ in range(30):
+        G.Update(0.1)
+    assert m.tReseat is not None or m.bReseated, "re-seat never started after the join hold"
+    print("[test_physicssync] join re-seat hold PASS")
+
+
+def test_fresh_reseat_body_not_destroyed_again():
+    """CAR-02: the crash followed destroying a re-seated body only 2 s old. A body that drifts again right after its
+    re-seat must keep living for the minimum age."""
+    g_lua, G, m = _drifted_guest(hold=False)
+    for _ in range(60):
+        G.Update(0.1)
+        if m.bReseated:
+            break
+    assert m.bReseated, "first re-seat never finished"
+    young = m.nEnt
+    g_lua.execute(f"entities[{young}].x = 30.0")  # the fresh body rolls off again
+    for _ in range(90):  # 9 s
+        G.Update(0.1)
+    assert young not in to_list(g_lua.globals().destroyed) and m.tReseat is None, "young re-seated body was replaced"
+    for _ in range(40):
+        G.Update(0.1)
+    assert m.tReseat is not None or young in to_list(g_lua.globals().destroyed), "never re-seated after min age"
+    assert "(age " in " | ".join(to_list(g_lua.globals().log)), "destroy line not logged"
+    print("[test_physicssync] re-seat min body age PASS")
+
+
 def test_refused_claim_glides_back():
     """A claim the host never grants: once the 0.6 s pending window ends, the overlay must glide from the kicked
     pose to the host pose, not snap there in one frame."""
@@ -554,6 +605,8 @@ if __name__ == "__main__":
     test_guest_slot2_claim_stream_reseat()
     test_guest_reseats_creeping_toy()
     test_reseat_wait_is_bounded()
+    test_no_reseat_right_after_join()
+    test_fresh_reseat_body_not_destroyed_again()
     test_refused_claim_glides_back()
     test_idle_zero_overhead()
     print("ALL PHYSICSSYNC OFFLINE TESTS PASSED")

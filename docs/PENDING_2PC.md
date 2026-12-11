@@ -3,6 +3,7 @@
 Fixes coded and solo-verified (offline + live `PlanetZoo2.exe`), awaiting confirmation between two real Steam PCs. Check off and remove once verified in 2-PC playtest. v0.6.3 2-PC passes (`NET-06`, `TER-02`, `NPC-02`, `BLD-14`, `BLD-16`, `BLD-18`, `VEH-05`, `AVA-04`) moved to `RELEASE_CHECKLIST.md`.
 
 ## P0 — Crashes, Session & Boot
+- [ ] **CAR-02** — Guest joins Host's Career zoo (`Career_Zoo_02_01`, toys in habitats) with no crash. Fix: guest waits 15 s after load before re-seating toys and never destroys a re-seated body under 10 s old. If it still crashes, send `crash_*.log` (new `thread:` line) and `diag.log` (`re-seat ... destroy` lines name the body).
 - [ ] **CRASH-01** — Confirm `crash_*.log` is written on a real 2-PC crash (no false-positive dumps during normal play).
 - [ ] **BLD-13** — Non-DLC Guest stays stable when Host places DLC premades, groups, or scenery parts (skipped cleanly with log).
 - [ ] **NET-08** — Game relaunches cleanly on Steam on first attempt after a crash (no multi-attempt hang).

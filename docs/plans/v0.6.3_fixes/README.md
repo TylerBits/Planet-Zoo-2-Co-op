@@ -15,7 +15,7 @@ One doc = one session, one non-overlapping file set, one atomic commit. Follow `
 
 | # | Doc | Pri | IDs | Files | Live Plans | Done |
 | :-: | :--- | :-: | :--- | :--- | :--- | :-: |
-| 1 | [09_career_join_physics_crash.md](09_career_join_physics_crash.md) | P0 | `CAR-02` | `pz2coop.physicssync.lua` | `physics_sync`, `animal_career`, `join_hold` | [ ] |
+| 1 | [09_career_join_physics_crash.md](09_career_join_physics_crash.md) | P0 | `CAR-02` | `pz2coop.physicssync.lua` | `physics_sync`, `animal_career`, `join_hold` | [~] solo PASS, 2-PC retest pending |
 | 2 | [05_interaction_filters_and_doors.md](05_interaction_filters_and_doors.md) | P1 | `AVA-10`, `AVA-11`, `FEAT-02` | `pz2coop.actions.lua` | `avatar_ui`, `players` | [ ] |
 | 3 | [01_invite_after_kick.md](01_invite_after_kick.md) | P1 | `UI-04` | `src/ovl_ui/CoopMenu.js`, `pz2coop.bridge.lua` | offline `test_ui_js.mjs`; 2-PC only | [ ] |
 | 4 | [02_vehicle_seat_swap_teleport.md](02_vehicle_seat_swap_teleport.md) | P1 | `VEH-13`, `VEH-09`, `VEH-10` | `pz2coop.vehicles.lua` | `vehicle_coop`, `avatar_ui` | [ ] |
