@@ -43,7 +43,7 @@ SHORT = [
     ('Exhibit & habitat animal add / remove / contraceptives', 'Live Solo / Partial', 'o', 'ANI-02 resync verified 2-PC; open bug: aquarium/DLC fish (ANI-06)'),
     ('Staff hire / fire sync', 'Live 2-PC / Partial', 'o', 'Hire by both players (NPC-02), positions & Host firing verified 2-PC (v0.6.3); open bug: rehired staff invisible to Guest (NPC-04)'),
     ('Radial Emote Wheel', 'Live 2-PC', 'w', 'Verified on both screens (Social & Reactions active; Props hidden)'),
-    ('Third-person explore on foot, animated avatars & overhead name tags', 'Live 2-PC / Partial', 'o', 'Explore/clothing/AVA-06 & run speed (AVA-04) 2-PC; open bugs: FEAT-01; AVA-03/AVA-08 fixed v0.6.2, pending 2-PC'),
+    ('Third-person explore on foot, animated avatars & overhead name tags', 'Live 2-PC / Partial', 'o', 'Explore/clothing/AVA-06, run speed (AVA-04) & name tags (AVA-03/AVA-08) verified 2-PC; open: step height FEAT-01 (not yet tested 2-PC)'),
     ('World interactions', 'Live 2-PC / Partial', 'o', 'Staff doors & guest gates verified 2-PC (v0.6.3); open bug: food-stall staff show Open Door (AVA-11); backlog: placeable scenery doors to be switched off (FEAT-02)'),
     ('4-seat Research Vehicles', 'Live 2-PC / Partial', 'o', 'VEH-08/VEH-06/VEH-03 & Guest outpost place/rotate (VEH-05) 2-PC; open bugs: seat-swap teleport (VEH-13), VEH-09/VEH-10/VEH-11/VEH-01/VEH-04'),
     ('World seating', 'Live 2-PC / Partial', 'o', 'NPC blocking & chair sit 2-PC; open bugs: AVA-07 partner sit rubberband (re-confirmed v0.6.3), AVA-09 Host stand-up wrong clip, AVA-10 Restaurant Station counted as...'),

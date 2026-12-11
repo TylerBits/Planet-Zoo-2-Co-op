@@ -86,7 +86,7 @@ Single source of truth for feature verification status (auto-published to `docs/
 | Feature | State | % | Notes / Gaps |
 |---|---|---|---|
 | Radial Emote Wheel (`B` / `0x12 k="action"`) | Live 2-PC | **100%** | Verified on both screens (Social & Reactions active; Props hidden) |
-| Third-person explore on foot, animated avatars & overhead name tags (`AVA-03`, `AVA-08`, `AVA-04`, `AVA-05`, `FEAT-01`) | Live 2-PC / Partial | **88%** | Explore/clothing/`AVA-06` & run speed (`AVA-04`) 2-PC; open bugs: `FEAT-01`; `AVA-03`/`AVA-08` fixed v0.6.2, pending 2-PC |
+| Third-person explore on foot, animated avatars & overhead name tags (`AVA-03`, `AVA-08`, `AVA-04`, `AVA-05`, `FEAT-01`) | Live 2-PC / Partial | **92%** | Explore/clothing/`AVA-06`, run speed (`AVA-04`) & name tags (`AVA-03`/`AVA-08`) verified 2-PC; open: step height `FEAT-01` (not yet tested 2-PC) |
 | World interactions (photo boards, doors/gates) | Live 2-PC / Partial | **80%** | Staff doors & guest gates verified 2-PC (v0.6.3); open bug: food-stall staff show Open Door (`AVA-11`); backlog: placeable scenery doors to be switched off (`FEAT-02`) |
 | 4-seat Research Vehicles (`0x12`/`0x13`, `pz2coop.vehicles.lua`) | Live 2-PC / Partial | **85%** | `VEH-08`/`VEH-06`/`VEH-03` & Guest outpost place/rotate (`VEH-05`) 2-PC; open bugs: seat-swap teleport (`VEH-13`), `VEH-09`/`VEH-10`/`VEH-11`/`VEH-01`/`VEH-04` |
 | World seating (benches, picnic/restaurant tables, animal talk bleachers, chairs + NPC/player occupancy — `pz2coop.seats.lua`) | Live 2-PC / Partial | **75%** | NPC blocking & chair sit 2-PC; open bugs: `AVA-07` partner sit rubberband (re-confirmed v0.6.3), `AVA-09` Host stand-up wrong clip, `AVA-10` Restaurant Station counted as a seat |
@@ -232,7 +232,7 @@ Indented lines are problems or extra jobs still open. Ticks made on the site are
 - [2] Emote wheel on the B key
 - [2] Walking around your zoo as a character
 - [2] Character clothing
-- [1] Name tags above players
+- [2] Name tags above players
 - [2] Run speed shared with your friend
 - [1s] Step height setting
   - Fix: the step height slider does nothing
