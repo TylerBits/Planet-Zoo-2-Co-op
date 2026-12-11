@@ -814,6 +814,7 @@ do
   entityPosMap[nStool] = {52.0, 0.0, 20.0, 0.0}
   local tStlSlots = Actions.DiscoverSeatsForEntity(tWorldAPIs, nStool, "PL_FacilityProp_Stool", nStool, 52, 0, 20, 0)
   assert(#tStlSlots == 1 and math.abs(tStlSlots[1].seatY - 0.25) < 0.02, "PL_FacilityProp_Stool must sit elevated at +0.25 m")
+  assert(tStlSlots[1].bOmniDir == true, "PL_FacilityProp_Stool slot must report bOmniDir (seats plan stool check)")
   -- AnimalTalkSeatingRailing must NEVER show a Sit hover prompt
   local nRail = 30042
   partResourceNames[nRail] = "FAC_Guest_AnimalTalkSeatingRailing_Stairs"

@@ -293,6 +293,7 @@ Plan.Register = function(ctx)
         local bTut = ed.GetIsTutorialActive ~= nil and ed:GetIsTutorialActive() == true
         st.bInFlight = true
         st.nFlightAt = s.nStageTime
+        local nFlightIdx = st.nPlaceIdx
         local bQueued = mode:RequestUndoOperation(function(clh)
           if bTut and ed.SetIsTutorialActive ~= nil then
             ed:SetIsTutorialActive(false)
@@ -310,9 +311,12 @@ Plan.Register = function(ctx)
           if bTut and ed.SetIsTutorialActive ~= nil then
             ed:SetIsTutorialActive(true)
           end
-          st.nPlacedDone = st.nPlacedDone + 1
-          st.nPlaceIdx = st.nPlaceIdx + 1
-          st.bInFlight = false
+          -- A late callback from a timed-out request must not skip the item placed after it.
+          if st.bInFlight and st.nPlaceIdx == nFlightIdx then
+            st.nPlacedDone = st.nPlacedDone + 1
+            st.nPlaceIdx = st.nPlaceIdx + 1
+            st.bInFlight = false
+          end
         end)
         if not bQueued then
           st.bInFlight = false
@@ -325,6 +329,13 @@ Plan.Register = function(ctx)
       end
     elseif st.bInFlight and (s.nStageTime - (st.nFlightAt or 0)) >= 4.0 then
       local it = st.tItems[st.nPlaceIdx]
+      -- Live 2026-12-12: the first request right after park load can be dropped (EA_Bench_01 never committed); retry once.
+      if it ~= nil and not it.bRetried then
+        it.bRetried = true
+        Log("seats: " .. tostring(it.part) .. " placement timed out, retrying once")
+        st.bInFlight = false
+        return
+      end
       st.nCreateErrs = st.nCreateErrs + 1
       table.insert(st.tErrParts, tostring(it and it.part) .. ":timeout")
       st.nPlaceIdx = st.nPlaceIdx + 1
@@ -420,8 +431,11 @@ Plan.Register = function(ctx)
               local fx, fz = math.sin(sl.seatYaw), math.cos(sl.seatYaw)
               local nInDot = nDist > 0.05 and ((toCx * fx + toCz * fz) / nDist) or 0
               local nEntDist = math.sqrt((sl.entryX - it.wx) ^ 2 + (sl.entryZ - it.wz) ^ 2)
-              if nInDot < 0.65 then
-                bGeoOk, sGeoWhy = false, string.format("inDot=%.2f", nInDot)
+              -- Round/hex tables: face the centre. Long tables (LEG_EA_PicnicBench_01 end seats sit 1.65 m out): face square
+              -- to the table side (within 5 deg) and inward.
+              local nAxisErr = math.min(AngleDeg(sl.seatYaw, it.wyaw), AngleDeg(sl.seatYaw, it.wyaw + math.pi))
+              if nInDot < 0.65 and not (nAxisErr <= 5.0 and nInDot > 0.05) then
+                bGeoOk, sGeoWhy = false, string.format("inDot=%.2f seatR=%.2f tableAxisErr=%.1fdeg", nInDot, nDist, nAxisErr)
                 break
               end
               if nEntDist < nDist + 0.30 then
