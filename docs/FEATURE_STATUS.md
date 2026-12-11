@@ -10,14 +10,14 @@ Single source of truth for feature verification status (auto-published to `docs/
 
 ---
 
-## 1. Core Networking, Bridge & Safety
+## 1. Connecting and Safety
 | Feature | State | % | Notes / Gaps |
 |---|---|---|---|
 | Shared-memory Lua ⇄ `version.dll` bridge (`mem_bridge.*`) | Live 2-PC | **100%** | Stable, lock-free SPSC queues, clean detach on quit |
 | Main-menu **Join Friends** & zero-Frontier UI patcher | Live 2-PC | **97%** | `NET-02` verified 2-PC; `UI-03` post-crash rebuild & `NET-07`/`NET-08` pending 2-PC |
 | Main-menu **update popup** (Nexus) | Live Solo | **90%** | Fetches GitHub `latest.json` live solo; popup layout needs user check |
 | Franchise lockout, Guest SaveGuard & Join/Leave HUD toasts | Live 2-PC | **100%** | Verified in 2-PC |
-| Release hardening (strip dev IPC/WS/hooks, fixed `rx_*` paths, AppID `3219030`, local crash logging) | Live 2-PC | **100%** | `LOG-01` & Report Bug UI verified 2-PC; `CRASH-01` VEH/SEH pending 2-PC |
+| Release hardening (strip dev IPC/WS/hooks, fixed `rx_*` paths, AppID `3219030`, local crash logging) | Live 2-PC | **99%** | `LOG-01` & Report Bug UI verified 2-PC; `CRASH-01` VEH/SEH pending 2-PC |
 | Steam P2P (`ISteamNetworkingSockets` / SDR) & LZ4 compression | Live 2-PC | **95%** | `g_steamMutex` wraps callbacks; monitor rare `steamclient64.dll` AV in 2-PC |
 | Clean quit without crash reporter | Live Solo | **95%** | Unloads UI overlay & detaches bridge (`session_ledger` verified) |
 | Lobby hosting, room codes (`PZ-xxxxxx`), UI join | Live 2-PC | **98%** | Room-code, Join Friends, and `NET-02` invite verified 2-PC; `NET-07` pending 2-PC |
@@ -27,7 +27,7 @@ Single source of truth for feature verification status (auto-published to `docs/
 
 ---
 
-## 2. Menus, Permissions & UI
+## 2. Menus and Player Permissions
 | Feature | State | % | Notes / Gaps |
 |---|---|---|---|
 | Overhead camera **Jump to Friend** / **Walk Beside** | Live 2-PC | **100%** | Jump to Friend, Walk-Beside, and Hold `R` (`AVA-06`) verified 2-PC |
@@ -38,7 +38,7 @@ Single source of truth for feature verification status (auto-published to `docs/
 
 ---
 
-## 3. Building, World Editing & Undo/Redo
+## 3. Building and Undo
 | Feature | State | % | Notes / Gaps |
 |---|---|---|---|
 | Cursor-jump guard during remote apply (`SetCursorPos` hook) | Live 2-PC | **100%** | Verified in 2-PC |
@@ -58,7 +58,7 @@ Single source of truth for feature verification status (auto-published to `docs/
 
 ---
 
-## 4. Economy, Simulation, Research & Career
+## 4. Money, Time, Weather and Career
 | Feature | State | % | Notes / Gaps |
 |---|---|---|---|
 | Host cash ledger overwrite (`0x11`) | Live Solo | **95%** | Verified live (`$8` float32 steps at `$100M`); needs 2-PC purchase check |
@@ -72,7 +72,7 @@ Single source of truth for feature verification status (auto-published to `docs/
 
 ---
 
-## 5. Animals, Staff & Visitors
+## 5. Animals, Staff and Visitors
 | Feature | State | % | Notes / Gaps |
 |---|---|---|---|
 | Staff & habitat animal live movement mirror (`0x30`/`0x31`, `pz2coop.mobsync.lua`) | Live 2-PC + Offline upgrades | **85%** | Movement verified 2-PC; distance-tiering & shutdown fix offline only; `mob_sync_career` solo PASS |
@@ -82,7 +82,7 @@ Single source of truth for feature verification status (auto-published to `docs/
 
 ---
 
-## 6. Social, Avatars, Interactions & Vehicles
+## 6. Characters, Emotes and Vehicles
 | Feature | State | % | Notes / Gaps |
 |---|---|---|---|
 | Radial Emote Wheel (`B` / `0x12 k="action"`) | Live 2-PC | **100%** | Verified on both screens (Social & Reactions active; Props hidden) |
@@ -96,7 +96,7 @@ Single source of truth for feature verification status (auto-published to `docs/
 
 ---
 
-## 7. Multi-Player (3–4 Players) & Anti-Drift
+## 7. More Players and Keeping Zoos Matched
 | Feature | State | % | Notes / Gaps |
 |---|---|---|---|
 | Multi-slot player table (`pz2coop.presence.lua` / `pz2coop.vehicles.lua`) | Live Solo | **80%** | Tested with synthetic players solo; release cap stays 2 players |
@@ -106,15 +106,169 @@ Single source of truth for feature verification status (auto-published to `docs/
 
 ---
 
+## Site Checklist
+The public site is built from this list, one feature per line. Write it for someone who has never seen the code.
+`[2]` works between two PCs, `[1]` tried in game on one PC, `[0]` built but not tried in game, `[-]` not built or switched off. Add `s` (like `[1s]`) when only your own PC is involved, so there is no two-PC box. Add `b` (like `[-b]`) for backlog: left out of all totals until after the open release.
+Indented lines are problems or extra jobs still open. Ticks made on the site are saved in `status_site/checks.js` and win over this list.
+
+### Connecting and Safety
+- [2] Mod talks to the game
+- [2] Internet connection between players through Steam
+  - Watch for a rare crash inside Steam during two-player games
+- [2] Hosting a game
+- [2] Joining with a room code
+- [2] Joining from the friend list on the main menu
+- [2] Inviting a friend
+- [1] Host who quits disappears from the friend list quickly
+- [1s] Main menu repairs itself after a crash
+- [1s] Game restarts on the first try after a crash
+- [1s] Popup telling you a new version is out
+  - Check that the popup looks right
+- [2s] Franchise mode switches the mod off
+- [2] Guests cannot overwrite saves
+- [2] Join and leave messages
+- [2s] Reporting a bug from inside the game
+- [1s] Saving a crash report when the game crashes
+- [1s] Closing the game without a crash message
+- [2] Rejoining after the host goes to the main menu
+- [1] Host opening the market, research or map does not kick friends out
+- [2] Sending the host's zoo to a friend who joins
+- [0] Recovering when the host's save fails during a join
+- [2] Join progress bar
+- [1] Warning when mod versions or game modes do not match
+- [2] Host re-sending the zoo
+- [2] Guest asking for the zoo again
+
+### Menus and Player Permissions
+- [2] Jumping to your friend's camera
+- [2] Walking beside your friend
+- [2] Co-op menu on the Esc key
+- [1s] New co-op menu layout
+- [0] Invite button coming back after a friend leaves
+- [1s] Hiding the room code
+- [1s] Remembering your settings
+- [2] Builder and guest permissions
+- [2] Steam friends become builders automatically
+- [2] Kicking a player
+- [2] Banning and unbanning a player
+- [0] Limiting the number of builders
+- [1s] Using the menus with a controller or Steam Deck
+- [0s] Long menus scrolling to the selected button
+
+### Building and Undo
+- [2] Mouse cursor stays put while your friend's changes appear
+- [2] Shaping the ground
+- [1] Sculpting while your friend builds does not crash
+- [1] Both players sculpting at once without heavy lag
+- [2] Drawing and extending paths
+- [2] Removing paths
+- [1] Moving sloped and raised paths
+- [2] Placing buildings, floors and walls
+- [1] Moving buildings
+- [1] Resizing buildings and blueprints
+- [1] Moving a copied selection does not crash
+- [2] Placing and deleting single decorations
+- [1] Both players decorating at once
+- [1] Friend without a DLC does not crash
+- [2] Sign text
+- [1] Resizing pieces
+- [1] Custom screens
+- [1] Shops
+- [1] Water filters
+- [1] Water treatment pipes
+- [2] Creating lakes
+- [1] Removing lakes
+- [2] Fences and habitat walls
+  - Fix: fences sometimes let you walk through them
+- [1] Invisible barriers
+- [2] Ready-made game blueprints, habitats and aviaries
+- [1] Faster building with large pieces of work
+- [2] Undo
+  - Undo can be a bit laggy
+- [2] Redo for paths
+  - Fix: redo sometimes leaves gaps in paths
+- [2] Redo for ground shaping
+  - Fix: redo does not restore the ground exactly
+- [-b] Undo for ground stamps
+- [0] Seeing where your friend is about to build
+- [1] Toys and other moving objects in habitats
+
+### Money, Time, Weather and Career
+- [1] Money matches the host's money
+- [-] Conservation Credits match
+  - The game gives mods no way to set this number yet
+- [2] Joining a Career mode zoo
+- [1] Career mode goals and cutscenes
+- [2] Pause
+- [2] Game speed
+- [0] Park reputation display for friends
+- [1] Time of day lighting
+  - Fix: a friend with building rights cannot change the time of day
+- [-] Weather and seasons
+- [0] Research unlocks
+- [1] Opening and closing the park
+- [1] Opening and closing entrances
+
+### Animals, Staff and Visitors
+- [2] Staff walking around
+- [2] Habitat animals walking around
+- [2] Park visitor crowds
+- [1] Adding and removing animals
+  - Fix: aquarium and DLC fish do not show up for your friend
+- [1] Animal birth control
+- [2] Hiring staff
+- [1] Firing staff
+- [1] A newly hired person appears only once
+- [-] Moving staff
+- [-] Staff patrol routes
+
+### Characters, Emotes and Vehicles
+- [2] Emote wheel on the B key
+- [2] Walking around your zoo as a character
+- [2] Character clothing
+- [1] Name tags above players
+- [1] Run speed shared with your friend
+- [1s] Step height setting
+  - Fix: the step height slider does nothing
+- [1] Using photo boards
+- [1] Using doors and gates
+- [2] Riding the four-seat safari vehicles
+  - Fix: the car jumps away when the host gets out
+  - Fix: a passenger getting out of a friend's car can glitch
+- [1] Placing a new vehicle station
+  - Fix: placing a new vehicle station duplicates cars
+- [1] Vehicle speed matches for both players
+  - Fix: cars drive at slightly different speeds
+- [1] Vehicle engine sound
+  - Fix: engine sound does not follow a friend's car
+- [2] Sitting on chairs
+  - Fix: you snap back and forth when standing up
+- [1] Sitting on benches
+  - Fix: you snap back and forth on benches
+- [-b] Holding food and drinks
+- [-b] Throwing trash in bins
+- [1] Host picking up and moving a friend who is on foot
+- [-b] Characters turning their heads and placing feet naturally
+
+### More Players and Keeping Zoos Matched
+- [1] Keeping track of more than two players
+- [0] Noticing and fixing clashes when both players edit
+- [1] Regular check that both zoos still match
+  - Run a 10 minute check on two PCs
+  - Find out why two-player games sometimes lag
+- [-b] Games with 3 or 4 players
+
+---
+
 ## Estimate Until Public Release (v1.0.0, 2-Player)
 
 - **Code completeness (v1.0 scope):** ~90–95%
 - **Release verification completeness:** ~70–75%
 
 ### Remaining Milestones
-1. **Finish remaining v0.6.1 fix pack (`docs/plans/v0.6.1_fixes/README.md`):** Resolve open bugs in [BUGS.md](BUGS.md) (`VEH-09`/`10`/`11`, `AVA-07`, `FEAT-01`, `ANI-06`, `SIM-04`/`05`).
-2. **2-PC verification & cold release gate:** Confirm [PENDING_2PC.md](PENDING_2PC.md) items and [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) between two real Steam PCs, pass all required live plans cold (`verify_gate.py`), then build `dist/PZ2Coop.zip`.
-3. **Nexus publish:** page images and screenshots, VirusTotal scan, upload.
-4. **Post-1.0:** 3–4 player cap, held props, `VEH-07`/`VEH-12`, Conservation Credits (if API found), native IK head/foot.
+1. **Fix the known problems:** vehicles, sitting on benches, the step height slider, aquarium fish, time of day and weather.
+2. **Test everything on two PCs:** confirm what has only been tried on one PC, then build the final download.
+3. **Publish on Nexus Mods:** screenshots, virus scan and upload.
+4. **After version 1.0:** 3 to 4 players, holding food and drinks, Conservation Credits (if the game ever allows it) and more natural character movement.
 
-**Bottom line:** Core sync and Phase 1–4 fixes pass solo live plans; remaining work is the 5 remaining v0.6.1 fix-pack docs, one 2-PC confirmation pass, and Nexus page images.
+**Bottom line:** The main features work. What is left is fixing the problems listed above, one round of testing on two PCs, and the Nexus page pictures.
