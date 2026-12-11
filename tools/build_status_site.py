@@ -18,12 +18,8 @@ MD_PATH = ROOT / "docs" / "FEATURE_STATUS.md"
 DATA_JS_PATH = ROOT / "docs" / "status_site" / "data.js"
 SHORT_PY_PATH = ROOT / "tools" / "status_short.py"
 
-LEFT = re.compile(
-    r"need|not verified|open bug|untested|pending|offline.only|no engine|no sim|not synced|"
-    r"candidate|stretch|wrong|issues|bugs?:|BUG-\d+|IMP-\d+|\bmonitor\b|\bplanned\b",
-    re.I,
-)
-SKIP = re.compile(r"^(working|stable|verified( in 2-pc)?|works)$", re.I)
+# Developer shorthand that must never reach the public site: bug IDs, code identifiers, file names, hex ids.
+JARGON = re.compile(r"[A-Z]{2,}-\d|\w_\w|0x[0-9a-fA-F]|\.(lua|js|dll|py|md)\b|`|2-PC|\bsolo\b|offline", re.I)
 
 _STATE_MAP = {
     "mixed (live solo + offline)": "Live Solo + Offline",
@@ -84,74 +80,50 @@ def short_note(note: str, limit: int = 165) -> str:
     return (cut[:idx] if idx >= 55 else cut).rstrip(".,; ") + "..."
 
 
-def detail(state: str, note: str) -> tuple[list[str], list[str]]:
-    done, left = [], []
-    s = state.lower()
-    if s.startswith("verified"):
-        done.append("Verified against the release checklist.")
-    if "2-pc" in s and "prior" not in s:
-        done.append("Verified between two real Steam PCs.")
-    if "prior" in s:
-        done.append("Worked in an earlier 2-PC build (v0.4).")
-    if "solo" in s:
-        done.append("Verified in retail PlanetZoo2.exe via tools/test_live_game.py.")
-    if "offline" in s or "new" in s:
-        done.append("Passes offline unit / E2E tests.")
-    if not s.startswith("verified") and ("2-pc" not in s or "prior" in s):
-        left.append("Confirm between two real Steam PCs.")
-    if kind(state) == "s":
-        left.append("Verify in the live game (not verified in game yet).")
-    if kind(state) == "o":
-        left.append("Not shipping in v1.0 as-is: blocked, planned or cut.")
-    for seg in re.split(r";\s*|\.\s+", note):
-        seg = re.sub(r"^(stable|working),?\s*", "", seg.strip().rstrip("."), flags=re.I)
-        if not seg or SKIP.match(seg):
+def checklist(md_text: str) -> list[dict]:
+    """Parse the plain-English '## Site Checklist' block. Raises on jargon, duplicates or unreadable lines."""
+    sections: list[dict] = []
+    seen: set[str] = set()
+    block = md_text.split("## Site Checklist", 1)[1].split("\n## ", 1)[0]
+    in_list = False
+    for line in block.splitlines():
+        if line.startswith("### "):
+            in_list = True
+            sections.append({"num": str(len(sections) + 1).zfill(2), "title": line[4:].strip(), "rows": []})
             continue
-        seg = (seg if re.match(r"\w*_", seg) else seg[0].upper() + seg[1:]) + "."
-        (left if LEFT.search(seg) else done).append(seg)
-    return list(dict.fromkeys(done)), list(dict.fromkeys(left))
+        if not in_list or not line.strip() or line.strip() == "---":
+            continue
+        bad = JARGON.search(line)
+        if bad:
+            raise ValueError(f"developer shorthand '{bad.group()}' in checklist line: {line}")
+        feat = re.match(r"- \[([012-])([sb]*)\] (.+)", line)
+        job = re.match(r"  - (.+)", line)
+        if feat:
+            name = feat.group(3).strip()
+            if name in seen:
+                raise ValueError(f"duplicate checklist feature: {name}")
+            seen.add(name)
+            sections[-1]["rows"].append({"feature": name, "level": "-012".index(feat.group(1)), "solo": "s" in feat.group(2), "backlog": "b" in feat.group(2), "jobs": []})
+        elif job and sections[-1]["rows"]:
+            sections[-1]["rows"][-1]["jobs"].append(job.group(1).strip())
+        else:
+            raise ValueError(f"unreadable checklist line: {line}")
+    return sections
 
 
 def build_artifacts(md_text: str) -> tuple[str, str, int, int]:
     """Parse FEATURE_STATUS.md and return (data_js_text, status_short_py_text, row_count, milestone_count)."""
-    sections: list[dict] = []
-    cur: dict | None = None
+    in_table = False
     short_rows: list[tuple[str, str, str, str]] = []
 
     for line in md_text.splitlines():
-        m = re.match(r"## (\d+)\. (.+)", line)
-        if m:
-            cur = {"num": m.group(1).zfill(2), "title": clean(m.group(2)), "rows": []}
-            sections.append(cur)
-            continue
         if line.startswith("## "):
-            cur = None
-        if cur and line.startswith("|") and not line.startswith("|---") and not line.startswith("| Feature"):
+            in_table = bool(re.match(r"## \d+\. ", line))
+        if in_table and line.startswith("|") and not line.startswith("|---") and not line.startswith("| Feature"):
             c = [clean(x) for x in line.strip().strip("|").split(" | ")]
-            if len(c) < 4:
-                continue
-            pct = int(re.search(r"\d+", c[2]).group())
-            full_feat, full_state, full_note = c[0], c[1], c[3]
-            st = short_state(full_state)
-            k = kind(full_state)
-            feat = short_feature(full_feat)
-            note = short_note(full_note)
-            done, left = detail(full_state, full_note)
-            cur["rows"].append({
-                "feature": feat,
-                "state": st,
-                "kind": k,
-                "pct": pct,
-                "note": note,
-                "done": done,
-                "left": left,
-                "full": full_feat,
-                "fullstate": full_state,
-            })
-            short_rows.append((feat, st, k, note))
+            if len(c) >= 4:
+                short_rows.append((short_feature(c[0]), short_state(c[1]), kind(c[1]), short_note(c[3])))
 
-    code = re.search(r"Code completeness[^:]*:\*\* ~?([\d–-]+)%", md_text).group(1)
-    ver = re.search(r"Release verification completeness:\*\* ~?([\d–-]+)%", md_text).group(1)
     ms: list[str] = []
     tail = md_text.split("### Remaining Milestones")[1].split("**Bottom line:**")[0]
     for blk in re.split(r"\n(?=\d\. )", tail.strip()):
@@ -161,7 +133,7 @@ def build_artifacts(md_text: str) -> tuple[str, str, int, int]:
     bottom = clean(md_text.split("**Bottom line:**")[1])
     date = re.search(r"\((\d{4}-\d{2}-\d{2})\)", md_text).group(1)
 
-    data = {"date": date, "code": code, "ver": ver, "milestones": ms, "bottom": bottom, "sections": sections}
+    data = {"date": date, "milestones": ms, "bottom": bottom, "sections": checklist(md_text)}
     data_js = "window.STATUS=" + json.dumps(data, ensure_ascii=False, indent=1) + ";\n"
 
     py_lines = [
