@@ -776,11 +776,11 @@ window.STATUS={
      "solo": false,
      "backlog": false,
      "jobs": [
-      "Fix: food stall staff show an Open Door button they should not have"
+      "Check on two PCs that food stall staff no longer show an Open Door button (fix is in)"
      ]
     },
     {
-     "feature": "Opening placeable doors",
+     "feature": "Opening placeable doors (switched off)",
      "level": 0,
      "solo": false,
      "backlog": true,
@@ -832,7 +832,7 @@ window.STATUS={
      "jobs": [
       "Fix: you snap back and forth when standing up",
       "Fix: the host plays the wrong animation when standing up",
-      "Fix: the Restaurant Station counts as a seat"
+      "Check that the Restaurant Station no longer counts as a seat (fix is in)"
      ]
     },
     {
