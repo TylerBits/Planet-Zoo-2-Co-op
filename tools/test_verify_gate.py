@@ -435,7 +435,7 @@ def test_non_production_and_minimal_plan_rules() -> None:
         "tools/cobra_lua53.yml",
         "selene.toml",
         "AGENTS.md",
-        "docs/plans/harness_stabilization.md",
+        "docs/BUGS.md",
         "src/ovl_mod/pz2coop.autotest.lua",
         "src/proxy_dll/selftest.cpp",
     ):

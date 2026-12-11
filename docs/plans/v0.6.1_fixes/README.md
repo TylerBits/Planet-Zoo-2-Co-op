@@ -9,10 +9,10 @@ One doc = one focused AI session, one non-overlapping file set, one atomic commi
 
 | # | Doc | Pri | IDs | Subsystem | Live Plans (`verify_gate.py`) | Done |
 | :-: | :--- | :-: | :--- | :--- | :--- | :-: |
-| 1 | [01_session_lobby_and_ui_recovery.md](01_session_lobby_and_ui_recovery.md) | P0/P1 | `NET-06`, `NET-07`, `UI-03`, `NET-08` | Trade Center kick, stale host lobby, post-crash missing UI & Steam relaunch | `coop_ui`, `session_ledger`, `join_hold` | [x] |
-| 2 | [02_crashes_dlc_and_concurrent_build.md](02_crashes_dlc_and_concurrent_build.md) | P0 | `CRASH-01`, `BLD-13`, `BLD-14`, `TER-02` | Crash log triage, non-DLC object crash, concurrent decor & terrain-push+build crash | `mirror_place`, `build_queue`, `build_water` | [x] |
-| 3 | [03_terrain_sync_performance.md](03_terrain_sync_performance.md) | P1 | `PERF-03` | Terrain modification lag (after Doc 02) | `mirror_place` | [x] |
-| 4 | [04_paths_and_null_barriers.md](04_paths_and_null_barriers.md) | P1 | `BLD-15`, `BLD-16` | Sloped path move disconnects, null barriers missing on host | `mirror_place`, `fences_water` | [x] |
+| 1 | `01_session_lobby_and_ui_recovery.md` (done, see git log) | P0/P1 | `NET-06`, `NET-07`, `UI-03`, `NET-08` | Trade Center kick, stale host lobby, post-crash missing UI & Steam relaunch | `coop_ui`, `session_ledger`, `join_hold` | [x] |
+| 2 | `02_crashes_dlc_and_concurrent_build.md` (done, see git log) | P0 | `CRASH-01`, `BLD-13`, `BLD-14`, `TER-02` | Crash log triage, non-DLC object crash, concurrent decor & terrain-push+build crash | `mirror_place`, `build_queue`, `build_water` | [x] |
+| 3 | `03_terrain_sync_performance.md` (done, see git log) | P1 | `PERF-03` | Terrain modification lag (after Doc 02) | `mirror_place` | [x] |
+| 4 | `04_paths_and_null_barriers.md` (done, see git log) | P1 | `BLD-15`, `BLD-16` | Sloped path move disconnects, null barriers missing on host | `mirror_place`, `fences_water` | [x] |
 | 5 | [05_vehicles_outpost_and_speed.md](05_vehicles_outpost_and_speed.md) | P1 | `VEH-09`, `VEH-10`, `VEH-11` | Host-exit outpost teleport, outpost car duplication, race speed mismatch | `vehicle_coop`, `avatar_ui` | [ ] |
 | 6 | [06_nametags_and_step_height.md](06_nametags_and_step_height.md) | P2 | `AVA-03`, `AVA-08`, `FEAT-01` | Inconsistent/missing guest name tags on host, step height not working | `avatar_ui`, `players`, `guest_resync` | [~] name tags done & 2-PC verified; `FEAT-01` step height untested |
 | 7 | [07_seating_chairs_and_benches.md](07_seating_chairs_and_benches.md) | P2 | `AVA-07` | Chair stand-up & bench sit+stand rubberband (after Doc 06) | `seats`, `players`, `avatar_ui` | [ ] |
@@ -26,26 +26,26 @@ One doc = one focused AI session, one non-overlapping file set, one atomic commi
 | # | Playtest Report | ID | Doc |
 | :-: | :--- | :--- | :--- |
 | 1 | Name tags still inconsistently showing for guests and host | `AVA-03` | [06](06_nametags_and_step_height.md) |
-| 2 | Moving sloped paths sometimes disconnects parts leaving jumps | `BLD-15` | [04](04_paths_and_null_barriers.md) |
-| 3 | Friend closed PZ2 fully, still shows them hosting | `NET-07` | [01](01_session_lobby_and_ui_recovery.md) |
+| 2 | Moving sloped paths sometimes disconnects parts leaving jumps | `BLD-15` | 04 (done) |
+| 3 | Friend closed PZ2 fully, still shows them hosting | `NET-07` | 01 (done) |
 | 4 | Host exits vehicle -> teleports to outpost for guest; snaps back on re-enter | `VEH-09` | [05](05_vehicles_outpost_and_speed.md) |
 | 5 | Single chair stand-up rubberbands; benches rubberband on sit and stand | `AVA-07` | [07](07_seating_chairs_and_benches.md) |
-| 6 | Host opening Trade Center UI kicks guests (in-zoo UI must never kick) | `NET-06` | [01](01_session_lobby_and_ui_recovery.md) |
+| 6 | Host opening Trade Center UI kicks guests (in-zoo UI must never kick) | `NET-06` | 01 (done) |
 | 7 | Fish don't sync correctly (tested on DLC fish) | `ANI-06` | [08](08_aquarium_fish_sync.md) |
-| 8 | Game crashed during testing | `CRASH-01` | [02](02_crashes_dlc_and_concurrent_build.md) |
-| 9 | Host placing DLC objects crashes guest who doesn't own DLC | `BLD-13` | [02](02_crashes_dlc_and_concurrent_build.md) |
-| 10 | After crash, must try opening game several times on Steam to launch | `NET-08` | [01](01_session_lobby_and_ui_recovery.md) |
+| 8 | Game crashed during testing | `CRASH-01` | 02 (done) |
+| 9 | Host placing DLC objects crashes guest who doesn't own DLC | `BLD-13` | 02 (done) |
+| 10 | After crash, must try opening game several times on Steam to launch | `NET-08` | 01 (done) |
 | 11 | Host seems unable to see guests' name tags | `AVA-08` | [06](06_nametags_and_step_height.md) |
 | 12 | Builder friend can't change time | `SIM-05` | [09](09_builder_time_and_weather.md) |
-| 13 | Friend lagging badly when modifying terrain | `PERF-03` | [03](03_terrain_sync_performance.md) |
-| 14 | Building decorations simultaneously had issues then crashed game | `BLD-14` | [02](02_crashes_dlc_and_concurrent_build.md) |
-| 15 | Host uses terrain push then friend builds -> friend crashed | `TER-02` | [02](02_crashes_dlc_and_concurrent_build.md) |
-| 16 | After crash, lost multiplayer UI on main menu until reinstalling mod | `UI-03` | [01](01_session_lobby_and_ui_recovery.md) |
+| 13 | Friend lagging badly when modifying terrain | `PERF-03` | 03 (done) |
+| 14 | Building decorations simultaneously had issues then crashed game | `BLD-14` | 02 (done) |
+| 15 | Host uses terrain push then friend builds -> friend crashed | `TER-02` | 02 (done) |
+| 16 | After crash, lost multiplayer UI on main menu until reinstalling mod | `UI-03` | 01 (done) |
 | 17 | Weather doesn't sync | `SIM-04` | [09](09_builder_time_and_weather.md) |
 | 18 | Vehicles racing don't match speed (host slightly faster) | `VEH-11` | [05](05_vehicles_outpost_and_speed.md) |
 | 19 | Step height doesn't seem to work | `FEAT-01` | [06](06_nametags_and_step_height.md) |
 | 20 | Vehicles can't drive through aquarium guest gates | `VEH-12` | **Backlog (Post-Release)** |
-| 21 | Null barriers don't show for host when guest places them | `BLD-16` | [04](04_paths_and_null_barriers.md) |
+| 21 | Null barriers don't show for host when guest places them | `BLD-16` | 04 (done) |
 | 22 | Friend placed research outpost -> duplicated all cars from all outposts | `VEH-10` | [05](05_vehicles_outpost_and_speed.md) |
 
 ---
