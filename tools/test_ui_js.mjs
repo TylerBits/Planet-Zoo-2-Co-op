@@ -64,6 +64,8 @@ assert.match(pauseMenuPatch, /isGuestWorld\(state\.pz2coopState\)/, 'PauseMenu p
 assert.match(pauseMenuPatch, /Only the host can save this zoo/, 'PauseMenu patch must show host-only save tooltip');
 assert.match(pausePatch, /!isGuestWorld\(state\.pz2coopState\)/, 'PauseMenuModule patch must suppress saveOnExit for guest worlds');
 assert.match(pausePatch, /EmoteWheel/, 'PauseMenuModule patch must mount EmoteWheel');
+assert.match(pausePatch, /@@ before sendEvent\('PauseMenu_UI_Select', 'returntostartscreen'\);\nthis\._pz2coopLeaving = true;/, 'Exit must freeze PauseMenuModule before leaving the park');
+assert.match(pausePatch, /shouldComponentUpdate\(\) \{\s*return !this\._pz2coopLeaving;/, 'a late co-op update must not re-render PauseMenuModule after Exit (re-enables its blocking pad context)');
 assert.match(pausePatch, /ProjectModuleFocusPriority\.RadialMenu/, 'PauseMenuModule patch must pass RadialMenu focusModulePriority to EmoteWheel');
 assert.match(wheelSrc, /Focusable\.decorate/, 'EmoteWheel must be Focusable.decorate');
 assert.match(wheelSrc, /requestRadialDisable/, 'EmoteWheel must disable vanilla radial menu while open');
@@ -473,15 +475,32 @@ assert.match(joinSrc, /send\('open_update'\)/, 'update popup must open the Nexus
     assert.doesNotMatch(bugSrc, /from '\/js\/project\/modules\/PZ2Coop\/CoopMenu\.js'/, 'BugReporter must not import CoopMenu (circular import)');
     assert.match(bugSrc, /personal info removed/, 'log checkbox must say logs are scrubbed');
     assert.match(bugCss, /\.BugReporter_modal/, 'BugReporter.css must size the modal');
+    // Controller: game focus is a `focused` prop, never DOM :focus; Up/Down use reading order; dialogs return focus.
+    assert.doesNotMatch(bugCss, /:focus/, 'BugReporter focus ring must use .focused (Coherent never sets DOM :focus)');
+    assert.match(bugSrc, /focused: props\.focused/, 'Pressable must mark the focused class');
+    assert.match(bugSrc, /readingOrderNext\(items/, 'BugReporter Up/Down must walk controls in reading order');
+    for (const [name, src] of [['CoopMenu', coopSrc], ['JoinFriends', joinSrc]]) {
+        assert.match(src, /componentWillUpdate\(nextProps, nextState\)[\s\S]{0,400}_returnFocus = Focus\.get\(\)/, `${name} must remember focus when a dialog/reporter opens`);
+        assert.match(src, /Focus\.set\(key\)/, `${name} must restore focus when the dialog/reporter closes`);
+    }
 
     const bugHelpers = new Function([
         extractFn(bugSrc, 'canSubmitReport'),
         extractFn(bugSrc, 'packReport'),
         extractFn(bugSrc, 'decodeBase64Bytes'),
         extractFn(bugSrc, 'sendLabel'),
-        'return { canSubmitReport, packReport, decodeBase64Bytes, sendLabel };',
+        extractFn(bugSrc, 'readingOrderNext'),
+        'return { canSubmitReport, packReport, decodeBase64Bytes, sendLabel, readingOrderNext };',
     ].join('\n'))();
     assert.equal(bugHelpers.sendLabel('Bug Report'), 'Send Bug Report');
+    // D-pad order: Title and Type share a row (tops 4 px apart), Details below, footer last.
+    const navItems = [{ key: 'send', x: 500, y: 400 }, { key: 'type', x: 300, y: 54 }, { key: 'title', x: 10, y: 50 }, { key: 'details', x: 10, y: 100 }, { key: 'cancel', x: 10, y: 400 }];
+    assert.equal(bugHelpers.readingOrderNext(navItems, 'title', 1), 'type');
+    assert.equal(bugHelpers.readingOrderNext(navItems, 'type', 1), 'details');
+    assert.equal(bugHelpers.readingOrderNext(navItems, 'details', 1), 'cancel');
+    assert.equal(bugHelpers.readingOrderNext(navItems, 'cancel', -1), 'details');
+    assert.equal(bugHelpers.readingOrderNext(navItems, 'send', 1), undefined, 'stops at the last control');
+    assert.equal(bugHelpers.readingOrderNext(navItems, 'missing', 1), undefined);
     assert.equal(bugHelpers.sendLabel('UI & UX Feedback'), 'Send Feedback');
     assert.equal(bugHelpers.sendLabel('unknown'), 'Send Feedback');
     assert.doesNotMatch(bugSrc, /\u25be|▾/, 'no glyphs missing from the game font (use an icon)');

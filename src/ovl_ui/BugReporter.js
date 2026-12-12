@@ -7,6 +7,7 @@
 // No dependency on CoopMenu.js (CoopMenu imports this module).
 import * as preact from '/js/common/lib/preact.js';
 import * as Focusable from '/js/common/components/Focusable.js';
+import * as Focus from '/js/common/core/Focus.js';
 import { classNames } from '/js/common/lib/classnames.js';
 import { loadCSS } from '/js/common/util/CSSUtil.js';
 import * as Input from '/js/common/core/Input.js';
@@ -107,9 +108,18 @@ const Pressable = Focusable.decorate(class Pressable extends preact.Component {
         }
     };
     render(props) {
-        return preact.h("div", { className: classNames(props.className, { disabled: props.disabled }), onClick: this.press }, props.children);
+        // Game focus is a `focused` prop, not DOM :focus, so mark it with a class for controller users.
+        return preact.h("div", { className: classNames(props.className, { disabled: props.disabled, focused: props.focused }), onClick: this.press }, props.children);
     }
 });
+
+// D-pad Up/Down target in reading order: rows top to bottom (tops within 12 px share a row), then left to right.
+// items: [{ key, x, y }]; returns the key after (dir 1) or before (dir -1) `current`, or undefined at the ends.
+export function readingOrderNext(items, current, dir) {
+    const sorted = items.slice().sort((a, b) => (Math.abs(a.y - b.y) < 12 ? a.x - b.x : a.y - b.y));
+    const i = sorted.findIndex((it) => it.key === current);
+    return i < 0 ? undefined : sorted[i + dir]?.key;
+}
 
 function pressable(className, onPress, children, disabled) {
     return preact.h(Pressable, { focusableIfEmpty: true, className, onPress, disabled }, children);
@@ -196,6 +206,43 @@ export const BugReporterModal = Focusable.decorate(class BugReporterModal extend
                 this.setState({ menu: false, confirm: false });
             } else {
                 this.requestClose();
+            }
+            return true;
+        }
+        // Spatial navigation skips Details, thumbnails and checkboxes in this two-column layout, so Up/Down walk
+        // the controls in reading order instead (Left/Right stay spatial). An open Type menu walks only its options.
+        if ((e.inputName == InputName.Up || e.inputName == InputName.Down) && e.button && e.button.isPressed(true)) {
+            // InputFields focus a nested skin: climb to the control that is a direct child of this modal.
+            let current = Focus.get();
+            while (current && Focus.getParentFocusKey(current) !== this.props.focusKey) {
+                current = Focus.getParentFocusKey(current);
+            }
+            if (!current) {
+                return false;
+            }
+            // shortcut: one D-pad press can reach here twice (once per active control context) and skip a control;
+            // drop repeats within 90 ms. Upgrade if the engine exposes a per-press id.
+            const now = Date.now();
+            if (now - (this._navAt || 0) < 90) {
+                return true;
+            }
+            this._navAt = now;
+            const items = [];
+            for (const child of Focus.__getChildren(this.props.focusKey)) {
+                const base = Focus.getFocusableBase(child.focusKey);
+                if (!child.focusable || !base || !base.isConnected) {
+                    continue;
+                }
+                const inMenu = base.classList.contains('BugReporter_option') || base.classList.contains('BugReporter_typeButton');
+                if (this.state.menu && !inMenu) {
+                    continue;
+                }
+                const r = base.getBoundingClientRect();
+                items.push({ key: child.focusKey, x: r.left, y: r.top });
+            }
+            const next = readingOrderNext(items, current, e.inputName == InputName.Down ? 1 : -1);
+            if (next !== undefined) {
+                Focus.set(next, Focus.ChangeReason.Spatial);
             }
             return true;
         }
