@@ -900,6 +900,13 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
                 preact.h("div", { className: 'CoopMenu_code' }, s.code || (s.hasCode ? 'PZ-******' : '...')),
                 preact.h(Button, { icon: copied ? ICON.tick : ICON.copy, label: literal(copied ? 'Copied!' : 'Copy'), modifiers: 'autoWidth', defaultFocus: true, disabled: !s.hasCode, onSelect: () => this.copyCode() })),
             preact.h("div", { className: 'CoopMenu_hint' }, 'Share code or invite a friend below.'),
+            preact.h(SectionHeader, { text: 'Who can join' }),
+            preact.h("div", { className: 'CoopMenu_segmented' },
+                privacyButton('friends', 'Friends only', ICON.lock),
+                privacyButton('public', 'Anyone with code', ICON.unlock)),
+            preact.h("div", { className: 'CoopMenu_hint' }, privacy === 'public'
+                ? 'Anyone with the room code can join.'
+                : 'Only Steam friends can join.'),
             preact.h(SectionHeader, { text: playersHeader }),
             players.map((p) => this.playerRow(p, s)),
             s.connected && preact.h("div", { className: 'CoopMenu_hint' }, 'Builders edit the zoo with you. Guests explore and emote.'),
@@ -913,13 +920,6 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
             s.connected && preact.h(Button, { icon: ICON.refresh, label: literal(this.resynced('all') ? 'Sending snapshot...' : 'Resync zoo for everyone'), modifiers: 'stretch white', disabled: this.resynced('all'), onSelect: () => this.askResync(s) }),
             s.hostMissing && preact.h(Notice, { error: true, text: `Your zoo lacks changes made by ${s.hostMissing}. Resync will remove them.` }),
             s.connected && preact.h("div", { className: 'CoopMenu_hint' }, 'Re-sends your zoo to fix desync.'),
-            preact.h(SectionHeader, { text: 'Who can join' }),
-            preact.h("div", { className: 'CoopMenu_segmented' },
-                privacyButton('friends', 'Friends only', ICON.lock),
-                privacyButton('public', 'Anyone with code', ICON.unlock)),
-            preact.h("div", { className: 'CoopMenu_hint' }, privacy === 'public'
-                ? 'Anyone with the room code can join.'
-                : 'Only Steam friends can join.'),
             s.dev && !s.connected && preact.h(SectionHeader, { text: 'Solo test mode' }),
             s.dev && !s.connected &&
                 preact.h(Button, { icon: s.loopback ? ICON.tick : undefined, label: literal(s.loopback ? 'Mirroring your builds' : 'Mirror my builds'), modifiers: classNames('stretch', { white: !s.loopback }), onSelect: () => this.send('loopback', s.loopback ? 'off' : 'on') }),
