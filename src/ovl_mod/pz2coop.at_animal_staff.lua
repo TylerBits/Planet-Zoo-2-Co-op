@@ -211,6 +211,21 @@ Plan.Register = function(ctx)
         Record("as_staff_fire_send", bMirrorGone and not IsAlive(as.nEnt),
           string.format("mirror=%s mirrorAlive=%s originalAlive=%s t=%.1fs", tostring(as.nMirror),
             tostring(not bMirrorGone), tostring(IsAlive(as.nEnt)), nT))
+        -- NPC-04: the vanilla Rehire button (staffinfopopup.lua:98) revives the same entity; the friend needs a new copy.
+        as.tBeforeRehire = {}
+        for _, n in ipairs(AllStaff()) do as.tBeforeRehire[n] = true end
+        pcall(function() tWorld.staff:RehireStaffMember(as.nEnt) end)
+        as.sPhase, as.nAt = "rehired", s.nStageTime
+      end
+    elseif as.sPhase == "rehired" then
+      local nCopy = nil
+      local ox, _, oz = Pos(as.nEnt)
+      if ox ~= nil and IsAlive(as.nEnt) then
+        nCopy = StaffNear(ox + c_nMirrorDxM, oz, as.nEnt, as.tBeforeRehire)
+      end
+      if nCopy ~= nil or nT >= c_nTimeout then
+        Record("as_staff_rehire_send", nCopy ~= nil and IsAlive(as.nEnt),
+          string.format("copy=%s originalAlive=%s t=%.1fs", tostring(nCopy), tostring(IsAlive(as.nEnt)), nT))
         SetStage("as_staff_harden")
       end
     end

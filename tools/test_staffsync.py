@@ -206,6 +206,15 @@ assert(#packets == nBefore + 1 and packets[#packets].d.op == "fire" and packets[
 tick(10)
 assert(#packets == nBefore + 1, "remote-applied fire echoed back:" .. string.char(10) .. dump())
 
+-- 4b2) NPC-04: rehiring cancels the dismissal; the entity stays and WasStaffMemberFired turns false.
+--      The friend's copy was removed on fire, so a fresh hire must be sent once.
+staffEntities[10].fired = false
+tick(10)
+assert(#packets == nBefore + 2 and packets[#packets].d.op == "hire" and packets[#packets].d.t == "Keeper",
+  "NPC-04: rehire after fire not re-sent as hire:" .. string.char(10) .. dump())
+tick(10)
+assert(#packets == nBefore + 2, "NPC-04: rehire sent more than once:" .. string.char(10) .. dump())
+
 -- 4c) the guest's copies stand elsewhere: a fire from the host names its handle, which maps to the matched copy here
 staffEntities[201] = {type = "Keeper", pos = vec(5, 0, 5)}
 staffEntities[202] = {type = "Keeper", pos = vec(90, 0, 90)}
@@ -219,6 +228,7 @@ StaffSync.OnPacket({nType = 0x30, tData = {k = "staff", op = "fire", t = "Keeper
 tick(5)
 assert(lastCall("FireStaffMember").args[1] == 202, "fire by host handle hit the nearest keeper instead")
 role = "host"
+staffEntities[201] = nil -- a destroyed entity is gone from the world list
 staffMsg(201, false)
 tick(5)
 assert(packets[#packets].d.op == "fire" and packets[#packets].d.h == 201, "host fire without its handle")
