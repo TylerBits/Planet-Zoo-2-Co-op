@@ -361,3 +361,11 @@
   width: 35%;
   opacity: 0.8;
 }
+/* player row: icon buttons keep their size so a long name ellipsizes instead of sliding under them */
+.CoopMenu_row > .Button_root {
+  flex: 0 0 auto;
+}
+/* Kick/Ban sit apart from the harmless row actions */
+.CoopMenu_row > .CoopMenu_kickGap {
+  margin-left: 1.6666666667rem;
+}
