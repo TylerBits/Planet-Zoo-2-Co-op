@@ -302,9 +302,10 @@ export const JoinFriendsModal = Focusable.decorate(class JoinFriendsModal extend
                 s.error &&
                     preact.h(Notice, { error: true, text: ERRORS[s.error] ?? `Something went wrong (${s.error}).` })),
             preact.h("div", { className: classNames('CoopMenu_footer', 'JoinFriends_footer') },
+                // Back first (bottom-left), like the game's own menus.
+                preact.h(Button, { icon: ICON.back, label: literal('Back'), modifiers: 'autoWidth', onSelect: props.onClose }),
                 preact.h(Button, { icon: ICON.refresh, label: literal(refreshing ? 'Refreshing...' : 'Refresh'), modifiers: 'autoWidth white', disabled: refreshing, onSelect: this.refresh }),
-                preact.h(Button, { icon: ICON.warning, label: literal('Report a Bug / Feedback'), modifiers: 'autoWidth white', onSelect: () => this.setState({ reporter: true }) }),
-                preact.h(Button, { icon: ICON.back, label: literal('Back'), modifiers: 'stretch center', onSelect: props.onClose })),
+                preact.h(Button, { icon: ICON.warning, label: literal('Report a Bug / Feedback'), modifiers: 'autoWidth white', onSelect: () => this.setState({ reporter: true }) })),
             this.state.reporter &&
                 preact.h(Layer, { darkenBackground: true },
                     preact.h(BugReporterModal, { focusableIfEmpty: true, focusBarrier: Focus.Barrier.Input_Hover_Spatial, focusModulePriority: ProjectModuleFocusPriority.GameDialog, coopState: parseCoopState(props.coopState), send, onClose: () => this.setState({ reporter: false }) }))));
