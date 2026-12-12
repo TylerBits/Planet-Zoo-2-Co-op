@@ -35,7 +35,7 @@ import { NoContent } from '/js/project/components/NoContent.js';
 import { StatItem } from '/js/project/components/StatItem.js';
 import { ToggleSwitch } from '/js/project/components/ToggleSwitch.js';
 import { LoadingSpinner } from '/js/project/components/LoadingSpinner.js';
-import { CheckBoxListItem, ListStepperListItem, SliderListItem } from '/js/project/modules/ListItems/ListItem.js';
+import { ToggleListItem, ListStepperListItem, SliderListItem } from '/js/project/modules/ListItems/ListItem.js';
 import { ProjectModuleFocusPriority } from '/js/project/utils/ProjectModuleFocusPriority.js';
 import { Layer } from '/js/common/components/Layer.js';
 import { BugReporterModal } from '/js/project/modules/PZ2Coop/BugReporter.js';
@@ -488,8 +488,21 @@ export function StatusPanel(props) {
         props.children);
 }
 
+// Esc menu Exit / Quit dialogs (pausemenumodule_patch.js): a host leaving disconnects every guest, so say so.
+export function hostLeaveWarning(json) {
+    const s = parseCoopState(json);
+    const others = s.role === 'host' ? (s.players || []).filter((p) => !p.me).length : 0;
+    return others > 0 ? literal(`Your co-op room closes for ${others} ${others === 1 ? 'player' : 'players'}.`) : undefined;
+}
+
+// Streamer mode: friend names on screen keep only their first 3 characters (enough to pick the right friend).
+export function streamerName(name) {
+    const chars = Array.from(String(name || ''));
+    return chars.length <= 3 ? chars.join('') : `${chars.slice(0, 3).join('')}...`;
+}
+
 export function Notice(props) {
-    return preact.h(InfoBox, { rootClassName: classNames('CoopMenu_notice', { error: props.error }), modifiers: props.error ? 'negative' : undefined, icon: props.error ? ICON.warning : undefined, text: literal(props.text) });
+    return preact.h(InfoBox, { rootClassName: classNames('CoopMenu_notice', { error: props.error }), icon: props.error ? ICON.warning : undefined, text: literal(props.text) });
 }
 
 export function SectionHeader(props) {
@@ -674,7 +687,7 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
             preact.h("div", { className: 'CoopMenu_footer CoopMenu_footerRight' },
                 preact.h(Button, { icon: ICON.warning, label: literal('Report a Bug / Feedback'), modifiers: 'autoWidth white', onSelect: () => this.setState({ reporter: true }) }),
                 !onSettings && inSession &&
-                    preact.h(Button, { icon: ICON.leave, label: literal(s.role === 'host' ? 'Close room' : 'Leave Co-op'), modifiers: 'stretch negative center', onSelect: () => this.send('leave') }),
+                    preact.h(Button, { icon: ICON.leave, label: literal(s.role === 'host' ? 'Close room' : 'Leave Co-op'), modifiers: 'stretch negative center', onSelect: () => this.askLeave(s) }),
                 onSettings &&
                     preact.h(Button, { icon: ICON.reset, label: literal('Reset to defaults'), modifiers: 'autoWidth white', onSelect: () => this.setState({ confirm: { cmd: 'resetprefs' } }) }))));
     }
@@ -718,6 +731,14 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
         this.setState({ roleChoice: { ...this.state.roleChoice, [id]: { role, at: Date.now() } } });
         this.refreshLater(OPTIMISTIC_MS);
     }
+    askLeave(s) {
+        const others = (s.players || []).filter((p) => !p.me).length;
+        if (s.role === 'host' && others > 0) {
+            this.setState({ confirm: { cmd: 'closeroom', others } });
+        } else {
+            this.send('leave');
+        }
+    }
     closeConfirm = () => {
         this.setState({ confirm: undefined });
     };
@@ -725,6 +746,12 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
         if (c.cmd === 'resetprefs') {
             return preact.h(DialogContainer, { controlContextName: 'UI_PZ2CoopConfirm', focusModulePriority: ProjectModuleFocusPriority.GameDialog, focusBarrier: Focus.Barrier.Input_Hover_Spatial, header: literal('Reset co-op settings'), headerIcon: ICON.reset, primaryLabel: literal('Reset all co-op settings to defaults?'), secondaryLabel: literal('Your banned players and trusted builders are kept.'), onMouseDownBackground: this.closeConfirm, onClose: this.closeConfirm, items: [
                     { label: literal('Reset'), modifiers: 'negative', focusable: false, inputName: InputName.Select, onSelect: () => this.resetSettings() },
+                    { label: '[Cancel]', modifiers: 'white', focusable: false, inputName: InputName.Cancel, onSelect: this.closeConfirm },
+                ] });
+        }
+        if (c.cmd === 'closeroom') {
+            return preact.h(DialogContainer, { controlContextName: 'UI_PZ2CoopConfirm', focusModulePriority: ProjectModuleFocusPriority.GameDialog, focusBarrier: Focus.Barrier.Input_Hover_Spatial, header: literal('Close room'), headerIcon: ICON.leave, bannerModifiers: 'colourBackground negative', primaryLabel: literal(`Close the room for ${c.others} ${c.others === 1 ? 'player' : 'players'}?`), secondaryLabel: literal('Everyone in your zoo is disconnected. Your zoo stays open on this PC.'), onMouseDownBackground: this.closeConfirm, onClose: this.closeConfirm, items: [
+                    { label: literal('Close room'), modifiers: 'negative', focusable: false, inputName: InputName.Select, onSelect: () => { this.closeConfirm(); this.send('leave'); } },
                     { label: '[Cancel]', modifiers: 'white', focusable: false, inputName: InputName.Cancel, onSelect: this.closeConfirm },
                 ] });
         }
@@ -760,18 +787,19 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
             preact.h(SectionHeader, { text: 'Streamer mode' },
                 preact.h(ToggleSwitch, { modifiers: 'brownBackground', toggled: s.streamer === true, icon: s.streamer ? ICON.hidden : ICON.visible, tooltip: literal('Streamer mode'), onToggle: () => this.send('streamer', s.streamer ? 'off' : 'on') })),
             s.streamer && preact.h("div", { className: 'CoopMenu_segmented' },
-                choice(false, 'Hide room code', ICON.hidden),
-                choice(true, 'Show on HUD', ICON.visible)),
+                choice(false, 'Code hidden', ICON.hidden),
+                choice(true, 'Code on HUD', ICON.visible)),
             preact.h("div", { className: 'CoopMenu_hint' }, !s.streamer
                 ? 'Control room code visibility while streaming.'
                 : s.hudCode ? 'Room code shown on HUD.'
                     : 'Room code hidden on screen (Copy still works).'));
     }
     friendRow(f, s, detail, action) {
+        const name = s.streamer ? streamerName(f.name) : f.name;
         return preact.h("div", { className: 'CoopMenu_row', key: f.id },
-            preact.h(CoopAvatar, { id: f.id, name: f.name, has: Boolean(s.avatars && s.avatars[f.id]) }),
+            preact.h(CoopAvatar, { id: f.id, name, has: !s.streamer && Boolean(s.avatars && s.avatars[f.id]) }),
             preact.h("div", { className: 'CoopMenu_rowText' },
-                preact.h("div", { className: 'CoopMenu_name' }, f.name),
+                preact.h("div", { className: 'CoopMenu_name' }, name),
                 preact.h("div", { className: 'CoopMenu_detail' },
                     preact.h("span", { className: classNames('CoopMenu_dot', { playing: f.playing }) }),
                     detail)),
@@ -969,7 +997,7 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
                 },
             });
         };
-        const checkbox = (key, label, tooltip) => preact.h(CheckBoxListItem, {
+        const checkbox = (key, label, tooltip) => preact.h(ToggleListItem, { // switch, not the vanilla pink checkbox: on/off reads at a glance
             key,
             label: literal(label),
             tooltip: tooltip ? literal(tooltip) : undefined,

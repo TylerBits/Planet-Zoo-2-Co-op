@@ -4,7 +4,7 @@
 import { DataStoreHelper } from '/js/common/util/DataStoreHelper.js';
 import { bindDSPropsToState } from '/js/common/util/DataStoreUtil.js';
 import { UI_CONTEXT } from '/js/project/utils/ContextUtil.js';
-import { CoopMenu, RoomCodeHud, hudVisible, isGuestWorld } from '/js/project/modules/PZ2Coop/CoopMenu.js';
+import { CoopMenu, RoomCodeHud, hostLeaveWarning, hudVisible, isGuestWorld } from '/js/project/modules/PZ2Coop/CoopMenu.js';
 import { EmoteWheel, parseEmoteState } from '/js/project/modules/PZ2Coop/EmoteWheel.js';
 @@ after _controlContext;
     _pz2coopDataHelper = new DataStoreHelper();
@@ -40,4 +40,7 @@ pz2coopOpenMenu = () => {
     pz2coopCloseMenu = () => {
         this.setState({ pz2coopMenu: false });
     };
-
+@@ replace primaryLabel: saveOnExit ? '[FrontEnd_Hub_SaveAndExitToMainMenu_Desc]' : '[HUD_Pause_ExitToMenu]',
+primaryLabel: saveOnExit ? '[FrontEnd_Hub_SaveAndExitToMainMenu_Desc]' : '[HUD_Pause_ExitToMenu]', secondaryLabel: hostLeaveWarning(state.pz2coopState),
+@@ replace primaryLabel: saveOnExit ? '[FrontEnd_Hub_SaveAndExitToDesktop_Desc]' : '[MainMenu_Menu_Quit_ConfirmLabel]',
+primaryLabel: saveOnExit ? '[FrontEnd_Hub_SaveAndExitToDesktop_Desc]' : '[MainMenu_Menu_Quit_ConfirmLabel]', secondaryLabel: hostLeaveWarning(state.pz2coopState),

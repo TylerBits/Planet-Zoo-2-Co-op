@@ -95,6 +95,12 @@
   background-color: transparent;
   color: #2B261E;
 }
+/* Example text must not look already typed. */
+.BugReporter_input .InputField_text.promptMode {
+  color: #8A7F6A;
+  font-weight: normal; /* no italic: the game font has none, Coherent falls back to a monospace face */
+  opacity: 1;
+}
 .BugReporter_description {
   height: 8rem;
 }
@@ -198,6 +204,14 @@
   background-color: #E8DEC6;
   border: 1px solid #B8A98A;
   border-radius: 0.5rem;
+}
+.BugReporter_chevron {
+  flex: 0 0 auto;
+  width: 0.9rem;
+  height: 0.9rem;
+  margin-left: auto;
+  filter: var(--brown-filter);
+  opacity: 0.7;
 }
 .BugReporter_typeIcon {
   width: 1.2rem;

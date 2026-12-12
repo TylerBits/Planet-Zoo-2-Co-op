@@ -43,14 +43,14 @@ function send(cmd, arg) {
     sendEvent('PZ2Coop_Select', arg === undefined ? `pz2coop_${cmd}` : `pz2coop_${cmd}:${arg}`);
 }
 
-// Pill on the card: friends with an open co-op room, or Offline when Steam friends can't be read.
+// Pill on the card: friends with an open co-op room ("N hosting", matching the popup section), or Offline when Steam friends can't be read.
 export function joinPill(json) {
     const s = parseCoopState(json);
     if (s.friendsAvailable !== true) {
         return { text: 'Offline', live: false };
     }
     const count = (s.friends || []).filter((f) => Boolean(f.lobby) && f.playing !== false).length;
-    return { text: `${count} Online`, live: count > 0 };
+    return { text: `${count} hosting`, live: count > 0 };
 }
 
 // latest (latest.json via version.dll) is a newer release than current, semver order:
@@ -290,8 +290,6 @@ export const JoinFriendsModal = Focusable.decorate(class JoinFriendsModal extend
                     preact.h(Notice, { text: 'Taking longer than usual. Press Cancel and try joining again.' }),
                 s.versionMismatch &&
                     preact.h(Notice, { error: true, text: `Mod version mismatch (${s.versionMismatch}). Both players need the same version.` }),
-                s.error &&
-                    preact.h(Notice, { error: true, text: ERRORS[s.error] ?? `Something went wrong (${s.error}).` }),
                 !s.error && s.disconnectReason &&
                     preact.h(Notice, { error: true, text: ERRORS[s.disconnectReason] ?? `Disconnected from co-op (${s.disconnectReason}).` }),
                 this.renderFriends(s, joining),
@@ -299,7 +297,10 @@ export const JoinFriendsModal = Focusable.decorate(class JoinFriendsModal extend
                 preact.h("div", { className: 'CoopMenu_row' },
                     preact.h(InputField, { rootClassName: 'CoopMenu_codeInput', promptText: literal('PZ-xxxxxx'), text: state.joinCode, maxInputLength: 12, oskTitle: 'Room code', defaultFocus: true, onChange: (e) => this.setState({ joinCode: e.text }), onCommit: (e) => this.joinWithCode(e.text) }),
                     preact.h(Button, { label: literal('Join'), modifiers: 'autoWidth', disabled: !s.canJoin || joining || state.joinCode.trim() === '', onSelect: () => this.joinWithCode(state.joinCode) })),
-                preact.h("div", { className: 'CoopMenu_hint' }, 'Enter the code from the host.')),
+                preact.h("div", { className: 'CoopMenu_hint' }, 'Enter the code from the host.'),
+                // Join errors sit under the code box they are about.
+                s.error &&
+                    preact.h(Notice, { error: true, text: ERRORS[s.error] ?? `Something went wrong (${s.error}).` })),
             preact.h("div", { className: classNames('CoopMenu_footer', 'JoinFriends_footer') },
                 preact.h(Button, { icon: ICON.refresh, label: literal(refreshing ? 'Refreshing...' : 'Refresh'), modifiers: 'autoWidth white', disabled: refreshing, onSelect: this.refresh }),
                 preact.h(Button, { icon: ICON.warning, label: literal('Report a Bug / Feedback'), modifiers: 'autoWidth white', onSelect: () => this.setState({ reporter: true }) }),

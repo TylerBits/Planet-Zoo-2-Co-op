@@ -131,16 +131,27 @@ const helpersCode = [
     extractFn(coopSrc, 'hudVisible'),
     extractFn(coopSrc, 'scrollFocusedIntoView'),
     extractFn(coopSrc, 'playersOf'),
+    extractFn(coopSrc, 'streamerName'),
+    extractFn(coopSrc, 'hostLeaveWarning'),
     'const JOIN_AUTO_OPEN_PHASES = { connecting: true, joining: true, waitzoo: true, download: true, loading: true };',
     extractFn(joinSrc, 'shouldAutoOpenJoinModal'),
     extractFn(joinSrc, 'joinPill'),
     extractFn(joinSrc, 'isNewerVersion'),
     extractFn(wheelSrc, 'parseEmoteState'),
     extractFn(wheelSrc, 'polarSegmentIndex'),
-    'return { hudRoomCode, hudPingInfo, hudResyncInfo, hudVisible, scrollFocusedIntoView, playersOf, literal, formatModVersion, parseCoopState, isGuestWorld, coopMenuValue, statusOf, shouldAutoOpenJoinModal, joinPill, isNewerVersion, parseEmoteState, polarSegmentIndex };',
+    'return { streamerName, hostLeaveWarning, hudRoomCode, hudPingInfo, hudResyncInfo, hudVisible, scrollFocusedIntoView, playersOf, literal, formatModVersion, parseCoopState, isGuestWorld, coopMenuValue, statusOf, shouldAutoOpenJoinModal, joinPill, isNewerVersion, parseEmoteState, polarSegmentIndex };',
 ].join('\n');
 
-const { hudRoomCode, hudPingInfo, hudResyncInfo, hudVisible, scrollFocusedIntoView, playersOf, literal, formatModVersion, parseCoopState, isGuestWorld, coopMenuValue, statusOf, shouldAutoOpenJoinModal, joinPill, isNewerVersion, parseEmoteState, polarSegmentIndex } = new Function(helpersCode)();
+const { streamerName, hostLeaveWarning, hudRoomCode, hudPingInfo, hudResyncInfo, hudVisible, scrollFocusedIntoView, playersOf, literal, formatModVersion, parseCoopState, isGuestWorld, coopMenuValue, statusOf, shouldAutoOpenJoinModal, joinPill, isNewerVersion, parseEmoteState, polarSegmentIndex } = new Function(helpersCode)();
+
+// 3a. Streamer mode friend names and the host Exit / Quit warning.
+assert.equal(streamerName('Goose'), 'Goo...');
+assert.equal(streamerName('Al'), 'Al');
+assert.equal(streamerName(''), '');
+assert.equal(hostLeaveWarning(JSON.stringify({ role: 'host', players: [{ me: true }, { me: false }, { me: false }] })), literal('Your co-op room closes for 2 players.'));
+assert.equal(hostLeaveWarning(JSON.stringify({ role: 'host', players: [{ me: true }, { me: false }] })), literal('Your co-op room closes for 1 player.'));
+assert.equal(hostLeaveWarning(JSON.stringify({ role: 'host', players: [{ me: true }] })), undefined, 'no warning when hosting alone');
+assert.equal(hostLeaveWarning(JSON.stringify({ role: 'client', players: [{ me: true }, { me: false }] })), undefined, 'guests leaving close nothing');
 
 // 3b. G5 guest Resync button: renderClient with a stub preact.h; press it, it asks the host once and rests 5 s.
 {
@@ -307,7 +318,7 @@ const { hudRoomCode, hudPingInfo, hudResyncInfo, hudVisible, scrollFocusedIntoVi
     };
     const Menu = new Function('literal', [
         extractBlock(coopSrc, 'const STEPPER_OPTIONS = ') + ';',
-        "const ListStepperListItem = 'Stepper', CheckBoxListItem = 'Check', SliderListItem = 'Slider', InnerPanel = 'Panel', Notice = 'Notice', Button = 'Button', ICON = { warning: 'warn' };",
+        "const ListStepperListItem = 'Stepper', ToggleListItem = 'Toggle', SliderListItem = 'Slider', InnerPanel = 'Panel', Notice = 'Notice', Button = 'Button', ICON = { warning: 'warn' };",
         'const preact = { h: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }) };',
         'return class { prefValue() { return undefined; } setSetting() {} renderStreamer() { return null; }',
         extractBlock(coopSrc, '\n    renderSettings(').slice(1),
@@ -467,8 +478,13 @@ assert.match(joinSrc, /send\('open_update'\)/, 'update popup must open the Nexus
         extractFn(bugSrc, 'canSubmitReport'),
         extractFn(bugSrc, 'packReport'),
         extractFn(bugSrc, 'decodeBase64Bytes'),
-        'return { canSubmitReport, packReport, decodeBase64Bytes };',
+        extractFn(bugSrc, 'sendLabel'),
+        'return { canSubmitReport, packReport, decodeBase64Bytes, sendLabel };',
     ].join('\n'))();
+    assert.equal(bugHelpers.sendLabel('Bug Report'), 'Send Bug Report');
+    assert.equal(bugHelpers.sendLabel('UI & UX Feedback'), 'Send Feedback');
+    assert.equal(bugHelpers.sendLabel('unknown'), 'Send Feedback');
+    assert.doesNotMatch(bugSrc, /\u25be|▾/, 'no glyphs missing from the game font (use an icon)');
     assert.equal(bugHelpers.canSubmitReport('  ab '), false);
     assert.equal(bugHelpers.canSubmitReport('abc'), true);
     const packed = bugHelpers.packReport({ category: 'Co-op Sync', title: ' Path "x" | y ', description: 'a\\b\nc', shots: ['20261209123456_1.jpg', '..\\evil.jpg'], includeCrash: true });
@@ -538,8 +554,8 @@ assert.doesNotMatch(coopSrc, /diag\.log/, 'CoopMenu.js must not show diag.log ja
 assert.doesNotMatch(joinSrc, /diag\.log/, 'JoinFriends.js must not show diag.log jargon in UI copy');
 
 assert.deepEqual(joinPill(JSON.stringify({ friendsAvailable: false })), { text: 'Offline', live: false });
-assert.deepEqual(joinPill(JSON.stringify({ friendsAvailable: true, friends: [{ lobby: '123' }, { lobby: '' }] })), { text: '1 Online', live: true });
-assert.deepEqual(joinPill(JSON.stringify({ friendsAvailable: true, friends: [{ lobby: '123', playing: false }, { lobby: '456', playing: true }] })), { text: '1 Online', live: true });
-assert.deepEqual(joinPill(JSON.stringify({ friendsAvailable: true, friends: [{ lobby: '123', playing: false }] })), { text: '0 Online', live: false });
+assert.deepEqual(joinPill(JSON.stringify({ friendsAvailable: true, friends: [{ lobby: '123' }, { lobby: '' }] })), { text: '1 hosting', live: true });
+assert.deepEqual(joinPill(JSON.stringify({ friendsAvailable: true, friends: [{ lobby: '123', playing: false }, { lobby: '456', playing: true }] })), { text: '1 hosting', live: true });
+assert.deepEqual(joinPill(JSON.stringify({ friendsAvailable: true, friends: [{ lobby: '123', playing: false }] })), { text: '0 hosting', live: false });
 
 console.log('ok: UI JS syntax, focus invariants, and state helpers');
