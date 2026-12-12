@@ -595,7 +595,7 @@ window.STATUS={
      "solo": false,
      "backlog": false,
      "jobs": [
-      "Fix: a friend with building rights cannot change the time of day"
+      "Fixed, not yet tried on two computers: a friend with building rights can change the time of day"
      ]
     },
     {

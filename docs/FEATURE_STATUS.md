@@ -207,7 +207,7 @@ Indented lines are problems or extra jobs still open. Ticks made on the site are
 - [2] Game speed
 - [0] Park reputation display for friends
 - [2] Time of day lighting
-  - Fixed in solo test, not yet tried on two PCs: a friend with building rights can change the time of day
+  - Fixed, not yet tried on two computers: a friend with building rights can change the time of day
 - [-] Weather and seasons
 - [0] Research unlocks
 - [1] Opening and closing the park
