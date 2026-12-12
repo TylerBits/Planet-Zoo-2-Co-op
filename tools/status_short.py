@@ -34,7 +34,7 @@ SHORT = [
     ('Career mode objective & cutscene sync', 'Live 2-PC / Partial', 'o', 'CAR-01 join verified 2-PC; CAR-02 Career join crash fixed solo, needs 2-PC retest; monitor ANI-05'),
     ('Pause & game speed sync (SIM-02)', 'Live 2-PC', 'w', 'Verified 2-PC (both Host and Builder pause/speed work)'),
     ('Park Reputation overlay (SIM-03)', 'Live Solo / Offline', 'b', 'Host overlay live; guest side offline only, needs 2-PC'),
-    ('Apparent Time-of-Day lighting & weather sync', 'Live 2-PC / Partial', 'o', 'Host time change verified 2-PC (v0.6.3); open bugs: Builder time (SIM-05, re-confirmed v0.6.3), weather (SIM-04)'),
+    ('Apparent Time-of-Day lighting & weather sync', 'Live 2-PC / Partial', 'o', 'Host time change verified 2-PC (v0.6.3); Builder time (SIM-05) goes to the host, Live Solo sl_friend_tod_request PASS, needs 2-PC; open bug: weather (SIM-04)'),
     ('Research tier unlocks', 'Offline Only', 's', 'Offline only; needs live & 2-PC verification'),
     ('Park open/closed & guest spawner open toggles', 'Live Solo', 'b', 'coop_ui & mirror_place solo PASS; needs 2-PC'),
     ('Conservation Credits overwrite', 'Blocked / Planned', 'o', 'No engine setter exists (tWorldAPIs.money has ModifyCash only)'),
