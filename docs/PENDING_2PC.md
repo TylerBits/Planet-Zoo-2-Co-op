@@ -9,6 +9,7 @@ Fixes coded and solo-verified (offline + live `PlanetZoo2.exe`), awaiting confir
 - [ ] **NET-08** — Game relaunches cleanly on Steam on first attempt after a crash (no multi-attempt hang).
 
 ## P1 — Sync, Lobby, UI & Performance
+- [ ] **NPC-04** — Host fires a staff member then rehires (Rehire button): Guest sees the staff member again. Fix: Host re-sends a hire when a fired entity turns `WasStaffMemberFired == false`. Live Solo `as_staff_rehire_send` PASS (without the fix: FAIL `copy=nil`).
 - [ ] **UI-04** — Invite button returns next to a friend who joined and then left. v0.6.3 release failed after a kick, but the fix (`d671a39`) is not in that release; add a kick test, retest 2-PC — see `BUGS.md`.
 - [ ] **NET-07** — Host quitting or Alt+F4 disappears promptly from Guest's Join Friends list.
 - [ ] **UI-03** — Main-menu multiplayer UI auto-recovers on next launch after a crash (no reinstall needed).

@@ -64,6 +64,7 @@ local s = {
   fnReceiver = nil,
   tKnown = {}, -- entityID -> {sType, sSyncId, x, y, z (cm), bRemote}
   tBySyncId = {}, -- sSyncId -> entityID
+  tFired = {}, -- entityID -> true: fire sent, entity still walking out (a rehire turns it back into a hire)
   tPending = {}, -- entityID -> {nSince = clock, bCommitted = bool} (waiting for preview placement to finish)
   tPreview = {}, -- entityID -> true (uncommitted StaffPlacementMode cursor preview ghosts; never emit/mirror/fire)
   tRemoteSpawns = {}, -- entityID -> true (entities currently being spawned by us)
@@ -326,6 +327,7 @@ local EmitFire = function(_nEntityID)
     return
   end
   s.tKnown[_nEntityID] = nil
+  s.tFired[_nEntityID] = true
   if tInfo.sSyncId ~= nil and s.tBySyncId[tInfo.sSyncId] == _nEntityID then
     s.tBySyncId[tInfo.sSyncId] = nil
   end
@@ -623,6 +625,7 @@ StaffSync.Install = function()
   s.nStartedAt = s.nClock
   s.tKnown = {}
   s.tBySyncId = {}
+  s.tFired = {}
   s.tPending = {}
   s.tPreview = {}
   s.tRemoteSpawns = {}
@@ -652,6 +655,7 @@ StaffSync.Uninstall = function()
   s.bSeeded = false
   s.tKnown = {}
   s.tBySyncId = {}
+  s.tFired = {}
   s.tPending = {}
   s.tPreview = {}
   s.tRemoteSpawns = {}
@@ -662,6 +666,7 @@ StaffSync.ResetSnapshot = function()
   s.bSeeded = false
   s.tKnown = {}
   s.tBySyncId = {}
+  s.tFired = {}
   s.tPending = {}
   s.tPreview = {}
   s.tRemoteSpawns = {}
@@ -691,7 +696,7 @@ StaffSync.Update = function(_nDt, _bSending)
   end
   -- A fired staff member walks out of the park first; its destroyed message can come minutes later (live:
   -- none within 12 s), so the friend's copy kept working (NPC-01). staff:WasStaffMemberFired is the vanilla
-  -- check (staffinfopopup.lua:96). ponytail: a rehire while walking out is not sent; add a "rehire" op if needed.
+  -- check (staffinfopopup.lua:96). A rehire while walking out is re-sent as a hire (NPC-04).
   s.nFirePollTimer = (s.nFirePollTimer or 0) + _nDt
   if s.nFirePollTimer >= c_nFirePollInterval then
     s.nFirePollTimer = 0
@@ -702,6 +707,21 @@ StaffSync.Update = function(_nDt, _bSending)
         local bEmit, sError = pcall(EmitFire, nEntityID)
         if not bEmit then
           Log("emit fire error: " .. tostring(sError))
+        end
+      end
+    end
+    -- NPC-04: a rehire cancels the dismissal on the same entity; the friend's copy is gone, so send a fresh hire.
+    for nEntityID in pairs(s.tFired) do
+      if not IsStaffAlive(nEntityID) then
+        s.tFired[nEntityID] = nil
+      else
+        local bOk, bFired = pcall(staff.WasStaffMemberFired, staff, nEntityID)
+        if bOk and bFired == false then
+          s.tFired[nEntityID] = nil
+          local bEmit, sError = pcall(EmitHire, nEntityID)
+          if not bEmit then
+            Log("emit rehire error: " .. tostring(sError))
+          end
         end
       end
     end

@@ -41,7 +41,7 @@ SHORT = [
     ('Staff & habitat animal live movement mirror', 'Live 2-PC + Offline', 'w', 'Movement verified 2-PC; distance-tiering & shutdown fix offline only; mob_sync_career solo PASS'),
     ('Park visitor crowd mirror', 'Live 2-PC + Offline', 'w', 'Verified 2-PC; visitor_sync_career solo PASS (10.5 us/peep); time-slice upgrades offline only'),
     ('Exhibit & habitat animal add / remove / contraceptives', 'Live Solo / Partial', 'o', 'ANI-02 resync verified 2-PC; open bug: aquarium/DLC fish (ANI-06)'),
-    ('Staff hire / fire sync', 'Live 2-PC / Partial', 'o', 'Hire by both players (NPC-02), positions & Host firing verified 2-PC (v0.6.3); open bug: rehired staff invisible to Guest (NPC-04)'),
+    ('Staff hire / fire sync', 'Live 2-PC / Partial', 'o', 'Hire by both players (NPC-02), positions & Host firing verified 2-PC (v0.6.3)'),
     ('Radial Emote Wheel', 'Live 2-PC', 'w', 'Verified on both screens (Social & Reactions active; Props hidden)'),
     ('Third-person explore on foot, animated avatars & overhead name tags', 'Live 2-PC / Partial', 'o', 'Explore/clothing/AVA-06, run speed (AVA-04) & name tags (AVA-03/AVA-08) verified 2-PC; open: step height FEAT-01 (not yet tested 2-PC)'),
     ('World interactions', 'Live 2-PC / Partial', 'o', 'Staff doors & guest gates verified 2-PC (v0.6.3); AVA-11 food-stall / shop / Restaurant Station staff doors locked (no prompt) and FEAT-02 placeable scenery doors &...'),
