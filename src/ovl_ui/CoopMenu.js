@@ -686,10 +686,10 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
             // Always visible on both tabs, so players can find the reporter.
             preact.h("div", { className: 'CoopMenu_footer CoopMenu_footerRight' },
                 preact.h(Button, { icon: ICON.warning, label: literal('Report a Bug / Feedback'), modifiers: 'autoWidth white', onSelect: () => this.setState({ reporter: true }) }),
-                !onSettings && inSession &&
-                    preact.h(Button, { icon: ICON.leave, label: literal(s.role === 'host' ? 'Close room' : 'Leave Co-op'), modifiers: 'stretch negative center', onSelect: () => this.askLeave(s) }),
-                onSettings &&
-                    preact.h(Button, { icon: ICON.reset, label: literal('Reset to defaults'), modifiers: 'autoWidth white', onSelect: () => this.setState({ confirm: { cmd: 'resetprefs' } }) }))));
+                // One child only: a leftover `false` slot still counts in Coherent's space-between and centred this button.
+                onSettings
+                    ? preact.h(Button, { icon: ICON.reset, label: literal('Reset to defaults'), modifiers: 'autoWidth white', onSelect: () => this.setState({ confirm: { cmd: 'resetprefs' } }) })
+                    : inSession ? preact.h(Button, { icon: ICON.leave, label: literal(s.role === 'host' ? 'Close room' : 'Leave Co-op'), modifiers: 'autoWidth negative', onSelect: () => this.askLeave(s) }) : null)));
     }
     // ---- rows ------------------------------------------------------------------------------------
     playerRow(p, s) {
