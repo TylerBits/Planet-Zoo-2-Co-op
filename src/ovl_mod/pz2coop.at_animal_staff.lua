@@ -412,6 +412,26 @@ Plan.Register = function(ctx)
       Log(string.format("ac: spawned local %s in habitat %s (had %d)", sSpecies, tostring(nPick), ac.n0))
       return
     end
+    if ac.nShoalAt ~= nil then
+      -- ANI-06: shoal fish round. Loopback stayed off while the first round's removals were polled.
+      if s.nStageTime < ac.nShoalAt then
+        return
+      end
+      ac.nShoalAt = nil
+      local db = api.database
+      local ps = db.GetPreparedStatementInstance("ShoalFish", "GetShoalSpecies")
+      db.BindComplete(ps)
+      db.Step(ps)
+      local tRows = db.GetAllResults(ps, false)
+      ac.sSpecies = tRows[1][1]
+      ac.sCheck = "ac_shoal_add_send"
+      ac.t0 = HabitatAnimals(ac.nHab, ac.sSpecies)
+      ac.n0, ac.nAt, ac.nReachedAt = Count(ac.t0), s.nStageTime, nil
+      Bridge.SetLoopback(true)
+      tWorld.facilities:CreateAnimalInHabitat(ac.nHab, 0, 0, ac.sSpecies)
+      Log(string.format("ac: spawned local shoal %s in habitat %s (had %d)", ac.sSpecies, tostring(ac.nHab), ac.n0))
+      return
+    end
     local nT = s.nStageTime - ac.nAt
     local tNow = HabitatAnimals(ac.nHab, ac.sSpecies)
     local nNow = Count(tNow)
@@ -420,7 +440,7 @@ Plan.Register = function(ctx)
     end
     -- 4 s after the mirrored copy landed: still exactly two new animals (no echo of the copy).
     if (ac.nReachedAt ~= nil and nT - ac.nReachedAt >= 4.0) or nT >= 30.0 then
-      Record("ac_habitat_add_send", ac.nReachedAt ~= nil and nNow == ac.n0 + 2,
+      Record(ac.sCheck or "ac_habitat_add_send", ac.nReachedAt ~= nil and nNow == ac.n0 + 2,
         string.format("species=%s habitat=%s aquarium=%s animals=%d->%d reachedAt=%s t=%.1fs", ac.sSpecies,
           tostring(ac.nHab), tostring(tWorld.habitat:IsAquarium(ac.nHab)), ac.n0, nNow, tostring(ac.nReachedAt), nT))
       -- Leave the career zoo as it was: no mirror, and the removals sent nowhere.
@@ -429,6 +449,10 @@ Plan.Register = function(ctx)
         if not ac.t0[n] then
           pcall(tWorld.animals.RemoveAnimal, tWorld.animals, n)
         end
+      end
+      if s.tPlan.aquarium == true and ac.sCheck == nil then
+        ac.nShoalAt = s.nStageTime + 3.0
+        return
       end
       SetStage(s.tPlan.aquarium == true and "cleanup" or "ac_enrich")
     end

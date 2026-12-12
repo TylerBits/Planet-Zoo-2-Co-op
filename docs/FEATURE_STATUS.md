@@ -77,7 +77,7 @@ Single source of truth for feature verification status (auto-published to `docs/
 |---|---|---|---|
 | Staff & habitat animal live movement mirror (`0x30`/`0x31`, `pz2coop.mobsync.lua`) | Live 2-PC + Offline upgrades | **85%** | Movement verified 2-PC; distance-tiering & shutdown fix offline only; `mob_sync_career` solo PASS |
 | Park visitor crowd mirror (`0x30`/`0x31`, `pz2coop.visitorsync.lua`, 120 m / 200 peeps) | Live 2-PC + Offline upgrades | **85%** | Verified 2-PC; `visitor_sync_career` solo PASS (10.5 us/peep); time-slice upgrades offline only |
-| Exhibit & habitat animal add / remove / contraceptives (`ANI-01`, `ANI-02`, `ANI-06`) | Live Solo / Partial | **70%** | `ANI-02` resync verified 2-PC; open bug: aquarium/DLC fish (`ANI-06`) |
+| Exhibit & habitat animal add / remove / contraceptives (`ANI-01`, `ANI-02`, `ANI-06`) | Live Solo / Partial | **70%** | `ANI-02` resync verified 2-PC; open bug: aquarium/DLC fish (`ANI-06`; fish and shoal adds pass Live Solo, DLC species untested) |
 | Staff hire / fire sync (`NPC-01`, `NPC-02`, `pz2coop.staffsync.lua`) | Live 2-PC / Partial | **88%** | Hire by both players (`NPC-02`), positions & Host firing verified 2-PC (v0.6.3); Host rehire re-sends the staff member (`NPC-04`, Live Solo `as_staff_rehire_send` PASS, needs 2-PC); backlog: fired staff vanish instantly on Guest (`NPC-03`); relocate/patrol not synced |
 
 ---
