@@ -41,6 +41,17 @@ function icon(name, className) {
     return preact.h("img", { className, src: `img/icons/${name}.svg` });
 }
 
+// Send button names what is being sent (falls back to "Send Feedback").
+export function sendLabel(category) {
+    return {
+        'Bug Report': 'Send Bug Report',
+        'Crash / Performance': 'Send Crash Report',
+        'Feature Request': 'Send Request',
+        'Co-op Sync / Multiplayer': 'Send Bug Report',
+        'Question / General': 'Send Question',
+    }[category] || 'Send Feedback';
+}
+
 // Title needs at least 3 visible characters (the report server enforces the same).
 export function canSubmitReport(title) {
     return String(title || '').trim().length >= 3;
@@ -283,7 +294,7 @@ export const BugReporterModal = Focusable.decorate(class BugReporterModal extend
                     pressable('BugReporter_typeButton', () => this.setState({ menu: !state.menu }), [
                         icon(this.type()[1], 'BugReporter_typeIcon'),
                         preact.h("div", { className: 'BugReporter_typeName' }, state.category),
-                        preact.h("div", { className: 'BugReporter_chevron' }, '▾'),
+                        icon('Icon_Arrow_Down', 'BugReporter_chevron'),
                     ], sending),
                     state.menu && preact.h("div", { className: 'BugReporter_menu' },
                         TYPES.map(([name, iconName]) => pressable(classNames('BugReporter_option', { active: name === state.category }), () => this.setState({ category: name, menu: false }), [
@@ -304,7 +315,7 @@ export const BugReporterModal = Focusable.decorate(class BugReporterModal extend
                             ? preact.h("div", { className: 'BugReporter_sending' },
                                 preact.h(LoadingSpinner, { rootClassName: 'CoopMenu_spinner', modifiers: 'show brown' }),
                                 'Sending...')
-                            : pressable('BugReporter_pill solid', this.submit, [icon('Icon_Tick', 'BugReporter_pillIcon'), 'Send Feedback'], !info || !ready),
+                            : pressable('BugReporter_pill solid', this.submit, [icon('Icon_Tick', 'BugReporter_pillIcon'), sendLabel(state.category)], !info || !ready),
                     ]),
         ];
     }

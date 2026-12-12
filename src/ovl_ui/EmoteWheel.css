@@ -9,7 +9,22 @@
 }
 
 .PZ2CoopEmoteWheel_root .RadialMenu_headerSubLabel {
-  opacity: 0.85;
+  opacity: 1;
+  font-size: 1.3333333333em;
+}
+
+/* Vanilla page dots are black at 50%: invisible over the dimmed world. White, so every page shows. */
+.PZ2CoopEmoteWheel_root .Paginator_dot {
+  background-color: var(--white);
+  opacity: 0.35;
+}
+.PZ2CoopEmoteWheel_root .Paginator_dot.toggled {
+  opacity: 1;
+}
+
+/* Hovered emote name in the hub: larger than the vanilla 1.11em so it reads at a glance. */
+.PZ2CoopEmoteWheel_root .RadialMenuContent_centerLabel.notPreview {
+  font-size: 1.5555555556em;
 }
 
 

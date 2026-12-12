@@ -120,7 +120,35 @@
 /* ---- Popup: panel, rows, status and buttons come from SpecialModal + CoopMenu.css ---- */
 .SpecialModal_root.JoinFriends_modal {
   width: 40rem;
-  height: 44rem;
+  height: auto;
+  min-height: 24rem;
+  max-height: 44rem;
+}
+/* Room code box: light fill + dark frame so it reads as editable, like the Issue Reporter fields. */
+.JoinFriends_modal .CoopMenu_codeInput .InputField_fill {
+  background-color: #F5EEDB;
+  opacity: 1;
+}
+.JoinFriends_modal .CoopMenu_codeInput .InputField_frame {
+  border-top-color: #B8A98A;
+  border-bottom-color: #B8A98A;
+  border-left-color: #B8A98A;
+  border-right-color: #B8A98A;
+}
+.JoinFriends_modal .CoopMenu_codeInput .InputField_frame.hover,
+.JoinFriends_modal .CoopMenu_codeInput .InputField_frame.focused {
+  border-top-color: var(--pinkDark);
+  border-bottom-color: var(--pinkDark);
+  border-left-color: var(--pinkDark);
+  border-right-color: var(--pinkDark);
+}
+.JoinFriends_modal .CoopMenu_codeInput .InputField_text {
+  color: #2B261E;
+}
+.JoinFriends_modal .CoopMenu_codeInput .InputField_text.promptMode {
+  color: #8A7F6A;
+  font-weight: normal;
+  opacity: 1;
 }
 .JoinFriends_footer {
   display: flex;

@@ -75,6 +75,23 @@
   flex: 0 0 auto;
   margin-bottom: 0.8333333333rem;
 }
+/* Dark-on-light error: the vanilla 'negative' InfoBox is white text meant for dark panels. */
+.CoopMenu_notice.error {
+  padding: 0.5555555556rem 0.8333333333rem;
+  border-radius: 0.4444444444rem;
+  border-left: 0.2777777778rem solid var(--negative);
+  background-color: rgba(60, 40, 20, 0.08);
+}
+.CoopMenu_notice.error .InfoBox_text {
+  opacity: 1;
+  color: var(--negative);
+  font-weight: bold;
+}
+.CoopMenu_notice.error .InfoBox_icon {
+  filter: var(--negative-filter);
+  opacity: 1;
+  margin-right: 0.5555555556rem;
+}
 .CoopMenu_statusIcon {
   flex: 0 0 auto;
   width: 1.7777777778rem;
@@ -159,6 +176,11 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* Long Steam names shrink with "..." so the role badge never slides under the row icons. */
+.CoopMenu_nameRow .CoopMenu_name {
+  flex: 0 1 auto;
+  min-width: 0;
 }
 .CoopMenu_you {
   flex: 0 0 auto;
@@ -280,7 +302,8 @@
 /* streamer mode: room code & optional ping on the HUD */
 .CoopHud_root {
   position: absolute;
-  top: 1.1111111111rem;
+  /* Below the on-foot compass bar and its markers (about 6.7rem down), so the pill never sits on it. */
+  top: 7.5rem;
   left: 0rem;
   right: 0rem;
   display: flex;
