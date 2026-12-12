@@ -365,7 +365,16 @@
 .CoopMenu_row > .Button_root {
   flex: 0 0 auto;
 }
-/* Kick/Ban sit apart from the harmless row actions */
-.CoopMenu_row > .CoopMenu_kickGap {
-  margin-left: 1.6666666667rem;
+/* host "Manage" strip under a player row: labelled actions, Kick/Ban pushed right */
+.CoopMenu_manageStrip {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  margin-top: 0.5555555556rem;
+}
+.CoopMenu_manageStrip > * + * {
+  margin-left: 0.5555555556rem;
+}
+.CoopMenu_manageSpacer {
+  flex: 1 1 auto;
 }
