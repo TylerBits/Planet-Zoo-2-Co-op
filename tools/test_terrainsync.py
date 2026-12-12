@@ -248,6 +248,13 @@ tick(5)
 assert(#packets > nPktsAfterStroke and packets[#packets].d.k == "terrain" and
   packets[#packets].d.dabs[1].op == "flatten" and packets[#packets].d.dabs[1].y == 200,
   "terrain undo did not send pre-stroke flatten dabs:\n" .. dump())
+-- TER-03: Ctrl+Y replays the stroke's own pushpull dab (1:1), not a flatten to the sampled after-grid
+local nPktsAfterUndo = #packets
+assert(BuildSync.HandleUndoRedo(false) == true, "terrain redo not handled")
+tick(5)
+assert(#packets > nPktsAfterUndo and packets[#packets].d.k == "terrain" and
+  #packets[#packets].d.dabs == 1 and packets[#packets].d.dabs[1].op == "pushpull",
+  "terrain redo did not replay the original stroke dabs:\n" .. dump())
 
 -- 7) TER-02: remote terrain push & stamp pause cleanly while local player is actively placing a building, then resume
 local tBuildMode = {sSubMode = "Placement", HasRequestedChange = function() return false end, RequestUndoOperation = function() return true end}

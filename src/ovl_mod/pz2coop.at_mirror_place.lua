@@ -636,8 +636,9 @@ local StepTerrainCase = function(_c)
     if not bSettled and _c.nT < c_nTerrainWait then
       return
     end
-    _c.nLocEdit = GridMaxDelta(_c.tLoc0, GroundGrid(_c.x, _c.z))
-    _c.nMirEdit = GridMaxDelta(_c.tMir0, GroundGrid(_c.x + c_nMirrorDxM, _c.z))
+    _c.tLocEditGrid, _c.tMirEditGrid = GroundGrid(_c.x, _c.z), GroundGrid(_c.x + c_nMirrorDxM, _c.z)
+    _c.nLocEdit = GridMaxDelta(_c.tLoc0, _c.tLocEditGrid)
+    _c.nMirEdit = GridMaxDelta(_c.tMir0, _c.tMirEditGrid)
     _c.tSpyEdit = {nOps = _c.tSpy.nOps, nOff = _c.tSpy.nOff, nClears = _c.tSpy.nClears, bDirty = _c.tSpy.bDirty}
     _c.sEditSig, _c.bEditTimeout = _c.sLastSig, not bSettled
     _c.sPhase, _c.nSame = "tundo", 0
@@ -647,6 +648,20 @@ local StepTerrainCase = function(_c)
     if not bOk then
       _c.sUndoErr = "undo: " .. tostring(sErr)
     end
+    return
+  end
+  -- TER-03: Ctrl+Y after the undo must bring both grounds back to the edited shape.
+  if _c.sPhase == "tredo" then
+    local bRedoSettled = TerrainSettled(_c, _c.sUndoSig)
+    if not bRedoSettled and _c.nT < c_nTerrainWait then
+      return
+    end
+    local nLocR = GridMaxDelta(_c.tLocEditGrid, GroundGrid(_c.x, _c.z))
+    local nMirR = GridMaxDelta(_c.tMirEditGrid, GroundGrid(_c.x + c_nMirrorDxM, _c.z))
+    Record("mp_terrain_redo", nLocR <= c_nGroundTolCm and nMirR <= c_nGroundTolCm and _c.sRedoErr == nil,
+      string.format("redoOffEditCm=host:%d mirror:%d tol=%d timeout=%s err=%s", nLocR, nMirR, c_nGroundTolCm,
+        tostring(not bRedoSettled), tostring(_c.sRedoErr)))
+    FinishMPCase(_c.bUndoPass, _c.sUndoDetail, _c.sUndoMeasure)
     return
   end
   local bSettled = TerrainSettled(_c, _c.sEditSig)
@@ -662,8 +677,15 @@ local StepTerrainCase = function(_c)
   local bPass = bEdited and nLocCm <= c_nGroundTolCm and nMirCm <= c_nGroundTolCm and _c.sUndoErr == nil
   local sDetail = string.format("editCm=%d/%d undoLeftCm=host:%d mirror:%d tol=%d stroked=%s err=%s",
     _c.nLocEdit, _c.nMirEdit, nLocCm, nMirCm, c_nGroundTolCm, tostring(_c.bStroked), tostring(_c.sUndoErr))
-  FinishMPCase(bPass, sDetail, sDetail .. string.format(" editTimeout=%s undoTimeout=%s",
-    tostring(_c.bEditTimeout), tostring(not bSettled)))
+  _c.bUndoPass, _c.sUndoDetail = bPass, sDetail
+  _c.sUndoMeasure = sDetail .. string.format(" editTimeout=%s undoTimeout=%s", tostring(_c.bEditTimeout), tostring(not bSettled))
+  _c.sUndoSig, _c.sPhase, _c.nSame = _c.sLastSig, "tredo", 0
+  ResetCaseClock(_c)
+  _c.nNextPoll = c_nStablePoll
+  local bOk, sErr = RequestUndoRedo(false)
+  if not bOk then
+    _c.sRedoErr = "redo: " .. tostring(sErr)
+  end
 end
 
 -- ---- PERF-03 terrain burst coalescing benchmark (mp_terrain_burst_perf) -----------------------------------

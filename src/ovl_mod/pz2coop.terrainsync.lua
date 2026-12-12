@@ -386,8 +386,10 @@ local BuildFlattenDabsFromGrid = function(_tGrid)
 end
 
 local ReplayTerrainGrid = function(_tEntry, _bUndo)
-  local tGrid = _bUndo and _tEntry.tBefore or _tEntry.tAfter
-  local tDabs = BuildFlattenDabsFromGrid(tGrid)
+  -- Undo flattens back to the sampled 2 m before-grid; redo replays the stroke's own dabs (TER-03: the after-grid
+  -- flatten did not restore the edit 1:1).
+  local tDabs = (not _bUndo and type(_tEntry.tDabs) == "table" and #_tEntry.tDabs > 0) and _tEntry.tDabs or
+    BuildFlattenDabsFromGrid(_bUndo and _tEntry.tBefore or _tEntry.tAfter)
   if #tDabs == 0 then
     return
   end
@@ -411,8 +413,9 @@ local FinalizeTerrainStroke = function()
   if s.tStrokeArea == nil then
     return
   end
-  local tPre, tArea = s.tStrokePre, s.tStrokeArea
+  local tPre, tArea, tStrokeDabs = s.tStrokePre, s.tStrokeArea, s.tStrokeDabs
   s.tStrokePre = nil
+  s.tStrokeDabs = nil
   s.nStrokeCells = 0
   s.tStrokeArea = nil
   s.tLastSampleBounds = nil
@@ -446,6 +449,7 @@ local FinalizeTerrainStroke = function()
   if tPre ~= nil and tAfter ~= nil then
     tEntry.tBefore = tPre
     tEntry.tAfter = tAfter
+    tEntry.tDabs = tStrokeDabs
     tEntry.fnReplay = function(_bUndo) ReplayTerrainGrid(tEntry, _bUndo) end
   end
   BuildSync.JournalRegion("terrain", tEntry)
@@ -468,6 +472,8 @@ local RecordDab = function(_mode, _tDab)
     s.tDabBase = Bridge.GetBase()
   end
   table.insert(s.tPendingDabs, _tDab)
+  s.tStrokeDabs = s.tStrokeDabs or {}
+  table.insert(s.tStrokeDabs, _tDab) -- TER-03: redo replays the real stroke (coalescing edits these same tables)
   if #s.tPendingDabs >= c_nMaxDabsPerPacket then
     FlushPending()
   end
@@ -1401,6 +1407,7 @@ TerrainSync.Install = function()
   s.nNextCommitAt = 0
   s.nQueueFirstAt = nil
   s.tStrokePre = nil
+  s.tStrokeDabs = nil
   s.nStrokeCells = 0
   s.tStrokeArea = nil
   s.tLastSampleBounds = nil
@@ -1434,6 +1441,7 @@ TerrainSync.Uninstall = function()
   s.tActiveMode = nil
   s.tActiveStampMode = nil
   s.tStrokePre = nil
+  s.tStrokeDabs = nil
   s.nStrokeCells = 0
   s.tStrokeArea = nil
   s.tLastSampleBounds = nil
@@ -1448,6 +1456,7 @@ TerrainSync.ResetSnapshot = function()
   s.nNextCommitAt = 0
   s.nQueueFirstAt = nil
   s.tStrokePre = nil
+  s.tStrokeDabs = nil
   s.nStrokeCells = 0
   s.tStrokeArea = nil
   s.tLastSampleBounds = nil

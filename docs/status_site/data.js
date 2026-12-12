@@ -505,7 +505,7 @@ window.STATUS={
      "solo": false,
      "backlog": false,
      "jobs": [
-      "Fix: redo does not restore the ground exactly"
+      "Check on two PCs that redo now restores the ground exactly (fix is in)"
      ]
     },
     {
