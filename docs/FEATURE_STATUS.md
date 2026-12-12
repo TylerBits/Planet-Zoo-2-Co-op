@@ -65,7 +65,7 @@ Single source of truth for feature verification status (auto-published to `docs/
 | Career mode objective & cutscene sync (`pz2coop.careersync.lua`, `CAR-01`) | Live 2-PC / Partial | **85%** | `CAR-01` join verified 2-PC; `CAR-02` Career join crash fixed solo, needs 2-PC retest; monitor `ANI-05` |
 | Pause & game speed sync (both directions, host authoritative) (`SIM-02`) | Live 2-PC | **95%** | Verified 2-PC (both Host and Builder pause/speed work) |
 | Park Reputation overlay (`SIM-03`) | Live Solo / Offline | **80%** | Host overlay live; guest side offline only, needs 2-PC |
-| Apparent Time-of-Day lighting & weather sync (`SIM-01`, `SIM-04`, `SIM-05`) | Live 2-PC / Partial | **65%** | Host time change verified 2-PC (v0.6.3); open bugs: Builder time (`SIM-05`, re-confirmed v0.6.3), weather (`SIM-04`) |
+| Apparent Time-of-Day lighting & weather sync (`SIM-01`, `SIM-04`, `SIM-05`) | Live 2-PC / Partial | **65%** | Host time change verified 2-PC (v0.6.3); Builder time (`SIM-05`) goes to the host, Live Solo `sl_friend_tod_request` PASS, needs 2-PC; open bug: weather (`SIM-04`) |
 | Research tier unlocks (`0x30`, `pz2coop.researchsync.lua`) | Offline Only | **70%** | Offline only; needs live & 2-PC verification |
 | Park open/closed & guest spawner open toggles (`0x30`, `pz2coop.opensync.lua`) | Live Solo | **80%** | `coop_ui` & `mirror_place` solo PASS; needs 2-PC |
 | Conservation Credits overwrite | Blocked / Planned | **0%** | No engine setter exists (`tWorldAPIs.money` has `ModifyCash` only) |
@@ -207,7 +207,7 @@ Indented lines are problems or extra jobs still open. Ticks made on the site are
 - [2] Game speed
 - [0] Park reputation display for friends
 - [2] Time of day lighting
-  - Fix: a friend with building rights cannot change the time of day
+  - Fixed in solo test, not yet tried on two PCs: a friend with building rights can change the time of day
 - [-] Weather and seasons
 - [0] Research unlocks
 - [1] Opening and closing the park

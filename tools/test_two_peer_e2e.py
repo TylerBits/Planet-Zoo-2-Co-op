@@ -123,7 +123,13 @@ local tWorldAPIs = {
     HasUnlimitedCash = function() return false end,
     ModifyCash = function(_, delta) state.cash = state.cash + delta call("ModifyCash", delta) end,
   },
-  park = {ExpenditureCategory_Rewards = 1, GetTimeOfDay = function() return state.todHour, state.todMinute end},
+  park = {ExpenditureCategory_Rewards = 1, GetTimeOfDay = function() return state.todHour, state.todMinute end,
+    OverrideApparentTimeOfDay = function(_, bOn, nProp) state.todOverride = bOn and nProp or nil end,
+    IsApparentTimeOfDayOverridden = function() return state.todOverride ~= nil end,
+    GetApparentTimeOfDay = function()
+      local nMin = math.floor((state.todOverride or 0) * 1440 + 0.5)
+      return nMin // 60, nMin % 60
+    end},
   wildterritory = {IsWildTerritoryCreationEnabled = function() return state.isWildArea == true end},
   exhibits = {
     AddAnimalToExhibit = function(_, exId, sp, bMale)
@@ -682,6 +688,19 @@ def main() -> int:
     guest.globals().state["simSpeedIdx"] = 1
     pump_wire(host, guest, rounds=30)
     assert guest.globals().state["simSpeedIdx"] == 2, "guest speed drift not corrected by host ledger"
+
+    # SIM-05: the friend sets the time of day in the weather panel -> the host applies it; both follow it
+    guest_mgr._OnLocalTodChange(guest_mgr, guest.table_from({"bApparentEnabled": True, "nApparentHour": 21, "nApparentMinute": 0}))
+    _, sent_g = pump_wire(host, guest, rounds=40)
+    assert any(t == 0x12 and d.get("op") == "tod" and abs(d.get("tod", 0) - 21.0) < 0.05 for t, _, d in sent_g), f"SIM-05: no tod request: {sent_g}"
+    for peer, name in ((host, "host"), (guest, "guest")):
+        prop = peer.globals().state["todOverride"]
+        assert prop is not None and abs(prop * 24 - 21.0) < 0.05, f"SIM-05: {name} not at 21:00: {prop}"
+    guest_mgr._OnLocalTodChange(guest_mgr, guest.table_from({"bApparentEnabled": False}))
+    pump_wire(host, guest, rounds=40)
+    assert host.globals().state["todOverride"] is None, "SIM-05: host kept the override after the friend cleared it"
+    prop = guest.globals().state["todOverride"]
+    assert prop is not None and abs(prop * 24 - 14.5) < 0.05, f"SIM-05: guest did not return to host time: {prop}"
 
     # Reputation: host's ParkRatingManager values are laid over the guest's (SIM-03)
     assert abs(guest.globals().ratingRep["nReputation"] - 0.62) < 1e-9,         f"guest reputation not following host: {guest.globals().ratingRep['nReputation']}"

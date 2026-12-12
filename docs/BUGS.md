@@ -23,7 +23,6 @@ Test rules: `AGENTS.md` rule 10. Active fix pack: [`docs/plans/v0.6.3_fixes/READ
 | **VEH-12** | **Backlog** | Vehicles cannot drive through aquarium guest gates (deferred post-release) | `pz2coop.vehicles.lua` |
 | **AVA-07** | **P2 Polish** | Chair stand-up rubberbands; benches rubberband on both sitting and standing; partner sitting rubberbands (re-confirmed v0.6.3) | `pz2coop.actions.lua`, `pz2coop.seats.lua`, `pz2coop.presence.lua` · [`07_seating_chairs_and_benches.md`](plans/v0.6.1_fixes/07_seating_chairs_and_benches.md) |
 | **AVA-09** | **P2 Polish** | Host standing up plays the wrong animation | `pz2coop.actions.lua`, `pz2coop.seats.lua` · [`06_seating_and_standup.md`](plans/v0.6.3_fixes/06_seating_and_standup.md) |
-| **SIM-05** | **P2 Sim** | Builder friend cannot change time of day (needs `tod_req` guest->host path; re-confirmed v0.6.3) | `managers.pz2coopmanager.lua`, `pz2coop.bridge.lua` · [`09_builder_time_and_weather.md`](plans/v0.6.1_fixes/09_builder_time_and_weather.md) |
 | **SIM-04** | **P2 Sim** | Weather and seasons not synced; winter guest NPC outfits differ | `managers.pz2coopmanager.lua` · [`09_builder_time_and_weather.md`](plans/v0.6.1_fixes/09_builder_time_and_weather.md) |
 | **VEH-04** | **P2 Med** | Engine sound does not follow guest-driven vehicle (no vanilla speed/RPM audio API) | `pz2coop.vehicles.lua` |
 | **TER-01** | **P2 Med** | Per-player terrain stamp undo (`G2`) deferred (failed live; painting works 2-PC) | `pz2coop.terrainsync.lua` |
