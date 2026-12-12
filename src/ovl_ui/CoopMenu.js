@@ -62,6 +62,8 @@ const ICON = {
     hidden: 'img/icons/Icon_Eye_Hidden.svg',
     visible: 'img/icons/Icon_Eye_Visible.svg',
     refresh: 'img/icons/Icon_CircleWithArrows.svg',
+    down: 'img/icons/Icon_Arrow_Down.svg',
+    up: 'img/icons/Icon_Arrow_Up.svg',
 };
 
 const DEFAULT_PREFS = {
@@ -565,7 +567,7 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
     _radialRequestName = Symbol('UI_PZ2CoopMenu');
     _tabsFK = Symbol('CoopMenu:Tabs');
     _scrollPane = null;
-    state = { tab: 0, joinCode: '', search: '', privacyChoice: undefined, privacyAt: 0, invitedNow: {}, copiedAt: 0, resyncedAt: {}, roleChoice: {}, prefChoice: {}, confirm: undefined, bansOpen: false, reporter: false };
+    state = { tab: 0, joinCode: '', search: '', privacyChoice: undefined, privacyAt: 0, invitedNow: {}, copiedAt: 0, resyncedAt: {}, roleChoice: {}, prefChoice: {}, confirm: undefined, bansOpen: false, manageId: undefined, reporter: false };
     componentWillMount() {
         bindDSPropsToState(this, UI_CONTEXT, this._dataHelper, 'pz2coopState');
         this._dataHelper.getAllPropertiesNow();
@@ -700,7 +702,9 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
         const role = choice && Date.now() - choice.at < OPTIMISTIC_MS ? choice.role : p.role;
         const badgeMod = role === 'host' ? 'CoopMenu_badge--host' : role === 'builder' ? 'CoopMenu_badge--builder' : 'CoopMenu_badge--guest';
         const icon = (src, label, modifiers, onSelect, disabled, rootClassName) => preact.h(Button, { rootClassName, icon: src, tooltip: literal(label), modifiers: classNames('square32', modifiers), disabled, onSelect });
-        // One icon swaps the role (badge shows the current one): keeps each row one line tall for 16-player rooms.
+        // Row shows navigation only; host actions sit in a labelled strip behind "Manage" (one row open at a time).
+        const open = manage && this.state.manageId === p.id;
+        const action = (src, label, modifiers, onSelect, disabled, tooltip) => preact.h(Button, { icon: src, label: literal(label), tooltip: tooltip && literal(tooltip), modifiers: classNames('autoWidth', modifiers), disabled, onSelect });
         const nextRole = role === 'builder' ? 'viewer' : 'builder';
         const roleBlocked = nextRole === 'builder' && builderFull;
         const joinLabel = p.joinStage === 'waiting_settle' ? 'waiting for edits'
@@ -720,13 +724,16 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
                             preact.h(Icon, { rootClassName: 'CoopMenu_badgeIcon', src: ICON[role] ?? ICON.person }),
                             ROLE_LABEL[role])),
                     meta !== '' && preact.h("div", { className: 'CoopMenu_detail' }, meta)),
-                manage && icon(ICON[nextRole], roleBlocked ? `Builder slots full (${builderFull})` : `Make ${ROLE_LABEL[nextRole]}`, 'white', () => this.chooseRole(p.id, nextRole), roleBlocked),
                 !p.me && !isGuest && icon(ICON.camera, p.pose ? 'Jump camera to player' : 'Waiting for position', 'white', () => this.send('viewfriend', p.slot), !p.pose),
                 !p.me && icon(ICON.walk, p.pose ? 'Walk beside player' : 'Waiting for position', 'white', () => this.send('gotofriend', p.slot), !p.pose),
-                manage && icon(ICON.person, p.walking ? 'Move walking player' : 'Player is not walking', 'white', () => { this.send('movefriend', p.slot); this.props.onClose?.(); }, !p.walking),
-                manage && s.connected && icon(ICON.refresh, this.resynced(p.id) ? 'Sending snapshot...' : 'Resync player', 'white', () => this.askResync(s, p.id), this.resynced(p.id)),
-                manage && icon(ICON.leave, 'Kick', 'white', () => this.setState({ confirm: { cmd: 'kick', id: p.id, name: p.name } }), false, 'CoopMenu_kickGap'),
-                manage && icon(ICON.ban, 'Ban', 'negative', () => this.setState({ confirm: { cmd: 'ban', id: p.id, name: p.name } }))));
+                manage && preact.h(Button, { icon: open ? ICON.up : ICON.down, label: literal('Manage'), modifiers: classNames('autoWidth', { white: !open }), onSelect: () => this.setState({ manageId: open ? undefined : p.id }) })),
+            open && preact.h("div", { className: 'CoopMenu_manageStrip' },
+                action(ICON[nextRole], `Make ${ROLE_LABEL[nextRole]}`, 'white', () => this.chooseRole(p.id, nextRole), roleBlocked, roleBlocked && `Builder slots full (${builderFull})`),
+                action(ICON.person, 'Move', 'white', () => { this.send('movefriend', p.slot); this.props.onClose?.(); }, !p.walking, p.walking ? 'Move walking player' : 'Player is not walking'),
+                s.connected && action(ICON.refresh, this.resynced(p.id) ? 'Sending...' : 'Resync', 'white', () => this.askResync(s, p.id), this.resynced(p.id), 'Re-send the zoo to this player'),
+                preact.h("div", { className: 'CoopMenu_manageSpacer' }),
+                action(ICON.leave, 'Kick', 'white', () => this.setState({ confirm: { cmd: 'kick', id: p.id, name: p.name } })),
+                action(ICON.ban, 'Ban', 'negative', () => this.setState({ confirm: { cmd: 'ban', id: p.id, name: p.name } }))));
     }
     chooseRole(id, role) {
         this.send('setrole', `${id}:${role}`);
