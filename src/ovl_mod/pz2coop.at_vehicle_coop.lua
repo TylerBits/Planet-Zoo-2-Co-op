@@ -1339,9 +1339,31 @@ Plan.Register = function(ctx)
         local nPhys = api.entity.FindEntityByName("MainPhysicsWorld")
         local nSolid = 0
         for _, k in ipairs(c_tSolidFlags) do nSolid = nSolid | (ph[k] or 0) end
+        -- The test zoo is the user's own and changes (2026-12-11 it became a Career_Zoo_02_01 park with no railing at
+        -- the old spot): fall back to railings around the camera, then the park entrance.
         local tP = Presence.GetClosedRailingPieces(-471.0, 24.38, -4.0, 20.0, {})
+        if next(tP or {}) == nil then
+          local tCentres = {}
+          local bC, vCam = pcall(function() return tWorld.CameraModeManager:GetPosYPRZoom() end)
+          if bC and vCam ~= nil then
+            local nGy = RaycastGroundY(vCam:GetX(), vCam:GetZ(), vCam:GetY())
+            tCentres[#tCentres + 1] = {vCam:GetX(), nGy or vCam:GetY(), vCam:GetZ()}
+          end
+          local vE = Presence.GetEntranceSpawnPose ~= nil and Presence.GetEntranceSpawnPose() or nil
+          if vE ~= nil then
+            tCentres[#tCentres + 1] = {vE:GetX(), vE:GetY() - 1.7, vE:GetZ()}
+          end
+          for _, c in ipairs(tCentres) do
+            tP = Presence.GetClosedRailingPieces(c[1], c[2], c[3], 40.0, {})
+            if next(tP or {}) ~= nil then
+              break
+            end
+          end
+        end
         local best = nil
+        local nPieces, nSweepHit, sHit = 0, 0, ""
         for _, p in pairs(tP or {}) do
+          nPieces = nPieces + 1
           -- Try both normals perpendicular to the railing segment (yaw = atan(dx, dz), so normal = (cos(yaw), -sin(yaw)))
           local nx0, nz0 = math.cos(p.yaw), -math.sin(p.yaw)
           for _, sign in ipairs({1, -1}) do
@@ -1349,9 +1371,22 @@ Plan.Register = function(ctx)
             local sx, sz = p.x - dx * 7.0, p.z - dz * 7.0
             local sy = RaycastGroundY(sx, sz, p.y)
             local my = RaycastGroundY(p.x - dx * 3.5, p.z - dz * 3.5, p.y)
-            if sy ~= nil and my ~= nil and math.abs(sy - p.y) < 0.5 and math.abs(my - p.y) < 0.5 then
+            -- Run-up on the path deck: the case under test is a car on the path driving into its own railing.
+            if sy ~= nil and my ~= nil and math.abs(sy - p.y) < 0.5 and math.abs(my - p.y) < 0.5 and
+              Presence.IsPathDeckAt(sx, sy, sz) and Presence.IsPathDeckAt(p.x - dx * 3.5, my, p.z - dz * 3.5) then
               local bS, tH = pcall(ph.SphereSweep, nPhys, Vector3:new(sx, sy + 0.9, sz),
                 Vector3:new(p.x - dx * 0.5, p.y + 0.9, p.z - dz * 0.5), 1.3, nSolid, 4)
+              if not (bS and (type(tH) ~= "table" or tH[1] == nil)) then
+                nSweepHit = nSweepHit + 1
+                local h = bS and type(tH) == "table" and tH[1] or nil
+                local nE = type(h) == "table" and (h.nEntityID or h.entityID) or h
+                if sHit == "" and nE ~= nil then
+                  local bN, sN = pcall(function()
+                    return tWorld.placement:GetPartResourceName(tWorld.scenery_puppets:EntityIDToPlacementID(nE))
+                  end)
+                  sHit = tostring(nE) .. ":" .. tostring(bN and sN or "?")
+                end
+              end
               if bS and (type(tH) ~= "table" or tH[1] == nil) then
                 best = {sx = sx, sy = sy, sz = sz, rx = p.x, ry = p.y, rz = p.z, dx = dx, dz = dz, yaw = math.atan(dx, dz)}
                 break
@@ -1361,7 +1396,8 @@ Plan.Register = function(ctx)
           if best ~= nil then break end
         end
         if best == nil then
-          Record("veh_path_railing", false, "no railing piece with clear 7 m run-up")
+          Record("veh_path_railing", false, string.format(
+            "no railing piece with clear 7 m run-up (pieces=%d sweepHits=%d firstHit=%s)", nPieces, nSweepHit, sHit))
           SetStage("vc_cleanup")
           return
         end
@@ -1408,6 +1444,7 @@ Plan.Register = function(ctx)
         local nAlong = (p:GetX() - b.rx) * b.dx + (p:GetZ() - b.rz) * b.dz
         local spd = tWorld.vehicles:GetVehicleSpeed(rl.nVeh) or 0
         if nAlong > rl.maxAlong then rl.maxAlong = nAlong end
+        rl.sEnd = string.format("(%.1f,%.2f,%.1f)", p:GetX(), p:GetY(), p:GetZ())
         if spd > rl.maxSpd then rl.maxSpd = spd end
         if vst.bVehPortalGhost then rl.bGhost = true end
       end
@@ -1418,8 +1455,8 @@ Plan.Register = function(ctx)
         local bReached = rl.maxAlong >= -3.5
         local bStopped = rl.maxAlong <= 0.2
         Record("veh_path_railing", rl.maxSpd > 1.0 and bReached and bStopped,
-          string.format("bodies0=%d bodies=%d maxAlong=%.2f (rail=0.0, start=-7.0) maxSpd=%.2f ghost=%s",
-            rl.nBodies0 or 0, nBodies, rl.maxAlong, rl.maxSpd, tostring(rl.bGhost)))
+          string.format("bodies0=%d bodies=%d maxAlong=%.2f (rail=0.0, start=-7.0) maxSpd=%.2f ghost=%s end=%s",
+            rl.nBodies0 or 0, nBodies, rl.maxAlong, rl.maxSpd, tostring(rl.bGhost), tostring(rl.sEnd)))
         pcall(BaseUIMode.SetNewMode, "Select")
         rl.sPhase, rl.nAt = "exit", s.nStageTime
       end
