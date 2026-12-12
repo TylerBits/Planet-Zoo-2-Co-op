@@ -106,6 +106,17 @@ Plan.Register = function(ctx)
       table.insert(tProbe, sName .. "=" .. type(vFn))
     end
     Log("park clock setters: " .. table.concat(tProbe, " "))
+    -- SIM-05: the friend's weather-panel time (its 0x12 on the host), and the panel hook itself on the real HUD.
+    m:_OnSessionPacket({k = "session", op = "tod", tod = 21})
+    local bFriend = park:IsApparentTimeOfDayOverridden()
+    local nFH, nFM = park:GetApparentTimeOfDay()
+    m:_OnSessionPacket({k = "session", op = "tod", tod = false})
+    local bFriendCleared = not park:IsApparentTimeOfDayOverridden()
+    local bHooked = global.require("Windows.MainHUD").__PZ2CoopTodHook == true
+    local bPanel = pcall(function() HUD():_UpdateApparentTimeOverride() end)
+    Record("sl_friend_tod_request", bFriend and nFH == 21 and nFM == 0 and bFriendCleared and bHooked and bPanel,
+      string.format("overridden=%s apparent=%s:%s cleared=%s hook=%s panelCall=%s", tostring(bFriend), tostring(nFH),
+        tostring(nFM), tostring(bFriendCleared), tostring(bHooked), tostring(bPanel)))
     SetStage("sl_rep")
   end
 

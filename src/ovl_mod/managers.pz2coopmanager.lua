@@ -66,6 +66,25 @@ end
 -- recomputed from the local sim by ParkRatingManager._CalculateReputation (managers.parkratingmanager.lua) every
 -- 5 s; there is no setter, so a guest lays the host's values over the result. Re-checked every frame.
 local InstallVanillaHooks = function()
+  local bOkHud, TodHUD = pcall(require, "Windows.MainHUD")
+  if bOkHud and type(TodHUD) == "table" and rawget(TodHUD, "__PZ2CoopTodHook") == nil then
+    local fnOriginal = rawget(TodHUD, "_UpdateApparentTimeOverride")
+    if type(fnOriginal) == "function" then
+      rawset(TodHUD, "__PZ2CoopTodHook", true)
+      rawset(TodHUD, "_UpdateApparentTimeOverride", function(self, ...)
+        local tResults = table.pack(fnOriginal(self, ...))
+        local tMgr = s_tActive
+        if tMgr ~= nil then
+          local bOkNote, sError = pcall(tMgr._OnLocalTodChange, tMgr, self)
+          if not bOkNote then
+            tMgr:_LogError("tod hook", sError)
+          end
+        end
+        return table.unpack(tResults, 1, tResults.n)
+      end)
+      Bridge.Log("time: time-of-day hook installed")
+    end
+  end
   local bOk, MainHUD = pcall(require, "Windows.MainHUD")
   if bOk and type(MainHUD) == "table" and rawget(MainHUD, "__PZ2CoopSpeedHook") == nil then
     local fnOriginal = rawget(MainHUD, "ChangeSimulationSpeedSettings")
@@ -177,6 +196,7 @@ PZ2CoopManager.Init = function(self, _tProperties, _tEnvironment)
   self.bIsWildArea = false
   self.nHostSpeed = nil
   self.nSpeedRequestHold = 0
+  self.nTodRequestHold = 0
   self.bTodOverride = false
   self.nLedgerCount = 0
   self.bMismatchNotified = false
@@ -571,6 +591,9 @@ PZ2CoopManager._Advance = function(self)
   InstallVanillaHooks()
   if self.nSpeedRequestHold > 0 then
     self.nSpeedRequestHold = self.nSpeedRequestHold - nDt
+  end
+  if (self.nTodRequestHold or 0) > 0 then
+    self.nTodRequestHold = self.nTodRequestHold - nDt
   end
   BuildSync.Update(nDt, Bridge.GetRole() ~= "none")
   RegionSync.Update(nDt, Bridge.GetRole() ~= "none")
@@ -1283,6 +1306,26 @@ PZ2CoopManager._OnLocalSpeedChange = function(self)
   end
 end
 
+-- The weather panel's time-of-day control (MainHUD._UpdateApparentTimeOverride). A friend's change goes to the
+-- host, or the next ledger would put the lighting straight back (SIM-05).
+PZ2CoopManager._OnLocalTodChange = function(self, _tHud)
+  if Bridge.IsApplying() or not self.bStarted or self.bDisabled then
+    return
+  end
+  local sRole = Bridge.GetRole()
+  if sRole == "host" then
+    self.bLedgerDirty = true
+  elseif sRole == "client" and Bridge.IsPeerConnected() then
+    local nTod = false
+    if _tHud.bApparentEnabled then
+      nTod = (_tHud.nApparentHour or 0) + (_tHud.nApparentMinute or 0) / 60
+    end
+    self.nTodRequestHold = c_nSpeedRequestHold
+    Bridge.Log("time: asking host for time of day " .. tostring(nTod))
+    Bridge.SendPacket(c_nSessionPacket, nil, {k = "session", op = "tod", tod = nTod})
+  end
+end
+
 -- No vanilla Lua sets the sim clock (only OverrideApparentTimeOfDay, the weather panel's lighting override), so
 -- the guest's lighting follows the host while its HUD clock and sim schedule stay its own.
 PZ2CoopManager._ApplyTimeOfDay = function(self, _nTod)
@@ -1414,7 +1457,7 @@ PZ2CoopManager._OnSessionPacket = function(self, _tData, _nSender)
     end
     return
   end
-  if sOp == "speed" then
+  if sOp == "speed" or sOp == "tod" then
     -- Guest -> host request (honours host's speed_control setting: builders / everyone / host).
     if Bridge.GetRole() ~= "host" then
       return
@@ -1430,6 +1473,24 @@ PZ2CoopManager._OnSessionPacket = function(self, _tData, _nSender)
       if tSender ~= nil and tSender.sRole == "viewer" then
         return
       end
+    end
+    if sOp == "tod" then
+      local nTod = tonumber(_tData.tod)
+      local park = api.world.GetWorldAPIs().park
+      if park == nil or park.OverrideApparentTimeOfDay == nil or
+        (_tData.tod ~= false and (nTod == nil or nTod < 0 or nTod >= 24)) then
+        return
+      end
+      Bridge.Log("time: friend set time of day " .. tostring(_tData.tod))
+      Bridge.BeginApply()
+      if nTod == nil then
+        pcall(park.OverrideApparentTimeOfDay, park, false)
+      else
+        pcall(park.OverrideApparentTimeOfDay, park, true, nTod / 24.0)
+      end
+      Bridge.EndApply()
+      self.bLedgerDirty = true
+      return
     end
     local nSpeed = tonumber(_tData.speed)
     if nSpeed == nil then
@@ -1526,7 +1587,8 @@ PZ2CoopManager._ApplyLedger = function(self, _tData)
       end
     end
   end
-  if Bridge.GetRole() == "client" and type(_tData.tod) == "number" and _tData.tod >= 0 and _tData.tod < 24 then
+  if Bridge.GetRole() == "client" and (self.nTodRequestHold or 0) <= 0 and
+    type(_tData.tod) == "number" and _tData.tod >= 0 and _tData.tod < 24 then
     local bOk, sError = pcall(self._ApplyTimeOfDay, self, _tData.tod)
     if not bOk then
       self:_LogError("time of day", sError)
