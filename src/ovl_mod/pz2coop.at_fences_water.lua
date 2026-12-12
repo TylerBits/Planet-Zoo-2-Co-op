@@ -264,6 +264,9 @@ local StepFWHabitatGateBlueprint = function()
     BuildSync.QueueJob(function()
       local tWorld = api.world.GetWorldAPIs()
       local api_hb = tWorld.habitatboundary
+      -- Career tutorial refuses habitat gates (bTutorialPlacementInvalid); lift it for this test placement only.
+      local bTut = tWorld.editors:GetIsTutorialActive() == true
+      if bTut then tWorld.editors:SetIsTutorialActive(false) end
       local h = tWorld.editors:CreateUndoOperationsHierarchy()
       pcall(function() h:SetBoundaryEditPreviewModeModifyVolumes(true) end)
       h:SetPerformTerrainModificationsModifyVolumes(false)
@@ -312,10 +315,20 @@ local StepFWHabitatGateBlueprint = function()
       h:EndVolumeModificationsBlock()
       local bCan = undo.CanCommitPreview(previewToken)
       while bCan == nil do coroutine.yield() bCan = undo.CanCommitPreview(previewToken) end
+      local sWhy = ""
+      if not bCan then
+        local bR, tR = pcall(undo.GetCommitFailReasons, previewToken)
+        local tN = {}
+        for k, v in pairs(bR and type(tR) == "table" and tR or {}) do
+          if v then table.insert(tN, tostring(k)) end
+        end
+        sWhy = " reasons=" .. (#tN > 0 and table.concat(tN, ",") or "unknown")
+      end
       local wt = bCan and undo.CommitPreview(previewToken) or undo.CancelPreview(previewToken)
       while not undo.IsOperationComplete(wt) do coroutine.yield() end
       undo.Checkpoint({sMode = "PZ2CoopTest"})
-      Log("fw_gate: commit=" .. tostring(bCan))
+      Log("fw_gate: commit=" .. tostring(bCan) .. sWhy)
+      if bTut then tWorld.editors:SetIsTutorialActive(true) end
     end)
     return
   end
@@ -423,6 +436,8 @@ local StepFWNullBarrier = function()
     BuildSync.QueueJob(function()
       local tWorld = api.world.GetWorldAPIs()
       local api_hb = tWorld.habitatboundary
+      local bTut = tWorld.editors:GetIsTutorialActive() == true -- Career tutorial refuses placements
+      if bTut then tWorld.editors:SetIsTutorialActive(false) end
       local h = tWorld.editors:CreateUndoOperationsHierarchy()
       pcall(function() h:SetBoundaryEditPreviewModeModifyVolumes(true) end)
       h:SetPerformTerrainModificationsModifyVolumes(false)
@@ -466,6 +481,7 @@ local StepFWNullBarrier = function()
       while not undo.IsOperationComplete(wt) do coroutine.yield() end
       undo.Checkpoint({sMode = "PZ2CoopTest"})
       fw.nullCommitted = bCan == true
+      if bTut then tWorld.editors:SetIsTutorialActive(true) end
     end)
     return
   end
