@@ -27,7 +27,7 @@ SHORT = [
     ('Fences & habitat walls', 'Live 2-PC / Partial', 'o', 'Habitat sync & BLD-16 Null barriers verified 2-PC (v0.6.3); vehicles collide with path fences 2-PC; PHY-01 on-foot fence collision open'),
     ('Premade game-DB blueprints sent whole — incl. rotated habitats, aviaries & unifor...', 'Live 2-PC', 'w', 'BLD-10/BLD-11 verified 2-PC; BLD-09 scale & BLD-13 DLC guard pending 2-PC'),
     ('Recent building speed & fidelity upgrades', 'Live Solo', 'b', 'PERF-02 (64/20 KB wire, 256-part commit) solo-verified; needs 2-PC'),
-    ('Per-player Undo / Redo (Ctrl+Z/Ctrl+Y) — groups, loose parts, paths, scenery-set...', 'Live 2-PC / Partial', 'o', 'Undo works 2-PC (some lag; Guest lake undo OK); open bugs: Guest undo of a full habitat (BLD-19), redo terrain (TER-03), path gaps (BLD-17); TER-01 deferred'),
+    ('Per-player Undo / Redo (Ctrl+Z/Ctrl+Y) — groups, loose parts, paths, scenery-set...', 'Live 2-PC / Partial', 'o', 'Undo works 2-PC (some lag; Guest lake undo OK); open bugs: Guest undo of a full habitat (BLD-19), path gaps (BLD-17)'),
     ('Live partner build-intent ghost ring & [Tool] label', 'Offline Only', 's', 'Coded & unit-tested; NOT verified in game'),
     ('Dynamic physics / enrichment object sync (IMP-01)', 'Live Solo / Partial', 'o', 'physics_sync solo PASS; open bugs: Guest cannot hit toys (PHY-02), Guest Career join crash during re-seat (CAR-02, fixed solo: no re-seat for 15 s after load or on...'),
     ('Host cash ledger overwrite', 'Live Solo', 'b', 'Verified live ($8 float32 steps at $100M); needs 2-PC purchase check'),

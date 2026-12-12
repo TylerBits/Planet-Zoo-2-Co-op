@@ -19,7 +19,6 @@ Test rules: `AGENTS.md` rule 10. Active fix pack: [`docs/plans/v0.6.3_fixes/READ
 | **VEH-01** | **P1 Crit** | Passenger leaving guest-driven vehicle teleports/breaks (unreproduced solo; check 2-PC) | `pz2coop.vehicles.lua` |
 | **PHY-01** | **P1 High** | Fences have no collision on foot in 2-PC (unreproduced solo `fw_wall_walk_block`); vehicles do collide with path fences (v0.6.3 2-PC) | `pz2coop.regionsync.lua` |
 | **BLD-17** | **P1 Sync** | Redo of own undo sometimes leaves gaps in paths (2-PC); undo/redo also a bit laggy | `pz2coop.buildsync.lua` |
-| **TER-03** | **P1 Sync** | Redo of own undo does not restore terrain 1:1 (2-PC) | `pz2coop.terrainsync.lua` |
 | **VEH-07** | **P1 Limit** | No vehicle-to-vehicle collision (Cobra physics limitation; post-1.0 backlog) | `pz2coop.vehicles.lua`, `src/proxy_dll/vehicle_patch.cpp` |
 | **NPC-03** | **Backlog** | Fired staff vanish instantly on Guest instead of walking out | `pz2coop.staffsync.lua` |
 | **VEH-12** | **Backlog** | Vehicles cannot drive through aquarium guest gates (deferred post-release) | `pz2coop.vehicles.lua` |

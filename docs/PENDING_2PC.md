@@ -20,6 +20,7 @@ Fixes coded and solo-verified (offline + live `PlanetZoo2.exe`), awaiting confir
 - [ ] **BLD-09** — Full blueprint / scene uniform scaling syncs cleanly in both directions (Host <-> Guest).
 
 ## P2 / P3 — UX, Undo & Runtime Perf
+- [ ] **TER-03** — Ctrl+Y after Ctrl+Z on your own terrain stroke restores the ground exactly on both PCs. Fix: redo replays the stroke's own dabs instead of flattening to the 2 m after-grid. Live Solo `mp_terrain_redo` PASS (host 1 cm, mirror 3 cm; old code 10 cm).
 - [ ] **AVA-10** — Restaurant Station gives no Sit / Dine prompt; restaurant tables still do. Offline only (`test_actions.py`), NOT verified in game.
 - [ ] **AVA-11** — Food stall / shop staff doors show no Open Door prompt and stay solid; staff building doors still open. Offline only, NOT verified in game.
 - [ ] **FEAT-02** — Placeable scenery doors and shutters show no Open Door prompt and their doorways stay walkable; guest gates and staff doors still open.
