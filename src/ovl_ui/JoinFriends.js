@@ -260,6 +260,21 @@ export const JoinFriendsModal = Focusable.decorate(class JoinFriendsModal extend
         RadialMenuAccess.clearRadialDisable(this._radialRequestName);
         send('close');
     }
+    // Closing the reporter gives focus back to the button that opened it (as CoopMenu does for dialogs).
+    componentWillUpdate(nextProps, nextState) {
+        if (!this.state.reporter && nextState.reporter) {
+            this._returnFocus = Focus.get();
+        } else if (this.state.reporter && !nextState.reporter) {
+            this._restoreFocus = this._returnFocus;
+        }
+    }
+    componentDidUpdate() {
+        const key = this._restoreFocus;
+        this._restoreFocus = undefined;
+        if (key && Focus.getFocusableBase(key)?.isConnected) {
+            Focus.set(key);
+        }
+    }
     onScrollPaneRef = (ref) => {
         this._scrollPane = ref ? (ref._component || ref) : null;
     };

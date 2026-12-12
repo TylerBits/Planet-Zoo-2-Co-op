@@ -287,13 +287,13 @@
 .BugReporter_pillIcon.dark {
   background-color: #3E4A26;
 }
-.BugReporter_close:focus,
-.BugReporter_pill:focus,
-.BugReporter_check:focus,
-.BugReporter_typeButton:focus,
-.BugReporter_option:focus,
-.BugReporter_pick:focus,
-.BugReporter_remove:focus,
+.BugReporter_close.focused,
+.BugReporter_pill.focused,
+.BugReporter_check.focused,
+.BugReporter_typeButton.focused,
+.BugReporter_option.focused,
+.BugReporter_pick.focused,
+.BugReporter_remove.focused,
 .BugReporter_pill:hover,
 .BugReporter_typeButton:hover {
   box-shadow: 0 0 0 2px #C9A227;

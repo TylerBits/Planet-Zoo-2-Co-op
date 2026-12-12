@@ -44,3 +44,11 @@ pz2coopOpenMenu = () => {
 primaryLabel: saveOnExit ? '[FrontEnd_Hub_SaveAndExitToMainMenu_Desc]' : '[HUD_Pause_ExitToMenu]', secondaryLabel: hostLeaveWarning(state.pz2coopState),
 @@ replace primaryLabel: saveOnExit ? '[FrontEnd_Hub_SaveAndExitToDesktop_Desc]' : '[MainMenu_Menu_Quit_ConfirmLabel]',
 primaryLabel: saveOnExit ? '[FrontEnd_Hub_SaveAndExitToDesktop_Desc]' : '[MainMenu_Menu_Quit_ConfirmLabel]', secondaryLabel: hostLeaveWarning(state.pz2coopState),
+@@ before sendEvent('PauseMenu_UI_Select', 'returntostartscreen');
+this._pz2coopLeaving = true;
+@@ before render(props, state) {
+// After Exit is confirmed, a late co-op data update re-rendered this module and its render re-enabled
+    // the blocking pause-menu control context, so the main menu ignored the controller. Freeze instead.
+    shouldComponentUpdate() {
+        return !this._pz2coopLeaving;
+    }

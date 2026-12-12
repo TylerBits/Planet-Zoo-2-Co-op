@@ -285,7 +285,7 @@ window.STATUS={
     },
     {
      "feature": "Long menus scrolling to the selected button",
-     "level": 1,
+     "level": 2,
      "solo": true,
      "backlog": false,
      "jobs": []

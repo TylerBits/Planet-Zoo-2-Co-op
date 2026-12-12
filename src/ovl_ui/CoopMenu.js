@@ -586,6 +586,24 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
         RadialMenuAccess.clearRadialDisable(this._radialRequestName);
         sendEvent('PauseMenu_UI_Select', 'pz2coop_close');
     }
+    // A confirm or the reporter takes focus; when it closes, give focus back to the button that opened it,
+    // so a controller user is never left on an unrelated button (e.g. a friend's Invite).
+    componentWillUpdate(nextProps, nextState) {
+        const wasOpen = Boolean(this.state.confirm || this.state.reporter);
+        const willOpen = Boolean(nextState.confirm || nextState.reporter);
+        if (!wasOpen && willOpen) {
+            this._returnFocus = Focus.get();
+        } else if (wasOpen && !willOpen) {
+            this._restoreFocus = this._returnFocus;
+        }
+    }
+    componentDidUpdate() {
+        const key = this._restoreFocus;
+        this._restoreFocus = undefined;
+        if (key && Focus.getFocusableBase(key)?.isConnected) {
+            Focus.set(key);
+        }
+    }
     onScrollPaneRef = (ref) => {
         this._scrollPane = ref ? (ref._component || ref) : null;
     };
@@ -728,12 +746,13 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
                 !p.me && icon(ICON.walk, p.pose ? 'Walk beside player' : 'Waiting for position', 'white', () => this.send('gotofriend', p.slot), !p.pose),
                 manage && preact.h(Button, { icon: open ? ICON.up : ICON.down, label: literal('Manage'), modifiers: classNames('autoWidth', { white: !open }), onSelect: () => this.setState({ manageId: open ? undefined : p.id }) })),
             open && preact.h("div", { className: 'CoopMenu_manageStrip' },
-                action(ICON[nextRole], `Make ${ROLE_LABEL[nextRole]}`, 'white', () => this.chooseRole(p.id, nextRole), roleBlocked, roleBlocked && `Builder slots full (${builderFull})`),
-                action(ICON.person, 'Move', 'white', () => { this.send('movefriend', p.slot); this.props.onClose?.(); }, !p.walking, p.walking ? 'Move walking player' : 'Player is not walking'),
-                s.connected && action(ICON.refresh, this.resynced(p.id) ? 'Sending...' : 'Resync', 'white', () => this.askResync(s, p.id), this.resynced(p.id), 'Re-send the zoo to this player'),
-                preact.h("div", { className: 'CoopMenu_manageSpacer' }),
+                // Kick/Ban on the left, far from Manage: D-pad down from Manage lands on the role swap, not Ban.
                 action(ICON.leave, 'Kick', 'white', () => this.setState({ confirm: { cmd: 'kick', id: p.id, name: p.name } })),
-                action(ICON.ban, 'Ban', 'negative', () => this.setState({ confirm: { cmd: 'ban', id: p.id, name: p.name } }))));
+                action(ICON.ban, 'Ban', 'negative', () => this.setState({ confirm: { cmd: 'ban', id: p.id, name: p.name } })),
+                preact.h("div", { className: 'CoopMenu_manageSpacer' }),
+                s.connected && action(ICON.refresh, this.resynced(p.id) ? 'Sending...' : 'Resync', 'white', () => this.askResync(s, p.id), this.resynced(p.id), 'Re-send the zoo to this player'),
+                action(ICON.person, 'Move', 'white', () => { this.send('movefriend', p.slot); this.props.onClose?.(); }, !p.walking, p.walking ? 'Move walking player' : 'Player is not walking'),
+                action(ICON[nextRole], `Make ${ROLE_LABEL[nextRole]}`, 'white', () => this.chooseRole(p.id, nextRole), roleBlocked, roleBlocked && `Builder slots full (${builderFull})`)));
     }
     chooseRole(id, role) {
         this.send('setrole', `${id}:${role}`);
