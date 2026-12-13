@@ -1628,7 +1628,7 @@ local IsAllowedFromSender = function(_tMsg)
     return _tMsg.nType == c_nHandshakeHello or _tMsg.nType == c_nCursor or
       (_tMsg.nType == c_nPresenceAvatar and (d.k == nil or c_tViewerKinds[d.k] == true or
         (d.k == "session" and (d.op == "repair" or d.op == "unsent" or d.op == "drift" or d.op == "viewer_edit" or
-          d.op == "guest_ready" or d.op == "resync_request" or (bAllowViewerSpeed and (d.op == "speed" or d.op == "tod"))))))
+          d.op == "guest_ready" or d.op == "resync_request" or (bAllowViewerSpeed and (d.op == "speed" or d.op == "tod" or d.op == "sky"))))))
   end
   return true
 end

@@ -85,6 +85,31 @@ local InstallVanillaHooks = function()
       Bridge.Log("time: time-of-day hook installed")
     end
   end
+  -- The weather panel's weather buttons and season slider (SIM-04): {function, packet field, value chosen}.
+  for _, tHook in ipairs({
+    {"_SetWeatherOverride", "wx", function(self, _, nDay, nNight) if self.ParkAPI:IsDay() then return nDay end return nNight end},
+    {"_ClearWeatherOverride", "wx", function() return false end},
+    {"_UpdateApparentSeasonOverride", "season", function(self) return self.bApparentSeasonEnabled and self.nApparentSeason or false end},
+  }) do
+    local sName, sField, fnValue = tHook[1], tHook[2], tHook[3]
+    local fnOriginal = bOkHud and type(TodHUD) == "table" and rawget(TodHUD, sName) or nil
+    if type(fnOriginal) == "function" and rawget(TodHUD, "__PZ2CoopHook" .. sName) == nil then
+      rawset(TodHUD, "__PZ2CoopHook" .. sName, true)
+      rawset(TodHUD, sName, function(self, ...)
+        local tResults = table.pack(fnOriginal(self, ...))
+        local tMgr = s_tActive
+        if tMgr ~= nil then
+          local bOkNote, sError = pcall(function(...)
+            tMgr:_OnLocalSkyChange(sField, fnValue(self, ...))
+          end, ...)
+          if not bOkNote then
+            tMgr:_LogError("sky hook", sError)
+          end
+        end
+        return table.unpack(tResults, 1, tResults.n)
+      end)
+    end
+  end
   local bOk, MainHUD = pcall(require, "Windows.MainHUD")
   if bOk and type(MainHUD) == "table" and rawget(MainHUD, "__PZ2CoopSpeedHook") == nil then
     local fnOriginal = rawget(MainHUD, "ChangeSimulationSpeedSettings")
@@ -198,6 +223,7 @@ PZ2CoopManager.Init = function(self, _tProperties, _tEnvironment)
   self.nSpeedRequestHold = 0
   self.nTodRequestHold = 0
   self.bTodOverride = false
+  self.nAppliedWx, self.nAppliedSeason = nil, nil
   self.nLedgerCount = 0
   self.bMismatchNotified = false
   self.nAutoBaselineTimer = nil
@@ -1195,11 +1221,14 @@ PZ2CoopManager._UpdateLedger = function(self, _nDt)
     nTestExtra = 100
   end
   local nSpeed, nTod = self:_ReadSimSpeedAndTod()
+  local nWx, nSeason = self:_ReadSky()
   Bridge.SendPacket(c_nLedgerSync, nil, {
     cash = math.floor(money:GetCash() * 100 + 0.5) + nTestExtra,
     cc = math.floor(money:GetConservationCredits() + 0.5),
     speed = nSpeed,
     tod = nTod,
+    wx = nWx,
+    season = nSeason,
     t = nTestExtra > 0 and 1 or nil,
   })
   self.nLedgerCount = self.nLedgerCount + 1
@@ -1254,7 +1283,95 @@ PZ2CoopManager._ApplyReputation = function(self, _tData, _bTest)
   OverlayHostRep(tLive)
 end
 
+-- ---- weather + season (SIM-04, LUA_API_MAP.md §7.2): each PC rolls its own, so a guest overrides to the host's ----
+local c_tWeatherTypes = {"HotSun", "TemperateSun", "ClearNight", "Cloudy", "CloudyNight", "Rain", "RainNight", "Snow",
+  "SnowNight"}
+
+-- Shown weather type and season as 0..4 through the year; nil for what this park cannot report.
+PZ2CoopManager._ReadSky = function(self)
+  local nWx, nSeason
+  pcall(function()
+    local weather = api.world.GetWorldAPIs().weather
+    nWx = weather:GetCurrentWeatherTypeForUI()
+  end)
+  pcall(function()
+    local oMonth = api.world.GetWorldAPIs().park:GetApparentTimeOfMonth()
+    nSeason = oMonth:Season() + oMonth:SeasonProp()
+  end)
+  return nWx, nSeason
+end
+
+-- Values from the wire: false clears the override, nil leaves it alone, anything unknown is ignored.
+PZ2CoopManager._SetSky = function(self, _vWx, _vSeason)
+  local tAPIs = api.world.GetWorldAPIs()
+  local weather, park = tAPIs.weather, tAPIs.park
+  if weather ~= nil and weather.SetWeatherOverride ~= nil then
+    if _vWx == false then
+      weather:ClearWeatherOverride()
+    elseif _vWx ~= nil then
+      for _, sType in ipairs(c_tWeatherTypes) do
+        if weather["WeatherType_" .. sType] == _vWx then
+          weather:SetWeatherOverride(_vWx)
+          break
+        end
+      end
+    end
+  end
+  if park ~= nil and park.OverrideApparentTimeOfMonthFromYearProp ~= nil then
+    if _vSeason == false then
+      park:OverrideApparentTimeOfMonth(false)
+    elseif type(_vSeason) == "number" and _vSeason >= 0 and _vSeason <= 4 then
+      park:OverrideApparentTimeOfMonthFromYearProp(true, math.min(_vSeason, 3.999) / 4)
+    end
+  end
+end
+
+-- Guest: re-applied only on a host change or a lost override, so weather transitions are not restarted every second.
+PZ2CoopManager._ApplySky = function(self, _nWx, _nSeason)
+  local tAPIs = api.world.GetWorldAPIs()
+  local weather, park = tAPIs.weather, tAPIs.park
+  local vWx, vSeason
+  if type(_nWx) == "number" and weather ~= nil and weather.IsWeatherOverriden ~= nil and
+    (_nWx ~= self.nAppliedWx or not weather:IsWeatherOverriden()) then
+    vWx, self.nAppliedWx = _nWx, _nWx
+    Bridge.Log("sky: following host weather type " .. tostring(_nWx))
+  end
+  if type(_nSeason) == "number" and park ~= nil and park.IsApparentTimeOfMonthOverridden ~= nil and
+    (self.nAppliedSeason == nil or math.abs(_nSeason - self.nAppliedSeason) > 0.02 or
+    not park:IsApparentTimeOfMonthOverridden()) then
+    vSeason, self.nAppliedSeason = _nSeason, _nSeason
+  end
+  if vWx ~= nil or vSeason ~= nil then
+    Bridge.BeginApply()
+    local bOk, sError = pcall(self._SetSky, self, vWx, vSeason)
+    Bridge.EndApply()
+    if not bOk then
+      self:_LogError("sky", sError)
+    end
+  end
+end
+
+-- A change in the weather panel. Host: broadcast now. Friend: ask the host, or the next ledger would undo it.
+PZ2CoopManager._OnLocalSkyChange = function(self, _sField, _vValue)
+  if Bridge.IsApplying() or not self.bStarted or self.bDisabled then
+    return
+  end
+  local sRole = Bridge.GetRole()
+  if sRole == "host" then
+    self.bLedgerDirty = true
+  elseif sRole == "client" and Bridge.IsPeerConnected() then
+    self.nTodRequestHold = c_nSpeedRequestHold
+    self.nAppliedWx, self.nAppliedSeason = nil, nil -- take the host's answer even if it equals the last one
+    Bridge.Log("sky: asking host for " .. _sField .. " " .. tostring(_vValue))
+    Bridge.SendPacket(c_nSessionPacket, nil, {k = "session", op = "sky", [_sField] = _vValue})
+  end
+end
+
 PZ2CoopManager._ClearHostOverrides = function(self)
+  if self.nAppliedWx ~= nil or self.nAppliedSeason ~= nil then
+    self.nAppliedWx, self.nAppliedSeason = nil, nil
+    pcall(self._SetSky, self, false, false)
+  end
   self.nHostSpeed = nil
   s_tHostRep = nil
   if self.bTodOverride then
@@ -1457,13 +1574,16 @@ PZ2CoopManager._OnSessionPacket = function(self, _tData, _nSender)
     end
     return
   end
-  if sOp == "speed" or sOp == "tod" then
+  if sOp == "speed" or sOp == "tod" or sOp == "sky" then
     -- Guest -> host request (honours host's speed_control setting: builders / everyone / host).
     if Bridge.GetRole() ~= "host" then
       return
     end
     local tPrefs = Bridge.GetPrefs and Bridge.GetPrefs()
     local sSpeedControl = tPrefs and tPrefs.speed_control or "builders"
+    if sOp == "sky" then
+      sSpeedControl = "builders" -- seasons/weather: Host and Builders only, whatever the speed setting says
+    end
     if sSpeedControl == "host" and (_nSender or 0) > 0 then
       return
     end
@@ -1473,6 +1593,17 @@ PZ2CoopManager._OnSessionPacket = function(self, _tData, _nSender)
       if tSender ~= nil and tSender.sRole == "viewer" then
         return
       end
+    end
+    if sOp == "sky" then
+      Bridge.Log("sky: friend set weather " .. tostring(_tData.wx) .. " season " .. tostring(_tData.season))
+      Bridge.BeginApply()
+      local bOk, sError = pcall(self._SetSky, self, _tData.wx, _tData.season)
+      Bridge.EndApply()
+      if not bOk then
+        self:_LogError("sky", sError)
+      end
+      self.bLedgerDirty = true
+      return
     end
     if sOp == "tod" then
       local nTod = tonumber(_tData.tod)
@@ -1593,6 +1724,9 @@ PZ2CoopManager._ApplyLedger = function(self, _tData)
     if not bOk then
       self:_LogError("time of day", sError)
     end
+  end
+  if Bridge.GetRole() == "client" and (self.nTodRequestHold or 0) <= 0 then
+    self:_ApplySky(_tData.wx, _tData.season)
   end
 end
 

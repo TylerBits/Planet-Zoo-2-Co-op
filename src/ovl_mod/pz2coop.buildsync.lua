@@ -3975,6 +3975,11 @@ end
 
 -- ---- shared with RegionSync (paths and fences): one job queue, so blueprint loads never overlap ----
 -- _bSave: an own blueprint save / send; remote build jobs wait until it ran (Guard.IsLocalSettlePending).
+-- Preview + commit of an undo hierarchy; only from inside a queued job.
+BuildSync.Commit = function(_hierarchy)
+  return Yielding_Commit(_hierarchy)
+end
+
 BuildSync.QueueJob = function(_fn, _bSave)
   table.insert(s.tJobs, {fn = _fn, bSave = _bSave == true})
 end
