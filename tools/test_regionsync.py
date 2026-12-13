@@ -736,6 +736,39 @@ assert(nFenceAttempt == 3 and count("AddHabitatBoundaryLakesInLimboToChangeList"
   "BLD-16: Job_ApplyFence demolish refused with bDisruptsLakePlacement did not retry with forced LakesInLimbo (attempts=" ..
   nFenceAttempt .. ", limbo=" .. count("AddHabitatBoundaryLakesInLimboToChangeList") .. ", commits=" .. count("CommitPreview") .. "):\n" .. dump())
 
+-- 16) BLD-19: a premade habitat's walls are not sent on place (the premade travels whole), but they join its undo
+--     step: Ctrl+Z sends the walls' previous state, Ctrl+Y sends the saved walls back.
+for _ = 1, 40 do tick(1) end
+openFence = false
+boxes[31] = box31Local
+queryResult[FLAG_FENCE] = {31}
+local function fencePackets(_n0)
+  local t = {}
+  for i = _n0 + 1, #packets do
+    if packets[i].n == 0x22 and packets[i].d.k == "fence" then table.insert(t, packets[i]) end
+  end
+  return t
+end
+local nPk19 = #packets
+BuildSync.NotePremadeCommit({blueprintID = 108}, {GetTransform = function() return {GetPosition = function() return vec(7, 0, 5) end,
+  GetOrientation = function() return {ToYawPitchRoll = function() return vec(0, 0, 0) end} end} end})
+spatial(FLAG_FENCE, 5, 9)
+BuildSync.SendPremade()
+for _ = 1, 60 do tick(1) end
+assert(#fencePackets(nPk19) == 0, "BLD-19: premade walls sent as a region:\n" .. dump())
+assert(has("journaled premade fence"), "BLD-19: premade walls not journaled for undo:\n" .. dump())
+local nPkU19 = #packets
+assert(BuildSync.HandleUndoRedo(true) == true, "BLD-19: undo not handled")
+tick(25)
+local tU19 = fencePackets(nPkU19)
+local nPkR19 = #packets
+assert(BuildSync.HandleUndoRedo(false) == true, "BLD-19: redo not handled")
+tick(25)
+local tR19 = fencePackets(nPkR19)
+assert(#tU19 == 1 and #tR19 == 1 and tR19[1].d.n == 1 and tR19[1].f ~= nil and
+  (tU19[1].d.n == 0 or tU19[1].f ~= tR19[1].f),
+  "BLD-19: Ctrl+Z/Ctrl+Y of a premade habitat did not send its walls (undo " .. #tU19 .. ", redo " .. #tR19 .. "):\n" .. dump())
+
 assert(not has("job failed") and not has("error"), dump())
 return "ok: " .. BuildSync.Summary()
 """

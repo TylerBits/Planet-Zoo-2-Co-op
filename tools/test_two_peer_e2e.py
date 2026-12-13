@@ -1238,7 +1238,8 @@ def main() -> int:
           BuildSync.NotePremadeCommit({{blueprintID = 42}}, mo)
           BuildSync.SendPremade()
         """)
-        pump_wire(b_host, b_guest, rounds=15)
+        # BLD-19: the Guest->Host premade waits for the host's own premade window (opened just before) to close
+        pump_wire(b_host, b_guest, rounds=50)
         applied_scales = lua_to_py(receiver.globals().state["appliedPreScales"])
         assert any(abs(v - sc_val) < 0.001 for v in applied_scales), (
             f"BLD-09 E2E ({label}): scaled premade ({sc_val}) not applied on receiver: {applied_scales}"

@@ -174,8 +174,8 @@ local s = {
   nLastMove = -1e9, -- s.nClock of the player's last move preview (Guard.nAfterMove)
   nLastStroke = -1e9, -- s.nClock of the player's last terrain stroke frame (Guard.nAfterStroke)
   bClearPending = false, -- an undo history clear deferred until the terrain stroke ends
-  fnPremadeListener = nil, -- RegionSync: told before/after a local premade blueprint commits (BLD-12)
-  fnUndoFlushListener = nil, -- RegionSync: flushes pending path/premade-path buffers before Ctrl+Z runs (BLD-12)
+  tPremadeListeners = {}, -- RegionSync / TerrainSync (by key): told before/after a local premade commits (BLD-12, BLD-19)
+  tUndoFlushListeners = {}, -- RegionSync / TerrainSync (by key): flush pending premade/path captures before Ctrl+Z (BLD-12, BLD-19)
   tOutPartPlaces = {}, -- buffered outgoing loose-part placements during rapid brush/nature strokes (PERF-02)
   nOutPartFlushAt = nil,
   nOutPartFirstAt = nil,
@@ -2103,6 +2103,14 @@ local Job_ApplyPremade = function(_tData)
     Guard.LogSkippedDLC("premade:" .. nID)
     return
   end
+  -- The player's own premade window must not be taken over: its walls, ground and water would be sent as edits of
+  -- their own and the premade's Ctrl+Z would split (BLD-19). Wait at most c_nPremadeCap for it to close.
+  if not s.bPremadeRemote and s.nClock < s.nPremadeUntil then
+    Bridge.Log("build sync: remote premade " .. nID .. " waits for the own premade window to close")
+    while not s.bPremadeRemote and s.nClock < s.nPremadeUntil do
+      coroutine.yield()
+    end
+  end
   s.bPremadeRemote = true
   s.nPremadeID = nID
   NoteRemote(_tData.x, _tData.y, _tData.z, "place")
@@ -3490,7 +3498,11 @@ BuildSync.HandleUndoRedo = function(_bUndo)
   FlushOutPartPlaces()
   -- If a path or scenery-set path edit just settled and is still waiting in RegionSync's accumulator,
   -- flush it immediately and chain this Ctrl+Z right behind its capture job so it undoes the path (BLD-12).
-  if _bUndo and s.fnUndoFlushListener ~= nil and s.fnUndoFlushListener() then
+  local bFlushed = false
+  for _, fn in pairs(_bUndo and s.tUndoFlushListeners or {}) do
+    bFlushed = fn() == true or bFlushed
+  end
+  if bFlushed then
     BuildSync.QueueJob(function() BuildSync.HandleUndoRedo(true) end)
     return true
   end
@@ -4168,11 +4180,11 @@ BuildSync.SetLocalPendingCheck = function(_fn)
   s.fnLocalPending = _fn
 end
 BuildSync.ClearUndoHistory = Guard.ClearUndoHistory
-BuildSync.SetPremadeListener = function(_fn)
-  s.fnPremadeListener = _fn
+BuildSync.SetPremadeListener = function(_fn, _sKey)
+  s.tPremadeListeners[_sKey or "region"] = _fn
 end
-BuildSync.SetUndoFlushListener = function(_fn)
-  s.fnUndoFlushListener = _fn
+BuildSync.SetUndoFlushListener = function(_fn, _sKey)
+  s.tUndoFlushListeners[_sKey or "region"] = _fn
 end
 BuildSync.IsPremadeRemote = function()
   return s.bPremadeRemote == true
@@ -4289,8 +4301,8 @@ BuildSync.NotePremadeCommit = function(_tGameBlueprint, _cMoveObject)
   s.bPremadeRemote = false
   OpenPremade(_cMoveObject, t.x, t.z)
   t.ex, t.ez = s.tPremadeBox.x1 - s.tPremadeBox.x0, s.tPremadeBox.z1 - s.tPremadeBox.z0
-  if s.fnPremadeListener ~= nil then
-    pcall(s.fnPremadeListener, "before", s.tPremadeBox, t)
+  for _, fn in pairs(s.tPremadeListeners) do
+    pcall(fn, "before", s.tPremadeBox, t)
   end
 end
 
@@ -4303,8 +4315,8 @@ BuildSync.SendPremade = function()
   end
   s.nPremadeFrom = s.nClock
   s.nPremadeUntil = math.max(s.nPremadeUntil, s.nClock + c_nPremadeQuiet)
-  if s.fnPremadeListener ~= nil then
-    pcall(s.fnPremadeListener, "committed", s.tPremadeBox, t)
+  for _, fn in pairs(s.tPremadeListeners) do
+    pcall(fn, "committed", s.tPremadeBox, t)
   end
   if not s.bSending then
     Bridge.Log("build sync: local premade blueprint " .. t.id .. " placed (not in session, not sent)")

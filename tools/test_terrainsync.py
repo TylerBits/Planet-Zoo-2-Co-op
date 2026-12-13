@@ -287,6 +287,28 @@ assert(#packets > nPktsAfterUndo and packets[#packets].d.k == "terrain" and
   #packets[#packets].d.dabs == 1 and packets[#packets].d.dabs[1].op == "pushpull",
   "terrain redo did not replay the original stroke dabs:\n" .. dump())
 
+-- 6b) BLD-19: ground flattened by an own premade blueprint joins its undo step: Ctrl+Z flattens back to the ground
+--     sampled before the commit, Ctrl+Y to the ground after it
+nGroundHeight = 2.0
+BuildSync.NotePremadeCommit({blueprintID = 109}, {GetTransform = function() return {GetPosition = function() return vec(40, 2, 40) end,
+  GetOrientation = function() return {ToYawPitchRoll = function() return vec(0, 0, 0) end} end} end})
+nGroundHeight = 3.0
+BuildSync.SendPremade()
+tick(100)
+local bJournaled = false
+for _, l in ipairs(log) do bJournaled = bJournaled or string.find(l, "journaled premade ground", 1, true) ~= nil end
+assert(bJournaled, "BLD-19: premade ground not journaled for undo:\n" .. dump())
+local nPkPremade = #packets
+assert(BuildSync.HandleUndoRedo(true) == true, "BLD-19: undo not handled")
+tick(5)
+assert(#packets > nPkPremade and packets[#packets].d.k == "terrain" and packets[#packets].d.dabs[1].op == "flatten" and
+  packets[#packets].d.dabs[1].y == 200, "BLD-19: Ctrl+Z did not restore the premade's ground:\n" .. dump())
+nPkPremade = #packets
+assert(BuildSync.HandleUndoRedo(false) == true, "BLD-19: redo not handled")
+tick(5)
+assert(#packets > nPkPremade and packets[#packets].d.k == "terrain" and packets[#packets].d.dabs[1].y == 300,
+  "BLD-19: Ctrl+Y did not re-flatten the premade's ground:\n" .. dump())
+
 -- 7) TER-02: remote terrain push & stamp pause cleanly while local player is actively placing a building, then resume
 local tBuildMode = {sSubMode = "Placement", HasRequestedChange = function() return false end, RequestUndoOperation = function() return true end}
 tWorldAPIs.ModeHelperComponent = {GetCurrentMode = function() return tBuildMode end}

@@ -19,7 +19,7 @@ One doc = one session, one non-overlapping file set, one atomic commit. Follow `
 | 2 | [05_interaction_filters_and_doors.md](05_interaction_filters_and_doors.md) | P1 | `AVA-10`, `AVA-11`, `FEAT-02` | `pz2coop.actions.lua` | `avatar_ui`, `players` | [ ] |
 | 3 | [01_invite_after_kick.md](01_invite_after_kick.md) | P1 | `UI-04` | `src/ovl_ui/CoopMenu.js`, `pz2coop.bridge.lua` | offline `test_ui_js.mjs`; 2-PC only | [ ] |
 | 4 | [02_vehicle_seat_swap_teleport.md](02_vehicle_seat_swap_teleport.md) | P1 | `VEH-13`, `VEH-09`, `VEH-10` | `pz2coop.vehicles.lua` | `vehicle_coop`, `avatar_ui` | [ ] |
-| 5 | [08_guest_habitat_undo.md](08_guest_habitat_undo.md) | P1 | `BLD-19` | `pz2coop.buildsync.lua`, `pz2coop.terrainsync.lua` | `mirror_place`, `fences_water`, `build_water` | [ ] |
+| 5 | [08_guest_habitat_undo.md](08_guest_habitat_undo.md) | P1 | `BLD-19` | `pz2coop.buildsync.lua`, `pz2coop.terrainsync.lua` | `mirror_place`, `fences_water`, `build_water` | [x] Live Solo, 2-PC pending |
 | 6 | [07_staff_rehire_visibility.md](07_staff_rehire_visibility.md) | P1 | `NPC-04` (`NPC-03` backlog) | `pz2coop.staffsync.lua` | `animal_staff` | [ ] |
 | 7 | [03_guest_physics_hits.md](03_guest_physics_hits.md) | P1 | `PHY-02` | `pz2coop.physicssync.lua` (after doc 09) | `physics_sync` | [ ] |
 | 8 | [06_seating_and_standup.md](06_seating_and_standup.md) | P2 | `AVA-07`, `AVA-09` | `pz2coop.seats.lua`, `pz2coop.actions.lua` (after doc 05) | `seats`, `players`, `avatar_ui` | [ ] |
