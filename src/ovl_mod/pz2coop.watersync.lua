@@ -608,6 +608,14 @@ local ProcessDiff = function()
         if BuildSync.InPremadeLake(tSnap.x, tSnap.z) then
           -- Lakes of a premade blueprint (aquarium water) travel inside it (BuildSync k = "bp").
           Log("lakes of a premade blueprint learned, not sent")
+          -- An own premade's water joins the premade's undo step, so Ctrl+Z removes it on both PCs (BLD-19).
+          if not BuildSync.IsPremadeRemote() and BuildSync.JournalRegion ~= nil then
+            local tSnapCopy = tSnap
+            local fnReplay = function(_bUndo) ReplayWater(tSnapCopy, not _bUndo) end
+            if not BuildSync.JournalFollowUp(nil, WaterArea(tSnapCopy), fnReplay) then
+              BuildSync.JournalRegion("water", {tArea = WaterArea(tSnapCopy), fnReplay = fnReplay})
+            end
+          end
         elseif not IsRemoteEcho("add", tSnap.x, tSnap.y, tSnap.z) then
           BuildSync.Count("sent water add")
           Log(string.format("local water add lake %s (%s) at (%.1f,%.1f,%.1f)", tostring(nLakeID),

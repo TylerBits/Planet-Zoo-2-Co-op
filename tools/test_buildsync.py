@@ -598,6 +598,8 @@ end
 api.undo.GetCommitFailReasons = function()
   return nBpTries == 1 and {bTerrainEditFailed = true} or {}
 end
+-- BLD-19: a remote premade waits for the own premade window (this sender just placed one) to close
+for _ = 1, 40 do BuildSync.Update(0.1, true) end
 fakePreBoxOffset = {x = 0, y = 0, z = 0} -- simulate 2 m X / 1 m Z pivot mismatch -> must shift +2m X, +1m Z
 BuildSync.OnPacket({nType = 0x20, nSender = 1, tData = bpPkt})
 for _ = 1, 15 do BuildSync.Update(0.1, true) end

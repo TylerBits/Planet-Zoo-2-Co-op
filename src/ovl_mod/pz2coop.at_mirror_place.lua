@@ -82,8 +82,9 @@ local c_tMPCases = {
   -- BLD-10 & BLD-11: rotated terrain-modifying aviary habitat premade (HAB_Afri_Avian_L, ID 11104) commits cleanly
   -- on the mirror (no bTerrainEditFailed vanish) and lands at the exact rotated habitat coordinates.
   -- yaw = 1.5708 (90 deg) orients the ~44 m narrow axis along X so original and +50 m mirror do not collide.
+  -- BLD-19 (bUndo): then one Ctrl+Z removes the whole habitat (scenery, walls, ground) on both sides.
   {sName = "mp_rotated_aviary_premade", sKind = "rotbp", bPremade = true, tPremadeIDs = {11104}, nYaw = 1.5708,
-    nRadiusM = 36, bSplitMidX = true, bGroundSnap = true, nSpot = -1, nDxM = -110},
+    nRadiusM = 36, bSplitMidX = true, bGroundSnap = true, nSpot = -1, nDxM = -110, bUndo = true},
   -- BLD-09: scaled premade blueprint (1.4x) syncs uniform scale cleanly to the mirror (both positions and part scales).
   {sName = "mp_scaled_premade", sKind = "rotbp", bPremade = true, nScale = 1.4, nYaw = 0.65, nSpot = -2, nDxM = -110},
   -- BLD-12: scenery-set placement creating embedded path chunks: one Ctrl+Z undoes BOTH scenery + path on sender & mirror,
@@ -1518,6 +1519,10 @@ local StartRotatedCase = function(_c, _nX, _nY, _nZ)
   Bridge.SetLoopback(true)
   if _c.tCase.bPremade then
     _c.tAt.y = _nY + (_c.tCase.nYOffCm or 300)
+    if _c.tCase.bUndo then
+      _c.tGround0 = GroundGrid(_c.tAt.x / 100, _c.tAt.z / 100)
+      _c.tGroundM0 = GroundGrid(_c.tAt.x / 100 + c_nMirrorDxM, _c.tAt.z / 100)
+    end
     local tCandidates = _c.tCase.tPremadeIDs or (_c.tCase.nScale ~= nil and c_tScalePremades or c_tRotPremades)
     BuildSync.QueueJob(function()
       for _, nID in ipairs(tCandidates) do
@@ -1571,7 +1576,69 @@ local StartRotatedCase = function(_c, _nX, _nY, _nZ)
   ResetCaseClock(_c)
 end
 
+-- Habitat walls (posts, panels, nets) within _nR m of _x, _y, _z (m).
+local BoundaryNear = function(_x, _y, _z, _nR)
+  local Vector3 = require("Vector3")
+  local sp = api.world.GetWorldAPIs().spatial
+  local n = 0
+  for _ in ipairs(sp:SphereQuery(Vector3:new(_x, _y, _z), _nR, sp.Flag_HabitatBoundary or 0, 0, 8000) or {}) do
+    n = n + 1
+  end
+  return n
+end
+
+-- The premade's scenery on the player's side and on the friend's (+c_nMirrorDxM) side.
+local PremadeSides = function(_c)
+  local x, y, z = _c.tAt.x / 100, _c.tAt.y / 100, _c.tAt.z / 100
+  local nRad = _c.tCase.nRadiusM or 24
+  local tOrig, tCopy = SceneryNear(x, y, z, nRad), SceneryNear(x + c_nMirrorDxM, y, z, nRad)
+  if _c.tCase.bSplitMidX then
+    local nMidCm = _c.tAt.x + c_nMirrorDxM * 50
+    local FilterSide = function(_t, _bRight)
+      local tOut = {}
+      for _, p in ipairs(_t) do
+        if (_bRight and p[1] >= nMidCm) or (not _bRight and p[1] < nMidCm) then
+          table.insert(tOut, p)
+        end
+      end
+      return tOut
+    end
+    tOrig, tCopy = FilterSide(tOrig, false), FilterSide(tCopy, true)
+  end
+  return tOrig, tCopy
+end
+
+-- BLD-19: one Ctrl+Z of the placed habitat premade removes its scenery and walls and restores the ground, on the
+-- player's side and on the friend's (mirror) side. The walls are counted within 24 m (the ~44 m narrow axis lies
+-- along X, so the two spots 50 m apart never share a wall).
+local c_nPremadeUndoWait = 40.0
+local c_nPremadeUndoGroundCm = 10
+local c_nPremadeWallR = 24
+local StepPremadeUndo = function(_c)
+  local BuildSync = require("PZ2Coop.BuildSync")
+  local x, y, z = _c.tAt.x / 100, _c.tAt.y / 100, _c.tAt.z / 100
+  local tOrig, tCopy = PremadeSides(_c)
+  local nWalls, nWallsM = BoundaryNear(x, y, z, c_nPremadeWallR), BoundaryNear(x + c_nMirrorDxM, y, z, c_nPremadeWallR)
+  local bGone = #tOrig == 0 and #tCopy == 0 and nWalls == 0 and nWallsM == 0
+  if not (bGone and _c.nT >= 8.0 and BuildSync.IsIdle()) and _c.nT < c_nPremadeUndoWait then
+    return
+  end
+  local nGround = GridMaxDelta(_c.tGround0, GroundGrid(x, z))
+  local nGroundM = GridMaxDelta(_c.tGroundM0, GroundGrid(x + c_nMirrorDxM, z))
+  local bPass = _c.nWalls0 > 0 and _c.nWallsM0 > 0 and bGone and nGround <= c_nPremadeUndoGroundCm and
+    nGroundM <= c_nPremadeUndoGroundCm and _c.sUndoErr == nil
+  FinishMPCase(bPass, _c.sPlaceDetail .. string.format(
+    " | undo: parts=%d copy=%d walls=%d->%d wallsCopy=%d->%d groundPlacedCm=%d groundCm=%d groundCopyCm=%d tol=%d t=%.1fs%s",
+    #tOrig, #tCopy, _c.nWalls0, nWalls, _c.nWallsM0, nWallsM, _c.nGroundPlaced or -1, nGround, nGroundM,
+    c_nPremadeUndoGroundCm, _c.nT,
+    _c.sUndoErr and (" err=" .. _c.sUndoErr) or ""))
+end
+
 local StepRotatedCase = function(_c)
+  if _c.sPhase == "rot_undo" then
+    StepPremadeUndo(_c)
+    return
+  end
   local BuildSync = require("PZ2Coop.BuildSync")
   local nLanded = BuildSync.TakeLastLandedCm()
   if nLanded ~= nil then
@@ -1588,22 +1655,7 @@ local StepRotatedCase = function(_c)
   local tOrig = GroupParts(_c.tAt.x, _c.tAt.y, _c.tAt.z)
   local tCopy = GroupParts(_c.tAt.x + c_nMirrorDxM * 100, _c.tAt.y, _c.tAt.z)
   if _c.tCase.bPremade then
-    local x, y, z = _c.tAt.x / 100, _c.tAt.y / 100, _c.tAt.z / 100
-    local nRad = _c.tCase.nRadiusM or 24
-    tOrig, tCopy = SceneryNear(x, y, z, nRad), SceneryNear(x + c_nMirrorDxM, y, z, nRad)
-    if _c.tCase.bSplitMidX then
-      local nMidCm = _c.tAt.x + c_nMirrorDxM * 50
-      local FilterSide = function(_t, _bRight)
-        local tOut = {}
-        for _, p in ipairs(_t) do
-          if (_bRight and p[1] >= nMidCm) or (not _bRight and p[1] < nMidCm) then
-            table.insert(tOut, p)
-          end
-        end
-        return tOut
-      end
-      tOrig, tCopy = FilterSide(tOrig, false), FilterSide(tCopy, true)
-    end
+    tOrig, tCopy = PremadeSides(_c)
   end
   -- 1-to-1 matching: each original part (shifted east) to its best unused copy part, breaking distance ties
   -- (coincident/stacked parts at the same XYZ) by prefab name and closest scale (BLD-09 follow-up).
@@ -1651,11 +1703,26 @@ local StepRotatedCase = function(_c)
   end
   local nMean = #tOrig > 0 and nSum / #tOrig or -1
   local bScaleOk = (not _c.tCase.bPremade or nWorstSc <= 0.03) and (_c.tCase.nScale == nil or nMaxSc > 1.05)
-  FinishMPCase(_c.sPlaced == "true" and #tOrig > 0 and #tCopy == #tOrig and nWorst <= c_nRotTolCm and bScaleOk,
-    string.format("placed=%s premade=%s sentPremade=%d sent=%d applied=%s parts=%d copy=%d worstMissCm=%.1f meanMissCm=%.1f maxSc=%.2f scDiff=%.3f tol=%d t=%.1fs%s",
+  local bPlacePass = _c.sPlaced == "true" and #tOrig > 0 and #tCopy == #tOrig and nWorst <= c_nRotTolCm and bScaleOk
+  local sPlaceDetail = string.format("placed=%s premade=%s sentPremade=%d sent=%d applied=%s parts=%d copy=%d worstMissCm=%.1f meanMissCm=%.1f maxSc=%.2f scDiff=%.3f tol=%d t=%.1fs%s",
       tostring(_c.sPlaced), tostring(_c.nPremade), Stat("sent premade=(%d+)") - _c.nPre0, Stat("sent group=(%d+)") - _c.nSent0,
       tostring(bApplied), #tOrig, #tCopy, nWorst, nMean, nMaxSc, nWorstSc,
-      c_nRotTolCm, _c.nT, nWorstSc > 0.03 and sWorstPair or ""))
+      c_nRotTolCm, _c.nT, nWorstSc > 0.03 and sWorstPair or "")
+  if _c.tCase.bUndo and _c.tCase.bPremade and bPlacePass then
+    local x, y, z = _c.tAt.x / 100, _c.tAt.y / 100, _c.tAt.z / 100
+    _c.sPlaceDetail = sPlaceDetail
+    _c.nWalls0 = BoundaryNear(x, y, z, c_nPremadeWallR)
+    _c.nWallsM0 = BoundaryNear(x + c_nMirrorDxM, y, z, c_nPremadeWallR)
+    _c.nGroundPlaced = GridMaxDelta(_c.tGround0, GroundGrid(x, z))
+    _c.sPhase = "rot_undo"
+    ResetCaseClock(_c)
+    local bOk, sErr = RequestUndoRedo(true)
+    if not bOk then
+      _c.sUndoErr = tostring(sErr)
+    end
+    return
+  end
+  FinishMPCase(bPlacePass, sPlaceDetail)
 end
 
 -- mp_group_move (Item 1): the player's own aquarium group (synced whole, as mp_rotated_blueprint places it, yaw 0) is

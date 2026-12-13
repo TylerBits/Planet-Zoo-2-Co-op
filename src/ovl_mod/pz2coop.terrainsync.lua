@@ -122,6 +122,7 @@ local s = {
   nStatsSenderCoalesced = 0,
   nStatsPacketsSent = 0,
   nStatsPreSamples = 0,
+  tPremadeGround = nil, -- BLD-19: {ix0, ix1, iz0, iz1, tPre, nAt} ground sampled before a local premade commits
 }
 
 local Log = function(_s)
@@ -360,7 +361,8 @@ end
 
 -- Dabs 2.5 x the grid step, two passes: one pass of 1.5 x step refilled only 64 cm of a 95 cm pit, this leaves 1 cm
 -- (tools/eval_probes/terrain_undo_restore.lua, 2026-12-04).
-local BuildFlattenDabsFromGrid = function(_tGrid)
+-- _nPasses: 2 by default; a premade's deep cut (4.4 m live, mp_rotated_aviary_premade) needs 3.
+local BuildFlattenDabsFromGrid = function(_tGrid, _nPasses)
   local tDabs = {}
   local nSzCm = Cm(c_nUndoStepM * 2.5)
   for _, c in pairs(_tGrid) do
@@ -380,8 +382,10 @@ local BuildFlattenDabsFromGrid = function(_tGrid)
     end
   end
   local nOnePass = #tDabs
-  for i = 1, nOnePass do
-    table.insert(tDabs, tDabs[i])
+  for _ = 2, _nPasses or 2 do
+    for i = 1, nOnePass do
+      table.insert(tDabs, tDabs[i])
+    end
   end
   return tDabs
 end
@@ -390,7 +394,7 @@ local ReplayTerrainGrid = function(_tEntry, _bUndo)
   -- Undo flattens back to the sampled 2 m before-grid; redo replays the stroke's own dabs (TER-03: the after-grid
   -- flatten did not restore the edit 1:1).
   local tDabs = (not _bUndo and type(_tEntry.tDabs) == "table" and #_tEntry.tDabs > 0) and _tEntry.tDabs or
-    BuildFlattenDabsFromGrid(_bUndo and _tEntry.tBefore or _tEntry.tAfter)
+    BuildFlattenDabsFromGrid(_bUndo and _tEntry.tBefore or _tEntry.tAfter, _tEntry.nPasses)
   if #tDabs == 0 then
     return
   end
@@ -468,6 +472,81 @@ local JournalStamp = function(_nId, _x, _y, _z, _nHalf)
         {k = "terrain", op = _bUndo and "stampundo" or "stampredo", id = _nId, x = _x, y = _y, z = _z})
     end,
   })
+end
+
+-- BLD-19: the ground a local premade blueprint flattens joins that premade's undo step, so one Ctrl+Z restores
+-- it on both PCs (the premade travels whole as BuildSync k = "bp"; its terrain edit is not a brush stroke).
+-- shortcut: only the central 128 m of a larger premade box is sampled; upgrade if huge premades leave ground behind.
+local c_nPremadeHalfM = 64
+local c_nPremadeSettle = 0.5 -- s after the absorb window closes before the after-sample
+
+local SampleCells = function(_tCells)
+  local vt, nTerrainId, vDown = GetTerrainRayContext()
+  if vt == nil then
+    return nil
+  end
+  local tOut = {}
+  pcall(function()
+    for ix = _tCells.ix0, _tCells.ix1 do
+      for iz = _tCells.iz0, _tCells.iz1 do
+        local nDist = vt:RayCast(nTerrainId, Vector3:new(ix * c_nUndoStepM, 400, iz * c_nUndoStepM), vDown, 800)
+        if type(nDist) == "number" then
+          tOut[ix .. "," .. iz] = {ix = ix, iz = iz, h = 400 - nDist}
+        end
+      end
+    end
+  end)
+  return tOut
+end
+
+local FinalizePremadeGround = function()
+  local tWatch = s.tPremadeGround
+  s.tPremadeGround = nil
+  if tWatch == nil or BuildSync.JournalRegion == nil then
+    return
+  end
+  local tNow = SampleCells(tWatch) or {}
+  local tBefore, tAfter, tArea, nCells = {}, {}, nil, 0
+  local nPadCm = Cm(c_nUndoStepM * 2.5)
+  for sKey, c in pairs(tWatch.tPre) do
+    local a = tNow[sKey]
+    if a ~= nil and math.abs(a.h - c.h) >= 0.02 then
+      tBefore[sKey], tAfter[sKey] = c, a
+      nCells = nCells + 1
+      local x, z = Cm(c.ix * c_nUndoStepM), Cm(c.iz * c_nUndoStepM)
+      tArea = tArea or {x0 = x, x1 = x, z0 = z, z1 = z}
+      tArea.x0, tArea.x1 = math.min(tArea.x0, x - nPadCm), math.max(tArea.x1, x + nPadCm)
+      tArea.z0, tArea.z1 = math.min(tArea.z0, z - nPadCm), math.max(tArea.z1, z + nPadCm)
+    end
+  end
+  if tArea == nil then
+    return
+  end
+  local tEntry = {tArea = tArea, tBefore = tBefore, tAfter = tAfter, nPasses = 3}
+  tEntry.fnReplay = function(_bUndo) ReplayTerrainGrid(tEntry, _bUndo) end
+  if not BuildSync.JournalFollowUp(nil, tArea, tEntry.fnReplay) then
+    BuildSync.JournalRegion("terrain", tEntry)
+  end
+  Log("journaled premade ground: " .. nCells .. " cells for Ctrl+Z/Ctrl+Y")
+end
+
+local OnPremadeEvent = function(_sPhase, _tBoxCm)
+  if _sPhase ~= "before" or not s.bSending or type(_tBoxCm) ~= "table" then
+    return
+  end
+  FinalizePremadeGround() -- an earlier premade placed moments ago keeps its own capture
+  local cx, cz = (_tBoxCm.x0 + _tBoxCm.x1) / 200, (_tBoxCm.z0 + _tBoxCm.z1) / 200
+  local hx = math.min((_tBoxCm.x1 - _tBoxCm.x0) / 200, c_nPremadeHalfM)
+  local hz = math.min((_tBoxCm.z1 - _tBoxCm.z0) / 200, c_nPremadeHalfM)
+  local tCells = {
+    ix0 = math.floor((cx - hx) / c_nUndoStepM), ix1 = math.ceil((cx + hx) / c_nUndoStepM),
+    iz0 = math.floor((cz - hz) / c_nUndoStepM), iz1 = math.ceil((cz + hz) / c_nUndoStepM),
+  }
+  tCells.tPre = SampleCells(tCells)
+  s.tPremadeGround = tCells.tPre ~= nil and tCells or nil
+  if s.tPremadeGround ~= nil then
+    s.tPremadeGround.nAt = s.nClock
+  end
 end
 
 local RecordDab = function(_mode, _tDab)
@@ -1470,6 +1549,11 @@ TerrainSync.Install = function()
   if BuildSync.SetExternalBusyCheck ~= nil then
     BuildSync.SetExternalBusyCheck(IsLocalTerrainBusy)
   end
+  s.tPremadeGround = nil
+  if BuildSync.SetPremadeListener ~= nil then
+    BuildSync.SetPremadeListener(OnPremadeEvent, "terrain")
+    BuildSync.SetUndoFlushListener(function() FinalizePremadeGround() return false end, "terrain")
+  end
   s.bInstalled = true
   Log("installed")
 end
@@ -1480,6 +1564,11 @@ TerrainSync.Uninstall = function()
   if BuildSync.SetExternalBusyCheck ~= nil then
     BuildSync.SetExternalBusyCheck(nil)
   end
+  if BuildSync.SetPremadeListener ~= nil then
+    BuildSync.SetPremadeListener(nil, "terrain")
+    BuildSync.SetUndoFlushListener(nil, "terrain")
+  end
+  s.tPremadeGround = nil
   s.bInstalled = false
   s.tPendingDabs = {}
   s.tRemoteQueue = {}
@@ -1556,6 +1645,9 @@ TerrainSync.Update = function(_nDt, _bSending)
   end
   if bReleased and s.tStrokeArea ~= nil then
     FinalizeTerrainStroke()
+  end
+  if s.tPremadeGround ~= nil and not BuildSync.IsPremadeQuiet() and s.nClock - s.tPremadeGround.nAt >= c_nPremadeSettle then
+    FinalizePremadeGround()
   end
   PumpRemoteQueue()
 end

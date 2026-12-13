@@ -93,6 +93,8 @@ local s = {
   tPremadePathWatch = nil, -- local premade before-path state {r, bHasPathBefore, tPrev} for BLD-12 undo/redo
   tPremadePathBox = nil, -- accumulated path AABB (m) emitted by a local premade blueprint (BLD-12)
   nPremadePathLast = -1,
+  tPremadeFenceBox = nil, -- accumulated fence AABB (m) of a local premade habitat, journaled not sent (BLD-19)
+  nPremadeFenceLast = -1,
 }
 
 local Log = function(_s)
@@ -1097,6 +1099,14 @@ local ReplayFenceBlueprint = function(_tEntry, _bUndo)
   BuildSync.QueueRemote(function() Job_ApplyFence(sPath, tState.tData) end, sPath ~= nil, false, tArea)
 end
 
+-- A premade's walls join the premade's own undo step, so one Ctrl+Z removes the whole habitat (BLD-19).
+local JournalFence = function(_tEntry, _bPremade)
+  if not (_bPremade and _tEntry.fnReplay ~= nil and
+      BuildSync.JournalFollowUp(nil, _tEntry.tArea, _tEntry.fnReplay, _tEntry.tPinnedFiles)) then
+    BuildSync.JournalRegion("fence", _tEntry)
+  end
+end
+
 local CountChunks = function(_r)
   local _, tChunks = QueryPathChunks(_r)
   return #tChunks
@@ -1381,7 +1391,8 @@ local Pack = function(_tAll, _tFields)
 end
 
 -- _tGates (optional): gates the receiver places on the rebuilt walls, {f = {sPropName, nTop}, v = {vPos, vDir}}.
-SendFencePieces = function(_r, _tPosts, _tPanels, _tGates, _b, _bRepair)
+-- _bPremade: walls of an own premade blueprint (sent whole as k = "bp"): journaled for Ctrl+Z, never sent (BLD-19).
+SendFencePieces = function(_r, _tPosts, _tPanels, _tGates, _b, _bRepair, _bPremade)
   CollectConnected(_tPosts, _tPanels)
   local tData = {k = "fence", mode = "pieces", posts = Arr(), panels = Arr(), gates = _tGates}
   local tIndex, tPostPos, tBox = {}, {}, nil
@@ -1440,7 +1451,11 @@ SendFencePieces = function(_r, _tPosts, _tPanels, _tGates, _b, _bRepair)
       tEntry.fnReplay = function(_bUndo) ReplayFencePieces(tEntry, _bUndo) end
     end
     RememberHistory(s.tFenceHistory, r, {sMode = "pieces", tData = tData})
-    BuildSync.JournalRegion("fence", tEntry)
+    JournalFence(tEntry, _bPremade)
+  end
+  if _bPremade then
+    Log("journaled premade open fence " .. RegionText(r) .. ": " .. tData.n .. " pieces for Ctrl+Z/Ctrl+Y")
+    return
   end
   tData.b = _b
   tData.rp = _bRepair and 1 or nil
@@ -1451,7 +1466,7 @@ end
 
 local Job_SendFence
 -- _bRepair: not an edit of the player's own.
-Job_SendFence = function(_r, _nTry, _b, _bRepair)
+Job_SendFence = function(_r, _nTry, _b, _bRepair, _bPremade)
   BuildSync.Breadcrumb("fence region " .. RegionText(_r) .. ": query")
   local tWorldAPIs = api.world.GetWorldAPIs()
   local tPosts, tPanels, tHabitats, nHits = QueryFencePieces(_r)
@@ -1510,7 +1525,7 @@ Job_SendFence = function(_r, _nTry, _b, _bRepair)
   end
   if tGates ~= nil then
     Log("fence send: a habitat lists part of its ring, sending its walls as pieces with " .. #tGates .. " gates")
-    return SendFencePieces(_r, tPosts, tPanels, tGates, _b, _bRepair)
+    return SendFencePieces(_r, tPosts, tPanels, tGates, _b, _bRepair, _bPremade)
   end
   -- The whole habitat boundary is replaced, so the area grows to cover it.
   local r = BoxUnion(_r, tBox and Expand(tBox, c_nMarginM) or nil)
@@ -1539,14 +1554,14 @@ Job_SendFence = function(_r, _nTry, _b, _bRepair)
     if sFile == nil or tBox == nil then
       BuildSync.Count("fence send failed")
       Log("fence not sent (" .. (sFile == nil and "save failed" or "boundary has no box") .. ")")
-      BuildSync.RetrySend("fence", _nTry, function(_nNext) Job_SendFence(_r, _nNext, _b, _bRepair) end)
+      BuildSync.RetrySend("fence", _nTry, function(_nNext) Job_SendFence(_r, _nNext, _b, _bRepair, _bPremade) end)
       return
     end
     local c = Centre(tBox)
     tData.cx, tData.cy, tData.cz = c.x, c.y, c.z
     tData.by0 = Cm(tBox.y0)
   elseif nPieces > 0 then
-    return SendFencePieces(_r, tPosts, tPanels, nil, _b, _bRepair)
+    return SendFencePieces(_r, tPosts, tPanels, nil, _b, _bRepair, _bPremade)
   end
   BuildSync.Count("sent fence region")
   if not _bRepair then
@@ -1561,7 +1576,11 @@ Job_SendFence = function(_r, _nTry, _b, _bRepair)
       tEntry.fnReplay = function(_bUndo) ReplayFenceBlueprint(tEntry, _bUndo) end
     end
     RememberHistory(s.tFenceHistory, r, {sMode = "habitat", sFile = sFile, tData = tData})
-    BuildSync.JournalRegion("fence", tEntry)
+    JournalFence(tEntry, _bPremade)
+  end
+  if _bPremade then
+    Log("journaled premade fence " .. RegionText(r) .. ": " .. #tHabitatEntities .. " habitats for Ctrl+Z/Ctrl+Y")
+    return
   end
   tData.b = _b
   tData.rp = _bRepair and 1 or nil
@@ -2285,6 +2304,7 @@ RegionSync.ResetTransient = function()
   s.nLastPathDy = nil
   s.tPremadePathWatch = nil
   s.tPremadePathBox = nil
+  s.tPremadeFenceBox = nil
   s.nPremadePathLast = -1
 end
 
@@ -2513,6 +2533,10 @@ local OnSpatialChanged = function(_tMessages)
               s.tPremadePathBox = BoxUnion(s.tPremadePathBox, tBox)
               s.nPremadePathLast = s.nClock
             end
+            if not BuildSync.IsPremadeRemote() and nFenceBit ~= nil and HasFlag(nFlags, nFenceBit) then
+              s.tPremadeFenceBox = BoxUnion(s.tPremadeFenceBox, tBox)
+              s.nPremadeFenceLast = s.nClock
+            end
           elseif not IsRemoteChange(tBox) then
             if IsIgnored(tBox) or BuildSync.IsNearRecentRemote(tMessage.vAABBMin, tMessage.vAABBMax) then
               if nPathBit ~= nil and HasFlag(nFlags, nPathBit) and not IsIgnored(tBox, true) then
@@ -2612,6 +2636,7 @@ local OnPremadeEvent = function(_sPhase, _tBoxCm)
     local tPrev = bHas and FindPrevHistory(s.tPathHistory, r) or nil
     s.tPremadePathWatch = {r = r, bHasPathBefore = bHas, tPrev = tPrev}
     s.tPremadePathBox = nil
+    s.tPremadeFenceBox = nil
     s.nPremadePathLast = -1
   end
 end
@@ -2624,6 +2649,12 @@ local FlushPendingForUndo = function()
     s.tPremadePathWatch = nil
     s.nPremadePathLast = -1
     BuildSync.QueueJob(function() Job_JournalPremadePath(rPath, tWatch) end, true)
+    bFlushed = true
+  end
+  if s.tPremadeFenceBox ~= nil then
+    local rFence = Expand(s.tPremadeFenceBox, c_nMarginM)
+    s.tPremadeFenceBox = nil
+    BuildSync.QueueJob(function() Job_SendFence(rFence, nil, nil, false, true) end, true)
     bFlushed = true
   end
   if s.tAcc.path ~= nil then
@@ -2652,6 +2683,7 @@ RegionSync.Install = function()
   s.tFenceHistory = {}
   s.tPremadePathWatch = nil
   s.tPremadePathBox = nil
+  s.tPremadeFenceBox = nil
   s.nPremadePathLast = -1
   s.bSettled = false
   s.nStartedAt = s.nClock
@@ -2740,6 +2772,7 @@ RegionSync.Update = function(_nDeltaTime, _bSending)
       s.bSettled = false
     end
     s.tPremadePathBox = nil
+    s.tPremadeFenceBox = nil
     s.tPremadePathWatch = nil
     return
   end
@@ -2749,6 +2782,11 @@ RegionSync.Update = function(_nDeltaTime, _bSending)
     s.tPremadePathWatch = nil
     s.nPremadePathLast = -1
     BuildSync.QueueJob(function() Job_JournalPremadePath(rPath, tWatch) end, true)
+  end
+  if s.tPremadeFenceBox ~= nil and s.nClock - s.nPremadeFenceLast >= c_nQuiet and not BuildSync.IsPremadeQuiet() then
+    local rFence = Expand(s.tPremadeFenceBox, c_nMarginM)
+    s.tPremadeFenceBox = nil
+    BuildSync.QueueJob(function() Job_SendFence(rFence, nil, nil, false, true) end, true)
   end
   if next(s.tAcc) == nil then
     s.bSettled = false

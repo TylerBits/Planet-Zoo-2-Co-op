@@ -487,7 +487,7 @@ window.STATUS={
      "backlog": false,
      "jobs": [
       "Undo can be a bit laggy",
-      "Fix: when your friend undoes a whole habitat, the ground, walls and water stay"
+      "Check on two PCs that undoing a whole habitat also removes its walls and water and restores the ground (fix is in)"
      ]
     },
     {

@@ -254,6 +254,16 @@ lakes[120] = {fill = vec(40.0, 2.0, 10.0), props = lakes[1].props}
 fireLakeUpdate()
 tick(50)
 assert(#packets == nPk and has("lakes of a premade blueprint learned, not sent"), "premade lake was sent:\n" .. dump())
+-- BLD-19: the own premade's water joins its undo step: Ctrl+Z removes it on both PCs, Ctrl+Y adds it back
+assert(BuildSync.HandleUndoRedo(true) == true, "BLD-19: undo not handled")
+tick(10)
+assert(#packets == nPk + 1 and packets[#packets].d.op == "remove" and packets[#packets].d.x == 4000,
+  "BLD-19: Ctrl+Z did not remove the premade's water:\n" .. dump())
+assert(BuildSync.HandleUndoRedo(false) == true, "BLD-19: redo not handled")
+tick(10)
+assert(#packets == nPk + 2 and packets[#packets].d.op == "add" and packets[#packets].d.x == 4000,
+  "BLD-19: Ctrl+Y did not add the premade's water back:\n" .. dump())
+nPk = #packets
 lakes[121] = {fill = vec(120.0, 2.0, 10.0), props = lakes[1].props}
 fireLakeUpdate()
 tick(10)
