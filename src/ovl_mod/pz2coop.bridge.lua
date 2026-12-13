@@ -1202,6 +1202,7 @@ local DefaultPrefs = function()
     default_privacy = "friends",
     default_role = "friends_builder",
     speed_control = "builders",
+    sky_control = "builders",
   }
 end
 
@@ -1404,6 +1405,7 @@ local TrackSession = function(_tEvent)
     if type(_tEvent.default_privacy) == "string" then p.default_privacy = _tEvent.default_privacy end
     if type(_tEvent.default_role) == "string" then p.default_role = _tEvent.default_role end
     if type(_tEvent.speed_control) == "string" then p.speed_control = _tEvent.speed_control end
+    if type(_tEvent.sky_control) == "string" then p.sky_control = _tEvent.sky_control end
   elseif sEvent == "update" then
     -- Newest released version from latest.json (version.dll update_check.cpp); "" = check failed.
     tSession.sLatestVersion = type(_tEvent.latest) == "string" and _tEvent.latest or ""
@@ -1624,11 +1626,14 @@ local IsAllowedFromSender = function(_tMsg)
   end
   local tPlayer = s.tPlayers and s.tPlayers[nSender]
   if tPlayer ~= nil and tPlayer.sRole == "viewer" then
-    local bAllowViewerSpeed = Session().tPrefs ~= nil and Session().tPrefs.speed_control == "everyone"
+    local tPrefs = Session().tPrefs or {}
+    local bAllowViewerSpeed = tPrefs.speed_control == "everyone"
+    local bAllowViewerSky = tPrefs.sky_control == "everyone"
     return _tMsg.nType == c_nHandshakeHello or _tMsg.nType == c_nCursor or
       (_tMsg.nType == c_nPresenceAvatar and (d.k == nil or c_tViewerKinds[d.k] == true or
         (d.k == "session" and (d.op == "repair" or d.op == "unsent" or d.op == "drift" or d.op == "viewer_edit" or
-          d.op == "guest_ready" or d.op == "resync_request" or (bAllowViewerSpeed and (d.op == "speed" or d.op == "tod" or d.op == "sky"))))))
+          d.op == "guest_ready" or d.op == "resync_request" or (bAllowViewerSpeed and d.op == "speed") or
+          (bAllowViewerSky and (d.op == "tod" or d.op == "sky"))))))
   end
   return true
 end

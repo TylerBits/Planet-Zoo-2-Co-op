@@ -188,6 +188,7 @@ local c_tEnumOptions = {
   default_privacy = {friends = true, public = true},
   default_role = {friends_builder = true, all_builder = true, all_viewer = true},
   speed_control = {everyone = true, builders = true, host = true},
+  sky_control = {everyone = true, builders = true, host = true},
 }
 local c_tBoolOptions = {
   veh_free_roam = true,

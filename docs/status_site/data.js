@@ -613,7 +613,7 @@ window.STATUS={
      "solo": false,
      "backlog": false,
      "jobs": [
-      "Friends see the host's weather and season; the host and builders can change them, guests can't (not yet tried between two PCs)"
+      "Friends see the host's weather and season; the host and builders can change them, guests can't unless the host allows it in Settings (not yet tried between two PCs)"
      ]
     },
     {

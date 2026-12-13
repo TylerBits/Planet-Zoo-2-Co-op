@@ -333,7 +333,7 @@ assert.equal(hostLeaveWarning(JSON.stringify({ role: 'client', players: [{ me: t
         }
         return out;
     };
-    const hostOnly = ['veh_speed', 'walk_speed', 'step_height', 'default_privacy', 'default_role', 'speed_control', 'host_hide_tags'];
+    const hostOnly = ['veh_speed', 'walk_speed', 'step_height', 'default_privacy', 'default_role', 'speed_control', 'sky_control', 'host_hide_tags'];
     const asClient = keys(new Menu().renderSettings({ role: 'client' }));
     const asHost = keys(new Menu().renderSettings({ role: 'host' }));
     const asSolo = keys(new Menu().renderSettings({ role: 'none' }));
