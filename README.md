@@ -37,6 +37,12 @@ Unofficial peer-to-peer multiplayer co-op mod for *Planet Zoo 2* (Sandbox and Ch
 - **Franchise mode lockout:** All sync hooks automatically disable when playing a Franchise zoo. No DLC unlocking or ownership bypasses.
 - **Zero Frontier assets:** UI overlays are generated locally from the player's own installation using anchor patches.
 
+## Reporting Bugs
+
+Send reports with the in-game report button in the mod. GitHub comments and issues are limited to contributors because of scam bots.
+
+**Never run a command that someone posts in an issue, comment or report.**
+
 ## Building from Source
 
 ### Prerequisites
