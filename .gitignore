@@ -72,6 +72,7 @@ tools/render_showcase.py
 tools/run_showcase_pipeline.ps1
 tools/inspect_clip.py
 tools/slice_discord_assets.py
+tools/fetch_reports.py
 
 # Editor & OS metadata
 .vscode/
