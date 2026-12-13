@@ -52,7 +52,7 @@ Single source of truth for feature verification status (auto-published to `docs/
 | Fences & habitat walls (`0x22 k="fence"`, open walls, Null barriers + session habitats) | Live 2-PC / Partial | **90%** | Habitat sync & `BLD-16` Null barriers verified 2-PC (v0.6.3); vehicles collide with path fences 2-PC; `PHY-01` on-foot fence collision open |
 | Premade game-DB blueprints sent whole (`0x20 k="bp"`) — incl. rotated habitats, aviaries & uniform scaling | Live 2-PC | **97%** | `BLD-10`/`BLD-11` verified 2-PC; `BLD-09` scale & `BLD-13` DLC guard pending 2-PC |
 | Recent building speed & fidelity upgrades (`k="pb"` batching, `k="gmove"` transform move, loose-part flexicolours `fc`, pre-commit OBB shift, lazy group snapshots, gated breadcrumb stalls, `tLive` fast scan) | Live Solo | **88%** | `PERF-02` (64/20 KB wire, 256-part commit) solo-verified; needs 2-PC |
-| Per-player Undo / Redo (`Ctrl+Z`/`Ctrl+Y`) — groups, loose parts, paths, scenery-set paths, water, fences, terrain, slot pinning & partner-edit conflict blocking | Live 2-PC / Partial | **72%** | Undo works 2-PC (some lag; Guest lake undo OK); open bugs: Guest undo of a full habitat (`BLD-19`), path gaps (`BLD-17`); `TER-03` redo terrain fixed Live Solo (redo replays the stroke's own dabs; `mp_terrain_redo` 1/3 cm, was 10 cm), needs 2-PC; `TER-01` deferred |
+| Per-player Undo / Redo (`Ctrl+Z`/`Ctrl+Y`) — groups, loose parts, paths, scenery-set paths, water, fences, terrain, slot pinning & partner-edit conflict blocking | Live 2-PC / Partial | **72%** | Undo works 2-PC (some lag; Guest lake undo OK); open bugs: Guest undo of a full habitat (`BLD-19`), path gaps (`BLD-17`); `TER-03` redo terrain fixed Live Solo (redo replays the stroke's own dabs; `mp_terrain_redo` 1/3 cm, was 10 cm), needs 2-PC; `TER-01` shape-stamp Undo / Redo sent to the friend (their game's own undo), Live Solo (`mp_terrain_stamp_undo` 0 cm); height stamps not run live; needs 2-PC |
 | Live partner build-intent ghost ring & `[Tool]` label (`0x13 k="bintent"`) | Offline Only | **65%** | Coded & unit-tested; NOT verified in game |
 | Dynamic physics / enrichment object sync (`IMP-01`) | Live Solo / Partial | **70%** | `physics_sync` solo PASS; open bugs: Guest cannot hit toys (`PHY-02`), Guest Career join crash during re-seat (`CAR-02`, fixed solo: no re-seat for 15 s after load or on a body under 10 s old; needs 2-PC retest) |
 
@@ -192,7 +192,8 @@ Indented lines are problems or extra jobs still open. Ticks made on the site are
   - Fix: redo sometimes leaves gaps in paths
 - [2] Redo for ground shaping
   - Check on two PCs that redo now restores the ground exactly (fix is in)
-- [-b] Undo for ground stamps
+- [1] Undo for ground stamps
+  - Check on two PCs that Ctrl+Z and Ctrl+Y on a stamp change both zoos
 - [0] Seeing where your friend is about to build
 - [1] Toys and other moving objects in habitats
   - Fix: your friend cannot knock toys around in your zoo

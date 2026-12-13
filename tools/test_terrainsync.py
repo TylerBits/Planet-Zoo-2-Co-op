@@ -229,6 +229,37 @@ assert(count("CreateTerrainShapeStamp") == 1 and count("CommitPreview") == 1,
   "remote shape stamp did not apply:\n" .. dump())
 assert(math.abs(lastCall("StampSetTransform").args[1] - 90.0) < 0.01, "shape stamp ox shift wrong")
 
+-- TER-01 author: Ctrl+Z / Ctrl+Y on an own stamp runs the game's undo here and tells the friend which stamp.
+assert(math.type(sp.d.id) == "integer", "stamp packet carries no id")
+local tHist, tUndone, nUndos, nRedos, nClears = {}, {}, 0, 0, 0
+api.undo.Checkpoint = function(t) table.insert(tHist, t) tUndone = {} end
+api.undo.Undo = function() nUndos = nUndos + 1 table.insert(tUndone, table.remove(tHist)) return {} end
+api.undo.Redo = function() nRedos = nRedos + 1 table.insert(tHist, table.remove(tUndone)) return {} end
+api.undo.GetCheckpointData = function() return tHist[#tHist] end
+api.undo.GetUndoneCheckpointData = function() return tUndone[#tUndone] end
+api.undo.ClearHistory = function() nClears = nClears + 1 tHist, tUndone = {}, {} end
+api.undo.CanUndo = function() return #tHist > 0 end
+api.undo.CanRedo = function() return #tUndone > 0 end
+
+-- TER-01 friend: the mirrored stamp stays in the history, tagged, and only that exact stamp is undone / redone.
+tick(25)
+local tStamp = {k = "terrain", op = "shapestamp", shape = "cube", id = 7,
+  x = 3000, y = 200, z = 3000, yaw = 0, pitch = 0, roll = 0, sx = 400, sy = 400, sz = 400, fill = 1, ang = 0}
+assert(TerrainSync.OnPacket({nType = 0x23, nSender = 1, tData = tStamp}) == true)
+tick(15)
+assert(#tHist == 1 and tHist[1].sStamp == "1:7" and nClears == 0,
+  "TER-01: remote stamp not left tagged in the undo history:\n" .. dump())
+local Feed = function(op, id)
+  TerrainSync.OnPacket({nType = 0x23, nSender = 1, tData = {k = "terrain", op = op, id = id, x = 3000, y = 200, z = 3000}})
+  tick(15)
+end
+Feed("stampundo", 7)
+assert(nUndos == 1 and #tHist == 0, "TER-01: friend's stamp undo not applied:\n" .. dump())
+Feed("stampredo", 7)
+assert(nRedos == 1 and #tHist == 1, "TER-01: friend's stamp redo not applied:\n" .. dump())
+Feed("stampundo", 8)
+assert(nUndos == 1, "TER-01: undid something other than the named stamp")
+
 -- 6) Terrain brush stroke undo: pre-stroke RayCast heights are captured and replayed as flatten dabs on Ctrl+Z
 local nGroundHeight = 2.0
 tWorldAPIs.CameraModeManager = {GetVoxelTerrainID = function() return 1 end}

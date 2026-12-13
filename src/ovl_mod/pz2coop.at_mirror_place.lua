@@ -52,6 +52,8 @@ local c_tMPCases = {
   {sName = "mp_aquarium_persist", sKind = "aq", nLagMs = 350, bPersist = true, nSpot = -2},
   -- G2: the player's brush stroke (a 1 m pit) mirrored, then Ctrl+Z; records mp_terrain_outline as well.
   {sName = "mp_terrain_undo", sKind = "terrain", nSpot = -3},
+  -- TER-01: undo / redo of a shape stamp, as the friend (packets fed in) and as the player (packets sent).
+  {sName = "mp_terrain_stamp_undo", sKind = "tstamp", nSpot = -8, nDxM = -110},
   -- P0 #2: a group delete takes the group of the sender's size, not the nearest centre (StepGroupDeleteCase).
   {sName = "mp_aquarium_delete_exact", sKind = "gdel", nSpot = -4},
   -- P1-B bug 3: a staff gate (aquariumentrance) added to an acrylic aquarium ring both players already have.
@@ -686,6 +688,100 @@ local StepTerrainCase = function(_c)
   if not bOk then
     _c.sRedoErr = "redo: " .. tostring(sErr)
   end
+end
+
+-- ---- TER-01 shape stamp undo / redo (mp_terrain_stamp_undo) -------------------------------------------------
+-- One game's history cannot hold both ends of a loopback stamp, so the two roles run one after the other: the friend's
+-- stamp, undo and redo packets are fed to TerrainSync; then the player's own stamp is journaled by the stamp mode's
+-- hook and Ctrl+Z / Ctrl+Y must change this ground and send the matching packets.
+local RunStampUndo = function(_c)
+  local TerrainSync = require("PZ2Coop.TerrainSync")
+  local Vector3 = require("Vector3")
+  local Wait = function()
+    local nT0 = _c.nT
+    while _c.nT - nT0 < 3 or (not TerrainSync.IsIdle() and _c.nT - nT0 < 12) do
+      coroutine.yield()
+    end
+  end
+  local x, y, z = math.floor(_c.x * 100 + 0.5), math.floor(_c.y * 100 + 0.5), math.floor(_c.z * 100 + 0.5)
+  local t0 = GroundGrid(_c.x, _c.z)
+  local Off = function(_tGrid)
+    return GridMaxDelta(_tGrid, GroundGrid(_c.x, _c.z))
+  end
+  local Feed = function(_tData)
+    _tData.k, _tData.x, _tData.y, _tData.z, _tData.id = "terrain", x, y, z, 1
+    TerrainSync.OnPacket({nType = 0x23, nSender = 9, tData = _tData})
+    Wait()
+  end
+
+  Feed({op = "shapestamp", shape = "cube", sx = 600, sy = 400, sz = 600, fill = 1, ang = 0, yaw = 0, pitch = 0, roll = 0})
+  local tStamped = GroundGrid(_c.x, _c.z)
+  local nEdit = Off(t0)
+  Feed({op = "stampundo"})
+  local nFriendUndo = Off(t0)
+  Feed({op = "stampredo"})
+  local nFriendRedo = Off(tStamped)
+  Feed({op = "stampundo"})
+
+  local bDone = false
+  require("PZ2Coop.BuildSync").QueueJob(function()
+    local undo = api.undo
+    local clh = api.world.GetWorldAPIs().editors:CreateUndoOperationsHierarchy()
+    local oMove = clh:CreateTerrainShapeStamp("cube", Vector3:new(6, 4, 6), true, 0)
+    oMove:SetTransform(require("TransformQ").FromOrPos(
+      require("Quaternion").FromYawPitchRoll(Vector3:new(0, 0, 0)), Vector3:new(_c.x, _c.y, _c.z)), {})
+    local busyToken, previewToken = undo.PreviewChangeList(clh:GetFullUndoChangeList())
+    while not undo.IsOperationComplete(busyToken) or undo.CanCommitPreview(previewToken) == nil do
+      coroutine.yield()
+    end
+    local waitToken = undo.CommitPreview(previewToken)
+    while not undo.IsOperationComplete(waitToken) do
+      coroutine.yield()
+    end
+    undo.Checkpoint({sMode = "Terrain"})
+    bDone = true
+  end)
+  Wait()
+  local tSent = {}
+  local fnSend = Bridge.SendOwnEdit
+  Bridge.SendOwnEdit = function(_, _, _tData)
+    table.insert(tSent, _tData.op)
+  end
+  -- The second GetX is the vanilla method's (after the hook's own): it stops there, before its telemetry send.
+  local nReads = 0
+  local tFake = {
+    sShapeType = "cube",
+    bFill = true,
+    nWedgeAngle = 0,
+    vSize = {
+      GetX = function()
+        nReads = nReads + 1
+        global.assert(nReads == 1, "stop before vanilla")
+        return 6
+      end,
+      GetY = function() return 4 end,
+      GetZ = function() return 6 end,
+    },
+    lastCommittedTransform = require("TransformQ").FromOrPos(
+      require("Quaternion").FromYawPitchRoll(Vector3:new(0, 0, 0)), Vector3:new(_c.x, _c.y, _c.z)),
+  }
+  pcall(require("Editors.Terrain.TerrainShapeStampMode").FeaturePlaced, tFake)
+  local nOwnEdit = Off(t0)
+  local tOwn = GroundGrid(_c.x, _c.z)
+  local bUndo, sUndo = RequestUndoRedo(true)
+  Wait()
+  local nOwnUndo = Off(t0)
+  local bRedo, sRedo = RequestUndoRedo(false)
+  Wait()
+  local nOwnRedo = Off(tOwn)
+  Bridge.SendOwnEdit = fnSend
+  local sSent = table.concat(tSent, ",")
+  local bPass = bDone and bUndo and bRedo and nEdit >= c_nTerrainEditMinCm and nOwnEdit >= c_nTerrainEditMinCm and
+    math.max(nFriendUndo, nFriendRedo, nOwnUndo, nOwnRedo) <= c_nGroundTolCm and
+    sSent == "shapestamp,stampundo,stampredo"
+  FinishMPCase(bPass, string.format("friend edit=%d undoLeft=%d redoOff=%d own edit=%d undoLeft=%d redoOff=%d " ..
+    "tol=%d sent=%s err=%s", nEdit, nFriendUndo, nFriendRedo, nOwnEdit, nOwnUndo, nOwnRedo, c_nGroundTolCm, sSent,
+    tostring((not bUndo and sUndo) or (not bRedo and sRedo) or nil)))
 end
 
 -- ---- PERF-03 terrain burst coalescing benchmark (mp_terrain_burst_perf) -----------------------------------
@@ -1959,6 +2055,13 @@ local StepMPCase = function()
       StartTerrainCase(c)
       return
     end
+    if tCase.sKind == "tstamp" then
+      Bridge.SetLoopback(true)
+      ResetCaseClock(c)
+      c.fnStamp = coroutine.wrap(RunStampUndo)
+      c.sPhase = "tstamp"
+      return
+    end
     if tCase.sKind == "terrain_perf" then
       StartTerrainPerfCase(c)
       return
@@ -2113,6 +2216,10 @@ local StepMPCase = function()
   end
   if tCase.sKind == "terrain" then
     StepTerrainCase(c)
+    return
+  end
+  if tCase.sKind == "tstamp" then
+    c.fnStamp(c)
     return
   end
   if tCase.sKind == "terrain_perf" then

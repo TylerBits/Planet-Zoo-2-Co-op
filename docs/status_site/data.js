@@ -510,10 +510,12 @@ window.STATUS={
     },
     {
      "feature": "Undo for ground stamps",
-     "level": 0,
+     "level": 2,
      "solo": false,
-     "backlog": true,
-     "jobs": []
+     "backlog": false,
+     "jobs": [
+      "Check on two PCs that Ctrl+Z and Ctrl+Y on a stamp change both zoos"
+     ]
     },
     {
      "feature": "Seeing where your friend is about to build",
