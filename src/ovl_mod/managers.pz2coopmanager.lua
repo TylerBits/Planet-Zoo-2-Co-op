@@ -1575,19 +1575,16 @@ PZ2CoopManager._OnSessionPacket = function(self, _tData, _nSender)
     return
   end
   if sOp == "speed" or sOp == "tod" or sOp == "sky" then
-    -- Guest -> host request (honours host's speed_control setting: builders / everyone / host).
+    -- Guest -> host request (host's speed_control, or sky_control for time/weather).
     if Bridge.GetRole() ~= "host" then
       return
     end
     local tPrefs = Bridge.GetPrefs and Bridge.GetPrefs()
-    local sSpeedControl = tPrefs and tPrefs.speed_control or "builders"
-    if sOp == "sky" then
-      sSpeedControl = "builders" -- seasons/weather: Host and Builders only, whatever the speed setting says
-    end
-    if sSpeedControl == "host" and (_nSender or 0) > 0 then
+    local sControl = tPrefs and tPrefs[sOp == "speed" and "speed_control" or "sky_control"] or "builders"
+    if sControl == "host" and (_nSender or 0) > 0 then
       return
     end
-    if sSpeedControl == "builders" and (_nSender or 0) > 0 then
+    if sControl == "builders" and (_nSender or 0) > 0 then
       local tPlayers = Bridge.GetPlayers and Bridge.GetPlayers()
       local tSender = tPlayers and tPlayers[_nSender]
       if tSender ~= nil and tSender.sRole == "viewer" then

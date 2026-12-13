@@ -738,14 +738,15 @@ def main() -> int:
     assert hs["wxOverride"] is None and hs["seasonOverride"] is None, "SIM-04: host kept the friend's override"
     assert guest.globals().state["wxOverride"] == 6, "SIM-04: guest did not return to host weather"
 
-    # SIM-04 permission: Builders may change the season whatever the speed setting; guests (viewers) never
-    for role, speed, allowed in (("builder", "host", True), ("viewer", "everyone", False)):
-        host.execute(f'__PZ2CoopBridgeState.tPlayers[1].sRole = "{role}"; '
-                     f'Bridge.GetPrefs().speed_control = "{speed}"; state.seasonOverride = nil')
+    # SIM-04/05 permission: sky_control alone decides time + weather; speed_control has no say
+    for role, sky, allowed in (("builder", "builders", True), ("viewer", "builders", False),
+                               ("builder", "host", False), ("viewer", "everyone", True)):
+        host.execute(f'__PZ2CoopBridgeState.tPlayers[1].sRole = "{role}"; Bridge.GetPrefs().sky_control = "{sky}"; '
+                     'Bridge.GetPrefs().speed_control = "everyone"; state.seasonOverride = nil')
         host.execute('mgr:_OnSessionPacket({k = "session", op = "sky", season = 1.5}, 1)')
-        assert (host.globals().state["seasonOverride"] is not None) == allowed, f"SIM-04: {role} season permission"
-    host.execute('__PZ2CoopBridgeState.tPlayers[1].sRole = "builder"; '
-                 'Bridge.GetPrefs().speed_control = "builders"')
+        assert (host.globals().state["seasonOverride"] is not None) == allowed, f"SIM-04: {role}/{sky} season permission"
+    host.execute('__PZ2CoopBridgeState.tPlayers[1].sRole = "builder"; state.seasonOverride = nil; '
+                 'Bridge.GetPrefs().speed_control = "builders"; Bridge.GetPrefs().sky_control = "builders"')
     pump_wire(host, guest, rounds=40)
 
     # Staff uniform colour changed on one PC shows on the other, without echoing back
