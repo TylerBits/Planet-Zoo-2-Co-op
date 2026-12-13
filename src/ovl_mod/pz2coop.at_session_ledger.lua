@@ -117,6 +117,23 @@ Plan.Register = function(ctx)
     Record("sl_friend_tod_request", bFriend and nFH == 21 and nFM == 0 and bFriendCleared and bHooked and bPanel,
       string.format("overridden=%s apparent=%s:%s cleared=%s hook=%s panelCall=%s", tostring(bFriend), tostring(nFH),
         tostring(nFM), tostring(bFriendCleared), tostring(bHooked), tostring(bPanel)))
+    -- SIM-04: override, read back and clear through the retail weather/season API, and the panel hooks.
+    local weather = api.world.GetWorldAPIs().weather
+    local nNatural, nNaturalSeason = m:_ReadSky()
+    m:_ApplySky(weather.WeatherType_Rain, 2.5)
+    local bWx = weather:IsWeatherOverriden()
+    local bMonth = park:IsApparentTimeOfMonthOverridden()
+    local _, nSeason = m:_ReadSky()
+    m:_ClearHostOverrides()
+    local bSkyCleared = not weather:IsWeatherOverriden() and not park:IsApparentTimeOfMonthOverridden()
+    local HUDClass = global.require("Windows.MainHUD")
+    local bSkyHooked = HUDClass.__PZ2CoopHook_SetWeatherOverride and HUDClass.__PZ2CoopHook_ClearWeatherOverride and
+      HUDClass.__PZ2CoopHook_UpdateApparentSeasonOverride
+    Record("sl_sky", nNatural ~= nil and nNaturalSeason ~= nil and bWx and bMonth and
+      math.abs((nSeason or -1) - 2.5) < 0.1 and bSkyCleared and bSkyHooked == true,
+      string.format("natural=%s/%s overridden=%s/%s season=%s cleared=%s hooks=%s", tostring(nNatural),
+        tostring(nNaturalSeason), tostring(bWx), tostring(bMonth), tostring(nSeason), tostring(bSkyCleared),
+        tostring(bSkyHooked)))
     SetStage("sl_rep")
   end
 

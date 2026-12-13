@@ -65,7 +65,8 @@ Single source of truth for feature verification status (auto-published to `docs/
 | Career mode objective & cutscene sync (`pz2coop.careersync.lua`, `CAR-01`) | Live 2-PC / Partial | **85%** | `CAR-01` join verified 2-PC; `CAR-02` Career join crash fixed solo, needs 2-PC retest; monitor `ANI-05` |
 | Pause & game speed sync (both directions, host authoritative) (`SIM-02`) | Live 2-PC | **95%** | Verified 2-PC (both Host and Builder pause/speed work) |
 | Park Reputation overlay (`SIM-03`) | Live Solo / Offline | **80%** | Host overlay live; guest side offline only, needs 2-PC |
-| Apparent Time-of-Day lighting & weather sync (`SIM-01`, `SIM-04`, `SIM-05`) | Live 2-PC / Partial | **65%** | Host time change verified 2-PC (v0.6.3); Builder time (`SIM-05`) goes to the host, Live Solo `sl_friend_tod_request` PASS, needs 2-PC; open bug: weather (`SIM-04`) |
+| Staff uniform colours, per job and per staff member (`NPC-05`) | Offline Only | **50%** | Offline covers the job colour only; needs live `as_uniform_colour` and 2-PC. Guest clothes cannot be set (no game API) |
+| Apparent Time-of-Day lighting & weather sync (`SIM-01`, `SIM-04`, `SIM-05`) | Live 2-PC / Partial (weather/season: Live Solo) | **65%** | Host time change verified 2-PC (v0.6.3); Builder time (`SIM-05`) goes to the host, Live Solo `sl_friend_tod_request` PASS, needs 2-PC; weather and season sync (`SIM-04`) Live Solo `sl_sky` PASS, Host and Builders only (guests never), needs 2-PC; guest winter outfits not synced |
 | Research tier unlocks (`0x30`, `pz2coop.researchsync.lua`) | Offline Only | **70%** | Offline only; needs live & 2-PC verification |
 | Park open/closed & guest spawner open toggles (`0x30`, `pz2coop.opensync.lua`) | Live Solo | **80%** | `coop_ui` & `mirror_place` solo PASS; needs 2-PC |
 | Conservation Credits overwrite | Blocked / Planned | **0%** | No engine setter exists (`tWorldAPIs.money` has `ModifyCash` only) |
@@ -208,7 +209,10 @@ Indented lines are problems or extra jobs still open. Ticks made on the site are
 - [0] Park reputation display for friends
 - [2] Time of day lighting
   - Fixed, not yet tried on two computers: a friend with building rights can change the time of day
+- [-] Staff uniform colours
+  - Built, not yet tried in the game. Visitor clothes cannot be matched
 - [-] Weather and seasons
+  - Friends see the host's weather and season; the host and builders can change them, guests can't (not yet tried between two PCs)
 - [0] Research unlocks
 - [1] Opening and closing the park
 - [1] Opening and closing entrances

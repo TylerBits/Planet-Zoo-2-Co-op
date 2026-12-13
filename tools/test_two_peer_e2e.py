@@ -129,7 +129,21 @@ local tWorldAPIs = {
     GetApparentTimeOfDay = function()
       local nMin = math.floor((state.todOverride or 0) * 1440 + 0.5)
       return nMin // 60, nMin % 60
+    end,
+    OverrideApparentTimeOfMonthFromYearProp = function(_, bOn, nProp) state.seasonOverride = bOn and nProp * 4 or nil end,
+    OverrideApparentTimeOfMonth = function(_, bOn) if not bOn then state.seasonOverride = nil end end,
+    IsApparentTimeOfMonthOverridden = function() return state.seasonOverride ~= nil end,
+    GetApparentTimeOfMonth = function()
+      local n = state.seasonOverride or state.season or 0
+      return {Season = function() return math.floor(n) end, SeasonProp = function() return n - math.floor(n) end}
     end},
+  weather = {
+    WeatherType_TemperateSun = 2, WeatherType_Rain = 6, WeatherType_Snow = 8,
+    SetWeatherOverride = function(_, nType) state.wxOverride = nType end,
+    ClearWeatherOverride = function() state.wxOverride = nil end,
+    IsWeatherOverriden = function() return state.wxOverride ~= nil end,
+    GetCurrentWeatherTypeForUI = function() return state.wxOverride or state.wxNatural or 2 end,
+  },
   wildterritory = {IsWildTerritoryCreationEnabled = function() return state.isWildArea == true end},
   exhibits = {
     AddAnimalToExhibit = function(_, exId, sp, bMale)
@@ -242,6 +256,9 @@ local tWorldAPIs = {
     GetStaffMemberType = function(_, id) return state.staff[id] and state.staff[id].type end,
     SetStaffMemberSuspended = function(_, id, b) call("SetStaffMemberSuspended", id, b) end,
     IncreasePriorityOfNearestApplicableJobInRange = function() end,
+    FlexiColourStaffType_Keeper = 1,
+    GetFlexiColourForStaffType = function() return {Shirt = {{vColour = state.keeperShirt or vec(0, 0, 0)}}} end,
+    SetFlexiColourForStaffType = function(_, _, _, v) state.keeperShirt = v call("SetUniform") end,
     FireStaffMember = function(_, id)
       state.staff[id] = nil
       call("FireStaffMember", id)
@@ -701,6 +718,42 @@ def main() -> int:
     assert host.globals().state["todOverride"] is None, "SIM-05: host kept the override after the friend cleared it"
     prop = guest.globals().state["todOverride"]
     assert prop is not None and abs(prop * 24 - 14.5) < 0.05, f"SIM-05: guest did not return to host time: {prop}"
+
+    # SIM-04: guest follows the host's weather + season; a friend's panel change goes through the host
+    host.globals().state["wxNatural"] = 6
+    host.globals().state["season"] = 2.5
+    pump_wire(host, guest, rounds=40)
+    gs = guest.globals().state
+    assert gs["wxOverride"] == 6 and abs(gs["seasonOverride"] - 2.5) < 0.01, f"SIM-04: guest sky {gs['wxOverride']} {gs['seasonOverride']}"
+    guest_mgr._OnLocalSkyChange(guest_mgr, "wx", 8)
+    guest_mgr._OnLocalSkyChange(guest_mgr, "season", 3.0)
+    pump_wire(host, guest, rounds=40)
+    for peer, name in ((host, "host"), (guest, "guest")):
+        st = peer.globals().state
+        assert st["wxOverride"] == 8 and abs(st["seasonOverride"] - 3.0) < 0.01, f"SIM-04: {name} sky {st['wxOverride']}"
+    guest_mgr._OnLocalSkyChange(guest_mgr, "wx", False)
+    guest_mgr._OnLocalSkyChange(guest_mgr, "season", False)
+    pump_wire(host, guest, rounds=40)
+    hs = host.globals().state
+    assert hs["wxOverride"] is None and hs["seasonOverride"] is None, "SIM-04: host kept the friend's override"
+    assert guest.globals().state["wxOverride"] == 6, "SIM-04: guest did not return to host weather"
+
+    # SIM-04 permission: Builders may change the season whatever the speed setting; guests (viewers) never
+    for role, speed, allowed in (("builder", "host", True), ("viewer", "everyone", False)):
+        host.execute(f'__PZ2CoopBridgeState.tPlayers[1].sRole = "{role}"; '
+                     f'Bridge.GetPrefs().speed_control = "{speed}"; state.seasonOverride = nil')
+        host.execute('mgr:_OnSessionPacket({k = "session", op = "sky", season = 1.5}, 1)')
+        assert (host.globals().state["seasonOverride"] is not None) == allowed, f"SIM-04: {role} season permission"
+    host.execute('__PZ2CoopBridgeState.tPlayers[1].sRole = "builder"; '
+                 'Bridge.GetPrefs().speed_control = "builders"')
+    pump_wire(host, guest, rounds=40)
+
+    # Staff uniform colour changed on one PC shows on the other, without echoing back
+    host.execute("state.keeperShirt = {GetX = function() return 1 end, GetY = function() return 0.5 end, GetZ = function() return 0 end}")
+    sent_h, sent_g = pump_wire(host, guest, rounds=60)
+    shirt = guest.globals().state["keeperShirt"]
+    assert shirt is not None and abs(shirt.GetY() - 0.5) < 0.01, "guest keeper uniform not synced"
+    assert not any(d.get("op") == "colour" for _, _, d in sent_g), "uniform colour echoed back"
 
     # Reputation: host's ParkRatingManager values are laid over the guest's (SIM-03)
     assert abs(guest.globals().ratingRep["nReputation"] - 0.62) < 1e-9,         f"guest reputation not following host: {guest.globals().ratingRep['nReputation']}"

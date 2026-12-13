@@ -599,11 +599,22 @@ window.STATUS={
      ]
     },
     {
+     "feature": "Staff uniform colours",
+     "level": 0,
+     "solo": false,
+     "backlog": false,
+     "jobs": [
+      "Built, not yet tried in the game. Visitor clothes cannot be matched"
+     ]
+    },
+    {
      "feature": "Weather and seasons",
      "level": 0,
      "solo": false,
      "backlog": false,
-     "jobs": []
+     "jobs": [
+      "Friends see the host's weather and season; the host and builders can change them, guests can't (not yet tried between two PCs)"
+     ]
     },
     {
      "feature": "Research unlocks",

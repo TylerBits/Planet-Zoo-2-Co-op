@@ -300,6 +300,42 @@ Plan.Register = function(ctx)
         string.format("k1=%s m1=%s zero=%s(onPath=%s) offPath=%s staff=%d->%d t=%.1fs",
           tostring(bK1), tostring(bM1), tostring(bZero), tostring(ah.bOriginOnPath),
           tostring(bOff), ah.nStaff0, nStaff, nT))
+      SetStage("as_uniform")
+    end
+  end
+
+  -- Uniform colours through the retail staff API: one group and one staff member, applied as a friend's packet.
+  local StepUniform = function()
+    local staff = api.world.GetWorldAPIs().staff
+    local au = s.au
+    local Red = function(_tData)
+      local v = _tData[1].vColour
+      return math.abs(v:GetX() - 1) < 0.01 and v:GetY() < 0.01
+    end
+    if au == nil then
+      au = {nAt = s.nStageTime}
+      s.au = au
+      local nType = staff.FlexiColourStaffType_Keeper
+      local sTag = next(staff:GetFlexiColourForStaffType(nType))
+      StaffSync.OnPacket({nType = 0x30, tData = {k = "staff", op = "colour", st = "Keeper", tag = sTag, r = 1, g = 0, b = 0}})
+      au.bType = Red(staff:GetFlexiColourForStaffType(nType)[sTag])
+      staff:ResetFlexiColourForStaffType(nType, sTag)
+      for _, nEntityID in ipairs(staff:GetAllStaffEntities()) do
+        local tColours = StaffSync.GetType(nEntityID) ~= nil and staff:GetMaterialCustomisationData(nEntityID) or nil
+        au.sTag = type(tColours) == "table" and next(tColours) or nil
+        if au.sTag ~= nil then
+          au.nEntity = nEntityID
+          StaffSync.OnPacket({nType = 0x30, tData = {k = "staff", op = "colour", h = nEntityID,
+            t = StaffSync.GetType(nEntityID), tag = au.sTag, r = 1, g = 0, b = 0}})
+          break
+        end
+      end
+      return
+    end
+    local bMember = au.nEntity ~= nil and Red(staff:GetMaterialCustomisationData(au.nEntity)[au.sTag])
+    if bMember or s.nStageTime - au.nAt >= c_nTimeout then
+      Record("as_uniform_colour", au.bType and bMember,
+        string.format("type=%s member=%s entity=%s", tostring(au.bType), tostring(bMember), tostring(au.nEntity)))
       SetStage("as_habitat")
     end
   end
@@ -592,6 +628,7 @@ Plan.Register = function(ctx)
   return {
     as_staff = StepStaff,
     as_staff_harden = StepStaffHarden,
+    as_uniform = StepUniform,
     as_habitat = StepHabitat,
     ac_add = StepAnimalAdd,
     ac_enrich = StepEnrich,

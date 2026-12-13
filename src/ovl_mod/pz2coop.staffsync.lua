@@ -42,6 +42,9 @@ local c_nEchoRadiusCm = 250 -- 2.5 m
 local c_nLogLimit = 300
 local c_nFirePollInterval = 0.5
 local c_nRecentLocal = 60.0
+local c_nColourInterval = 2.0
+-- Vanilla uniform groups (editors.park.staffmanagementtab.lua:1903), as FlexiColourStaffType_<name>.
+local c_tColourTypes = {"Vet", "Keeper", "Presenter", "Mechanic", "Janitor", "Vendor", "Restaurant", "RideQueue"}
 
 -- Vanilla staff prefab types (helpers.staffutils.lua:34). Trust boundary: only these may be spawned.
 local c_tValidTypes = {
@@ -70,6 +73,8 @@ local s = {
   tRemoteSpawns = {}, -- entityID -> true (entities currently being spawned by us)
   tSpawning = {}, -- entityID -> true (mid-load/suspended remote staff hidden from ResearchSync & Seats)
   tRecentRemote = {}, -- {sType, x, y, z, nTime}
+  tColours = {}, -- uniform group name or staff entityID -> {sTag -> "r,g,b"} last seen
+  nColourTimer = 0,
 }
 
 local Log = function(_s)
@@ -617,6 +622,128 @@ local Job_RemoveLocal = function(_nEntityID)
 end
 
 -- ---- module API ------------------------------------------------------------------------------------------
+-- ---- uniform colours: park-wide per group, and per staff member. Polled, so every UI path is covered. ----
+local Staff = function()
+  return api.world.GetWorldAPIs().staff
+end
+
+local TypeColours = function(_sName)
+  local staff = Staff()
+  local nType = staff["FlexiColourStaffType_" .. _sName]
+  return nType ~= nil and staff:GetFlexiColourForStaffType(nType) or nil
+end
+
+local ColourKey = function(_tColourData)
+  local v = _tColourData and _tColourData[1] and _tColourData[1].vColour
+  return v ~= nil and string.format("%.3f,%.3f,%.3f", v:GetX(), v:GetY(), v:GetZ()) or nil
+end
+
+-- Sends what changed since the last look; the first look at a group or person only remembers it.
+local DiffColours = function(_vKey, _tData, _tPacket)
+  if type(_tData) ~= "table" then
+    return
+  end
+  local tSeen = s.tColours[_vKey]
+  local tNow = {}
+  for sTag, tColourData in pairs(_tData) do
+    local sNow = ColourKey(tColourData)
+    tNow[sTag] = sNow
+    if tSeen ~= nil and sNow ~= nil and tSeen[sTag] ~= sNow and _tPacket ~= nil then
+      local v = tColourData[1].vColour
+      local tOut = {k = "staff", op = "colour", tag = sTag, r = v:GetX(), g = v:GetY(), b = v:GetZ()}
+      for sField, vValue in pairs(_tPacket) do
+        tOut[sField] = vValue
+      end
+      Bridge.SendPacket(c_nAnimalEventPacket, nil, tOut)
+    end
+  end
+  s.tColours[_vKey] = tNow
+end
+
+-- The wire address of a staff member: sync id (hired in session) and/or the host's handle (MobSync match).
+local MemberAddress = function(_nEntityID)
+  local tKnown = s.tKnown[_nEntityID]
+  local nHandle = _nEntityID
+  if Bridge.GetRole() == "client" then
+    nHandle = s.fnToHost and s.fnToHost(_nEntityID) or nil
+  end
+  if nHandle == nil and tKnown.sSyncId == nil then
+    return nil -- unmatched here: never guess whose uniform it is
+  end
+  return {id = tKnown.sSyncId, h = nHandle, t = tKnown.sType}
+end
+
+local PollColours = function(_bSending)
+  for _, sName in ipairs(c_tColourTypes) do
+    local bOk, tData = pcall(TypeColours, sName)
+    if bOk then
+      DiffColours(sName, tData, _bSending and {st = sName} or nil)
+    end
+  end
+  for nEntityID in pairs(s.tKnown) do
+    local bOk, tData = pcall(function() return Staff():GetMaterialCustomisationData(nEntityID) end)
+    if bOk then
+      DiffColours(nEntityID, tData, _bSending and MemberAddress(nEntityID) or nil)
+    end
+  end
+end
+
+local Job_ApplyMemberColour = function(_tData, _vColour)
+  local nEntityID = IsSafeSyncId(_tData.id) and s.tBySyncId[_tData.id] or nil
+  if nEntityID == nil and IsFinite(_tData.h) then
+    if Bridge.GetRole() == "client" then
+      nEntityID = s.fnToLocal and s.fnToLocal(_tData.h) or nil
+    else
+      nEntityID = _tData.h
+    end
+  end
+  local tKnown = nEntityID ~= nil and s.tKnown[nEntityID] or nil
+  if tKnown == nil or tKnown.sType ~= _tData.t or not IsStaffAlive(nEntityID) then
+    Log("uniform colour: staff member not found")
+    return
+  end
+  local tCurrent = Staff():GetMaterialCustomisationData(nEntityID)
+  local sWanted = string.format("%.3f,%.3f,%.3f", _vColour:GetX(), _vColour:GetY(), _vColour:GetZ())
+  if type(tCurrent) ~= "table" or tCurrent[_tData.tag] == nil or ColourKey(tCurrent[_tData.tag]) == sWanted then
+    return
+  end
+  local clh = api.world.GetWorldAPIs().editors:CreateUndoOperationsHierarchy()
+  Staff():SetFlexiColourForTag(clh, nEntityID, _tData.tag, _vColour)
+  BuildSync.Commit(clh)
+  s.tColours[nEntityID] = s.tColours[nEntityID] or {}
+  s.tColours[nEntityID][_tData.tag] = sWanted
+end
+
+local ApplyColour = function(_tData)
+  local function IsChannel(_n)
+    return IsFinite(_n) and _n >= 0 and _n <= 16
+  end
+  if type(_tData.tag) ~= "string" or not (IsChannel(_tData.r) and IsChannel(_tData.g) and IsChannel(_tData.b)) then
+    Log("uniform colour packet dropped")
+    return
+  end
+  local vColour = Vector3:new(_tData.r, _tData.g, _tData.b)
+  if _tData.st == nil then
+    BuildSync.QueueJob(function() Job_ApplyMemberColour(_tData, vColour) end)
+    return
+  end
+  for _, sName in ipairs(c_tColourTypes) do
+    local tCurrent = sName == _tData.st and TypeColours(sName) or nil
+    if tCurrent ~= nil and tCurrent[_tData.tag] ~= nil then
+      Bridge.BeginApply()
+      local bOk, sError = pcall(function()
+        Staff():SetFlexiColourForStaffType(Staff()["FlexiColourStaffType_" .. sName], _tData.tag, vColour)
+      end)
+      Bridge.EndApply()
+      if not bOk then
+        Log("uniform colour: " .. tostring(sError))
+      end
+      s.tColours[sName] = s.tColours[sName] or {}
+      s.tColours[sName][_tData.tag] = string.format("%.3f,%.3f,%.3f", _tData.r, _tData.g, _tData.b)
+    end
+  end
+end
+
 StaffSync.Install = function()
   if s.bInstalled then
     return
@@ -631,6 +758,7 @@ StaffSync.Install = function()
   s.tRemoteSpawns = {}
   s.tSpawning = {}
   s.tRecentRemote = {}
+  s.tColours = {}
   InstallPlacementWrap()
   local nMsg = api.messaging.MsgType_StaffCreatedOrDestroyedMessage
   if nMsg ~= nil then
@@ -697,6 +825,12 @@ StaffSync.Update = function(_nDt, _bSending)
   -- A fired staff member walks out of the park first; its destroyed message can come minutes later (live:
   -- none within 12 s), so the friend's copy kept working (NPC-01). staff:WasStaffMemberFired is the vanilla
   -- check (staffinfopopup.lua:96). A rehire while walking out is re-sent as a hire (NPC-04).
+  -- Not while remote jobs run: a half-applied colour would be sent straight back.
+  s.nColourTimer = s.nColourTimer + _nDt
+  if s.nColourTimer >= c_nColourInterval and BuildSync.IsIdle() then
+    s.nColourTimer = 0
+    PollColours(_bSending)
+  end
   s.nFirePollTimer = (s.nFirePollTimer or 0) + _nDt
   if s.nFirePollTimer >= c_nFirePollInterval then
     s.nFirePollTimer = 0
@@ -816,6 +950,10 @@ StaffSync.OnPacket = function(_tMsg)
     return false
   end
   local d = _tMsg.tData
+  if d.op == "colour" then
+    ApplyColour(d)
+    return true
+  end
   if not (IsFinite(d.x) and IsFinite(d.y) and IsFinite(d.z)) then
     Log("staff packet without position dropped")
     return true

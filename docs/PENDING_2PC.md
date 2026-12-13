@@ -21,6 +21,8 @@ Fixes coded and solo-verified (offline + live `PlanetZoo2.exe`), awaiting confir
 - [ ] **BLD-09** — Full blueprint / scene uniform scaling syncs cleanly in both directions (Host <-> Guest).
 
 ## P2 / P3 — UX, Undo & Runtime Perf
+- [ ] **NPC-05** — Change a job uniform colour, then one staff member's colour, from each PC (Staff tab and info popup, incl. Apply and Reset): both PCs match. Offline only so far.
+- [ ] **SIM-04** — Host changes weather and season; then a Builder friend does, including Shuffle and Reset: both PCs look the same, and natural weather changes on the host reach the friend. A guest (viewer) changing season must not affect the host, with the speed setting on Everyone too. Live Solo `sl_sky` PASS.
 - [ ] **SIM-05** — Builder friend changes and resets the time of day in the weather panel: both PCs follow. Fix: the change is sent to the Host (same permission as game speed). Live Solo `sl_friend_tod_request` PASS; the panel click itself is untested.
 - [ ] **TER-03** — Ctrl+Y after Ctrl+Z on your own terrain stroke restores the ground exactly on both PCs. Fix: redo replays the stroke's own dabs instead of flattening to the 2 m after-grid. Live Solo `mp_terrain_redo` PASS (host 1 cm, mirror 3 cm; old code 10 cm).
 - [ ] **AVA-10** — Restaurant Station gives no Sit / Dine prompt; restaurant tables still do. Offline only (`test_actions.py`), NOT verified in game.
