@@ -25,7 +25,7 @@ Test rules: `AGENTS.md` rule 10. Active fix pack: [`docs/plans/v0.6.3_fixes/READ
 | **AVA-09** | **P2 Polish** | Host standing up plays the wrong animation | `pz2coop.actions.lua`, `pz2coop.seats.lua` · [`06_seating_and_standup.md`](plans/v0.6.3_fixes/06_seating_and_standup.md) |
 | **SIM-04** | **P2 Sim** | Weather and season sync, Host/Builder only (Live Solo `sl_sky` PASS, needs 2-PC); winter guest NPC outfits still differ | `managers.pz2coopmanager.lua` · [`09_builder_time_and_weather.md`](plans/v0.6.1_fixes/09_builder_time_and_weather.md) |
 | **VEH-04** | **P2 Med** | Engine sound does not follow guest-driven vehicle (no vanilla speed/RPM audio API) | `pz2coop.vehicles.lua` |
-| **TER-01** | **P2 Med** | Per-player terrain stamp undo (`G2`) deferred (failed live; painting works 2-PC) | `pz2coop.terrainsync.lua` |
+| **TER-01** | **P2 Med** | Terrain stamp Undo / Redo: fixed Live Solo (`mp_terrain_stamp_undo`, shape stamps); height stamps and 2-PC not verified | `pz2coop.terrainsync.lua` |
 | **FEAT-01** | **P3 Feat** | Host-controlled step height slider syncs (`sth=100`) but does not affect in-game climb | `pz2coop.presence.lua`, `pz2coop.bridge.lua` · [`06_nametags_and_step_height.md`](plans/v0.6.1_fixes/06_nametags_and_step_height.md) |
 
 ## Career Animal Crash Note

@@ -3525,7 +3525,15 @@ BuildSync.HandleUndoRedo = function(_bUndo)
   if tEntry.sRegion ~= nil then
     local fnCan = _bUndo and s.rawUndo.CanUndo or s.rawUndo.CanRedo
     local bOk, bCan = pcall(fnCan)
+    -- A friend's stamp is left in the game's history for their undo (TerrainSync); it is never this player's to undo.
+    local bData, tData = pcall(_bUndo and s.rawUndo.GetCheckpointData or s.rawUndo.GetUndoneCheckpointData)
+    if bData and type(tData) == "table" and tData.sStamp ~= nil then
+      bCan = false
+    end
     if bOk and bCan then
+      if tEntry.fnNative ~= nil then
+        tEntry.fnNative(_bUndo)
+      end
       tEntry.nRemoteSeq = s.nEditSeq
       table.insert(tTo, tEntry)
       s.nJournalMuteUntil = s.nClock + 3

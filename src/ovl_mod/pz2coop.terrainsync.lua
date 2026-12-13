@@ -109,6 +109,7 @@ local s = {
   tRemoteQueue = {}, -- remote terrain edits waiting for the terrain tool, in arrival order: {dab, ox} or {stamp}, nSender
   bRemoteJobQueued = false,
   tActiveMode = nil, -- active TerrainEditMode instance
+  nStampSeq = 0, -- ids of own stamps, so a friend's game can find the one to undo
   tActiveStampMode = nil, -- active TerrainShapeStampMode or TerrainHeightStampMode instance
   tStrokePre = nil, -- cell key "ix,iz" -> {ix, iz, h} sampled right before the stroke mutates voxel terrain
   nStrokeCells = 0,
@@ -455,6 +456,20 @@ local FinalizeTerrainStroke = function()
   BuildSync.JournalRegion("terrain", tEntry)
 end
 
+-- TER-01: a stamp is undone by the game's own undo on both sides; the id names it in the friend's history.
+local JournalStamp = function(_nId, _x, _y, _z, _nHalf)
+  if BuildSync.JournalRegion == nil then
+    return
+  end
+  BuildSync.JournalRegion("terrain", {
+    tArea = {x0 = _x - _nHalf, x1 = _x + _nHalf, z0 = _z - _nHalf, z1 = _z + _nHalf},
+    fnNative = function(_bUndo)
+      Bridge.SendOwnEdit(c_nTerrainPacket, nil,
+        {k = "terrain", op = _bUndo and "stampundo" or "stampredo", id = _nId, x = _x, y = _y, z = _z})
+    end,
+  })
+end
+
 local RecordDab = function(_mode, _tDab)
   if not s.bSending or Bridge.IsApplying() then
     return
@@ -782,9 +797,11 @@ local InstallTerrainHook = function()
             BuildSync.Count("sent terrain stamp")
             Log(string.format("local terrain shape stamp %s at (%.1f,%.1f,%.1f) size=(%.1f,%.1f,%.1f)",
               tostring(self.sShapeType), x, y, z, sx, sy, sz))
+            s.nStampSeq = s.nStampSeq + 1
             Bridge.SendOwnEdit(c_nTerrainPacket, nil, {
               k = "terrain",
               op = "shapestamp",
+              id = s.nStampSeq,
               shape = self.sShapeType,
               sx = Cm(sx),
               sy = Cm(sy),
@@ -798,12 +815,8 @@ local InstallTerrainHook = function()
               pitch = Milli(pitch),
               roll = Milli(roll),
             })
-            if BuildSync.JournalRegion ~= nil then
-              local nHalf = math.max(Cm(sx), Cm(sz)) / 2
-              BuildSync.JournalRegion("terrain", {
-                tArea = {x0 = Cm(x) - nHalf, x1 = Cm(x) + nHalf, z0 = Cm(z) - nHalf, z1 = Cm(z) + nHalf},
-              })
-            end
+            local nHalf = math.max(Cm(sx), Cm(sz)) / 2
+            JournalStamp(s.nStampSeq, Cm(x), Cm(y), Cm(z), nHalf)
           end
         end
         return fnPlaced(self, ...)
@@ -846,9 +859,11 @@ local InstallTerrainHook = function()
             BuildSync.Count("sent terrain stamp")
             Log(string.format("local terrain height stamp %s at (%.1f,%.1f,%.1f) scale=(%.2f,%.2f) h=%.1f",
               tostring(self.sID), x, y, z, scx, scz, nHScale))
+            s.nStampSeq = s.nStampSeq + 1
             Bridge.SendOwnEdit(c_nTerrainPacket, nil, {
               k = "terrain",
               op = "heightstamp",
+              id = s.nStampSeq,
               sid = self.sID,
               scx = Milli(scx),
               scz = Milli(scz),
@@ -863,11 +878,7 @@ local InstallTerrainHook = function()
               pitch = Milli(pitch),
               roll = Milli(roll),
             })
-            if BuildSync.JournalRegion ~= nil then
-              BuildSync.JournalRegion("terrain", {
-                tArea = {x0 = Cm(x) - 5000, x1 = Cm(x) + 5000, z0 = Cm(z) - 5000, z1 = Cm(z) + 5000},
-              })
-            end
+            JournalStamp(s.nStampSeq, Cm(x), Cm(y), Cm(z), 5000)
           end
         end
         return fnPlaced(self, ...)
@@ -1002,7 +1013,9 @@ local IsRemoteTerrainBlocked = function()
   return not BuildSync.IsUndoFree()
 end
 
-local CommitChangeListSync = function(_oChangeList)
+-- _sStamp: a friend's stamp stays in the undo history under this name, so their Ctrl+Z can undo exactly it here
+-- (BuildSync refuses the local player's own Ctrl+Z on it). Every other remote commit clears the history.
+local CommitChangeListSync = function(_oChangeList, _sStamp)
   -- Re-verify immediately before PreviewChangeList (no yield allowed between this check and PreviewChangeList!).
   if IsRemoteTerrainBlocked() then
     return nil
@@ -1021,8 +1034,10 @@ local CommitChangeListSync = function(_oChangeList)
   while not undo.IsOperationComplete(waitToken) do
     coroutine.yield()
   end
-  undo.Checkpoint({sMode = "PZ2Coop"})
-  BuildSync.ClearUndoHistory() -- deferred while the player's terrain stroke runs
+  undo.Checkpoint({sMode = "PZ2Coop", sStamp = bCanCommit and _sStamp or nil})
+  if not (bCanCommit and _sStamp) then
+    BuildSync.ClearUndoHistory() -- deferred while the player's terrain stroke runs
+  end
   -- Vanilla clears the terrain preview geometry when a tool exits; a remote commit has no tool exit.
   pcall(function()
     local tWorld = api.world.GetWorldAPIs()
@@ -1150,8 +1165,41 @@ local Job_ApplyTerrainBatch = function(_tBatch)
     nApplied, nMerged, #s.tRemoteQueue, bCommitted and "applied" or "rejected"))
 end
 
+-- The friend's Ctrl+Z / Ctrl+Y of a stamp: the game's undo, only while that stamp is next in this history.
+local Job_UndoTerrainStamp = function(_tEntry, _sStamp)
+  if IsRemoteTerrainBlocked() then
+    PutBack({_tEntry})
+    return
+  end
+  local bUndo = _tEntry.stamp.op == "stampundo"
+  local undo = api.undo
+  local bOk, sError = pcall(function()
+    local tTop = (bUndo and undo.GetCheckpointData or undo.GetUndoneCheckpointData)()
+    if type(tTop) ~= "table" or tTop.sStamp ~= _sStamp then
+      global.error("the zoo changed since that stamp", 0)
+    end
+    local tToken = (bUndo and undo.Undo or undo.Redo)()
+    while not undo.IsOperationComplete(tToken) do
+      coroutine.yield()
+    end
+  end)
+  Log(string.format("remote terrain %s %s %s", _tEntry.stamp.op, _sStamp, bOk and "applied" or tostring(sError)))
+  if bOk then
+    BuildSync.Count("applied terrain stamp undo")
+  else
+    BuildSync.NeedRepair("terrain", nil, _tEntry.nSender)
+  end
+end
+
 local Job_ApplyTerrainStamp = function(_tEntry)
   local _tData = _tEntry.stamp
+  local sStamp = math.type(_tData.id) == "integer" and (tostring(_tEntry.nSender or 0) .. ":" .. _tData.id) or nil
+  if _tData.op == "stampundo" or _tData.op == "stampredo" then
+    if sStamp ~= nil then
+      Job_UndoTerrainStamp(_tEntry, sStamp)
+    end
+    return
+  end
   if IsRemoteTerrainBlocked() then
     PutBack({_tEntry})
     return
@@ -1186,7 +1234,7 @@ local Job_ApplyTerrainStamp = function(_tEntry)
         return
       end
       moveObj:SetTransform(tr, {})
-      local res = CommitChangeListSync(clh:GetFullUndoChangeList())
+      local res = CommitChangeListSync(clh:GetFullUndoChangeList(), sStamp)
       if res == nil then
         bDeferred = true
       else
@@ -1253,7 +1301,7 @@ local Job_ApplyTerrainStamp = function(_tEntry)
           coroutine.yield()
         end
       end
-      local res = CommitChangeListSync(clh:GetFullUndoChangeList())
+      local res = CommitChangeListSync(clh:GetFullUndoChangeList(), sStamp)
       if res == nil then
         bDeferred = true
       else
@@ -1517,7 +1565,7 @@ TerrainSync.OnPacket = function(_tMsg)
     return false
   end
   local d = _tMsg.tData
-  if d.op == "shapestamp" or d.op == "heightstamp" then
+  if d.op == "shapestamp" or d.op == "heightstamp" or d.op == "stampundo" or d.op == "stampredo" then
     if not (IsFinite(d.x) and IsFinite(d.y) and IsFinite(d.z)) then
       Log("terrain stamp without position dropped")
       return true
