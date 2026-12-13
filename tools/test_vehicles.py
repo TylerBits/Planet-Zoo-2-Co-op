@@ -1179,6 +1179,16 @@ do
   assert(recB ~= nil and recB.tSeats[1] ~= nil and recB.tSeats[1].peer == 2,
     "VEH-05: buffered seat=1 must auto-bind once newly placed outpost B finishes spawning")
 
+  -- VEH-13: the peer's copy of car A stands on another spawn slot (vid z off by 3.99 m) while someone else sits in A.
+  --         Its swap into the Driver seat must still bind to A, not miss (a miss puts the car back at its outpost).
+  Vehicles.OnPacket({nType = 0x12, nSender = 3, tData = {k = "vehicle", op = "seat", seat = 3, vid = "13000,0,10000"}})
+  Vehicles.OnPacket({nType = 0x12, nSender = 1, tData = {k = "vehicle", op = "seat", seat = 1, vid = "13000,0,10399"}})
+  local recA13 = Vehicles.GetVehicles()["13000,0,10000"]
+  assert(recA13.tSeats[1] ~= nil and recA13.tSeats[1].peer == 1,
+    "VEH-13: 3.99 m slot offset with an occupied car must still bind the Driver seat")
+  Vehicles.OnPacket({nType = 0x12, nSender = 1, tData = {k = "vehicle", op = "seat", seat = 0, vid = "13000,0,10399"}})
+  Vehicles.OnPacket({nType = 0x12, nSender = 3, tData = {k = "vehicle", op = "seat", seat = 0, vid = "13000,0,10000"}})
+
   -- 4) Multi-outpost non-crosstalk: A is at 130, B is at 170 (driven by peer 2).
   --    Unrelated far vid at 250 must not touch A or B; slight offset near B (172) moves B only, not A.
   Vehicles.OnPacket({nType = 0x13, nSender = 3, tData = {
