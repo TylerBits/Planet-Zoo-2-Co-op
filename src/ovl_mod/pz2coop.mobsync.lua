@@ -4,7 +4,7 @@
 --           hx, hy, hz (habitat anchor, cm)}. The handle is only a label for the stream: the guest finds its own copy by
 --           key (GUIDs and names come with the shared save), else the nearest unmatched one of that species / type.
 --   poses   host -> guest, unreliable 0x31 {k="mobs", a=rows}; row = {handle, x, y, z (cm), forward xyz, up xyz (x1000),
---           inside a staff building (1/0)}. One packet per 0.1 s: the DLL keeps only the newest 0x31 per 50 ms, so the
+--           inside a staff building / transport crate (1/0)}. One packet per 0.1 s: the DLL keeps only the newest 0x31 per 50 ms, so the
 --           park visitors travel in the same packet (field v, PZ2Coop.VisitorSync).
 --   animals keep their own AI. The host pose is laid over the visual entity every frame (the engine rewrites it from the
 --           simulation every frame, so this never reaches the simulation) and navigationrequests:TravelTo makes the body
@@ -68,6 +68,7 @@ local c_nStatusTravelling = 1 -- navigationrequests:GetNavigationStatus (live pr
 local c_nMissingAfter, c_nExtraAfter = 8.0, 20.0
 local c_nCreateRetry, c_nMaxCreates = 30.0, 3
 local c_nHideDepthM = 50.0
+local c_nUnboxAfter, c_nUnboxRetry = 3.0, 5.0
 local c_nLogLimit = 200
 
 -- Guest-side values of vanilla park settings while mirroring (name -> value for that setting's own fnApply).
@@ -153,6 +154,13 @@ local BodyOf = function(_tWorld, _nKind, _nEnt)
   end
   local bOk, bHas = pcall(_tWorld.transform.HasTransform, _tWorld.transform, nBody)
   return bOk and bHas == true and nBody or nil
+end
+
+-- In its transport crate? The crate is then the visual entity, and it has no navigation (checked first: cheap).
+-- animals:IsAnimalBoxed alone is safe in Career zoos (67,044 live calls, 2026-12-14, docs/BUGS.md).
+local IsCrated = function(_tWorld, _nEnt, _nBody)
+  return _tWorld.navigationrequests:HasNavigationRequests(_nBody) ~= true and
+    _tWorld.animals:IsAnimalBoxed(_nEnt) == true
 end
 
 local PosOf = function(_tWorld, _nBody)
@@ -284,7 +292,8 @@ local BuildRow = function(_tWorld, _nKind, _nEnt)
     local ux, uy, uz = VecXYZ(tr:GetU())
     local t = Array()
     for i, v in ipairs({_nEnt, Round(x * 100), Round(y * 100), Round(z * 100), Round(fx * 1000), Round(fy * 1000),
-      Round(fz * 1000), Round(ux * 1000), Round(uy * 1000), Round(uz * 1000), 0}) do
+      Round(fz * 1000), Round(ux * 1000), Round(uy * 1000), Round(uz * 1000),
+      IsCrated(_tWorld, _nEnt, nBody) and 1 or 0}) do
       t[i] = v
     end
     return t
@@ -895,6 +904,23 @@ local TravelAhead = function(_tWorld, _m, _nBody)
   nv:TravelTo(_nBody, Vector3:new(x, tTo[2], z), false, nMode, nCost)
 end
 
+-- ANI-07: the host's animal is out and the copy here still sits in its crate: open it, as the vanilla Unbox button does.
+-- Never while a keeper has a transport job for it.
+local StepCrated = function(_tWorld, _m)
+  _m.nCratedAt = _m.nCratedAt or s.nClock
+  if _m.bInside or s.nClock < (_m.nUnboxAt or _m.nCratedAt + c_nUnboxAfter) then
+    return
+  end
+  _m.nUnboxAt = s.nClock + c_nUnboxRetry
+  local animals = _tWorld.animals
+  local tJob = animals:GetAnimalTransportData(_m.nEnt)
+  if not (tJob ~= nil and tJob.bHasTransportJob) and animals:IsAnimalUnboxableByPlayer(_m.nEnt) and
+    animals:ClaimBoxing(_m.nEnt) then
+    animals:UnboxAnimal(_m.nEnt)
+    Log("the host's " .. tostring(_m.sSpecies) .. " is out of its crate: opening the one here")
+  end
+end
+
 local StepAnimal = function(_tWorld, _m, _nDt)
   local nBody = BodyOf(_tWorld, c_nAnimal, _m.nEnt)
   if nBody == nil then
@@ -905,19 +931,39 @@ local StepAnimal = function(_tWorld, _m, _nDt)
   if x == nil then
     return
   end
+  local nv = _tWorld.navigationrequests
+  local bCrated = IsCrated(_tWorld, _m.nEnt, nBody)
+  if bCrated or _m.bInside then
+    -- Crated here or on the host: never lay the pose over it, a moved crate flies about and cannot be opened.
+    _m.tSim = nil
+    if bCrated then
+      StepCrated(_tWorld, _m)
+    elseif _m.bOrdered then
+      nv:CancelTravelTo(nBody)
+    end
+    _m.bOrdered = false
+    return
+  end
+  _m.nCratedAt, _m.nUnboxAt = nil, nil
   -- Read before our write: the engine puts the simulated position back every frame.
   _m.tSim = {x, y, z}
   local t = _m.tCur
   local q = PoseQ(t)
   if q ~= nil then
-    _tWorld.transform:SetTransform(nBody, TransformQ.FromOrPos(q, Vector3:new(t[1], t[2], t[3])))
+    -- A world pose, but SetTransform is parent-relative and some visuals are parented (live: an aardvark).
+    local transform = _tWorld.transform
+    local trPose = TransformQ.FromOrPos(q, Vector3:new(t[1], t[2], t[3]))
+    local nParent = transform:GetParent(nBody)
+    if nParent ~= nil and nParent ~= nBody then
+      trPose = transform:CalculateWorldTransform(nParent):ToLocal(trPose)
+    end
+    transform:SetTransform(nBody, trPose)
   end
   _m.nSteer = _m.nSteer - _nDt
   if _m.nSteer > 0 then
     return
   end
   _m.nSteer = c_nSteerInterval
-  local nv = _tWorld.navigationrequests
   if not nv:HasNavigationRequests(nBody) then
     return
   end
