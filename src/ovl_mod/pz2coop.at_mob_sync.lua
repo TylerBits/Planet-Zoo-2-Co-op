@@ -3,6 +3,8 @@
 -- this park's own roster (JSON round trip included) with the poses moved, so following them is really the guest route.
 --   ms_bind            every staff member and habitat animal of the host roster is found again on the guest
 --   ms_animal_follow   animals are shown on the host's moving position and their own body walks along (gait)
+--   ms_crated_animal   an animal still in its transport crate here while the host's is out: the crate stays where it is,
+--                      is opened, and the animal then shows on the host's position (ANI-07)
 --   ms_staff_follow    staff are shown on the host's position and stay there, whatever their own AI does, and on the
 --                      ground (not in the dangling picked-up pose: never suspended)
 --   ms_staff_building  a staff member inside a building on the host is out of sight on the guest
@@ -199,6 +201,67 @@ Plan.Register = function(ctx)
       -- One body may be held up (eating, social animation); the shown position must hold for all.
       M.Update = ms.fnUpdate
       Record("ms_animal_follow", bShown and nGood >= #ms.tGhosts - 1, table.concat(tOut, " "))
+      SetStage("ms_crate")
+    end
+  end
+
+  -- The first ghost animal is boxed here only, while its host copy paces on. The crate is a physics body (it drops and
+  -- slides by itself), so what counts is that the mirror's own Update never moves it.
+  local StepCrate = function()
+    local ms = s.ms
+    local M = ms.M
+    local w = api.world.GetWorldAPIs()
+    local t = s.nStageTime
+    local g = ms.tGhosts[1]
+    if g == nil then
+      Record("ms_crated_animal", false, "no ghost animal")
+      SetStage("ms_staff")
+      return
+    end
+    local Crated = function()
+      local nVis = w.animals:GetAnimalVisual(g.nEnt)
+      return nVis ~= nil and w.animals:IsAnimalBoxed(g.nEnt) == true, nVis
+    end
+    local c = ms.tCrate
+    if c == nil then
+      c = {nFeedAt = 0, nMoved = 0, nSeen = 0, bClaim = w.animals:ClaimBoxing(g.nEnt)}
+      ms.tCrate = c
+      if c.bClaim then
+        w.animals:BoxAnimal(g.nEnt)
+      end
+      c.fnUpdate = M.Update
+      M.Update = function(_nDt)
+        local bIn, nVis = Crated()
+        local x, y, z
+        if bIn then
+          x, y, z = Pos(nVis)
+        end
+        c.fnUpdate(_nDt)
+        if bIn then
+          local x2, y2, z2 = Pos(nVis)
+          c.nSeen, c.nOutAt = c.nSeen + 1, nil
+          c.nMoved = math.max(c.nMoved, Dist(x, z, x2, z2), math.abs(y2 - y))
+          c.nAway = math.max(c.nAway or 0, Dist(x2, z2, c.gx or x2, g.z))
+        elseif nVis ~= nil and c.nSeen > 0 then
+          x, _, z = Pos(nVis)
+          c.nOff = Dist(x, z, c.gx, g.z)
+          c.nOutAt = c.nOutAt or s.nStageTime
+        end
+      end
+      return
+    end
+    if t >= c.nFeedAt then
+      c.nFeedAt = t + 0.2
+      local nPh = (t * 0.7) % 12
+      c.gx = g.x + (nPh < 6 and nPh - 3 or 9 - nPh)
+      FeedPoses(M, {{g.tRow[1], math.floor(c.gx * 100), math.floor(g.y * 100), math.floor(g.z * 100), nPh < 6 and 1000 or -1000,
+        0, 0, 0, 1000, 0, 0}})
+    end
+    if (c.nOutAt ~= nil and t - c.nOutAt >= 3.0) or t >= 60.0 then
+      M.Update = c.fnUpdate
+      Record("ms_crated_animal", c.nSeen > 30 and c.nMoved <= 0.01 and c.nOutAt ~= nil and c.nOff <= c_nShownM,
+        string.format("boxed=%s crateFrames=%d movedByUs=%.3fm hostAway<=%.1fm outSince=%.1fs thenOffHost=%.2fm",
+          tostring(c.bClaim), c.nSeen, c.nMoved, c.nAway or 0, c.nOutAt or -1, c.nOff or -1))
       SetStage("ms_staff")
     end
   end
@@ -385,6 +448,7 @@ Plan.Register = function(ctx)
   return {
     ms_setup = StepSetup,
     ms_animals = StepAnimals,
+    ms_crate = StepCrate,
     ms_staff = StepStaff,
     ms_building = StepBuilding,
     ms_life = StepLife,
