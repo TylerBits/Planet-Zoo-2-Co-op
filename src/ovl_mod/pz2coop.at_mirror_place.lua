@@ -1620,7 +1620,9 @@ local StepPremadeUndo = function(_c)
   local tOrig, tCopy = PremadeSides(_c)
   local nWalls, nWallsM = BoundaryNear(x, y, z, c_nPremadeWallR), BoundaryNear(x + c_nMirrorDxM, y, z, c_nPremadeWallR)
   local bGone = #tOrig == 0 and #tCopy == 0 and nWalls == 0 and nWallsM == 0
-  if not (bGone and _c.nT >= 8.0 and BuildSync.IsIdle()) and _c.nT < c_nPremadeUndoWait then
+  -- The friend's ground comes back in queued terrain strokes, up to several seconds after the walls are gone.
+  local bIdle = BuildSync.IsIdle() and require("PZ2Coop.TerrainSync").IsIdle()
+  if not (bGone and _c.nT >= 8.0 and bIdle) and _c.nT < c_nPremadeUndoWait then
     return
   end
   local nGround = GridMaxDelta(_c.tGround0, GroundGrid(x, z))
