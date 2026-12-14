@@ -1,5 +1,6 @@
 #include "mem_bridge.hpp"
 
+#include "crash_handler.hpp"
 #include "diag.hpp"
 #include "steam_p2p.hpp"
 #include "ui_overlay.hpp"
@@ -248,9 +249,24 @@ void MemBridge::poll(FileBridge& protocol, const FileBridge::Deliver& deliver, C
             verified_ = true;
             diagLog("mem bridge: Lua heartbeat confirmed");
         }
+        if (stallReported_) {
+            stallReported_ = false;
+            const auto secs = std::chrono::duration_cast<std::chrono::seconds>(now - lastBeatChange_).count();
+            diagLog("watchdog: Lua heartbeat back after " + std::to_string(secs) + " s");
+        }
+        lastBeatChange_ = now;
     } else if (!verified_ && now - lastBeatChange_ > kBeatTimeout) {
         lose("no heartbeat after adoption", protocol);
         return;
+    } else if (isLuaStall(verified_, stallReported_, now - lastBeatChange_) && !gameQuitting()) {
+        stallReported_ = true;
+        const double secs = std::chrono::duration<double>(now - lastBeatChange_).count();
+        diagLog("watchdog: no Lua heartbeat for " + std::to_string(static_cast<int>(secs)) +
+                " s (game frozen), writing thread stacks");
+        flushDiagLog();
+        if (writeLuaStallReport(secs)) {
+            diagLog("watchdog: freeze report written (crash_*.log, trigger LuaStall)");
+        }
     }
 
     // Keep UI overlay status synced so Lua only calls api.ui2.LoadOverlay once PZ2CoopUI.ovl exists.

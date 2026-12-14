@@ -53,6 +53,13 @@ constexpr std::chrono::milliseconds discoveryInterval(bool everAdopted, std::chr
     return std::chrono::duration_cast<std::chrono::milliseconds>(kDiscoveryInterval);
 }
 
+// Freeze watchdog: a live Lua table whose heartbeat stops this long means the game's main thread is stuck.
+// Long enough to skip loading screens, which also pause Lua for many seconds.
+inline constexpr auto kLuaStallReport = std::chrono::seconds(60);
+constexpr bool isLuaStall(bool verified, bool alreadyReported, std::chrono::steady_clock::duration sinceBeat) {
+    return verified && !alreadyReported && sinceBeat >= kLuaStallReport;
+}
+
 class MemBridge {
 public:
     using Clock = std::chrono::steady_clock;
@@ -75,6 +82,7 @@ private:
     std::int64_t inHead_ = 0;
     std::int64_t lastBeat_ = 0;
     bool verified_ = false;
+    bool stallReported_ = false;
     bool everAdopted_ = false;
     bool wasScanning_ = false;
     Clock::time_point firstPoll_{};

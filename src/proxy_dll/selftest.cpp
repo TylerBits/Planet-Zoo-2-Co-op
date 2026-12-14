@@ -857,6 +857,11 @@ int main(int argc, char** argv) {
                   pz2::discoveryInterval(false, std::chrono::seconds(30)) == pz2::kDiscoveryInterval &&
                   pz2::discoveryInterval(true, std::chrono::seconds(1)) == pz2::kDiscoveryInterval,
               "UI-01: fast initial mem_bridge discovery during boot, 5 s after adoption or window");
+        check(pz2::isLuaStall(true, false, std::chrono::seconds(60)) &&
+                  !pz2::isLuaStall(true, false, std::chrono::seconds(59)) &&
+                  !pz2::isLuaStall(false, false, std::chrono::seconds(120)) &&
+                  !pz2::isLuaStall(true, true, std::chrono::seconds(120)),
+              "BLD-freeze watchdog: one report per stall, only on a verified table, not during short loads");
 
         namespace fs = std::filesystem;
         const fs::path dir = fs::temp_directory_path() / "pz2coop_selftest_mem";

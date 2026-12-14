@@ -471,7 +471,9 @@ window.STATUS={
      "level": 3,
      "solo": false,
      "backlog": false,
-     "jobs": []
+     "jobs": [
+      "Check on two PCs that the host no longer freezes when the friend places a large aviary (fix is in)"
+     ]
     },
     {
      "feature": "Faster building with large pieces of work",
