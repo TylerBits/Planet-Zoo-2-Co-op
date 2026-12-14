@@ -25,6 +25,7 @@ local function call(n, ...) table.insert(calls, {n, ...}) end
 local function vec(x, y, z)
   return {GetX = function() return x end, GetY = function() return y end, GetZ = function() return z end}
 end
+boxed, job = {}, {} -- animal id -> in its transport crate / a keeper is moving it
 animals, staff, pos = {}, {}, {} -- id -> {...}; pos[body] = {x, y, z}
 local function list(t) local o = {} for id in pairs(t) do o[#o + 1] = id end table.sort(o) return o end
 local w = {
@@ -34,6 +35,11 @@ local w = {
     EntityIDToAnimalGUID = function(_, e) return animals[e].guid end,
     GetAnimalVisual = function(_, e) return animals[e] and e + 1000 end,
     SetDisableMating = function(_, b) settings.mating = b end,
+    IsAnimalBoxed = function(_, e) return boxed[e] == true end,
+    IsAnimalUnboxableByPlayer = function(_, e) return boxed[e] == true end,
+    GetAnimalTransportData = function(_, e) return {bHasTransportJob = job[e] == true} end,
+    ClaimBoxing = function() return true end,
+    UnboxAnimal = function(_, e) call("UnboxAnimal", e) boxed[e] = nil end,
   }, {__index = function(_, k) return function() call(k) end end}),
   exhibits = {SetDisableMating = function() end},
   staff = {
@@ -49,9 +55,13 @@ local w = {
     CalculateWorldTransform = function(_, e)
       transformCalls = (transformCalls or 0) + 1
       local p = pos[e]
-      return {ToLocal = function(_, tr) return tr end, GetPos = function() return vec(p[1], p[2], p[3]) end, GetF = function() return vec(1, 0, 0) end,
+      return {ToLocal = function(_, tr)
+          if e ~= 9000 then return tr end -- 9000: a moved frame a visual can be parented to
+          return {x = tr.x - p[1], y = tr.y - p[2], z = tr.z - p[3]}
+        end, GetPos = function() return vec(p[1], p[2], p[3]) end, GetF = function() return vec(1, 0, 0) end,
         GetU = function() return vec(0, 1, 0) end}
     end,
+    GetParent = function(_, e) return parentOf and parentOf[e] end,
     SetTransform = function(_, e, t) call("SetTransform", e, t.x, t.y, t.z, t.own) pos[e] = {t.x, t.y, t.z} end,
     GetTransform = function(_, e) return {x = 0, y = 0, z = 0, own = true} end,
     SetPosition = function(_, e, v) pos[e] = {v:GetX(), v:GetY(), v:GetZ()} end,
@@ -59,7 +69,7 @@ local w = {
   motiongraph = {SetEnumVariable = function(_, e, _, _, v) call("State", e, v) end},
   navigationworld = {GetNavigationModeFilter = function() return 911 end, GetAreaCostsFilterID = function() return 32 end},
   navigationrequests = {
-    HasNavigationRequests = function() return true end,
+    HasNavigationRequests = function(_, e) return boxed[e - 1000] ~= true end, -- the crate has none (live)
     GetNavigationStatus = function() return 1 end,
     TravelTo = function(_, e, v) call("TravelTo", e, v:GetX(), v:GetZ()) end,
     CancelTravelTo = function(_, e) call("Cancel", e) end,
@@ -367,9 +377,38 @@ def main() -> int:
     assert near_avg > mid_avg * 2 and mid_avg > far_avg and min(counts.values()) >= 1, (near_avg, mid_avg, far_avg, min(counts.values()))
     assert max_transforms <= 30, f"transformed too many entities on a pose tick: {max_transforms}"
 
-    for rt in (host, guest, opt_h, opt_g, tier_h):
+    # 8) ANI-07: a crated animal. The crate never flies after the host's animal; it is opened once the host's is out
+    bh, bg = peer("host"), peer("client")
+    hb, gb = bh.globals(), bg.globals()
+    hb.addAnimal(11, "Shoebill", "guid-a", 10, 10)
+    gb.addAnimal(52, "Shoebill", "guid-a", 40, 40)
+    bg.execute("boxed[52], job[52] = true, true")
+    advance(bh, bg, 12)
+    assert bg.eval("pos[1052][1]") == 40 and gb.count("SetTransform", 1052) == 0, "crate dragged along"
+    assert gb.count("UnboxAnimal") == 0, "unboxed while a keeper moves it"
+    bg.execute("job[52] = nil")
+    advance(bh, bg, 12)
+    assert gb.count("UnboxAnimal", 52) == 1, "copy left in its crate while the host's is out"
+    assert abs(bg.eval("pos[1052][1]") - 10) < 0.05, "let out, but not following the host"
+    bh.execute("boxed[11] = true")
+    hb.setPos(1011, 0, 0.1, 0)  # live: a crate can report the map origin
+    advance(bh, bg, 4)
+    assert abs(bg.eval("pos[1052][1]") - 10) < 0.05, "animal thrown to the host's crate position"
+    bg.execute("boxed[52] = true")
+    advance(bh, bg, 12)
+    assert gb.count("UnboxAnimal", 52) == 1, "unboxed although the host's is still crated"
+
+    # 9) a visual parented to something else (live: an aardvark): SetTransform takes the parent's space
+    ph, pg = peer("host"), peer("client")
+    ph.globals().addAnimal(11, "Aardvark", "guid-a", 10, 10)
+    pg.globals().addAnimal(52, "Aardvark", "guid-a", 40, 40)
+    pg.execute("pos[9000] = {100, 0, 0}; parentOf = {[1052] = 9000}")
+    advance(ph, pg, 3)
+    assert abs(pg.eval("pos[1052][1]") - (10 - 100)) < 0.05, "world pose written into a parented visual"
+
+    for rt in (host, guest, opt_h, opt_g, tier_h, bh, bg, ph, pg):
         assert not rt.globals().hasLog("error"), list(rt.globals().log.values())
-    print("ok: mob sync (bind, overlay, staff, reconcile, quiet, trust, lod)")
+    print("ok: mob sync (bind, overlay, staff, reconcile, quiet, trust, lod, crates, parented)")
     return 0
 
 

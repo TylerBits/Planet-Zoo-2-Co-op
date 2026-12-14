@@ -39,7 +39,7 @@ SHORT = [
     ('Research tier unlocks', 'Offline Only', 's', 'Offline only; needs live & 2-PC verification'),
     ('Park open/closed & guest spawner open toggles', 'Live Solo', 'b', 'coop_ui & mirror_place solo PASS; needs 2-PC'),
     ('Conservation Credits overwrite', 'Blocked / Planned', 'o', 'No engine setter exists (tWorldAPIs.money has ModifyCash only)'),
-    ('Staff & habitat animal live movement mirror', 'Live 2-PC + Offline', 'w', 'Movement verified 2-PC; distance-tiering & shutdown fix offline only; mob_sync_career solo PASS'),
+    ('Staff & habitat animal live movement mirror', 'Live 2-PC + Offline', 'w', 'Movement verified 2-PC; distance-tiering & shutdown fix offline only'),
     ('Park visitor crowd mirror', 'Live 2-PC + Offline', 'w', 'Verified 2-PC; visitor_sync_career solo PASS (10.5 us/peep); time-slice upgrades offline only'),
     ('Exhibit & habitat animal add / remove / contraceptives', 'Live Solo / Partial', 'o', 'ANI-02 resync verified 2-PC; open bug: aquarium/DLC fish (ANI-06; fish and shoal adds pass Live Solo, DLC species untested)'),
     ('Staff hire / fire sync', 'Live 2-PC / Partial', 'o', 'Hire by both players (NPC-02), positions & Host firing verified 2-PC (v0.6.3)'),
