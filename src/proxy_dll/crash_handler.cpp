@@ -3,6 +3,7 @@
 
 #include <windows.h>
 #include <shellapi.h>
+#include <tlhelp32.h>
 
 #include <algorithm>
 #include <atomic>
@@ -50,6 +51,9 @@ CrashRing g_ring;
 CrashContext g_ctx;
 // Thread that last wrote a Lua line: tells a crash inside our own Lua call apart from one on a game worker thread.
 std::atomic<DWORD> g_luaThreadId{0};
+// Thread that loaded this DLL (the game's main thread: version.dll is a static import of the exe).
+std::atomic<DWORD> g_mainThreadId{0};
+std::atomic<int> g_hangReports{0};
 std::atomic<LPTOP_LEVEL_EXCEPTION_FILTER> g_prevFilter{nullptr};
 PVOID g_vehHandle = nullptr;
 std::atomic<bool> g_installed{false};
@@ -178,13 +182,9 @@ void writeScrubbedRaw(const RawWriter& w, const char* text, const char* user, co
     }
 }
 
-void writeCrashFileRaw(DWORD code, const void* faultAddr, const CONTEXT* cpu, const char* reasonTag,
-                       const EXCEPTION_RECORD* rec = nullptr) {
-    if (g_crashing.exchange(true, std::memory_order_acq_rel)) {
-        return; // prevent recursive crash logging
-    }
-
-    // Build output path <logDir>\crash_YYYYMMDD_HHMMSS.log without heap allocation.
+// Opens <logDir>\crash_YYYYMMDD_HHMMSS.log without heap allocation (hang reports share the name, so every
+// crash-log consumer picks them up).
+HANDLE openCrashFileRaw(SYSTEMTIME& st) {
     wchar_t dir[MAX_PATH] = {};
     if (g_ctx.logDir[0] != L'\0') {
         wcsncpy_s(dir, g_ctx.logDir, _TRUNCATE);
@@ -196,18 +196,51 @@ void writeCrashFileRaw(DWORD code, const void* faultAddr, const CONTEXT* cpu, co
             wcscat_s(dir, L"\\logs");
             CreateDirectoryW(dir, nullptr);
         } else {
-            return;
+            return INVALID_HANDLE_VALUE;
         }
     }
 
-    SYSTEMTIME st{};
     GetLocalTime(&st);
     wchar_t filePath[MAX_PATH] = {};
     std::swprintf(filePath, MAX_PATH, L"%ls\\crash_%04u%02u%02u_%02u%02u%02u.log", dir, st.wYear, st.wMonth, st.wDay,
                   st.wHour, st.wMinute, st.wSecond);
 
-    HANDLE h = CreateFileW(filePath, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
-                           nullptr);
+    return CreateFileW(filePath, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+                       nullptr);
+}
+
+void writeContextRaw(const RawWriter& w, char* buf, std::size_t bufSize) {
+    std::snprintf(buf, bufSize, "mod_version: %s", g_ctx.modVersion);
+    w.line(buf);
+    std::snprintf(buf, bufSize, "game_mode: %s%s%s", g_ctx.gameMode, g_ctx.scenario[0] ? " scenario=" : "",
+                  g_ctx.scenario);
+    w.line(buf);
+    std::snprintf(buf, bufSize, "coop_role: %s (peers=%d)", g_ctx.coopRole, g_ctx.peerCount);
+    w.line(buf);
+}
+
+void writeRecentDiagRaw(const RawWriter& w) {
+    w.line("");
+    w.line("--- Recent Diagnostic Lines ---");
+    const std::size_t count = std::min(g_ring.count, kRingCapacity);
+    const std::size_t start = (g_ring.head + kRingCapacity - count) % kRingCapacity;
+    for (std::size_t i = 0; i < count; ++i) {
+        const char* line = g_ring.lines[(start + i) % kRingCapacity];
+        if (line[0] != '\0') {
+            writeScrubbedRaw(w, line, g_ctx.userName, g_ctx.computerName);
+            w.line("");
+        }
+    }
+}
+
+void writeCrashFileRaw(DWORD code, const void* faultAddr, const CONTEXT* cpu, const char* reasonTag,
+                       const EXCEPTION_RECORD* rec = nullptr) {
+    if (g_crashing.exchange(true, std::memory_order_acq_rel)) {
+        return; // prevent recursive crash logging
+    }
+
+    SYSTEMTIME st{};
+    HANDLE h = openCrashFileRaw(st);
     if (h == INVALID_HANDLE_VALUE) {
         return;
     }
@@ -251,13 +284,7 @@ void writeCrashFileRaw(DWORD code, const void* faultAddr, const CONTEXT* cpu, co
         w.line(buf);
     }
 
-    std::snprintf(buf, sizeof(buf), "mod_version: %s", g_ctx.modVersion);
-    w.line(buf);
-    std::snprintf(buf, sizeof(buf), "game_mode: %s%s%s", g_ctx.gameMode, g_ctx.scenario[0] ? " scenario=" : "",
-                  g_ctx.scenario);
-    w.line(buf);
-    std::snprintf(buf, sizeof(buf), "coop_role: %s (peers=%d)", g_ctx.coopRole, g_ctx.peerCount);
-    w.line(buf);
+    writeContextRaw(w, buf, sizeof(buf));
     {
         const DWORD tid = GetCurrentThreadId();
         const DWORD luaTid = g_luaThreadId.load(std::memory_order_relaxed);
@@ -288,20 +315,87 @@ void writeCrashFileRaw(DWORD code, const void* faultAddr, const CONTEXT* cpu, co
         w.line(buf);
     }
 
-    w.line("");
-    w.line("--- Recent Diagnostic Lines ---");
-    const std::size_t count = std::min(g_ring.count, kRingCapacity);
-    const std::size_t start = (g_ring.head + kRingCapacity - count) % kRingCapacity;
-    for (std::size_t i = 0; i < count; ++i) {
-        const char* line = g_ring.lines[(start + i) % kRingCapacity];
-        if (line[0] != '\0') {
-            writeScrubbedRaw(w, line, g_ctx.userName, g_ctx.computerName);
-            w.line("");
-        }
-    }
+    writeRecentDiagRaw(w);
 
     FlushFileBuffers(h);
     CloseHandle(h);
+}
+
+// Walks a thread's stack from captured registers. Reads are guarded: a stack that moves under us ends the walk.
+USHORT unwindStack(const CONTEXT* start, void** frames, USHORT maxFrames) {
+    CONTEXT ctx = *start;
+    USHORT n = 0;
+    __try {
+        while (n < maxFrames && ctx.Rip != 0) {
+            frames[n++] = reinterpret_cast<void*>(ctx.Rip);
+            DWORD64 imageBase = 0;
+            PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(ctx.Rip, &imageBase, nullptr);
+            if (fn == nullptr) {
+                ctx.Rip = *reinterpret_cast<const DWORD64*>(ctx.Rsp); // leaf function: return address on top
+                ctx.Rsp += 8;
+            } else {
+                PVOID handlerData = nullptr;
+                DWORD64 establisher = 0;
+                RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, ctx.Rip, fn, &ctx, &handlerData, &establisher, nullptr);
+            }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return n;
+}
+
+// Each thread is suspended only to read its registers; the walk runs after it resumes (a hung thread stays put).
+void writeThreadStacksRaw(const RawWriter& w) {
+    constexpr USHORT kHangFrames = 24;
+    constexpr int kMaxThreads = 160;
+    const DWORD self = GetCurrentThreadId();
+    const DWORD pid = GetCurrentProcessId();
+    const DWORD mainTid = g_mainThreadId.load(std::memory_order_relaxed);
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snap == INVALID_HANDLE_VALUE) {
+        w.line("(thread snapshot failed)");
+        return;
+    }
+    THREADENTRY32 te{};
+    te.dwSize = sizeof(te);
+    char buf[200] = {};
+    int nThreads = 0;
+    for (BOOL ok = Thread32First(snap, &te); ok && nThreads < kMaxThreads; ok = Thread32Next(snap, &te)) {
+        if (te.th32OwnerProcessID != pid || te.th32ThreadID == self) {
+            continue;
+        }
+        HANDLE th = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE,
+                               te.th32ThreadID);
+        if (th == nullptr) {
+            continue;
+        }
+        alignas(16) CONTEXT ctx{};
+        ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+        bool haveCtx = false;
+        if (SuspendThread(th) != static_cast<DWORD>(-1)) {
+            haveCtx = GetThreadContext(th, &ctx) != FALSE;
+            ResumeThread(th);
+        }
+        CloseHandle(th);
+        if (!haveCtx) {
+            continue;
+        }
+        ++nThreads;
+        void* frames[kHangFrames] = {};
+        const USHORT nFrames = unwindStack(&ctx, frames, kHangFrames);
+        std::snprintf(buf, sizeof(buf), "thread %lu%s:", static_cast<unsigned long>(te.th32ThreadID),
+                      te.th32ThreadID == mainTid ? " (main)" : "");
+        w.line(buf);
+        for (USHORT i = 0; i < nFrames; ++i) {
+            char fMod[128] = {};
+            std::uint64_t fRva = 0;
+            resolveAddressRaw(frames[i], fMod, sizeof(fMod), fRva);
+            std::snprintf(buf, sizeof(buf), "  #%02u %s+0x%llX", static_cast<unsigned>(i), fMod,
+                          static_cast<unsigned long long>(fRva));
+            w.line(buf);
+        }
+    }
+    CloseHandle(snap);
 }
 
 LONG WINAPI unhandledExceptionFilter(EXCEPTION_POINTERS* ep) {
@@ -461,6 +555,7 @@ void installCrashHandler() {
         return;
     }
     initEnvNamesOnce();
+    g_mainThreadId.store(GetCurrentThreadId(), std::memory_order_relaxed);
     g_vehHandle = AddVectoredExceptionHandler(0, &vectoredExceptionHandler);
     rearmUnhandledExceptionFilter();
     _set_invalid_parameter_handler(&invalidParameterHandler);
@@ -534,6 +629,45 @@ void setCrashContextLuaError(std::string_view error) {
         copyFixed(g_ctx.lastLuaError, sizeof(g_ctx.lastLuaError), error);
         releaseSpin(g_ctx.lock);
     }
+}
+
+bool writeLuaStallReport(double stalledSeconds) {
+    if (g_crashing.load(std::memory_order_acquire) ||
+        g_hangReports.fetch_add(1, std::memory_order_acq_rel) >= kMaxLuaStallReports) {
+        return false;
+    }
+    SYSTEMTIME st{};
+    HANDLE h = openCrashFileRaw(st);
+    if (h == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    RawWriter w{h};
+    char buf[320] = {};
+    w.line("=== PZ2-Coop Crash Report ===");
+    std::snprintf(buf, sizeof(buf), "timestamp: %04u-%02u-%02u %02u:%02u:%02u", st.wYear, st.wMonth, st.wDay,
+                  st.wHour, st.wMinute, st.wSecond);
+    w.line(buf);
+    std::snprintf(buf, sizeof(buf), "trigger: LuaStall (no Lua heartbeat for %.0f s; the game froze, it did not crash)",
+                  stalledSeconds);
+    w.line(buf);
+    if (acquireSpin(g_ctx.lock)) {
+        writeContextRaw(w, buf, sizeof(buf));
+        if (g_ctx.activeTool[0] != '\0') {
+            std::snprintf(buf, sizeof(buf), "active_tool: %s", g_ctx.activeTool);
+            w.line(buf);
+        }
+        releaseSpin(g_ctx.lock);
+    }
+    w.line("");
+    w.line("--- Thread Stacks (module+RVA) ---");
+    writeThreadStacksRaw(w);
+    if (acquireSpin(g_ring.lock)) {
+        writeRecentDiagRaw(w);
+        releaseSpin(g_ring.lock);
+    }
+    FlushFileBuffers(h);
+    CloseHandle(h);
+    return true;
 }
 
 CrashReportInput currentCrashContext() {

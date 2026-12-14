@@ -5,6 +5,8 @@ Test rules: `AGENTS.md` rule 10. Active fix pack: [`docs/plans/v0.6.3_fixes/READ
 
 | ID | Pri | Symptom | Pointer |
 |---|---|---|---|
+| **BLD-20** | **P0 Freeze** | Host froze (0-1 % CPU) when Guest placed the `HAB_Afri_Avian_L` premade (reports #10/#11, twice). Sender cause fixed (`regionsync.lua` learns the zoo's habitats at load; the aviary's empty gate message sent every loaded habitat's walls as one 374-post pieces packet). Receiver freeze not reproduced solo (`bw_big_open_fence[_replace]`: 368 posts, longest frame 0.07 s); next freeze writes a `LuaStall` report (`LOG-03`) | `pz2coop.regionsync.lua`, `src/proxy_dll/mem_bridge.cpp` |
+| **ANI-07** | **P1 Sync** | Birds "flying around in a box" from session start, before any premade (2-PC, reports #10/#11 session); which PC and what "box" means not confirmed yet | `pz2coop.mobsync.lua` |
 | **CAR-01** | **P0 Watch** | Career 5s post-join stability watch (join verified 2-PC; Phase 1 guards solo-verified) | `managers.pz2coopmanager.lua`, `pz2coop.careersync.lua`, `pz2coop.physicssync.lua` |
 | **NET-05** | **P0 Boot** | Abrupt ~1 s early-boot cutoffs before `Main.ovl` (3 logs; relates to `NET-08`) | `src/proxy_dll/diag.cpp`, `src/proxy_dll/steam_p2p.cpp` |
 | **VEH-09** | **P1 Sync** | Host exiting vehicle teleports car to outpost on Guest; snaps back on re-enter | `pz2coop.vehicles.lua` · [`05_vehicles_outpost_and_speed.md`](plans/v0.6.1_fixes/05_vehicles_outpost_and_speed.md) |

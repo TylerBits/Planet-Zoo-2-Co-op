@@ -136,7 +136,8 @@ local tWorldAPIs = {
     GetHabitatsFromBoundaryObject = function() if openFence then return {} end return {[5] = true} end,
     GetRoof = function() return nil end,
     GetRoofHabitat = function(_, r) return r == 900 and 9 or 5 end,
-    GetBoundaryObjectsForHabitat = function()
+    GetBoundaryObjectsForHabitat = function(_, id)
+      if id == 99 then return {} end -- step 17's premade habitat: its walls lie in the premade, none here
       return {tPanels = {[panel31] = true}, tControlPosts = {[post21] = true, [post22] = true}, tAttachableProps = {}}
     end,
     CreateNewControlPost = function() local o = {} o.FillData = function(self, t) self.t = t end return o end,
@@ -152,7 +153,8 @@ local tWorldAPIs = {
     CheckLakesMode_WhenTerrainCollisionEnabled = 2},
   scenery_group = {TryGetBuildingGroupForPart = function() end, CalculateBuildingGroupAABB = function() error("x") end},
   placement = {GetPartResourceName = function() end},
-  habitat = {GetEntityIDFromHabitatID = function(_, id) return id * 100 end},
+  habitat = {GetEntityIDFromHabitatID = function(_, id) return id * 100 end,
+    GetHabitatIDFromEntityID = function(_, e) return e // 100 end},
   -- the active editor runs requested undo operations at once (editors.shared.baseeditmode.lua:155)
   ModeHelperComponent = {GetCurrentMode = function() return {
     HasRequestedChange = function() return false end,
@@ -162,8 +164,10 @@ local tWorldAPIs = {
       if post then post() end
       return true
     end} end},
-  facilities = {GetAllHabitatsEntityIDs = function() return {} end},
+  -- habitats in the zoo (entity 500 = habitat 5, the fence above), there since the park loaded
+  facilities = {GetAllHabitatsEntityIDs = function() return zooHabitats end},
 }
+zooHabitats = {500}
 local token = {}
 local receivers = {}
 api = {
@@ -768,6 +772,21 @@ local tR19 = fencePackets(nPkR19)
 assert(#tU19 == 1 and #tR19 == 1 and tR19[1].d.n == 1 and tR19[1].f ~= nil and
   (tU19[1].d.n == 0 or tU19[1].f ~= tR19[1].f),
   "BLD-19: Ctrl+Z/Ctrl+Y of a premade habitat did not send its walls (undo " .. #tU19 .. ", redo " .. #tR19 .. "):\n" .. dump())
+
+-- 17) reports #10/#11: a premade aviary far away forms its habitat; the gate message arrives empty, so the fallback
+--     scans the zoo's habitats. Habitat 5 was there since the park loaded and was never edited: it must not be sent
+--     (retail sent every loaded habitat's walls as one 374-post pieces packet and froze the host).
+for _ = 1, 40 do tick(1) end
+queryResult[FLAG_FENCE] = {}
+local nPk17 = #packets
+zooHabitats = {500, 9900}
+BuildSync.NotePremadeCommit({blueprintID = 11104}, {GetTransform = function() return {GetPosition = function() return vec(990, 0, 5) end,
+  GetOrientation = function() return {ToYawPitchRoll = function() return vec(0, 0, 0) end} end} end})
+for _, fn in ipairs(receivers.MsgType_HabitatGateCreatedMessage) do fn({}) end
+BuildSync.SendPremade()
+for _ = 1, 60 do tick(1) end
+assert(#fencePackets(nPk17) == 0 and #packets == nPk17 + 1,
+  "a habitat loaded with the zoo was sent when a premade's empty gate message arrived:\n" .. dump())
 
 assert(not has("job failed") and not has("error"), dump())
 return "ok: " .. BuildSync.Summary()

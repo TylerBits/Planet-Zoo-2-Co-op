@@ -17,7 +17,7 @@ Single source of truth for feature verification status (auto-published to `docs/
 | Main-menu **Join Friends** & zero-Frontier UI patcher | Live 2-PC | **97%** | `NET-02` verified 2-PC; `UI-03` post-crash rebuild & `NET-07`/`NET-08` pending 2-PC |
 | Main-menu **update popup** (Nexus) | Live Solo | **90%** | Fetches GitHub `latest.json` live solo; popup layout needs user check |
 | Franchise lockout, Guest SaveGuard & Join/Leave HUD toasts | Live 2-PC | **100%** | Verified in 2-PC |
-| Release hardening (strip dev IPC/WS/hooks, fixed `rx_*` paths, AppID `3219030`, local crash logging) | Live 2-PC | **99%** | `LOG-01` & Report Bug UI verified 2-PC; `CRASH-01` VEH/SEH pending 2-PC |
+| Release hardening (strip dev IPC/WS/hooks, fixed `rx_*` paths, AppID `3219030`, local crash logging) | Live 2-PC | **99%** | `LOG-03` freeze watchdog (`LuaStall` crash log with all thread stacks after 60 s without a Lua heartbeat) offline selftest only; `LOG-01` & Report Bug UI verified 2-PC; `CRASH-01` VEH/SEH pending 2-PC |
 | Steam P2P (`ISteamNetworkingSockets` / SDR) & LZ4 compression | Live 2-PC | **95%** | `g_steamMutex` wraps callbacks; monitor rare `steamclient64.dll` AV in 2-PC |
 | Clean quit without crash reporter | Live Solo | **95%** | Unloads UI overlay & detaches bridge (`session_ledger` verified) |
 | Lobby hosting, room codes (`PZ-xxxxxx`), UI join | Live 2-PC | **98%** | Room-code, Join Friends, and `NET-02` invite verified 2-PC; `NET-07` pending 2-PC |
@@ -49,7 +49,7 @@ Single source of truth for feature verification status (auto-published to `docs/
 | Water lakes: creation (`0x22`) | Live 2-PC | **96%** | Creation, Guest removal & undo verified 2-PC (v0.6.3) |
 | Part scale, custom screens, sign text, decorations, shops, water filters | Live 2-PC / Solo | **94%** | Sign text, water filters & `BLD-14` concurrent decorations verified 2-PC (v0.6.3) |
 | Water treatment plumbing (junctions, pipes, deletes) | Live Solo | **85%** | Passed `build_water` solo; needs 2-PC |
-| Fences & habitat walls (`0x22 k="fence"`, open walls, Null barriers + session habitats) | Live 2-PC / Partial | **90%** | Habitat sync & `BLD-16` Null barriers verified 2-PC (v0.6.3); vehicles collide with path fences 2-PC; `PHY-01` on-foot fence collision open |
+| Fences & habitat walls (`0x22 k="fence"`, open walls, Null barriers + session habitats) | Live 2-PC / Partial | **90%** | Habitat sync & `BLD-16` Null barriers verified 2-PC (v0.6.3); vehicles collide with path fences 2-PC; `PHY-01` on-foot fence collision open; `BLD-20` aviary premade no longer re-sends the zoo's loaded habitats (offline `test_regionsync` step 17; 368-post apply Live Solo `bw_big_open_fence`), Host freeze pending 2-PC |
 | Premade game-DB blueprints sent whole (`0x20 k="bp"`) — incl. rotated habitats, aviaries & uniform scaling | Live 2-PC | **97%** | `BLD-10`/`BLD-11` verified 2-PC; `BLD-09` scale & `BLD-13` DLC guard pending 2-PC |
 | Recent building speed & fidelity upgrades (`k="pb"` batching, `k="gmove"` transform move, loose-part flexicolours `fc`, pre-commit OBB shift, lazy group snapshots, gated breadcrumb stalls, `tLive` fast scan) | Live Solo | **88%** | `PERF-02` (64/20 KB wire, 256-part commit) solo-verified; needs 2-PC |
 | Per-player Undo / Redo (`Ctrl+Z`/`Ctrl+Y`) — groups, loose parts, paths, scenery-set paths, water, fences, terrain, slot pinning & partner-edit conflict blocking | Live 2-PC / Partial | **72%** | Undo works 2-PC (some lag; Guest lake undo OK); open bugs: path gaps (`BLD-17`); `BLD-19` one Ctrl+Z of a placed habitat premade now removes its scenery, walls, water and restores its ground on both PCs, Live Solo (`mp_rotated_aviary_premade` walls 997->0 both sides, ground 440 cm cut restored to 3/8 cm), needs 2-PC; `TER-03` redo terrain fixed Live Solo (redo replays the stroke's own dabs; `mp_terrain_redo` 1/3 cm, was 10 cm), needs 2-PC; `TER-01` shape-stamp Undo / Redo sent to the friend (their game's own undo), Live Solo (`mp_terrain_stamp_undo` 0 cm); height stamps not run live; needs 2-PC |
@@ -184,6 +184,7 @@ Indented lines are problems or extra jobs still open. Ticks made on the site are
   - Fix: fences sometimes let you walk through them (cars already bump into them)
 - [2] Invisible barriers
 - [2] Ready-made game blueprints, habitats and aviaries
+  - Check on two PCs that the host no longer freezes when the friend places a large aviary (fix is in)
 - [1] Faster building with large pieces of work
 - [2] Undo
   - Undo can be a bit laggy

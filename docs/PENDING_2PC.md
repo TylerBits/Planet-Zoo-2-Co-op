@@ -4,6 +4,8 @@ Fixes coded and solo-verified (offline + live `PlanetZoo2.exe`), awaiting confir
 
 ## P0 — Crashes, Session & Boot
 - [ ] **CAR-02** — Guest joins Host's Career zoo (`Career_Zoo_02_01`, toys in habitats) with no crash. Fix: guest waits 15 s after load before re-seating toys and never destroys a re-seated body under 10 s old. If it still crashes, send `crash_*.log` (new `thread:` line) and `diag.log` (`re-seat ... destroy` lines name the body).
+- [ ] **BLD-20** — Guest places `HAB_Afri_Avian_L` in a zoo that loaded with habitats: Host does not freeze, and Guest's diag.log shows no `local open fence change ... 374 posts` (only `journaled premade fence`). See `BUGS.md`.
+- [ ] **LOG-03** — Freeze watchdog: a real freeze (no Lua heartbeat 60 s) writes `crash_*.log` with `trigger: LuaStall` and every thread's stack; long loading screens write none.
 - [ ] **CRASH-01** — Confirm `crash_*.log` is written on a real 2-PC crash (no false-positive dumps during normal play).
 - [ ] **BLD-13** — Non-DLC Guest stays stable when Host places DLC premades, groups, or scenery parts (skipped cleanly with log).
 - [ ] **NET-08** — Game relaunches cleanly on Steam on first attempt after a crash (no multi-attempt hang).

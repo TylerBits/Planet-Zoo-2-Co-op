@@ -52,6 +52,10 @@ void setCrashContextMode(std::string_view mode, std::string_view scenario);
 void setCrashContextRole(std::string_view role, int peerCount);
 void setCrashContextTool(std::string_view tool);
 void setCrashContextLuaError(std::string_view error);
+// Freeze report: Lua's heartbeat stopped. Writes a crash_<timestamp>.log (trigger LuaStall) with every thread's
+// stack, at most kMaxLuaStallReports per session. Returns false when skipped. Call from a non-game thread.
+inline constexpr int kMaxLuaStallReports = 2;
+bool writeLuaStallReport(double stalledSeconds);
 // Snapshot of the context above (version, mode, scenario, role, peers, tool, last Lua error) for in-game reports.
 CrashReportInput currentCrashContext();
 

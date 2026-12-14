@@ -2084,6 +2084,8 @@ Job_ApplyFencePieces = function(_tData)
   local api_hb = tWorldAPIs.habitatboundary
   local nDx = (_tData.ox or 0) / 100
   local r = Shift(RegionFromData(_tData), nDx)
+  BuildSync.Breadcrumb("apply open fence " .. RegionText(r) .. ": query own fences for " .. #(_tData.posts or {}) ..
+    " posts")
   local tPosts, tPanels, _, _, tProps, tPillars, tRoofs = QueryFencePieces(ExpandY(r, 12))
   CollectConnected(tPosts, tPanels)
   tRoofs = RoofsOfFences(tRoofs, tPosts, tPanels)
@@ -2757,7 +2759,9 @@ end
 RegionSync.Update = function(_nDeltaTime, _bSending)
   s.nClock = s.nClock + _nDeltaTime
   s.bSending = _bSending
-  if Bridge.IsApplying() or s.nClock < s.nIgnoreFenceUntil then
+  -- The startup window too: habitats the zoo loaded with are known, never "new". Unknown, a premade's empty gate
+  -- message sent them all as one 374-post pieces packet and froze the host (reports #10/#11).
+  if Bridge.IsApplying() or s.nClock < s.nIgnoreFenceUntil or s.nClock < s.nStartedAt + c_nStartupIgnore then
     s.nLearnUntil = s.nClock + c_nLearnAfterApply
   end
   if s.nClock < (s.nLearnUntil or -1) then
