@@ -42,7 +42,9 @@ struct MagicHit {
 MagicHit findMemMagic(const std::uint8_t* data, std::size_t size);
 
 inline constexpr auto kFastDiscoveryInterval = std::chrono::milliseconds(250);
-inline constexpr auto kFastDiscoveryWindow = std::chrono::seconds(30);
+// Counted from DLL start. Lua starts about 43 s in on a slow PC: past the window, the 5 s interval could miss the main
+// menu and leave it without the co-op UI for that whole run (report #15).
+inline constexpr auto kFastDiscoveryWindow = std::chrono::minutes(5);
 inline constexpr auto kDiscoveryInterval = std::chrono::seconds(5);
 
 // Startup scans run quickly until Lua's bridge table is first adopted (UI-01), then back off to 5 s.

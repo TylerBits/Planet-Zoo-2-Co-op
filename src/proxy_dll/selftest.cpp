@@ -852,9 +852,11 @@ int main(int argc, char** argv) {
         *slot(7) = pz2::kMemVersion;
         const auto hit = pz2::findMemMagic(base, 4 * kStride + 8);
         check(hit.offset == 0 && hit.stride == kStride, "magic run + stride detected");
+        check(pz2::popName(0x737964) == "syd" && pz2::popName(0x34737964) == "syd4" && pz2::popName(0) == "-",
+              "relay data centre names");
         check(pz2::discoveryInterval(false, std::chrono::seconds(0)) == pz2::kFastDiscoveryInterval &&
-                  pz2::discoveryInterval(false, std::chrono::seconds(29)) == pz2::kFastDiscoveryInterval &&
-                  pz2::discoveryInterval(false, std::chrono::seconds(30)) == pz2::kDiscoveryInterval &&
+                  pz2::discoveryInterval(false, std::chrono::seconds(43)) == pz2::kFastDiscoveryInterval &&
+                  pz2::discoveryInterval(false, std::chrono::minutes(5)) == pz2::kDiscoveryInterval &&
                   pz2::discoveryInterval(true, std::chrono::seconds(1)) == pz2::kDiscoveryInterval,
               "UI-01: fast initial mem_bridge discovery during boot, 5 s after adoption or window");
         check(pz2::isLuaStall(true, false, std::chrono::seconds(60)) &&

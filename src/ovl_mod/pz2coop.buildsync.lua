@@ -1251,9 +1251,22 @@ local OpenPremade = function(_moveObject, _x, _z)
     nHx = math.max(nHx, c_nPremadeHabitatMinCm)
     nHz = math.max(nHz, c_nPremadeHabitatMinCm)
   end
-  s.tPremadeBox = {x0 = _x - nHx, x1 = _x + nHx, z0 = _z - nHz, z1 = _z + nHz}
+  s.tPremadeBox = {x0 = _x - nHx, x1 = _x + nHx, z0 = _z - nHz, z1 = _z + nHz, cx = _x, cz = _z}
   s.nPremadeFrom = s.nClock
   s.nPremadeUntil = s.nClock + c_nPremadeQuiet
+end
+
+-- The walls a premade habitat really got (cm), known once its habitat exists: the move object's box can be far too
+-- small (a 118 m wide habitat got 70 m), and walls outside it were sent as the player's own edit (BLD-21). Only the
+-- habitat around the blueprint's centre counts, never a neighbour. True when the box belongs to the premade.
+local GrowPremade = function(_x0, _z0, _x1, _z1)
+  local a = s.tPremadeBox
+  if a == nil or s.nClock >= s.nPremadeUntil or a.cx < _x0 or a.cx > _x1 or a.cz < _z0 or a.cz > _z1 then
+    return false
+  end
+  a.x0, a.x1 = math.min(a.x0, _x0 - c_nPremadeMarginCm), math.max(a.x1, _x1 + c_nPremadeMarginCm)
+  a.z0, a.z1 = math.min(a.z0, _z0 - c_nPremadeMarginCm), math.max(a.z1, _z1 + c_nPremadeMarginCm)
+  return true
 end
 
 local NoteGone = function(_tPos, _sName)
@@ -4242,6 +4255,7 @@ BuildSync.IsPremadeQuiet = function()
 end
 -- A box (cm) that may belong to the blueprint of the absorb window.
 BuildSync.InPremade = InPremade
+BuildSync.GrowPremade = GrowPremade
 BuildSync.InPremadeLake = function(_x, _z)
   return InPremade(_x, _z, _x, _z, c_nPremadeLakes)
 end

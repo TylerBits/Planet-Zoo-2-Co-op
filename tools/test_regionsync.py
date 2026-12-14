@@ -138,6 +138,7 @@ local tWorldAPIs = {
     GetRoofHabitat = function(_, r) return r == 900 and 9 or 5 end,
     GetBoundaryObjectsForHabitat = function(_, id)
       if id == 99 then return {} end -- step 17's premade habitat: its walls lie in the premade, none here
+      if id == 88 then return {tPanels = {[panelWide] = true}} end -- step 18's 120 m wide premade habitat
       return {tPanels = {[panel31] = true}, tControlPosts = {[post21] = true, [post22] = true}, tAttachableProps = {}}
     end,
     CreateNewControlPost = function() local o = {} o.FillData = function(self, t) self.t = t end return o end,
@@ -787,6 +788,33 @@ BuildSync.SendPremade()
 for _ = 1, 60 do tick(1) end
 assert(#fencePackets(nPk17) == 0 and #packets == nPk17 + 1,
   "a habitat loaded with the zoo was sent when a premade's empty gate message arrived:\n" .. dump())
+
+-- 18) BLD-21 (report #13): a 120 m wide premade habitat has walls outside the footprint guessed from its move object.
+--     They were sent as the player's own fence edit, came back from the host and blocked the guest's Ctrl+Z.
+for _, bWallsFirst in ipairs({true, false}) do
+  for _ = 1, 60 do tick(1) end
+  panelWide = {data = {nEntityID = 88, vBasePosStart = vec(1940, 0, 5), vBasePosEnd = vec(2060, 0, 5),
+    nWorldHeightStart = 2, nWorldHeightEnd = 2, sBoundaryType = "Glass"}, GetAllData = function(self) return self.data end}
+  queryResult[FLAG_FENCE] = {31}
+  local nPk18 = #packets
+  BuildSync.NotePremadeCommit({blueprintID = 55502}, {GetTransform = function() return {GetPosition = function() return vec(2000, 0, 5) end,
+    GetOrientation = function() return {ToYawPitchRoll = function() return vec(0, 0, 0) end} end} end})
+  if bWallsFirst then spatial(FLAG_FENCE, 1941, 1948) end
+  for _, fn in ipairs(receivers.MsgType_HabitatBoundaryUpdatedMessage) do fn({{nHabitatEntityID = 8800}}) end
+  if not bWallsFirst then spatial(FLAG_FENCE, 1941, 1948) end
+  BuildSync.SendPremade()
+  log = {}
+  for _ = 1, 60 do tick(1) end
+  assert(not has("fence change detected"), "BLD-21: far wall of a wide premade habitat taken for an own edit (walls first: " ..
+    tostring(bWallsFirst) .. "):\n" .. dump())
+  assert(#fencePackets(nPk18) == 0 and has("journaled premade fence"), "BLD-21: far wall not journaled with the premade:\n" .. dump())
+end
+-- A habitat elsewhere that reports a change meanwhile does not widen the footprint: an own wall there is still sent.
+for _ = 1, 60 do tick(1) end
+BuildSync.NotePremadeCommit({blueprintID = 55502}, {GetTransform = function() return {GetPosition = function() return vec(2200, 0, 5) end,
+  GetOrientation = function() return {ToYawPitchRoll = function() return vec(0, 0, 0) end} end} end})
+for _, fn in ipairs(receivers.MsgType_HabitatBoundaryUpdatedMessage) do fn({{nHabitatEntityID = 8800}}) end
+assert(not BuildSync.InPremade(194100, 0, 194800, 600), "BLD-21: another habitat widened the premade footprint")
 
 assert(not has("job failed") and not has("error"), dump())
 return "ok: " .. BuildSync.Summary()
