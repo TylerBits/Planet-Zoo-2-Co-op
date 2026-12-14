@@ -3,6 +3,7 @@
 -- this park's own roster (JSON round trip included) with the poses moved, so following them is really the guest route.
 --   ms_bind            every staff member and habitat animal of the host roster is found again on the guest
 --   ms_animal_follow   animals are shown on the host's moving position and their own body walks along (gait)
+--   ms_crated_bird     the same run on a bird.
 --   ms_crated_animal   an animal still in its transport crate here while the host's is out: the crate stays where it is,
 --                      is opened, and the animal then shows on the host's position (ANI-07)
 --   ms_staff_follow    staff are shown on the host's position and stay there, whatever their own AI does, and on the
@@ -205,17 +206,54 @@ Plan.Register = function(ctx)
     end
   end
 
-  -- The first ghost animal is boxed here only, while its host copy paces on. The crate is a physics body (it drops and
+  -- A loose bird of this zoo, crated fresh for the second crate run (ANI-07 was reported on a bird); else what was seen.
+  local Bird = function(_M, _tWorld)
+    local tSeen = {}
+    for _, tRow in ipairs(_M.BuildRows()) do
+      local nEnt = _M.GetEntity(tRow[1])
+      local nVis = nEnt ~= nil and _M.GetKind(tRow[1]) == 1 and _tWorld.animals:GetAnimalVisual(nEnt) or nil
+      local sSp = nVis ~= nil and tostring(_tWorld.animals:GetSpecies(nEnt)) or ""
+      for _, sKind in ipairs({"Shoebill", "Owl", "Flamingo", "Peafowl", "Penguin", "Crane", "Stork", "Pelican", "Ostrich",
+        "Cassowary", "Eagle", "Vulture", "Macaw", "Parrot", "Hornbill", "Goose", "Swan", "Ibis", "Condor"}) do
+        if string.find(sSp, sKind, 1, true) and _tWorld.animals:IsAnimalBoxed(nEnt) ~= true then
+          local x, y, z = Pos(nVis)
+          return {tRow = tRow, nEnt = nEnt, x = x, y = y, z = z, sSp = sSp}
+        end
+      end
+      if sSp ~= "" then
+        tSeen[#tSeen + 1] = sSp .. (_tWorld.animals:IsAnimalBoxed(nEnt) == true and "(crated)" or "")
+      end
+    end
+    return nil, table.concat(tSeen, ",")
+  end
+
+  -- The first ghost animal, then a bird, is boxed here only, while its host copy paces on. The crate is a physics body (it drops and
   -- slides by itself), so what counts is that the mirror's own Update never moves it.
   local StepCrate = function()
     local ms = s.ms
     local M = ms.M
     local w = api.world.GetWorldAPIs()
     local t = s.nStageTime
-    local g = ms.tGhosts[1]
+    local sCheck = ms.bBird and "ms_crated_bird" or "ms_crated_animal"
+    local Next = function()
+      ms.tCrate = nil
+      if ms.bBird then
+        SetStage("ms_staff")
+      else
+        ms.bBird = true
+        SetStage("ms_crate")
+      end
+    end
+    local g, sSeen = ms.tGhosts[1], nil
+    if ms.bBird then
+      if ms.tBird == nil then
+        ms.tBird, sSeen = Bird(M, w)
+      end
+      g = ms.tBird
+    end
     if g == nil then
-      Record("ms_crated_animal", false, "no ghost animal")
-      SetStage("ms_staff")
+      Record(sCheck, false, sSeen and ("no loose bird in this zoo: " .. sSeen) or "no ghost animal")
+      Next()
       return
     end
     local Crated = function()
@@ -224,9 +262,10 @@ Plan.Register = function(ctx)
     end
     local c = ms.tCrate
     if c == nil then
-      c = {nFeedAt = 0, nMoved = 0, nSeen = 0, bClaim = w.animals:ClaimBoxing(g.nEnt)}
+      local bWas = w.animals:IsAnimalBoxed(g.nEnt) == true -- already in its crate: leave it as the save has it
+      c = {nFeedAt = 0, nMoved = 0, nSeen = 0, bWas = bWas, bClaim = bWas or w.animals:ClaimBoxing(g.nEnt)}
       ms.tCrate = c
-      if c.bClaim then
+      if c.bClaim and not bWas then
         w.animals:BoxAnimal(g.nEnt)
       end
       c.fnUpdate = M.Update
@@ -259,10 +298,13 @@ Plan.Register = function(ctx)
     end
     if (c.nOutAt ~= nil and t - c.nOutAt >= 3.0) or t >= 60.0 then
       M.Update = c.fnUpdate
-      Record("ms_crated_animal", c.nSeen > 30 and c.nMoved <= 0.01 and c.nOutAt ~= nil and c.nOff <= c_nShownM,
-        string.format("boxed=%s crateFrames=%d movedByUs=%.3fm hostAway<=%.1fm outSince=%.1fs thenOffHost=%.2fm",
-          tostring(c.bClaim), c.nSeen, c.nMoved, c.nAway or 0, c.nOutAt or -1, c.nOff or -1))
-      SetStage("ms_staff")
+      local tJob = w.animals:GetAnimalTransportData(g.nEnt)
+      local sWhy = string.format(" wasCrated=%s job=%s unboxable=%s", tostring(c.bWas),
+        tostring(tJob ~= nil and tJob.bHasTransportJob), tostring(w.animals:IsAnimalUnboxableByPlayer(g.nEnt)))
+      Record(sCheck, c.nSeen > 30 and c.nMoved <= 0.01 and c.nOutAt ~= nil and c.nOff <= c_nShownM,
+        string.format("%s boxed=%s crateFrames=%d movedByUs=%.3fm hostAway<=%.1fm outSince=%.1fs thenOffHost=%.2fm",
+          g.sSp or "walker", tostring(c.bClaim), c.nSeen, c.nMoved, c.nAway or 0, c.nOutAt or -1, c.nOff or -1) .. sWhy)
+      Next()
     end
   end
 
