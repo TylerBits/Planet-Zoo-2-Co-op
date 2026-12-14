@@ -1684,12 +1684,13 @@ end
 end
 
 -- ---- incoming ------------------------------------------------------------------------------------
--- A native crash kills the game before queued log lines are flushed, so crash-bisection builds can set
--- PZ2COOP_DEV_BREADCRUMBS = true to force a flush + frame yield before each step. Release builds skip the stall.
+-- A native crash or a freeze stops the game before queued log lines are flushed, so every step goes into the DLL's
+-- ring at once (cheap: a few per apply job); the DLL's freeze watchdog then shows the last step reached (reports
+-- #10/#11). Crash-bisection builds can also set PZ2COOP_DEV_BREADCRUMBS = true for a frame yield before each step.
 local Breadcrumb = function(_sStep)
   Bridge.Log("build sync apply: " .. _sStep)
+  Bridge.Flush(true)
   if c_bYieldBreadcrumbs then
-    Bridge.Flush(true)
     YieldOpen()
   end
 end

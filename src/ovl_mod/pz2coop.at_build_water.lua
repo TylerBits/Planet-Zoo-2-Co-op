@@ -76,6 +76,9 @@ local c_tCases = {
   {sName = "bw_part_batch", sPart = "SO_Bench_01", bBatch = true},
   -- The partner deletes 4 parts, then 6 parts standing as stacked pairs, back to back (remote part delete batches).
   {sName = "bw_delete_batch", sPart = "SO_Bench_01", bDelBatch = true},
+  -- Reports #10/#11: the friend's open fence of report size (368 posts + 367 panels, a 44 x 45 m wall) applied here.
+  -- Retail froze the host on a 374-post packet. Last: the ring spans the spots after it.
+  {sName = "bw_big_open_fence", bBigFence = true},
 }
 local c_nPersistS = 10.0
 local c_nPitM = 3 -- depth of the dug pit below the ground
@@ -786,6 +789,74 @@ Plan.Register = function(ctx)
     c.sPhase, c.nAt = "settle", s.nStageTime
   end
 
+  -- bw_big_open_fence: one serpentine wall of 2 m panels (16 rows x 23 posts = 368 posts, 44 x 45 m; shorter panels
+  -- are refused with bBoundaryTooShort) as the friend's open-fence pieces packet. Passes when the wall stands and
+  -- no frame took longer than c_nBigFenceMaxGapS (wall clock: GetTotalTimeUnscaled).
+  local c_nBigFenceRows, c_nBigFenceCols, c_nBigFenceStep, c_nBigFenceRowGap = 16, 23, 2, 3
+  local c_nBigFenceSide = 46
+  local c_nBigFenceMaxGapS = 2.0
+  local StepBigFence = function(c, nT)
+    local nNow = api.time.GetTotalTimeUnscaled()
+    if c.nLastFrame ~= nil then
+      c.nMaxGap = math.max(c.nMaxGap or 0, nNow - c.nLastFrame)
+    end
+    c.nLastFrame = nNow
+    local nCx, nCz = c.x + c_nBigFenceSide / 2, c.z + c_nBigFenceSide / 2
+    if c.sPhase == "place" then
+      Bridge.SetLoopback(false)
+      local tXZ = {}
+      for r = 0, c_nBigFenceRows - 1 do
+        for i = 0, c_nBigFenceCols - 1 do
+          local k = r % 2 == 0 and i or c_nBigFenceCols - 1 - i
+          table.insert(tXZ, {c.x + k * c_nBigFenceStep, c.z + r * c_nBigFenceRowGap})
+        end
+      end
+      local tPosts, tPanels = {}, {}
+      for i, p in ipairs(tXZ) do
+        local q = tXZ[i + 1] or tXZ[i - 1]
+        local dx, dz = q[1] - p[1], q[2] - p[2]
+        local n = math.sqrt(dx * dx + dz * dz)
+        table.insert(tPosts, H.MakePost(p[1], H.RaycastGroundY(p[1], p[2], c.y), p[2], dx / n, dz / n, "Brick_Red", 2.5))
+      end
+      for i = 1, #tPosts - 1 do
+        table.insert(tPanels, H.MakePanel(i, i + 1, tPosts[i], tPosts[i + 1], "Brick_Red"))
+      end
+      c.nSent = #tPosts
+      c.nMaxGap, c.nLastFrame = 0, nil -- this frame's raycasts are the test's own cost
+      c.tPacket = {nType = 0x22, tData = {k = "fence", mode = "pieces", n = 2 * #tPosts,
+        x0 = Cm(c.x - 3), y0 = Cm(c.y - 8), z0 = Cm(c.z - 3), x1 = Cm(c.x + c_nBigFenceSide + 3), y1 = Cm(c.y + 10),
+        z1 = Cm(c.z + c_nBigFenceSide + 3), posts = H.Arr(table.unpack(tPosts)), panels = H.Arr(table.unpack(tPanels))}}
+      require("PZ2Coop.RegionSync").OnPacket(c.tPacket)
+      c.sPhase, c.nAt = "wait", s.nStageTime
+      return
+    end
+    if nT < (c.nNextPoll or 0) then
+      return
+    end
+    c.nNextPoll = nT + 0.5
+    local nP, nPa = H.CountFenceInBox(nCx, c.y, nCz, c_nBigFenceSide * 0.75)
+    local bUp = nP >= c.nSent * 0.95 and nPa >= (c.nSent - 1) * 0.95
+    local bIdle = not Bridge.IsApplying() and require("PZ2Coop.BuildSync").IsIdle()
+    if (bUp and bIdle and (c.sPhase == "wait" or nT >= 2.0)) or nT >= 60 then
+      -- First the wall on empty ground; then the same packet over the standing wall (retail: the host already had
+      -- every wall the friend's packet named, so all of them were demolished and rebuilt).
+      local sName = c.sPhase == "wait" and "bw_big_open_fence" or "bw_big_open_fence_replace"
+      Record(sName, bUp and c.nMaxGap < c_nBigFenceMaxGapS,
+        string.format("sent posts=%d, standing posts=%d panels=%d, longest frame %.2f s (max %.1f), t=%.1fs",
+          c.nSent, nP, nPa, c.nMaxGap, c_nBigFenceMaxGapS, nT))
+      if c.sPhase == "wait" and bUp then
+        c.nMaxGap, c.nLastFrame, c.nNextPoll = 0, nil, 0
+        require("PZ2Coop.RegionSync").OnPacket(c.tPacket)
+        c.sPhase, c.nAt = "replace", s.nStageTime
+      else
+        if c.sPhase == "wait" then
+          Record("bw_big_open_fence_replace", false, "no wall to replace")
+        end
+        c.sPhase, c.nAt = "settle", s.nStageTime
+      end
+    end
+  end
+
   -- bw_part_batch: c_nBatchN parts c_nBatchGapM apart in one commit (BuildSync batches >= 4 neighbouring loose parts
   -- of one settle). Done once all copies stand and the sync went idle, capped at c_nWait.
   local c_nBatchN, c_nBatchGapM = 5, 3
@@ -941,7 +1012,7 @@ Plan.Register = function(ctx)
       Bridge.SetLoopback(not tCase.bReplay)
       Bridge.SetLoopLagMs(tCase.nLagMs or s.nLagMs or 0)
       bw.tLastPart = nil
-      if tCase.bPipe or tCase.bTerrainWater or tCase.bHabitat or tCase.bWaterUndo then
+      if tCase.bPipe or tCase.bTerrainWater or tCase.bHabitat or tCase.bWaterUndo or tCase.bBigFence then
         return
       end
       if tCase.bWalk then
@@ -968,6 +1039,10 @@ Plan.Register = function(ctx)
     end
     if tCase.bWaterUndo and c.sPhase ~= "settle" then
       StepWaterUndo(c, nT)
+      return
+    end
+    if tCase.bBigFence and c.sPhase ~= "settle" then
+      StepBigFence(c, nT)
       return
     end
     if tCase.bBatch and c.sPhase ~= "settle" and c.sPhase ~= "clear" then

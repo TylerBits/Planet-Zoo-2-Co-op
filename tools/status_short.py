@@ -4,7 +4,7 @@ SHORT = [
     ('Main-menu Join Friends & zero-Frontier UI patcher', 'Live 2-PC', 'w', 'NET-02 verified 2-PC; UI-03 post-crash rebuild & NET-07/NET-08 pending 2-PC'),
     ('Main-menu update popup (Nexus)', 'Live Solo', 'b', 'Fetches GitHub latest.json live solo; popup layout needs user check'),
     ('Franchise lockout, Guest SaveGuard & Join/Leave HUD toasts', 'Live 2-PC', 'w', 'Verified in 2-PC'),
-    ('Release hardening', 'Live 2-PC', 'w', 'LOG-01 & Report Bug UI verified 2-PC; CRASH-01 VEH/SEH pending 2-PC'),
+    ('Release hardening', 'Live 2-PC', 'w', 'LOG-03 freeze watchdog (LuaStall crash log with all thread stacks after 60 s without a Lua heartbeat) offline selftest only; LOG-01 & Report Bug UI verified 2-PC'),
     ('Steam P2P & LZ4 compression', 'Live 2-PC', 'w', 'g_steamMutex wraps callbacks; monitor rare steamclient64.dll AV in 2-PC'),
     ('Clean quit without crash reporter', 'Live Solo', 'b', 'Unloads UI overlay & detaches bridge (session_ledger verified)'),
     ('Lobby hosting, room codes (PZ-xxxxxx), UI join', 'Live 2-PC', 'w', 'Room-code, Join Friends, and NET-02 invite verified 2-PC; NET-07 pending 2-PC'),
