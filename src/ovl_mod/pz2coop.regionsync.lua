@@ -2585,6 +2585,22 @@ local LearnHabitats = function()
   end)
 end
 
+-- The premade blueprint's habitat exists now: its real walls widen the premade's footprint, and walls already taken for
+-- the player's own edit go back to the premade (BLD-21, report #13).
+local ClaimPremadeWalls = function(_tBox)
+  if not BuildSync.GrowPremade(Cm(_tBox.x0), Cm(_tBox.z0), Cm(_tBox.x1), Cm(_tBox.z1)) then
+    return
+  end
+  local a, r = s.tAcc.fence, Expand(_tBox, 5) -- 5 m: GrowPremade's own margin
+  if a ~= nil and a.x0 >= r.x0 and a.x1 <= r.x1 and a.z0 >= r.z0 and a.z1 <= r.z1 then
+    s.tAcc.fence, s.tAccBase.fence = nil, nil
+    if not BuildSync.IsPremadeRemote() then
+      s.tPremadeFenceBox = BoxUnion(s.tPremadeFenceBox, a)
+      s.nPremadeFenceLast = s.nClock
+    end
+  end
+end
+
 local OnHabitatEvent = function(_tMessages)
   if type(_tMessages) ~= "table" or not s.bSending or s.nClock < s.nIgnoreFenceUntil or
       s.nClock < s.nStartedAt + c_nStartupIgnore then
@@ -2599,6 +2615,9 @@ local OnHabitatEvent = function(_tMessages)
     local bOk, nHabID = pcall(tWorldAPIs.habitat.GetHabitatIDFromEntityID, tWorldAPIs.habitat, _nHabEntity)
     if bOk and nHabID ~= nil then
       local tBox = HabitatBoundaryBox(nHabID)
+      if tBox ~= nil then
+        ClaimPremadeWalls(tBox)
+      end
       if tBox ~= nil and not IsPremadeQuiet(tBox) and not IsRemoteChange(tBox) and not IsIgnored(tBox) then
         s.tAcc.fence = BoxUnion(s.tAcc.fence, tBox)
         s.tAccBase.fence = s.tAccBase.fence or Bridge.GetBase()
