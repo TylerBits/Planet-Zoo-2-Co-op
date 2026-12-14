@@ -1108,7 +1108,13 @@ local GuestUpdate = function(_nDt, _tWorld)
             s.nClock >= s.nReseatHoldUntil and s.nClock - (m.nSeatedAt or -99) >= c_nReseatMinAge and
             s.nClock - (m.nReseatAt or -10) >= c_nReseatGap and s.nClock - m.nLastClaimAt >= c_nReseatGap + c_nReseatSettle and
             (sx - m.tTo[1]) ^ 2 + (sy - m.tTo[2]) ^ 2 + (sz - m.tTo[3]) ^ 2 > c_nReseatM * c_nReseatM then
-            StartReseat(nHandle, m, m.tTo, math.sqrt((sx - m.tTo[1]) ^ 2 + (sy - m.tTo[2]) ^ 2 + (sz - m.tTo[3]) ^ 2))
+            -- PHY-03 (report #15): the guest crashed right after a second solid body was loaded over a feeder an animal was
+            -- using. It stays single until the animal left; checked again after c_nReseatGap.
+            if AnimalNear(_tWorld, m.nEnt) then
+              m.nReseatAt = s.nClock
+            else
+              StartReseat(nHandle, m, m.tTo, math.sqrt((sx - m.tTo[1]) ^ 2 + (sy - m.tTo[2]) ^ 2 + (sz - m.tTo[3]) ^ 2))
+            end
           end
         end
 

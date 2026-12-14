@@ -146,6 +146,9 @@ std::string jsonQuote(const char* text);
 // Standard base64 (RFC 4648, with '=' padding).
 std::string base64Encode(const std::uint8_t* data, std::size_t size);
 
+// SteamNetworkingPOPID (a relay data centre) as text, e.g. "syd"; "-" = none (a direct connection).
+std::string popName(std::uint32_t pop);
+
 void debugLog(const char* message);
 
 // Tracks Steam friend lobby liveness via RequestLobbyData / LobbyDataUpdate_t (NET-07).

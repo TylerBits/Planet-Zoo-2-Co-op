@@ -526,6 +526,24 @@ def test_fresh_reseat_body_not_destroyed_again():
     print("[test_physicssync] re-seat min body age PASS")
 
 
+def test_no_reseat_while_animal_uses_toy():
+    """PHY-03 (report #15): the guest crashed about a second after a second solid barrel feeder was loaded over the one
+    an animal was using. No new body may be loaded while an animal is at the toy; it is replaced once the animal left."""
+    g_lua, G, m = _drifted_guest(hold=False)
+    g_lua.execute("""
+      entities[7000] = {name='Animal', pid=1, x=10.5, y=0.5, z=20.0, fx=0, fy=0, fz=1, ux=0, uy=1, uz=0}
+      api.world.GetWorldAPIs().animalsDataHelpers = {AnimalListType_Habitat = 1, GetAllAnimalEntities = function() return {7000} end}
+    """)
+    for _ in range(60):
+        G.Update(0.1)
+        assert m.tReseat is None and not m.bReseated, "second body loaded while an animal uses the toy"
+    g_lua.execute("entities[7000].x = 40.0")
+    for _ in range(30):
+        G.Update(0.1)
+    assert m.tReseat is not None or m.bReseated, "toy never re-seated after the animal left"
+    print("[test_physicssync] no re-seat at an animal PASS")
+
+
 def test_refused_claim_glides_back():
     """A claim the host never grants: once the 0.6 s pending window ends, the overlay must glide from the kicked
     pose to the host pose, not snap there in one frame."""
@@ -607,6 +625,7 @@ if __name__ == "__main__":
     test_reseat_wait_is_bounded()
     test_no_reseat_right_after_join()
     test_fresh_reseat_body_not_destroyed_again()
+    test_no_reseat_while_animal_uses_toy()
     test_refused_claim_glides_back()
     test_idle_zero_overhead()
     print("ALL PHYSICSSYNC OFFLINE TESTS PASSED")

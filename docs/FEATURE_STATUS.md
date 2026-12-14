@@ -31,7 +31,7 @@ Single source of truth for feature verification status (auto-published to `docs/
 | Feature | State | % | Notes / Gaps |
 |---|---|---|---|
 | Overhead camera **Jump to Friend** / **Walk Beside** | Live 2-PC | **100%** | Jump to Friend, Walk-Beside, and Hold `R` (`AVA-06`) verified 2-PC |
-| Esc Co-op menu & Join HUD (`src/ovl_ui/CoopMenu.js`) | Live 2-PC | **96%** | `IMP-06` layout & `UI-01` solo-verified, pending 2-PC; `UI-04` re-invite fix (`d671a39`, after v0.6.3) offline only; v0.6.3 release failed after a kick; `UI-05` UI polish (readable join error, long-name ellipsis, Close-room/Exit host warnings, toggle switches, emote page dots, HUD pill below compass, reporter fixes, Close room pinned bottom-right, Who can join under room code, player rows show Jump/Walk + Manage toggle opening labelled role/Move/Resync/Kick/Ban strip with builder-cap tooltip, room-full hint; controller pass: reporter focus ring + reading-order D-pad, focus returns to the opener after dialogs, Manage strip D-pad order, main-menu pad no longer dead after Exit to Main Menu) screenshot-checked solo, pending 2-PC |
+| Esc Co-op menu & Join HUD (`src/ovl_ui/CoopMenu.js`) | Live 2-PC | **96%** | `IMP-06` layout & `UI-01` solo-verified, pending 2-PC; `UI-04` re-invite fix (`d671a39`, after v0.6.3) offline only; v0.6.3 release failed after a kick; `UI-05` UI polish (readable join error, long-name ellipsis, Close-room/Exit host warnings, toggle switches, emote page dots, HUD pill below compass, reporter fixes, Close room pinned bottom-right, Who can join under room code, player rows show Jump/Walk + Manage toggle opening labelled role/Move/Resync/Kick/Ban strip with builder-cap tooltip, room-full hint; controller pass: reporter focus ring + reading-order D-pad, focus returns to the opener after dialogs, Manage strip D-pad order, main-menu pad no longer dead after Exit to Main Menu) screenshot-checked solo, pending 2-PC; main menu without co-op UI after a slow start (report #15: the DLL searched for Lua quickly only in its first 30 s, now 5 min), offline only |
 | Streamer mode (hide/show room code) & persistent `coop_prefs.txt` | Live Solo | **94%** | `AVA-04`/`AVA-05` solo-verified (needs 2-PC); `FEAT-01` open bug; `UI-05` streamer mode also hides friend avatars and shortens names in the invite list |
 | Roles (Builder / Guest), Steam-friend auto-Builder, Kick / Ban / Unban | Live 2-PC | **98%** | Roles, Ban/Unban & `NET-04` verified 2-PC; `maxBuilders` handoff offline only |
 | Controller / Steam Deck menu focus support | Live Solo / Offline | **92%** | Gamepad focus works; auto-scroll (`scrollFocusedIntoView`) offline only, needs eye-check |
@@ -52,9 +52,9 @@ Single source of truth for feature verification status (auto-published to `docs/
 | Fences & habitat walls (`0x22 k="fence"`, open walls, Null barriers + session habitats) | Live 2-PC / Partial | **90%** | Habitat sync & `BLD-16` Null barriers verified 2-PC (v0.6.3); vehicles collide with path fences 2-PC; `PHY-01` on-foot fence collision open; `BLD-20` aviary premade no longer re-sends the zoo's loaded habitats (offline `test_regionsync` step 17; 368-post apply Live Solo `bw_big_open_fence`), Host freeze pending 2-PC |
 | Premade game-DB blueprints sent whole (`0x20 k="bp"`) — incl. rotated habitats, aviaries & uniform scaling | Live 2-PC | **97%** | `BLD-10`/`BLD-11` verified 2-PC; `BLD-09` scale & `BLD-13` DLC guard pending 2-PC |
 | Recent building speed & fidelity upgrades (`k="pb"` batching, `k="gmove"` transform move, loose-part flexicolours `fc`, pre-commit OBB shift, lazy group snapshots, gated breadcrumb stalls, `tLive` fast scan) | Live Solo | **88%** | `PERF-02` (64/20 KB wire, 256-part commit) solo-verified; needs 2-PC |
-| Per-player Undo / Redo (`Ctrl+Z`/`Ctrl+Y`) — groups, loose parts, paths, scenery-set paths, water, fences, terrain, slot pinning & partner-edit conflict blocking | Live 2-PC / Partial | **72%** | Undo works 2-PC (some lag; Guest lake undo OK); open bugs: path gaps (`BLD-17`); `BLD-19` one Ctrl+Z of a placed habitat premade now removes its scenery, walls, water and restores its ground on both PCs, Live Solo (`mp_rotated_aviary_premade` walls 997->0 both sides, ground 440 cm cut restored to 3/8 cm), needs 2-PC; `TER-03` redo terrain fixed Live Solo (redo replays the stroke's own dabs; `mp_terrain_redo` 1/3 cm, was 10 cm), needs 2-PC; `TER-01` shape-stamp Undo / Redo sent to the friend (their game's own undo), Live Solo (`mp_terrain_stamp_undo` 0 cm); height stamps not run live; needs 2-PC |
+| Per-player Undo / Redo (`Ctrl+Z`/`Ctrl+Y`) — groups, loose parts, paths, scenery-set paths, water, fences, terrain, slot pinning & partner-edit conflict blocking | Live 2-PC / Partial | **72%** | Undo works 2-PC (some lag; Guest lake undo OK); open bugs: path gaps (`BLD-17`); `BLD-19` one Ctrl+Z of a placed habitat premade now removes its scenery, walls, water and restores its ground on both PCs, Live Solo (`mp_rotated_aviary_premade` walls 997->0 both sides, ground 440 cm cut restored to 3/8 cm), needs 2-PC; `TER-03` redo terrain fixed Live Solo (redo replays the stroke's own dabs; `mp_terrain_redo` 1/3 cm, was 10 cm), needs 2-PC; `TER-01` shape-stamp Undo / Redo sent to the friend (their game's own undo), Live Solo (`mp_terrain_stamp_undo` 0 cm); height stamps not run live; needs 2-PC; `BLD-21` walls of a premade habitat wider than its guessed footprint no longer count as a separate edit that blocked Ctrl+Z (report #13), offline `test_regionsync` step 18, 2-PC pending |
 | Live partner build-intent ghost ring & `[Tool]` label (`0x13 k="bintent"`) | Offline Only | **65%** | Coded & unit-tested; NOT verified in game |
-| Dynamic physics / enrichment object sync (`IMP-01`) | Live Solo / Partial | **70%** | `physics_sync` solo PASS; open bugs: Guest cannot hit toys (`PHY-02`), Guest Career join crash during re-seat (`CAR-02`, fixed solo: no re-seat for 15 s after load or on a body under 10 s old; needs 2-PC retest) |
+| Dynamic physics / enrichment object sync (`IMP-01`) | Live Solo / Partial | **70%** | `physics_sync` solo PASS; open bugs: Guest cannot hit toys (`PHY-02`), Guest Career join crash during re-seat (`CAR-02`, fixed solo: no re-seat for 15 s after load or on a body under 10 s old; needs 2-PC retest); `PHY-03` no second toy body while an animal uses the toy (report #15 crash, likely cause), offline test, 2-PC pending |
 
 ---
 
@@ -76,7 +76,7 @@ Single source of truth for feature verification status (auto-published to `docs/
 ## 5. Animals, Staff and Visitors
 | Feature | State | % | Notes / Gaps |
 |---|---|---|---|
-| Staff & habitat animal live movement mirror (`0x30`/`0x31`, `pz2coop.mobsync.lua`) | Live 2-PC + Offline upgrades | **85%** | Movement verified 2-PC; distance-tiering & shutdown fix offline only; `ANI-07` crated animals no longer dragged along, parented animal visuals no longer thrown off: cold Career solo PASS (`ms_crated_animal`, `ms_animal_follow`), 2-PC pending |
+| Staff & habitat animal live movement mirror (`0x30`/`0x31`, `pz2coop.mobsync.lua`) | Live 2-PC + Offline upgrades | **85%** | Movement verified 2-PC; distance-tiering & shutdown fix offline only; `ANI-07` crated animals no longer dragged along, parented animal visuals no longer thrown off: cold Career solo PASS (`ms_crated_animal`, `ms_animal_follow`); birds work for the Guest in a 2-PC session (v0.6.5, report #15) |
 | Park visitor crowd mirror (`0x30`/`0x31`, `pz2coop.visitorsync.lua`, 120 m / 200 peeps) | Live 2-PC + Offline upgrades | **85%** | Verified 2-PC; `visitor_sync_career` solo PASS (10.5 us/peep); time-slice upgrades offline only |
 | Exhibit & habitat animal add / remove / contraceptives (`ANI-01`, `ANI-02`, `ANI-06`) | Live Solo / Partial | **70%** | `ANI-02` resync verified 2-PC; open bug: aquarium/DLC fish (`ANI-06`; fish and shoal adds pass Live Solo, DLC species untested) |
 | Staff hire / fire sync (`NPC-01`, `NPC-02`, `pz2coop.staffsync.lua`) | Live 2-PC / Partial | **88%** | Hire by both players (`NPC-02`), positions & Host firing verified 2-PC (v0.6.3); Host rehire re-sends the staff member (`NPC-04`, Live Solo `as_staff_rehire_send` PASS, needs 2-PC); backlog: fired staff vanish instantly on Guest (`NPC-03`); relocate/patrol not synced |
@@ -143,7 +143,9 @@ Indented lines are problems or extra jobs still open. Ticks made on the site are
 ### Menus and Player Permissions
 - [2] Jumping to your friend's camera
 - [2] Walking beside your friend
+  - Fix: your friend sometimes cannot see you for up to 40 seconds (cause not known yet)
 - [2] Co-op menu on the Esc key
+  - Check that the co-op menu also appears when the game starts slowly (fix is in)
 - [1s] New co-op menu layout
 - [0] Invite button coming back after a friend leaves
   - Fix: the invite button does not come back after you kick a friend
@@ -188,6 +190,7 @@ Indented lines are problems or extra jobs still open. Ticks made on the site are
 - [1] Faster building with large pieces of work
 - [2] Undo
   - Undo can be a bit laggy
+  - Check on two PCs that undoing several very large ready-made habitats in a row works (fix is in)
   - Check on two PCs that undoing a whole habitat also removes its walls and water and restores the ground (fix is in)
 - [2] Redo for paths
   - Fix: redo sometimes leaves gaps in paths
@@ -199,6 +202,7 @@ Indented lines are problems or extra jobs still open. Ticks made on the site are
 - [1] Toys and other moving objects in habitats
   - Fix: your friend cannot knock toys around in your zoo
   - Check on two PCs that your friend can join a Career zoo without a crash (fix is in)
+  - Check on two PCs that your friend's game no longer crashes while animals use their toys (fix is in, cause not certain)
 
 ### Money, Time, Weather and Career
 - [1] Money matches the host's money

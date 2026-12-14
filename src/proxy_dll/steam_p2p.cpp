@@ -16,6 +16,7 @@
 #include <charconv>
 #include <chrono>
 #include <cstddef>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <fstream>
@@ -129,6 +130,17 @@ void debugLog(const char* message) {
     OutputDebugStringA("[PZ2Coop] ");
     OutputDebugStringA(message);
     OutputDebugStringA("\n");
+}
+
+std::string popName(std::uint32_t pop) {
+    std::string out;
+    for (const int shift : {16, 8, 0, 24}) { // SDK order: the 4th character sits in the top byte
+        const auto c = static_cast<char>((pop >> shift) & 0xFF);
+        if (c != 0) {
+            out += (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ? c : '?';
+        }
+    }
+    return out.empty() ? "-" : out;
 }
 
 // Steam persona names are user-controlled: quotes, backslashes and control bytes are escaped so a name
@@ -341,13 +353,25 @@ public:
     int m_iCallback = 0;
 };
 
-// SteamNetConnectionRealTimeStatus_t: only m_nPing (offset 4) is read; the buffer is oversized so a
-// newer struct layout can never overrun it.
+// SteamNetConnectionRealTimeStatus_t; the buffer is oversized so a newer struct layout can never overrun it.
 struct RealTimeStatus {
     std::int32_t state;
     std::int32_t ping;
-    std::uint8_t rest[248];
+    float qualityLocal; // share of packets that arrived here, 0..1 (-1 = unknown)
+    float qualityRemote; // the same as the other side measured it
+    float outPackets;
+    float outBytes;
+    float inPackets;
+    float inBytes;
+    std::int32_t sendRate;
+    std::int32_t pendingUnreliable;
+    std::int32_t pendingReliable;
+    std::int32_t unackedReliable;
+    std::int64_t queueUsec;
+    std::uint8_t rest[200];
 };
+static_assert(offsetof(RealTimeStatus, queueUsec) == 48);
+static_assert(sizeof(RealTimeStatus) == 256);
 
 using StatusChangedFn = void (*)(SteamNetConnectionStatusChangedCallback*);
 
@@ -402,6 +426,7 @@ struct Api {
     bool (*RequestLobbyData)(void*, std::uint64_t) = nullptr;
     void (*RegisterCallback)(CallbackBase*, int) = nullptr;
     std::int32_t (*GetConnectionRealTimeStatus)(void*, HSteamNetConnection, RealTimeStatus*, int, void*) = nullptr;
+    bool (*GetConnectionInfo)(void*, HSteamNetConnection, SteamNetConnectionInfo*) = nullptr;
     std::uint32_t (*GetAppID)(void*) = nullptr;
     void* user = nullptr;
     std::uint64_t (*GetSteamID)(void*) = nullptr;
@@ -472,6 +497,7 @@ bool resolve(Api& api) {
     load(api.RequestLobbyData, "SteamAPI_ISteamMatchmaking_RequestLobbyData");
     load(api.RegisterCallback, "SteamAPI_RegisterCallback");
     load(api.GetConnectionRealTimeStatus, "SteamAPI_ISteamNetworkingSockets_GetConnectionRealTimeStatus");
+    load(api.GetConnectionInfo, "SteamAPI_ISteamNetworkingSockets_GetConnectionInfo");
     load(api.GetAppID, "SteamAPI_ISteamUtils_GetAppID");
     api.user = findOrCreateUserInterface(user, kUserVersion);
     load(api.GetSteamID, "SteamAPI_ISteamUser_GetSteamID");
@@ -842,6 +868,10 @@ public:
         if (now >= nextTraffic_) {
             nextTraffic_ = now + 30s;
             logTraffic();
+        }
+        if (ready_ && now >= nextLink_) {
+            nextLink_ = now + 10s;
+            logLinks();
         }
     }
 
@@ -1733,6 +1763,32 @@ private:
         }
     }
 
+    // Per connection, every 10 s: tells packet loss, a full send queue and a relay change apart when one player stops
+    // seeing another (NET-09, report #14: the guest lost the host for ~40 s out of every 76 s).
+    void logLinks() {
+        for (std::size_t slot = 0; slot < kMaxPlayers; ++slot) {
+            const PeerHub::Peer* p = hub_.peer(slot);
+            steam::RealTimeStatus rt{};
+            if (p == nullptr || api_.GetConnectionRealTimeStatus == nullptr ||
+                api_.GetConnectionRealTimeStatus(api_.sockets, p->conn, &rt, 0, nullptr) != steam::kResultOK) {
+                continue;
+            }
+            std::string relay = "?";
+            steam::SteamNetConnectionInfo info{};
+            if (api_.GetConnectionInfo != nullptr && api_.GetConnectionInfo(api_.sockets, p->conn, &info)) {
+                relay = popName(info.popRelay) + ">" + popName(info.popRemote);
+            }
+            char text[256];
+            std::snprintf(text, sizeof(text),
+                          "net: slot %zu link ping %d ms, arrives here %.0f%% there %.0f%%, in %.0f out %.0f packets/s, "
+                          "unacked %d KB, queued %d KB %lld ms, relay ",
+                          slot, rt.ping, rt.qualityLocal * 100.0, rt.qualityRemote * 100.0, rt.inPackets, rt.outPackets,
+                          rt.unackedReliable / 1024, (rt.pendingReliable + rt.pendingUnreliable) / 1024,
+                          static_cast<long long>(rt.queueUsec / 1000));
+            diagLog(text + relay);
+        }
+    }
+
     SendResult sendRaw(steam::HSteamNetConnection conn, const std::uint8_t* data, std::uint32_t size, bool reliable) {
         const std::int32_t result = api_.SendMessageToConnection(
             api_.sockets, conn, data, size, reliable ? steam::kSendReliable : steam::kSendUnreliableNoNagle, nullptr);
@@ -1760,6 +1816,7 @@ private:
     Clock::time_point nextResolve_{};
     Clock::time_point nextUnreliableFlush_{};
     Clock::time_point nextTraffic_{};
+    Clock::time_point nextLink_{};
     std::array<std::uint64_t, kMaxPlayers> trafficBase_{};
     Role role_ = Role::None;
     Pending pending_ = Pending::None;

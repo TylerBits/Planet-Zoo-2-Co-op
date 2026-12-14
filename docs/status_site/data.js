@@ -202,14 +202,18 @@ window.STATUS={
      "level": 3,
      "solo": false,
      "backlog": false,
-     "jobs": []
+     "jobs": [
+      "Fix: your friend sometimes cannot see you for up to 40 seconds (cause not known yet)"
+     ]
     },
     {
      "feature": "Co-op menu on the Esc key",
      "level": 3,
      "solo": false,
      "backlog": false,
-     "jobs": []
+     "jobs": [
+      "Check that the co-op menu also appears when the game starts slowly (fix is in)"
+     ]
     },
     {
      "feature": "New co-op menu layout",
@@ -489,6 +493,7 @@ window.STATUS={
      "backlog": false,
      "jobs": [
       "Undo can be a bit laggy",
+      "Check on two PCs that undoing several very large ready-made habitats in a row works (fix is in)",
       "Check on two PCs that undoing a whole habitat also removes its walls and water and restores the ground (fix is in)"
      ]
     },
@@ -533,7 +538,8 @@ window.STATUS={
      "backlog": false,
      "jobs": [
       "Fix: your friend cannot knock toys around in your zoo",
-      "Check on two PCs that your friend can join a Career zoo without a crash (fix is in)"
+      "Check on two PCs that your friend can join a Career zoo without a crash (fix is in)",
+      "Check on two PCs that your friend's game no longer crashes while animals use their toys (fix is in, cause not certain)"
      ]
     }
    ]
