@@ -505,6 +505,26 @@ def test_no_reseat_right_after_join():
     print("[test_physicssync] join re-seat hold PASS")
 
 
+def test_reseat_capped_and_held_after_build():
+    """Reports #16-#19: one toy re-seated every ~10 s, then a crash right after a local enrichment commit.
+    A local build holds re-seats; one object is re-seated at most c_nReseatMaxN times."""
+    g_lua, G, m = _drifted_guest(hold=False)
+    G.NoteLocalBuild()
+    for _ in range(90):  # 9 s inside the build hold
+        G.Update(0.1)
+    assert m.tReseat is None and not m.bReseated, "re-seat started right after a local build"
+    for _ in range(40):
+        G.Update(0.1)
+    assert m.tReseat is not None or m.bReseated, "re-seat never started after the build hold"
+    m.nReseatN = 2  # cap reached: never again, however far it drifts
+    m.tReseat, m.bReseated = None, False
+    g_lua.execute("for _, e in pairs(entities) do e.x = e.x + 40 end")
+    for _ in range(900):
+        G.Update(0.1)
+    assert m.tReseat is None and not m.bReseated, "re-seat beyond the per-object cap"
+    print("[test_physicssync] re-seat cap + build hold PASS")
+
+
 def test_fresh_reseat_body_not_destroyed_again():
     """CAR-02: the crash followed destroying a re-seated body only 2 s old. A body that drifts again right after its
     re-seat must keep living for the minimum age."""
@@ -520,6 +540,9 @@ def test_fresh_reseat_body_not_destroyed_again():
         G.Update(0.1)
     assert young not in to_list(g_lua.globals().destroyed) and m.tReseat is None, "young re-seated body was replaced"
     for _ in range(40):
+        G.Update(0.1)
+    assert m.tReseat is None and young not in to_list(g_lua.globals().destroyed), "second re-seat inside the start gap"
+    for _ in range(600):  # past c_nReseatStartGap
         G.Update(0.1)
     assert m.tReseat is not None or young in to_list(g_lua.globals().destroyed), "never re-seated after min age"
     assert "(age " in " | ".join(to_list(g_lua.globals().log)), "destroy line not logged"
@@ -625,6 +648,7 @@ if __name__ == "__main__":
     test_reseat_wait_is_bounded()
     test_no_reseat_right_after_join()
     test_fresh_reseat_body_not_destroyed_again()
+    test_reseat_capped_and_held_after_build()
     test_no_reseat_while_animal_uses_toy()
     test_refused_claim_glides_back()
     test_idle_zero_overhead()

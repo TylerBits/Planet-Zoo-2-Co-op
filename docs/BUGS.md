@@ -1,7 +1,7 @@
 # Open Bugs
 
 Actively unfixed bugs from 2-PC playtests (`Sandbox` / `Career`). Closed bugs live in `git log`; solo-verified fixes awaiting 2-PC confirmation live in [`PENDING_2PC.md`](PENDING_2PC.md).
-Test rules: `AGENTS.md` rule 10. Active fix pack: [`docs/plans/v0.6.3_fixes/README.md`](plans/v0.6.3_fixes/README.md) (v0.6.3 2-PC playtest; older: [`v0.6.1_fixes`](plans/v0.6.1_fixes/README.md)).
+Test rules: `AGENTS.md` rule 10. Active fix pack: [`docs/plans/v0.6.7_fixes/README.md`](plans/v0.6.7_fixes/README.md) (reports #16-#21); previous: [`v0.6.3`](plans/v0.6.3_fixes/README.md) (v0.6.3 2-PC playtest; older: [`v0.6.1_fixes`](plans/v0.6.1_fixes/README.md)).
 
 | ID | Pri | Symptom | Pointer |
 |---|---|---|---|

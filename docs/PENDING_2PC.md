@@ -4,7 +4,7 @@ Fixes coded and solo-verified (offline + live `PlanetZoo2.exe`), awaiting confir
 
 ## P0 — Crashes, Session & Boot
 - [ ] **CAR-02** — Guest joins Host's Career zoo (`Career_Zoo_02_01`, toys in habitats) with no crash. Fix: guest waits 15 s after load before re-seating toys and never destroys a re-seated body under 10 s old. If it still crashes, send `crash_*.log` (new `thread:` line) and `diag.log` (`re-seat ... destroy` lines name the body).
-- [ ] **PHY-03** — Guest plays 30+ min in a zoo where animals use their toys: no crash. Guest's diag.log has far fewer `re-seat ... waits: animal` lines (only when an animal walks up while the new toy loads).
+- [ ] **PHY-03 / CRASH-0.6.6** — Guest in the Host's Career zoo (340 ms ping) places food enrichment 5+ times and plays 30 min: no crash `PlanetZoo2.exe+0x13A77A5E` (reports #15-#19). Fix: one toy is re-seated at most twice, 60 s apart, never within 10 s of a local build commit. Cold `physics_sync` 10/10 PASS (solo).
 - [ ] **BLD-21** — Guest places three ready-made habitats, one of them very wide (`HAB_Cust_Afri_Hoofstock`, 118 m), then presses Ctrl+Z three times: all three go, with no "another player edited this area". Neither diag.log shows `local fence change` for them.
 - [ ] **BLD-20** — Guest places `HAB_Afri_Avian_L` in a zoo that loaded with habitats: Host does not freeze, and Guest's diag.log shows no `local open fence change ... 374 posts` (only `journaled premade fence`). See `BUGS.md`.
 - [ ] **LOG-03** — Freeze watchdog: a real freeze (no Lua heartbeat 60 s) writes `crash_*.log` with `trigger: LuaStall` and every thread's stack; long loading screens write none.

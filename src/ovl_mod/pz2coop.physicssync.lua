@@ -79,6 +79,9 @@ local c_nPusherClearM = 2.0    -- a re-seat destroys the old body only when the 
 local c_nAnimalClearM = 2.5    -- never destroy an enrichment toy while a habitat animal is interacting near it (CAR-01)
 local c_nJoinReseatHold = 15.0 -- s after the zoo loads before the guest re-seats anything (CAR-02: Career join crash)
 local c_nReseatMinAge = 10.0   -- s a re-seated body lives before it may be destroyed again (CAR-02: re-seat churn)
+local c_nReseatStartGap = 60.0 -- s between re-seat STARTS of one object (reports #16-#19: one ball re-seated every ~10 s, then crash)
+local c_nReseatMaxN = 2          -- re-seats per object per session; then it is left where it is (host stays authoritative)
+local c_nBuildHold = 10.0        -- s with no re-seat after a local build commit (every crash came right after one)
 local c_nReseatWaitMax = 3.0   -- s a loaded re-seat waits for the walker/animal; then the new body is dropped (no double body)
 local c_nRefusedGlide = 0.35   -- s glide from the locally kicked pose back to the host pose when a claim lapses
 local c_nClaimSpeed = 1.0      -- m/s of local Havok motion near our walker that claims the toy (frame-rate independent)
@@ -484,6 +487,8 @@ end
 -- Identity stays the handle, never the position, so the swap keeps the binding (_tMap: entity -> handle).
 local StartReseat = function(_nHandle, _m, _tPose, _nDist)
   _m.nReseatAt = s.nClock
+  _m.nReseatStartAt = s.nClock
+  _m.nReseatN = (_m.nReseatN or 0) + 1
   local q = PoseQ(_tPose)
   if q == nil or TransformQ == nil or Vector3 == nil then
     return
@@ -1106,6 +1111,7 @@ local GuestUpdate = function(_nDt, _tWorld)
           -- CAR-02 (v0.6.3): the guest crashed after destroying a 2 s old re-seated toy body right after a Career join.
           if m.nOwner ~= nSelf and m.tTo ~= nil and m.tReseat == nil and s.nClock - (m.nMovedAt or m.nAt) >= c_nReseatSettle and
             s.nClock >= s.nReseatHoldUntil and s.nClock - (m.nSeatedAt or -99) >= c_nReseatMinAge and
+            (m.nReseatN or 0) < c_nReseatMaxN and s.nClock - (m.nReseatStartAt or -999) >= c_nReseatStartGap and
             s.nClock - (m.nReseatAt or -10) >= c_nReseatGap and s.nClock - m.nLastClaimAt >= c_nReseatGap + c_nReseatSettle and
             (sx - m.tTo[1]) ^ 2 + (sy - m.tTo[2]) ^ 2 + (sz - m.tTo[3]) ^ 2 > c_nReseatM * c_nReseatM then
             -- PHY-03 (report #15): the guest crashed right after a second solid body was loaded over a feeder an animal was
@@ -1342,6 +1348,11 @@ PhysicsSync.OnPacket = function(_tMsg)
     return true
   end
   return false
+end
+
+-- A local build commit (e.g. food enrichment) just happened: no re-seat (body destroy) for c_nBuildHold s.
+PhysicsSync.NoteLocalBuild = function()
+  s.nReseatHoldUntil = math.max(s.nReseatHoldUntil or 0, s.nClock + c_nBuildHold)
 end
 
 PhysicsSync.GetStateForTest = function()

@@ -1113,6 +1113,8 @@ local FlushOutPartPlaces = function()
     end
     SendPartBatch(c_nPlaceObject, tItems)
   else
+    local bOkPS, PhysicsSync = pcall(require, "PZ2Coop.PhysicsSync")
+    if bOkPS and PhysicsSync ~= nil and PhysicsSync.NoteLocalBuild ~= nil then PhysicsSync.NoteLocalBuild() end
     for _, tRec in ipairs(tPending) do
       Bridge.Log("build sync: local place " .. Label(tRec.obj, tRec.tKey) .. " at " .. tRec.tKey.sSig ..
         " [tool " .. s.sTool .. "]")
