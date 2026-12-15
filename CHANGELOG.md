@@ -3,6 +3,14 @@
 Feature status follows `docs/HANDOFF.md` "Current state". "Not 2-PC tested" means the feature works solo or
 offline but has not yet been confirmed between two players.
 
+## 0.6.6 (2026-12-15)
+### Fixed
+- **Undo works after placing large habitats:** Ctrl+Z could stop working after placing a big ready-made habitat. Not 2-PC tested. <!-- icon:undo -->
+- **Fixed a crash when adding feeders:** the game could crash if a second feeder was placed over one an animal was using. Likely fix, not reproduced or 2-PC tested. <!-- icon:paw -->
+- **Co-op menu now shows on slower PCs:** if your game took a while to start, the co-op options could be missing from the main menu. Not 2-PC tested. <!-- icon:menu -->
+### Known issues
+- **Looking into connection freezes:** the guest can sometimes stop receiving updates from the host, so we now log more to find out why. <!-- icon:sync -->
+
 ## 0.4.0 (2026-11-28)
 
 This release was packaged without a fresh live autotest run (offline tests pass 23/23).
