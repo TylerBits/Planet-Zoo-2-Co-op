@@ -151,13 +151,13 @@ local c_tInteractions = {
   picnic      = {label = "Sit at Table",  enter = "$PicnicSitInNoFood",   idle = "$PicnicSitNoFood",  exit = "$PicnicSitOut",       seat = true,  eyeHeight = 1.15},
   restaurant  = {label = "Dine",          enter = "$PicnicSitInNoFood",   idle = "$PicnicSitNoFood",  exit = "$PicnicSitOut",       seat = true,  eyeHeight = 1.15},
   photoboard = {label = "Pose at Board", enter = "$StandInteractEducationStationPhotoBoard_Shark01", loop = false},
-  education  = {label = "Read Info",     enter = "$StandLearn",          loop = false},
+  education  = {label = "Read Info",     enter = "$StandLearn",          loop = false, noPrompt = true}, -- AVA-12: no popup
   shop       = {label = "Buy Item",      enter = "$StandInteractKioskNormalIn",  loop = false, grantProp = "prop_coffee",  dur = 1.95, grantAt = 0.65},
   vending    = {label = "Use Vending",   enter = "$StandInteractiVMInteractIn",  loop = false, grantProp = "prop_slushie", dur = 1.30, grantAt = 0.60},
   atm        = {label = "Use ATM",       enter = "$StandInteractATMNormalIn",   loop = false},
   bin        = {label = "Toss Item",     enter = "$Partial_WalkBinRightR",      loop = false, clearProp = true, dur = 1.10, clearAt = 0.52},
   restroom   = {label = "Wash Hands",    enter = "$WashHands",                  loop = false},
-  donation   = {label = "Donate",        enter = "$StandThrowItem",             loop = false},
+  donation   = {label = "Donate",        enter = "$StandThrowItem",             loop = false, noPrompt = true}, -- AVA-12: no popup
   aquarium   = {label = "Watch Aquarium",enter = "$StandReactAquarium01",       idleWatch = true},
   aviary     = {label = "Watch Aviary",  enter = "$StandReactAviary01",         idleWatch = true},
   exhibit    = {label = "Watch Exhibit", enter = "$StandWatchExhibit",          idleWatch = true},
@@ -1891,10 +1891,6 @@ local SetDoorOpenState = function(_tTarget, _bOpen, _bRemote)
   end
 
   if not _bRemote then
-    local tBody = Presence.GetOwnBody()
-    if tBody ~= nil and tBody.tAnim ~= nil and tBody.nAvatar ~= nil then
-      Avatar.PlayOneShot(tBody.tAnim, tBody.nAvatar, "$StandInteractKioskNormalIn")
-    end
     local sWireKind = tRec.bMotionGraphDoor and "facility_door" or tRec.bIsHabitatGate and (tRec.sKind == "wide_gate" and "wide_gate" or "gate") or
       (tRec.sStyle == "shutter" and "shutter" or "scenery_door")
     SendAction({
@@ -2093,6 +2089,9 @@ local ScanNearbyInteraction = function()
       sKind, sGrant = ClassifyResourceName(sName)
       if sKind == "bin" and s.sActiveProp == nil then
         sKind = nil -- only prompt trash bin when holding an item
+      end
+      if sKind ~= nil and c_tInteractions[sKind].noPrompt then
+        sKind = nil -- AVA-12: donation bins and info boards show no popup
       end
     end
     if sKind ~= nil and not tSeenEnt[nTargetId] then
@@ -2513,9 +2512,6 @@ local ApplyFriendAction = function(_tData, _nSlot)
     if (sWireKind == "scenery_door" or sWireKind == "shutter") and not c_bSceneryDoorsEnabled then
       return
     end
-    if tBody ~= nil and tBody.tAnim ~= nil and tBody.nAvatar ~= nil then
-      Avatar.PlayOneShot(tBody.tAnim, tBody.nAvatar, "$StandInteractKioskNormalIn")
-    end
     if sWireKind == "facility_door" then
       pcall(function()
         local gx, gy, gz = _tData.x / 100, _tData.y / 100, _tData.z / 100
@@ -2588,9 +2584,6 @@ local ApplyFriendAction = function(_tData, _nSlot)
   elseif sOp == "gate" then
     if not (IsFinite(_tData.x) and IsFinite(_tData.y) and IsFinite(_tData.z)) then
       return
-    end
-    if tBody ~= nil and tBody.tAnim ~= nil and tBody.nAvatar ~= nil then
-      Avatar.PlayOneShot(tBody.tAnim, tBody.nAvatar, "$StandInteractKioskNormalIn")
     end
     pcall(function()
       local tWorld = WorldAPIs()

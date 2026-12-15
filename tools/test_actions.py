@@ -969,6 +969,11 @@ do
         c[1], tostring(c[2]), tostring(c[3]), tostring(k), tostring(g)))
   end
 
+  -- 11b2) AVA-12: donation bins and info boards classify but never show a popup; doors/shops/ATMs still do
+  local _, _, tInts = Actions.GetCatalog()
+  assert(tInts.donation.noPrompt and tInts.education.noPrompt, "AVA-12 donation/education must be noPrompt")
+  assert(not tInts.door.noPrompt and not tInts.atm.noPrompt and not tInts.shop.noPrompt, "AVA-12 over-blocks prompts")
+
   -- 11c) Equipping umbrella queues enter + hold partial clips; walking does NOT cancel hold; detaching clears hold
   local ownAnim = Avatar.CreateAnimState("AM", true)
   local nOwnAv = 9001
