@@ -34,6 +34,7 @@ Fixes coded and solo-verified (offline + live `PlanetZoo2.exe`), awaiting confir
 - [ ] **TER-03** — Ctrl+Y after Ctrl+Z on your own terrain stroke restores the ground exactly on both PCs. Fix: redo replays the stroke's own dabs instead of flattening to the 2 m after-grid. Live Solo `mp_terrain_redo` PASS (host 1 cm, mirror 3 cm; old code 10 cm).
 - [ ] **AVA-10** — Restaurant Station gives no Sit / Dine prompt; restaurant tables still do. Offline only (`test_actions.py`), NOT verified in game.
 - [ ] **AVA-11** — Food stall / shop staff doors show no Open Door prompt and stay solid; staff building doors still open. Offline only, NOT verified in game.
+- [ ] **AVA-12** — Explore camera: no Donate popup at donation bins, no Read Info popup at info boards, and no avatar animation when opening a door/gate. Offline only (`test_actions.py`), NOT verified in game. Still open from report #20: idle avatar walks in place (suspect: turn-in-place steps in `Avatar.UpdateAnimation`, needs a live repro), 40 cm step height (`FEAT-01`, mod collision `Presence.MaxStepUpM`).
 - [ ] **FEAT-02** — Placeable scenery doors and shutters show no Open Door prompt and their doorways stay walkable; guest gates and staff doors still open.
 - [ ] **AVA-05** — Host toggling "Hide Names" hides/shows overhead name tags on Guest's screen.
 - [ ] **PERF-01** — 10-minute 2-PC playtest frametime matches v0.5.0 baseline (no `SpatialDatabase`/`DriftSync` lag).
