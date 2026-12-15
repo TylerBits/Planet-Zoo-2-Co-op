@@ -466,6 +466,8 @@ assert.match(joinSrc, /send\('open_update'\)/, 'update popup must open the Nexus
     assert.match(bugSrc, /Focusable\.decorate/, 'BugReporterModal must be Focusable.decorate');
     assert.match(bugSrc, /InputName\.Cancel/, 'BugReporterModal must handle Cancel (Esc/B)');
     assert.match(bugSrc, /createExtendedUIControlContext/, 'BugReporterModal must create a control context');
+    assert.match(bugCss, /\.BugReporter_description \{[^}]*overflow-y: auto/, 'long description must scroll (#21)');
+    assert.match(bugCss, /\.BugReporter_typeIcon \{[^}]*filter: brightness\(0\) invert\(1\)/, 'tag icons must be white (#20)');
     assert.match(bugSrc, /requestRadialDisable/, 'BugReporterModal must disable the radial menu');
     assert.match(bugSrc, /defaultFocus:\s*true/, 'BugReporterModal must set defaultFocus for controllers');
     assert.match(bugSrc, /multiline:\s*true/, 'description must be a multiline InputField');
