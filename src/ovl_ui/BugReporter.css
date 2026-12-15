@@ -103,6 +103,7 @@
 }
 .BugReporter_description {
   height: 8rem;
+  overflow-y: auto; /* #21: long text must scroll instead of running off the box */
 }
 .BugReporter_card {
   display: flex;
@@ -219,6 +220,7 @@
   margin-right: 0.5rem;
   background-color: #3E4A26;
   border-radius: 0.2rem;
+  filter: brightness(0) invert(1); /* #20: Feature Request star was yellow; every tag icon is white */
 }
 .BugReporter_typeName {
   flex: 1 1 auto;
