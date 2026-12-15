@@ -59,6 +59,15 @@ std::string jsonEscapeQuoted(std::string_view text);
 std::optional<ReportRequest> parseReportRequest(std::string_view packed);
 // Drops shot_* attachments, largest first, until the data fits the budget; returns how many were dropped.
 int fitReportBudget(std::vector<ReportAttachment>& attachments, std::size_t budget);
+// Mod version / game mode / role / peers as written in a crash_*.log header (reports #16-#19 showed "unknown": the
+// report is sent from the menu after the restart). Empty string / peers -1 when a line is missing.
+struct CrashHeader {
+    std::string modVersion;
+    std::string gameMode;
+    std::string role;
+    int peers = -1;
+};
+CrashHeader parseCrashHeader(std::string_view text);
 std::string buildReportMeta(const ReportRequest& req, std::string_view modVersion, std::string_view gameMode,
                             std::string_view role, int peers, int droppedShots);
 std::string buildMultipart(std::string_view metaJson, const std::vector<ReportAttachment>& attachments,

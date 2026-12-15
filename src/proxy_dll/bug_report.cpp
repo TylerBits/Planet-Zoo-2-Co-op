@@ -300,6 +300,40 @@ int fitReportBudget(std::vector<ReportAttachment>& attachments, std::size_t budg
     }
 }
 
+CrashHeader parseCrashHeader(std::string_view text) {
+    CrashHeader h;
+    std::size_t pos = 0;
+    while (pos < text.size()) {
+        std::size_t end = text.find('\n', pos);
+        if (end == std::string_view::npos) {
+            end = text.size();
+        }
+        std::string_view line = text.substr(pos, end - pos);
+        pos = end + 1;
+        if (!line.empty() && line.back() == '\r') {
+            line.remove_suffix(1);
+        }
+        if (line == "--- Stack Trace (module+RVA) ---") {
+            break; // header ends here
+        }
+        auto value = [&](std::string_view key) -> std::string_view {
+            return line.starts_with(key) ? line.substr(key.size()) : std::string_view{};
+        };
+        if (const auto v = value("mod_version: "); !v.empty()) {
+            h.modVersion = std::string(v);
+        } else if (const auto g = value("game_mode: "); !g.empty()) {
+            h.gameMode = std::string(g.substr(0, g.find(' '))); // "ScenarioCareer scenario=..." -> "ScenarioCareer"
+        } else if (const auto r = value("coop_role: "); !r.empty()) {
+            h.role = std::string(r.substr(0, r.find(' ')));
+            const auto p = r.find("peers=");
+            if (p != std::string_view::npos) {
+                h.peers = std::atoi(std::string(r.substr(p + 6)).c_str());
+            }
+        }
+    }
+    return h;
+}
+
 std::string buildReportMeta(const ReportRequest& req, std::string_view modVersion, std::string_view gameMode,
                             std::string_view role, int peers, int droppedShots) {
     return "{\"category\":" + jsonEscapeQuoted(req.category) + ",\"title\":" + jsonEscapeQuoted(req.title) +
@@ -404,7 +438,18 @@ ReportResult submitReport(const ReportRequest& req) {
     }
     const int dropped = fitReportBudget(attachments, kReportBudget);
     const CrashReportInput ctx = currentCrashContext();
-    const std::string meta = buildReportMeta(req, ctx.modVersion, ctx.gameMode, ctx.coopRole, ctx.peerCount, dropped);
+    CrashHeader hdr{ctx.modVersion, ctx.gameMode, ctx.coopRole, ctx.peerCount};
+    for (const ReportAttachment& a : attachments) {
+        if (a.fileName.starts_with("crash_")) { // the crashed session's values, not this (menu) session's
+            const CrashHeader c = parseCrashHeader(a.data);
+            hdr.modVersion = c.modVersion.empty() ? hdr.modVersion : c.modVersion;
+            hdr.gameMode = c.gameMode.empty() ? hdr.gameMode : c.gameMode;
+            hdr.role = c.role.empty() ? hdr.role : c.role;
+            hdr.peers = c.peers < 0 ? hdr.peers : c.peers;
+            break;
+        }
+    }
+    const std::string meta = buildReportMeta(req, hdr.modVersion, hdr.gameMode, hdr.role, hdr.peers, dropped);
     char boundary[64];
     std::snprintf(boundary, sizeof(boundary), "----PZ2CoopReport%016llx", static_cast<unsigned long long>(GetTickCount64()));
     // ponytail: fixed boundary string, not scanned for in the payload; a collision needs this exact text in a log.
