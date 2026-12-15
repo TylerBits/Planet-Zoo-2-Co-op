@@ -1340,6 +1340,7 @@ PZ2CoopManager._ApplySky = function(self, _nWx, _nSeason)
     (self.nAppliedSeason == nil or math.abs(_nSeason - self.nAppliedSeason) > 0.02 or
     not park:IsApparentTimeOfMonthOverridden()) then
     vSeason, self.nAppliedSeason = _nSeason, _nSeason
+    Bridge.Log("sky: following host season " .. string.format("%.2f", _nSeason))
   end
   if vWx ~= nil or vSeason ~= nil then
     Bridge.BeginApply()
@@ -1359,6 +1360,7 @@ PZ2CoopManager._OnLocalSkyChange = function(self, _sField, _vValue)
   local sRole = Bridge.GetRole()
   if sRole == "host" then
     self.bLedgerDirty = true
+    Bridge.Log("sky: host changed " .. _sField .. " " .. tostring(_vValue) .. ", ledger queued")
   elseif sRole == "client" and Bridge.IsPeerConnected() then
     self.nTodRequestHold = c_nSpeedRequestHold
     self.nAppliedWx, self.nAppliedSeason = nil, nil -- take the host's answer even if it equals the last one
