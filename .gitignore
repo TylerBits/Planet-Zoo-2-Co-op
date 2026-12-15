@@ -73,6 +73,7 @@ tools/run_showcase_pipeline.ps1
 tools/inspect_clip.py
 tools/slice_discord_assets.py
 tools/make_post_banner.py
+tools/make_changelog_page.py
 assets/steam-banners/
 tools/fetch_reports.py
 
