@@ -1187,6 +1187,16 @@ int main(int argc, char** argv) {
                   meta.find(R"("peers":1)") != std::string::npos,
               "report: meta JSON escapes quotes and newlines");
 
+        {
+            const pz2::CrashHeader ch = pz2::parseCrashHeader(
+                "=== PZ2-Coop Crash Report ===\nmod_version: 0.6.6\ngame_mode: ScenarioCareer scenario=Career_Zoo_02_01\n"
+                "coop_role: client (peers=1)\nactive_tool: Select\n\n--- Stack Trace (module+RVA) ---\nmod_version: 9.9.9\n");
+            check(ch.modVersion == "0.6.6" && ch.gameMode == "ScenarioCareer" && ch.role == "client" && ch.peers == 1,
+                  "report: crash header gives mod version, game mode, role and peers (not lines after the header)");
+            const pz2::CrashHeader none = pz2::parseCrashHeader("nothing here\n");
+            check(none.modVersion.empty() && none.peers == -1, "report: missing crash header lines stay empty");
+        }
+
         std::vector<pz2::ReportAttachment> atts = {{"log_0", "diag.log", "text/plain", std::string(100, 'L')},
                                                    {"shot_1", "a.jpg", "image/jpeg", std::string(500, 'A')},
                                                    {"shot_2", "b.jpg", "image/jpeg", std::string(300, 'B')}};

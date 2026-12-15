@@ -15,7 +15,7 @@ One doc = one session = one atomic commit. Follow `AGENTS.md` rules 1-4 and 9-11
 |:-:|---|:-:|---|---|---|:-:|
 | 1 | [01_career_reseat_crash.md](01_career_reseat_crash.md) | P0 | `PHY-03`, `CAR-02` | `pz2coop.physicssync.lua`, `tools/test_physicssync.py` | `physics_sync`, `animal_career` | [ ] |
 | 2 | [02_feedback_ui.md](02_feedback_ui.md) | P1 | `UI-05` | `src/ovl_ui/` feedback form, `tools/test_ui_js.mjs` | offline only | [ ] |
-| 3 | [03_crash_report_version.md](03_crash_report_version.md) | P2 | `LOG-04` | report submit path, `tools/fetch_reports.py` | offline | [ ] |
+| 3 | [03_crash_report_version.md](03_crash_report_version.md) | P2 | `LOG-04` | `src/proxy_dll/bug_report.cpp` | offline | [x] offline PASS |
 | 4 | [04_explore_camera_mode.md](04_explore_camera_mode.md) | P1 | `AVA-12` | `pz2coop.actions.lua` | `avatar_ui`, `players` | [ ] |
 | 5 | [05_sync_gaps.md](05_sync_gaps.md) | P1 | `SYNC-01..04` | per item | per item | [ ] |
 | 6 | [06_undo_aquarium_resync_speed.md](06_undo_aquarium_resync_speed.md) | P2 | `BLD-22` | `pz2coop.buildsync.lua`, `pz2coop.regionsync.lua` | `mirror_place`, `fences_water` | [ ] |
