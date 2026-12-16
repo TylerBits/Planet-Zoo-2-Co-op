@@ -53,6 +53,8 @@ bool isSafeScreenshotName(std::string_view name);
 // "20261209123456_1.jpg" -> "2026-12-09 12:34".
 std::string screenshotTimeLabel(std::string_view name);
 std::string urlDecode(std::string_view text);
+// encodeURIComponent-style (space = %20, unlike crash_handler urlEncode): keeps A-Z a-z 0-9 - _ . ~, every other byte becomes %XX (JS decodeURIComponent).
+std::string percentEncode(std::string_view text);
 // JSON string literal with full escaping (no length cap).
 std::string jsonEscapeQuoted(std::string_view text);
 // UI payload: encodeURIComponent'd "category|title|description|shot,shot|crash|logs" (flags 0or1).

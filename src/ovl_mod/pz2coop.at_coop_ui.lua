@@ -19,6 +19,8 @@ Plan.Register = function(ctx)
 
   local c_sGhost = "76561197960265729" -- never in the room, so the DLL must refuse it
 
+  local c_sClipProbe = "PZ2Coop%20clip%20%E2%9C%93%20%7C%20test"
+
   local Select = function(_sEvent)
     require("Windows.MainHUD").OnPauseMenuUISelect(nil, "pz2coop_" .. _sEvent)
   end
@@ -92,8 +94,23 @@ Plan.Register = function(ctx)
     end
     Record("cu_report_submit_refused", tRes ~= nil and tRes.ok == false and tRes.error == "invalid report",
       "ok=" .. tostring(tRes and tRes.ok) .. " error=" .. tostring(tRes and tRes.error))
+    s.cu.nClipSeq = (t.tReportClip or {}).seq or 0
+    Select("report_clip_set:" .. c_sClipProbe)
+    Next("cu_report_clip", "report_clip_get")
+  end
+
+  -- Reporter Ctrl+C then Ctrl+V (UI-05): the selection goes to the Windows clipboard through version.dll and comes
+  -- back as a report_clip event, percent-encoded UTF-8 (space, multi-byte, '|'). Overwrites the PC's clipboard.
+  local StepReportClip = function()
+    local t = Bridge.GetSession()
+    local tClip = t.tReportClip
+    if (tClip == nil or tClip.seq == s.cu.nClipSeq or not Has('"reportClip"')) and s.nStageTime < 10.0 then
+      return
+    end
+    Record("cu_report_clip_roundtrip", tClip ~= nil and tClip.seq ~= s.cu.nClipSeq and tClip.text == c_sClipProbe and
+      Has(c_sClipProbe), "text=" .. tostring(tClip and tClip.text) .. " seq=" .. tostring(tClip and tClip.seq))
     Select("report_close")
-    Record("cu_report_close_clears", t.tReportInfo == nil and t.tReportResult == nil, "")
+    Record("cu_report_close_clears", t.tReportInfo == nil and t.tReportResult == nil and t.tReportClip == nil, "")
     Select("hudcode:off")
     Next("cu_hidden", "streamer:on")
   end
@@ -247,6 +264,7 @@ Plan.Register = function(ctx)
     cu_update = StepUpdate,
     cu_report = StepReport,
     cu_report_result = StepReportResult,
+    cu_report_clip = StepReportClip,
     cu_hidden = StepHidden,
     cu_shown = StepShown,
     cu_players = StepPlayers,

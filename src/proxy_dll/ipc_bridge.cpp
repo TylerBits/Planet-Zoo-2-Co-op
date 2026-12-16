@@ -48,6 +48,9 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 constexpr std::size_t kMaxIpcMessage = 1 + kMaxPayloadSize; // [type][payload]
+// Issue Reporter clipboard (UI-05): the reporter's boxes hold at most 2000 characters.
+constexpr std::size_t kMaxClipChars = 4096;
+constexpr std::size_t kMaxClipBytes = 4 * kMaxClipChars;
 #ifdef PZ2COOP_ENABLE_LEGACY_IPC
 constexpr std::size_t kMaxHandshake = 8192;
 constexpr DWORD kPipeBuffer = 1 << 20;
@@ -154,6 +157,19 @@ private:
             }
             if (cmd == "clipboard") {
                 copyToClipboard(data);
+                return;
+            }
+            // Issue Reporter Ctrl+C/X/V (UI-05): the game's web view has no clipboard. Text travels
+            // percent-encoded both ways so no quote or backslash crosses the Lua JSON hops.
+            if (cmd == "report_clip_set") {
+                const std::string text = urlDecode(jsonGetString(data, "text"));
+                if (!text.empty() && text.size() <= kMaxClipBytes) {
+                    setClipboardText(text);
+                }
+                return;
+            }
+            if (cmd == "report_clip_get") {
+                queueReportEvent(R"({"event":"report_clip","text":")" + percentEncode(getClipboardText()) + "\"}");
                 return;
             }
             if (cmd == "update_check") {
@@ -348,20 +364,24 @@ private:
 
     // SetClipboardData needs an owner window, and the owner must answer clipboard messages,
     // hence a message-only window pumped from this loop.
-    void setClipboardText(std::string_view text) {
+    bool openClipboard() {
         if (clipWindow_ == nullptr) {
             clipWindow_ = CreateWindowExW(0, L"STATIC", nullptr, 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
         }
-        if (clipWindow_ == nullptr || !OpenClipboard(clipWindow_)) {
+        return clipWindow_ != nullptr && OpenClipboard(clipWindow_);
+    }
+
+    // UTF-8 text (room code, issue URL, reporter selection).
+    void setClipboardText(std::string_view text) {
+        const int wlen = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+        if (wlen <= 0 || !openClipboard()) {
             return;
         }
         EmptyClipboard();
-        if (const HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, (text.size() + 1) * sizeof(wchar_t))) {
+        if (const HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, (static_cast<std::size_t>(wlen) + 1) * sizeof(wchar_t))) {
             if (auto* w = static_cast<wchar_t*>(GlobalLock(mem))) {
-                for (std::size_t i = 0; i < text.size(); ++i) {
-                    w[i] = static_cast<wchar_t>(static_cast<unsigned char>(text[i]));
-                }
-                w[text.size()] = 0;
+                MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), w, wlen);
+                w[wlen] = 0;
                 GlobalUnlock(mem);
                 if (SetClipboardData(CF_UNICODETEXT, mem) == nullptr) {
                     GlobalFree(mem);
@@ -371,6 +391,28 @@ private:
             }
         }
         CloseClipboard();
+    }
+
+    // Windows clipboard text as UTF-8, at most kMaxClipChars UTF-16 units ("" when it holds no text).
+    std::string getClipboardText() {
+        std::string out;
+        if (!IsClipboardFormatAvailable(CF_UNICODETEXT) || !openClipboard()) {
+            return out;
+        }
+        if (const HANDLE mem = GetClipboardData(CF_UNICODETEXT)) {
+            if (const auto* w = static_cast<const wchar_t*>(GlobalLock(mem))) {
+                const std::size_t units = std::min<std::size_t>(GlobalSize(mem) / sizeof(wchar_t), kMaxClipChars);
+                const int wlen = static_cast<int>(wcsnlen(w, units));
+                const int n = WideCharToMultiByte(CP_UTF8, 0, w, wlen, nullptr, 0, nullptr, nullptr);
+                if (n > 0) {
+                    out.resize(static_cast<std::size_t>(n));
+                    WideCharToMultiByte(CP_UTF8, 0, w, wlen, out.data(), n, nullptr, nullptr);
+                }
+                GlobalUnlock(mem);
+            }
+        }
+        CloseClipboard();
+        return out;
     }
 
     void pumpMessages() {

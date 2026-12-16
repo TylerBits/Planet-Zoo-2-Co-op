@@ -466,13 +466,16 @@ assert.match(joinSrc, /send\('open_update'\)/, 'update popup must open the Nexus
     assert.match(bugSrc, /Focusable\.decorate/, 'BugReporterModal must be Focusable.decorate');
     assert.match(bugSrc, /InputName\.Cancel/, 'BugReporterModal must handle Cancel (Esc/B)');
     assert.match(bugSrc, /createExtendedUIControlContext/, 'BugReporterModal must create a control context');
-    assert.match(bugSrc, /e\.shiftKey[\s\S]*stopImmediatePropagation[\s\S]*addEventListener\('keydown', this\._onShiftEnter, true\)/, 'Shift+Enter must reach the textarea (UI-05)');
+    assert.match(bugSrc, /e\.shiftKey[\s\S]*stopImmediatePropagation[\s\S]*addEventListener\('keydown', this\._onKey, true\)/, 'Shift+Enter must reach the textarea (UI-05)');
+    assert.match(bugSrc, /CLIP_KEYS = \{ 65: 'all', 67: 'copy', 86: 'paste', 88: 'cut' \}/, 'Ctrl+A/C/V/X must be handled (UI-05)');
+    assert.match(bugSrc, /e\.preventDefault\(\);\s*e\.stopImmediatePropagation\(\);/, 'clipboard keys must not reach the game hotkeys (UI-05)');
+    assert.match(bugSrc, /componentDidUpdate\(\) \{\s*this\.applyPaste\(\);/, 'paste must apply when pz2coopState.reportClip arrives (UI-05)');
     assert.match(bugCss, /\.BugReporter_description \{[^}]*overflow-y: auto/, 'long description must scroll (#21)');
     assert.match(bugCss, /\.BugReporter_typeIcon \{[^}]*filter: brightness\(0\) invert\(1\)/, 'tag icons must be white (#20)');
     assert.match(bugSrc, /requestRadialDisable/, 'BugReporterModal must disable the radial menu');
     assert.match(bugSrc, /defaultFocus:\s*true/, 'BugReporterModal must set defaultFocus for controllers');
     assert.match(bugSrc, /multiline:\s*true/, 'description must be a multiline InputField');
-    for (const cmd of ['report_screenshot', 'report_open', 'report_copy', 'report_info', 'report_submit', 'report_close', 'report_reset', 'report_bug']) {
+    for (const cmd of ['report_clip_set', 'report_clip_get', 'report_screenshot', 'report_open', 'report_copy', 'report_info', 'report_submit', 'report_close', 'report_reset', 'report_bug']) {
         assert.ok(bugSrc.includes(`'${cmd}'`), `BugReporter must send ${cmd}`);
     }
     assert.doesNotMatch(bugSrc, /from '\/js\/project\/modules\/PZ2Coop\/CoopMenu\.js'/, 'BugReporter must not import CoopMenu (circular import)');
@@ -493,7 +496,8 @@ assert.match(joinSrc, /send\('open_update'\)/, 'update popup must open the Nexus
         extractFn(bugSrc, 'decodeBase64Bytes'),
         extractFn(bugSrc, 'sendLabel'),
         extractFn(bugSrc, 'readingOrderNext'),
-        'return { canSubmitReport, packReport, decodeBase64Bytes, sendLabel, readingOrderNext };',
+        extractFn(bugSrc, 'spliceText'),
+        'return { canSubmitReport, packReport, decodeBase64Bytes, sendLabel, readingOrderNext, spliceText };',
     ].join('\n'))();
     assert.equal(bugHelpers.sendLabel('Bug Report'), 'Send Bug Report');
     // D-pad order: Title and Type share a row (tops 4 px apart), Details below, footer last.
@@ -516,6 +520,16 @@ assert.match(joinSrc, /send\('open_update'\)/, 'update popup must open the Nexus
     const many = Array.from({ length: 7 }, (_, i) => `2026120912345${i}_1.jpg`);
     assert.equal(bugHelpers.packReport({ category: 'Bug', title: 'abc', shots: many }).split('|')[3].split(',').length, 5, 'at most 5 screenshots');
     assert.deepEqual(bugHelpers.decodeBase64Bytes('AAECA/8='), [0, 1, 2, 3, 255]);
+    // Clipboard edits (UI-05): paste over the selection, cut, length cap, '|' and line breaks.
+    const splice = bugHelpers.spliceText;
+    assert.deepEqual(splice('hello world', 6, 11, 'there', 2000, false), { value: 'hello there', caret: 11 });
+    assert.deepEqual(splice('hello world', 5, 11, '', Infinity, false), { value: 'hello', caret: 5 });
+    assert.deepEqual(splice('abc', 3, 3, 'defgh', 5, false), { value: 'abcde', caret: 5 }, 'paste stops at the box limit');
+    assert.deepEqual(splice('abc', 1, 2, 'xyz', 3, false), { value: 'axc', caret: 2 }, 'replaced text frees room');
+    assert.deepEqual(splice('', 0, 0, 'a|b\r\nc', 100, false), { value: 'a/b\nc', caret: 5 }, "no '|' (InputField reverts it), no CR");
+    assert.deepEqual(splice('t', 1, 1, 'x\ny', 120, true), { value: 'tx y', caret: 4 }, 'one-line Title gets spaces');
+    assert.deepEqual(splice('ab', undefined, undefined, 'c', 10, false), { value: 'abc', caret: 3 }, 'no selection info appends');
+    assert.deepEqual(splice('ab', 9, 1, 'c', 10, false), { value: 'abc', caret: 3 }, 'out-of-range selection is clamped');
 }
 const streaming = { role: 'host', streamer: true, hudCode: true, code: 'PZ-abc123' };
 assert.equal(hudRoomCode(JSON.stringify(streaming)), 'PZ-abc123');
