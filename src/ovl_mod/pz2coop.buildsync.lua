@@ -1645,7 +1645,7 @@ local BatchFitsSpan = function(_tRecs)
     x0, x1 = math.min(x0 or p.x, p.x), math.max(x1 or p.x, p.x)
     z0, z1 = math.min(z0 or p.z, p.z), math.max(z1 or p.z, p.z)
   end
-  local nMaxSpan = (#_tRecs >= 8 or IsBrushTool(s.sTool)) and c_nPartStampMaxSpanCm or c_nPartBatchMaxSpanCm
+  local nMaxSpan = (#_tRecs >= 8 or bUndoSettle or IsBrushTool(s.sTool)) and c_nPartStampMaxSpanCm or c_nPartBatchMaxSpanCm
   return (x1 - x0) <= nMaxSpan and (z1 - z0) <= nMaxSpan
 end
 
