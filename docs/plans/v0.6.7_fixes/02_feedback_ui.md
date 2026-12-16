@@ -9,4 +9,9 @@
 
 ## Status (2026-12-16): partial, offline only
 - Done (CSS, `BugReporter.css`): description box `overflow-y: auto` (scroll, #21); tag icon `filter: brightness(0) invert(1)` (white star, #20). Asserted in `tools/test_ui_js.mjs`; `node tools/test_ui_js.mjs` PASS. User must check layout and that a mouse wheel / drag scrolls long text in game.
-- NOT fixed: Ctrl+C/V/A and Shift+Enter. The box is the game's own `InputField` (`/js/project/components/InputField.js`), so key handling is inside vanilla code that is not in the repo. Next step: unpack the game JS (rule 7, no guessing), read how `InputField` handles keys/`multiline`, then patch with an anchor patch only if it exposes a hook.
+- 2026-12-17: Ctrl+A/C/X/V and Shift+Enter handled in `BugReporter.js` (`_onKey`, capture phase). Gameface has no
+  clipboard here, so copy/paste go `report_clip_set` / `report_clip_get` -> `pz2coop.ui.lua` -> `version.dll`
+  (Win32 clipboard, percent-encoded UTF-8) -> `report_clip` event -> `pz2coopState.reportClip`. Live `coop_ui`
+  `cu_report_clip_roundtrip` PASS. Keys NOT verified in game: if nothing happens, diag.log has no
+  `reporter: clipboard` line, so the engine never delivered the key to the web view.
+- (Earlier) NOT fixed: Ctrl+C/V/A and Shift+Enter. The box is the game's own `InputField` (`/js/project/components/InputField.js`), so key handling is inside vanilla code that is not in the repo. Next step: unpack the game JS (rule 7, no guessing), read how `InputField` handles keys/`multiline`, then patch with an anchor patch only if it exposes a hook.
