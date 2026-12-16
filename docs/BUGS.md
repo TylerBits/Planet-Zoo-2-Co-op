@@ -29,7 +29,6 @@ Test rules: `AGENTS.md` rule 10. Active fix pack: [`docs/plans/v0.6.7_fixes/READ
 | **SIM-04** | **P2 Sim** | Weather and season sync, Host/Builder only (Live Solo `sl_sky` PASS, needs 2-PC); winter guest NPC outfits still differ | `managers.pz2coopmanager.lua` · [`09_builder_time_and_weather.md`](plans/v0.6.1_fixes/09_builder_time_and_weather.md) |
 | **VEH-04** | **P2 Med** | Engine sound does not follow guest-driven vehicle (no vanilla speed/RPM audio API) | `pz2coop.vehicles.lua` |
 | **TER-01** | **P2 Med** | Terrain stamp Undo / Redo: fixed Live Solo (`mp_terrain_stamp_undo`, shape stamps); height stamps and 2-PC not verified | `pz2coop.terrainsync.lua` |
-| **FEAT-01** | **P3 Feat** | Host-controlled step height slider syncs (`sth=100`) but does not affect in-game climb | `pz2coop.presence.lua`, `pz2coop.bridge.lua` · [`06_nametags_and_step_height.md`](plans/v0.6.1_fixes/06_nametags_and_step_height.md) |
 
 ## Career Animal Crash Note
 - In Career (`CAREER_0_Career_Zoo_01_01`), calling `IsAnimalBoxed`/`IsBoxAnimating`/`GetCurrentLocationType`/`IsInHabitat`/`IsHabitat` or reading `HabitatInTradeCenterWithEntities` crashed `PlanetZoo2.exe+0x36da7d` (`habitat:IsAquarium` alone is safe). Keep Career-triggered paths free of those calls (`CAR-01`).
