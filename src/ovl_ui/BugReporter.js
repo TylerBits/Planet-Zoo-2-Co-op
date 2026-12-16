@@ -180,7 +180,15 @@ export const BugReporterModal = Focusable.decorate(class BugReporterModal extend
         RadialMenuAccess.requestRadialDisable(this._radialRequestName);
         this.props.send('report_info');
     }
+    // Game InputFieldBase confirms on every Enter (window keydown); let Shift+Enter reach the textarea as a newline (UI-05).
+    _onShiftEnter = (e) => {
+        if (e.keyCode == 13 && e.shiftKey && e.target && e.target.tagName == 'TEXTAREA') e.stopImmediatePropagation();
+    };
+    componentDidMount() {
+        window.addEventListener('keydown', this._onShiftEnter, true);
+    }
     componentWillUnmount() {
+        window.removeEventListener('keydown', this._onShiftEnter, true);
         this._timers.forEach(clearTimeout);
         document.body.style.opacity = '';
         Input.getControlContext(this._componentName)?.destroy();
