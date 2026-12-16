@@ -492,7 +492,7 @@ window.STATUS={
      "solo": false,
      "backlog": false,
      "jobs": [
-      "Undo can be a bit laggy",
+      "Undo can be a bit laggy (faster aquarium undo is in; check on two PCs)",
       "Check on two PCs that undoing several very large ready-made habitats in a row works (fix is in)",
       "Check on two PCs that undoing a whole habitat also removes its walls and water and restores the ground (fix is in)"
      ]
