@@ -61,7 +61,7 @@ Single source of truth for feature verification status (auto-published to `docs/
 ## 4. Money, Time, Weather and Career
 | Feature | State | % | Notes / Gaps |
 |---|---|---|---|
-| Host cash ledger overwrite (`0x11`) | Live Solo | **95%** | Verified live (`$8` float32 steps at `$100M`); needs 2-PC purchase check |
+| Host cash ledger overwrite (`0x11`) | Live Solo | **95%** | Verified live (`$8` float32 steps at `$100M`); guest compares in integer cents (SYNC-04, `3c2f2c8`); needs 2-PC purchase check |
 | Career mode objective & cutscene sync (`pz2coop.careersync.lua`, `CAR-01`) | Live 2-PC / Partial | **85%** | `CAR-01` join verified 2-PC; `CAR-02` Career join crash fixed solo, needs 2-PC retest; monitor `ANI-05` |
 | Pause & game speed sync (both directions, host authoritative) (`SIM-02`) | Live 2-PC | **95%** | Verified 2-PC (both Host and Builder pause/speed work) |
 | Park Reputation overlay (`SIM-03`) | Live Solo / Offline | **80%** | Host overlay live; guest side offline only, needs 2-PC |
