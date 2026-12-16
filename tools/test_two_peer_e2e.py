@@ -42,6 +42,7 @@ MODULE_FILES = {
     "PZ2Coop.PhysicsSync": "pz2coop.physicssync.lua",
     "PZ2Coop.ResearchSync": "pz2coop.researchsync.lua",
     "PZ2Coop.OpenSync": "pz2coop.opensync.lua",
+    "PZ2Coop.EducationSync": "pz2coop.educationsync.lua",
     "PZ2Coop.CareerSync": "pz2coop.careersync.lua",
     "PZ2Coop.Avatar": "pz2coop.avatar.lua",
     "PZ2Coop.Presence": "pz2coop.presence.lua",

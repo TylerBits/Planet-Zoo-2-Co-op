@@ -41,3 +41,4 @@ Fixes coded and solo-verified (offline + live `PlanetZoo2.exe`), awaiting confir
 - [ ] **AVA-05** — Host toggling "Hide Names" hides/shows overhead name tags on Guest's screen.
 - [ ] **PERF-01** — 10-minute 2-PC playtest frametime matches v0.5.0 baseline (no `SpatialDatabase`/`DriftSync` lag).
 - [ ] **PERF-02** — Rapid 500+ part nature stamp placement syncs smoothly without queue stalls.
+- [ ] **SYNC-02** — Education board species/topic edit appears on the other PC (Career zoo); needs a live board probe first (offline only).

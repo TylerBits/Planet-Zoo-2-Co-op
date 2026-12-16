@@ -641,6 +641,15 @@ window.STATUS={
      "jobs": []
     },
     {
+     "feature": "Education boards: species and topic changes show on both PCs",
+     "level": 1,
+     "solo": false,
+     "backlog": false,
+     "jobs": [
+      "Built and loads in game, but no test has placed a board yet; guest education score can still lag until teleport"
+     ]
+    },
+    {
      "feature": "Opening and closing entrances",
      "level": 2,
      "solo": false,
