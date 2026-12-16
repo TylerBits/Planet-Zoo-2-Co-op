@@ -78,7 +78,8 @@ PLAN_RULES = {
     "src/ovl_mod/pz2coop.researchsync.lua": ["animal_career"],
     "src/ovl_mod/pz2coop.driftsync.lua": ["guest_resync"],
     "src/ovl_mod/pz2coop.opensync.lua": ["mirror_place", "coop_ui"],
-    "src/ovl_mod/pz2coop.educationsync.lua": ["animal_career"],
+    "src/ovl_mod/pz2coop.educationsync.lua": ["education_career"],
+    "src/ovl_mod/pz2coop.at_education.lua": ["education_career"],
     # Pure logic covered by pz2coop_selftest: no live plan, only a current offline stamp.
     "src/proxy_dll/coop_prefs.hpp": [],
     "src/proxy_dll/diag_rotate.hpp": [],

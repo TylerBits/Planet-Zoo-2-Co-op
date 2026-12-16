@@ -69,7 +69,7 @@ Single source of truth for feature verification status (auto-published to `docs/
 | Apparent Time-of-Day lighting & weather sync (`SIM-01`, `SIM-04`, `SIM-05`) | Live 2-PC / Partial (weather/season: Live Solo) | **65%** | Host time change verified 2-PC (v0.6.3); Builder time (`SIM-05`) goes to the host, Live Solo `sl_friend_tod_request` PASS, needs 2-PC; weather and season sync (`SIM-04`) Live Solo `sl_sky` PASS, Host and Builders only (guests never), needs 2-PC; guest winter outfits not synced Host setting "Who can change time and weather" (`sky_control`: Builders and Host default / Everyone / Host only), separate from game speed: Offline Only. |
 | Research tier unlocks (`0x30`, `pz2coop.researchsync.lua`) | Offline Only | **70%** | Offline only; needs live & 2-PC verification |
 | Park open/closed & guest spawner open toggles (`0x30`, `pz2coop.opensync.lua`) | Live Solo | **80%** | `coop_ui` & `mirror_place` solo PASS; needs 2-PC |
-| Education board species/topic sync (`SYNC-02`, `0x30 k=edu`, `pz2coop.educationsync.lua`) | Offline Only | **40%** | `tools/test_educationsync.py` + 38/38 offline; module loads live (`animal_career`, `guest_resync`, `join_hold`, `session_ledger` PASS) but no live check places a board and edits it; guest education-score lag not addressed; needs Career live + 2-PC |
+| Education board species/topic sync (`SYNC-02`, `0x30 k=edu`, `pz2coop.educationsync.lua`) | Live Solo | **60%** | `education_career` PASS (species edit sent once, builder packet applied without echo, strict guest edit undone; topic change not covered, test board had none); guest education-score lag not addressed; needs 2-PC |
 | Conservation Credits overwrite | Blocked / Planned | **0%** | No engine setter exists (`tWorldAPIs.money` has `ModifyCash` only) |
 
 ---
@@ -222,8 +222,8 @@ Indented lines are problems or extra jobs still open. Ticks made on the site are
   - Friends see the host's weather and season; the host and builders can change them, guests can't unless the host allows it in Settings (not yet tried between two PCs)
 - [0] Research unlocks
 - [1] Opening and closing the park
-- [0] Education boards: species and topic changes show on both PCs
-  - Built and loads in game, but no test has placed a board yet; guest education score can still lag until teleport
+- [1] Education boards: species changes show on both PCs
+  - Topic changes and the guest education score (can lag until teleport) are not tested yet
 - [1] Opening and closing entrances
 
 ### Animals, Staff and Visitors
