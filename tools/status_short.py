@@ -30,7 +30,7 @@ SHORT = [
     ('Per-player Undo / Redo (Ctrl+Z/Ctrl+Y) — groups, loose parts, paths, scenery-set...', 'Live 2-PC / Partial', 'o', 'Undo works 2-PC (some lag; Guest lake undo OK); open bugs: path gaps (BLD-17)'),
     ('Live partner build-intent ghost ring & [Tool] label', 'Offline Only', 's', 'Coded & unit-tested; NOT verified in game'),
     ('Dynamic physics / enrichment object sync (IMP-01)', 'Live Solo / Partial', 'o', 'physics_sync solo PASS; open bugs: Guest cannot hit toys (PHY-02), Guest Career join crash during re-seat (CAR-02, fixed solo: no re-seat for 15 s after load or on...'),
-    ('Host cash ledger overwrite', 'Live Solo', 'b', 'Verified live ($8 float32 steps at $100M); needs 2-PC purchase check'),
+    ('Host cash ledger overwrite', 'Live Solo', 'b', 'Verified live ($8 float32 steps at $100M); guest compares in integer cents (SYNC-04, 3c2f2c8); needs 2-PC purchase check'),
     ('Career mode objective & cutscene sync', 'Live 2-PC / Partial', 'o', 'CAR-01 join verified 2-PC; CAR-02 Career join crash fixed solo, needs 2-PC retest; monitor ANI-05'),
     ('Pause & game speed sync (SIM-02)', 'Live 2-PC', 'w', 'Verified 2-PC (both Host and Builder pause/speed work)'),
     ('Park Reputation overlay (SIM-03)', 'Live Solo / Offline', 'b', 'Host overlay live; guest side offline only, needs 2-PC'),
