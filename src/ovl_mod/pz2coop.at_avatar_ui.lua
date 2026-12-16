@@ -23,9 +23,9 @@ Plan.Register = function(ctx)
   local s, Log, Record = ctx.s, ctx.Log, ctx.Record
   s.au = nil -- per-run state (Register runs once per Autotest.Start)
   -- --case <name>: run only that group of stages, then clean up.
-  local c_tCaseStart = {door = "au_door", fac_door = "au_fac_door", vine = "au_vine", hat = "au_hat_inject",
+  local c_tCaseStart = {door = "au_door", fac_door = "au_fac_door", vine = "au_vine", step = "au_step", hat = "au_hat_inject",
     label = "au_label_setup", label_mux = "au_label_mux", hover_exit = "au_hover_exit", holdr = "au_holdr", holdr_clear = "au_holdr_clear", holdr_open = "au_holdr_open", props = "au_props", emote = "au_emote"}
-  local c_tStageCase = {au_door = "door", au_fac_door = "fac_door", au_vine = "vine", au_hat_inject = "hat",
+  local c_tStageCase = {au_door = "door", au_fac_door = "fac_door", au_vine = "vine", au_step = "step", au_hat_inject = "hat",
     au_hat_check = "hat", au_label_setup = "label", au_label_seated = "label", au_label_mux = "label_mux",
     au_hover_exit = "hover_exit", au_holdr = "holdr", au_holdr_clear = "holdr_clear", au_holdr_open = "holdr_open", au_props = "props", au_emote = "emote"}
   local SetStage = function(_sStage)
@@ -429,6 +429,80 @@ Plan.Register = function(ctx)
       Record("vine_walk_through", v.nHit > 0 and v.nStopped == 0, string.format(
         "%s lines touching it=%d (want > 0) stopped=%d (want 0) at %s", v.n, v.nHit, v.nStopped, Fmt(v)))
       VinePacket(0x21, v, true)
+    end
+    SetStage("au_step")
+  end
+
+  -- FEAT-01: PL_Primitive_Cube_50 (0.95 m) sunk into the terrain to 0.45 / 0.65 / 0.85 m ledges. Walk the live
+  -- wrapped SweepAndSlide onto each as vanilla AdvanceWalkingWASD feeds it: step height 0.32 m must stop at the
+  -- face, 1.00 m must climb on top.
+  local c_sStepPart = "PL_Primitive_Cube_50"
+  local GroundY = function(_x, _z, _nFrom)
+    local V = require("Vector3")
+    local tWorld = api.world.GetWorldAPIs()
+    local v = require("Components.Cameras.CameraUtils").FocusRaycast(tWorld, tWorld.CameraModeManager:GetVoxelTerrainID(),
+      V:new(_x, _nFrom, _z), V:new(0, -1, 0), true, true, true)
+    return v and v:GetY() or nil
+  end
+  -- Highest climb (m above the start ground) reached walking 2 m/s at 60 fps for 2 s along +X from 1.5 m before c.
+  local WalkOnto = function(_c, _nStepM)
+    local V = require("Vector3")
+    local WalkingCamera = require("Components.Cameras.WalkingCamera")
+    local nPhys = api.entity.FindEntityByName("MainPhysicsWorld")
+    local nFlags = WalkingCamera.GetCollisionFlags(true)
+    local nWalkH = WalkingCamera.GetDefaultWalkingHeight()
+    local P = Presence()
+    local fnOrig = P.MaxStepUpM
+    P.MaxStepUpM = function()
+      return _nStepM
+    end
+    local x, y, z = _c.x - 1.5, _c.nLow + nWalkH, _c.z
+    local nMax = 0
+    local bOk, sErr = pcall(function()
+      for _ = 1, 60 do
+        local nx = x + 2.0 / 60.0
+        local g = GroundY(nx, z, y - nWalkH + 1.55)
+        local ty = (g ~= nil and math.abs(g - (y - nWalkH)) < 2.4) and (g + nWalkH) or y
+        local vR = WalkingCamera.SweepAndSlide(nPhys, V:new(x, y, z), V:new(nx, ty, z), nFlags, 0.15, 4)
+        x, y, z = vR:GetX(), vR:GetY(), vR:GetZ()
+        nMax = math.max(nMax, y - nWalkH - _c.nLow)
+      end
+    end)
+    P.MaxStepUpM = fnOrig
+    return nMax, bOk and "" or (" err=" .. tostring(sErr))
+  end
+
+  local StepStep = function()
+    if s.au.steps == nil then
+      s.au.steps = {}
+      local vCam = api.world.GetWorldAPIs().CameraModeManager:GetPosYPRZoom()
+      for i, nTall in ipairs({0.45, 0.65, 0.85}) do
+        local c = {n = c_sStepPart, nTall = nTall, x = vCam:GetX() + 2.0 + i * 6.0, z = vCam:GetZ() + 6.0}
+        c.nLow = RaycastGroundY(c.x - 1.5, c.z, vCam:GetY())
+        c.y = c.nLow - (0.95 - nTall)
+        s.au.steps[i] = c
+        VinePacket(0x20, c)
+      end
+      return
+    end
+    if s.nStageTime < 3.0 then
+      return
+    end
+    local bAll = true
+    for _, c in ipairs(s.au.steps) do
+      c.nRise = (GroundY(c.x, c.z, c.nLow + 2.0) or c.nLow) - c.nLow
+      bAll = bAll and c.nRise > 0.30
+    end
+    if not bAll and s.nStageTime < 15.0 then
+      return
+    end
+    for _, c in ipairs(s.au.steps) do
+      local nLo, sE1 = WalkOnto(c, 0.32)
+      local nHi, sE2 = WalkOnto(c, 1.00)
+      Record("step_height_climbs_ledge", c.nRise > 0.40 and nLo < 0.05 and math.abs(nHi - c.nRise) < 0.05, string.format(
+        "ledge=%.2f m climbed at 0.32 m=%.2f (want 0) at 1.00 m=%.2f (want %.2f) at %s%s%s", c.nRise, nLo, nHi, c.nRise,
+        Fmt(c), sE1, sE2))
+      VinePacket(0x21, c, true)
     end
     SetStage("au_hat_inject")
   end
@@ -1535,6 +1609,7 @@ Plan.Register = function(ctx)
     au_door = StepDoor,
     au_fac_door = StepFacDoor,
     au_vine = StepVine,
+    au_step = StepStep,
     au_hat_inject = StepHatInject,
     au_hat_check = StepHatCheck,
     au_label_setup = StepLabelSetup,

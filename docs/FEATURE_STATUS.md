@@ -32,7 +32,7 @@ Single source of truth for feature verification status (auto-published to `docs/
 |---|---|---|---|
 | Overhead camera **Jump to Friend** / **Walk Beside** | Live 2-PC | **100%** | Jump to Friend, Walk-Beside, and Hold `R` (`AVA-06`) verified 2-PC |
 | Esc Co-op menu & Join HUD (`src/ovl_ui/CoopMenu.js`) | Live 2-PC | **96%** | `IMP-06` layout & `UI-01` solo-verified, pending 2-PC; `UI-04` re-invite fix (`d671a39`, after v0.6.3) offline only; v0.6.3 release failed after a kick; `UI-05` UI polish (readable join error, long-name ellipsis, Close-room/Exit host warnings, toggle switches, emote page dots, HUD pill below compass, reporter fixes (Shift+Enter newline guard, offline only; Ctrl+A/C/X/V through the version.dll clipboard: `cu_report_clip_roundtrip` live, the keys themselves NOT verified in game), Close room pinned bottom-right, Who can join under room code, player rows show Jump/Walk + Manage toggle opening labelled role/Move/Resync/Kick/Ban strip with builder-cap tooltip, room-full hint; controller pass: reporter focus ring + reading-order D-pad, focus returns to the opener after dialogs, Manage strip D-pad order, main-menu pad no longer dead after Exit to Main Menu) screenshot-checked solo, pending 2-PC; main menu without co-op UI after a slow start (report #15: the DLL searched for Lua quickly only in its first 30 s, now 5 min), offline only |
-| Streamer mode (hide/show room code) & persistent `coop_prefs.txt` | Live Solo | **94%** | `AVA-04`/`AVA-05` solo-verified (needs 2-PC); `FEAT-01` open bug; `UI-05` streamer mode also hides friend avatars and shortens names in the invite list |
+| Streamer mode (hide/show room code) & persistent `coop_prefs.txt` | Live Solo | **94%** | `AVA-04`/`AVA-05` solo-verified (needs 2-PC); `FEAT-01` step height fixed Live Solo (`step_height_climbs_ledge`), needs 2-PC; `UI-05` streamer mode also hides friend avatars and shortens names in the invite list |
 | Roles (Builder / Guest), Steam-friend auto-Builder, Kick / Ban / Unban | Live 2-PC | **98%** | Roles, Ban/Unban & `NET-04` verified 2-PC; `maxBuilders` handoff offline only |
 | Controller / Steam Deck menu focus support | Live Solo / Offline | **92%** | Gamepad focus works; auto-scroll (`scrollFocusedIntoView`) offline only, needs eye-check |
 
@@ -88,7 +88,7 @@ Single source of truth for feature verification status (auto-published to `docs/
 | Feature | State | % | Notes / Gaps |
 |---|---|---|---|
 | Radial Emote Wheel (`B` / `0x12 k="action"`) | Live 2-PC | **100%** | Verified on both screens (Social & Reactions active; Props hidden) |
-| Third-person explore on foot, animated avatars & overhead name tags (`AVA-03`, `AVA-08`, `AVA-04`, `AVA-05`, `FEAT-01`) | Live 2-PC / Partial | **92%** | Explore/clothing/`AVA-06`, run speed (`AVA-04`) & name tags (`AVA-03`/`AVA-08`) verified 2-PC; open: step height `FEAT-01` (not yet tested 2-PC) |
+| Third-person explore on foot, animated avatars & overhead name tags (`AVA-03`, `AVA-08`, `AVA-04`, `AVA-05`, `FEAT-01`) | Live 2-PC / Partial | **92%** | Explore/clothing/`AVA-06`, run speed (`AVA-04`) & name tags (`AVA-03`/`AVA-08`) verified 2-PC; step height `FEAT-01` fixed Live Solo (ledges 0.45-0.85 m climb at 1.00 m, blocked at 0.32 m), not yet tested 2-PC |
 | World interactions (photo boards, doors/gates) | Live 2-PC / Partial | **80%** | Staff doors & guest gates verified 2-PC (v0.6.3); `AVA-11` food-stall / shop / Restaurant Station staff doors locked (no prompt) and `FEAT-02` placeable scenery doors & shutters switched off (`c_bSceneryDoorsEnabled`): offline only, NOT verified in game; `avatar_ui` regression Live Solo |
 | 4-seat Research Vehicles (`0x12`/`0x13`, `pz2coop.vehicles.lua`) | Live 2-PC / Partial | **85%** | `VEH-08`/`VEH-06`/`VEH-03` & Guest outpost place/rotate (`VEH-05`) 2-PC; open bugs: seat-swap teleport (`VEH-13`), `VEH-09`/`VEH-10`/`VEH-11`/`VEH-01`/`VEH-04` |
 | World seating (benches, picnic/restaurant tables, animal talk bleachers, chairs + NPC/player occupancy — `pz2coop.seats.lua`) | Live 2-PC / Partial | **75%** | NPC blocking & chair sit 2-PC; open bugs: `AVA-07` partner sit rubberband (re-confirmed v0.6.3), `AVA-09` Host stand-up wrong clip; `AVA-10` Restaurant Station no longer a seat (matcher narrowed to `restauranttable`): offline only, NOT verified in game; `seats` plan all 44 seats + live sit Live Solo green (stool `bOmniDir` slot flag fixed) |
@@ -248,7 +248,7 @@ Indented lines are problems or extra jobs still open. Ticks made on the site are
 - [2] Name tags above players
 - [2] Run speed shared with your friend
 - [1s] Step height setting
-  - Fix: the step height slider does nothing
+  - Check on two PCs that both players step onto knee-high ledges when the Host raises Step Height
 - [1] Using photo boards
 - [2] Using doors and gates
   - Check on two PCs that food stall staff no longer show an Open Door button (fix is in)
@@ -291,7 +291,7 @@ Indented lines are problems or extra jobs still open. Ticks made on the site are
 - **Release verification completeness:** ~70–75%
 
 ### Remaining Milestones
-1. **Fix the known problems:** vehicles, sitting on benches, the step height slider, aquarium fish, time of day and weather.
+1. **Fix the known problems:** vehicles, sitting on benches, aquarium fish, time of day and weather.
 2. **Test everything on two PCs:** confirm what has only been tried on one PC, then build the final download.
 3. **Publish on Nexus Mods:** screenshots, virus scan and upload.
 4. **After version 1.0:** 3 to 4 players, holding food and drinks, Conservation Credits (if the game ever allows it) and more natural character movement.

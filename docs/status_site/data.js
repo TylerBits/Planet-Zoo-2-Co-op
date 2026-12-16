@@ -1,7 +1,7 @@
 window.STATUS={
  "date": "2026-12-12",
  "milestones": [
-  "Fix the known problems: vehicles, sitting on benches, the step height slider, aquarium fish, time of day and weather.",
+  "Fix the known problems: vehicles, sitting on benches, aquarium fish, time of day and weather.",
   "Test everything on two PCs: confirm what has only been tried on one PC, then build the final download.",
   "Publish on Nexus Mods: screenshots, virus scan and upload.",
   "After version 1.0: 3 to 4 players, holding food and drinks, Conservation Credits (if the game ever allows it) and more natural character movement."
@@ -790,7 +790,7 @@ window.STATUS={
      "solo": true,
      "backlog": false,
      "jobs": [
-      "Fix: the step height slider does nothing"
+      "Check on two PCs that both players step onto knee-high ledges when the Host raises Step Height"
      ]
     },
     {

@@ -2806,15 +2806,29 @@ local InstallCameraWrap = function()
         -- Chest (-0.50 m), waist (-0.90 m), and knee (-1.25 m) catch low benches, chairs, tables, and short walls
         -- while still fitting cleanly through standard doorways, cutouts, and opened habitat gates.
         local nMaxStepNow = Presence.MaxStepUpM()
+        -- FEAT-01: the bands touch a ledge's face one body radius before the ground probe under the camera reaches
+        -- its top, so nSweepClimb stayed 0 there and every raised step height still met a wall (live probe
+        -- step_height_sim.lua). Look one body radius ahead and lift the bands over a ledge the step height allows.
+        local nBandClimb = nSweepClimb
+        if bClimbAllowed and nMaxStepNow > c_nMaxStepUpM and nSweepClimb <= c_nMaxStepUpM then
+          local nLook = (c_nBodyCapsuleRadius + 0.10) / nGoalDist
+          local nFeetY = sy - nWalkH
+          local nAheadY = TrySampleGroundY(ex + dx0 * nLook, nFeetY, ez + dz0 * nLook, nMaxStepNow, 0.05)
+          if nAheadY ~= nil and nAheadY - nFeetY > c_nMaxStepUpM then
+            nBandClimb = nAheadY - nFeetY
+          end
+        end
         for _, tBand in ipairs({{0.50, c_nBodyCapsuleRadius}, {0.90, 0.16}, {1.25, 0.16}}) do
           local nDrop, nBandR = tBand[1], tBand[2]
           local nBandStartY = sy - nDrop
-          if bClimbAllowed and nMaxStepNow > c_nMaxStepUpM and nSweepClimb > c_nMaxStepUpM and
-            nSweepClimb <= nMaxStepNow and (nWalkH - nDrop - nBandR) < nSweepClimb then
-            nBandStartY = sy + nSweepClimb - nDrop
+          local nLift = nSweepClimb
+          if bClimbAllowed and nMaxStepNow > c_nMaxStepUpM and nBandClimb > c_nMaxStepUpM and
+            nBandClimb <= nMaxStepNow and (nWalkH - nDrop - nBandR) < nBandClimb then
+            nLift = nBandClimb
+            nBandStartY = sy + nBandClimb - nDrop
           end
           local vLowStart = Vector3:new(sx, nBandStartY, sz)
-          local vLowEnd = Vector3:new(ex, sy + nSweepClimb - nDrop, ez)
+          local vLowEnd = Vector3:new(ex, sy + nLift - nDrop, ez)
           -- Path tunnel walls are Flag_Landscape only (live probe); chest/waist bands only, so low path edges and
           -- terrain lips under the knee band stay steppable (walkable floor normals are filtered anyway).
           local nThisFlags = nBandFlags
