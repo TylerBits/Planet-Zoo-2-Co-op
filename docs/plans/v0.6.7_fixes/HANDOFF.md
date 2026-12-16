@@ -47,3 +47,10 @@ Plan: `README.md` in this folder (table + per-fix loop). Reports: `python tools/
 - `SYNC-02`: mod has no education-board sync (no `education` API use in `src/ovl_ui` or `src/ovl_mod`). Setters confirmed in `decompiled_lua`: `SetEducationSourceContentTypeIndex`, `SetEducationSourceSpecies`, `SetMaximiseGuestEducation`, `SetSpeakerRadius`, `SetEducationSourceSelected`; reads `GetEducationSourceData`, `GetSpeciesForEducationSourceUI`, `GetContentTypesForEducationSourceUI`. Next: a live Career probe (set on host, read on guest), then a sync module + Tier-1 wire test.
 - `SYNC-03`: `pz2coop.researchsync.lua` already logs; parked until it repeats.
 - Remaining all need live work: `BLD-22` (profile undo batching), `AVA-12` idle walk-in-place, `FEAT-01` step height, SYNC-02 sync.
+
+## Update 2026-12-16 (SYNC-02 design; user: do NOT ship 0.6.7 until all open items are fixed)
+- Real symptom (report #20 digest): guest edits an education board (species/topic) and the host's board graphics do not update; guest education score lags until teleport.
+- Template to copy: `src/ovl_mod/pz2coop.opensync.lua` (205 lines: 1 s poll, diff vs last state, packet 0x30 `{k=...}`, position-addressed, host drops viewer packets, applies update snapshot so no echo).
+- Setters (write): `education:SetEducationSourceSpecies(id, sSpecies|nil)`, `SetEducationSourceContentTypeIndex(id, nIndex)`, `UnsetEducationSourceContentType`, `SetSpeakerRadius(id, r)`. Reads: `GetEducationSourceData(id)` (has `.sSpecies`, `.nType`; other fields UNKNOWN), `IsEducationSource(id)`, `GetSpeakerRadius`. Callers: `helpers.educationuiutils.lua:100,163-175`, `modularsceneryinfo_education.lua:94`.
+- Missing: no API found to ENUMERATE education sources, nor entity->position getter. Next step: find how `pz2coop.physicssync.lua`/`buildsync` enumerate placed scenery + positions; add a live probe in an autotest that dumps `GetEducationSourceData` fields for a placed `fac_guest_habitateducationboard_02` in a Career zoo. Then new module `pz2coop.educationsync.lua` + register in `managers.pz2coopmanager.lua` + wire test.
+- BLD-22 not started. Context was full at this point.
