@@ -641,12 +641,12 @@ window.STATUS={
      "jobs": []
     },
     {
-     "feature": "Education boards: species and topic changes show on both PCs",
-     "level": 1,
+     "feature": "Education boards: species changes show on both PCs",
+     "level": 2,
      "solo": false,
      "backlog": false,
      "jobs": [
-      "Built and loads in game, but no test has placed a board yet; guest education score can still lag until teleport"
+      "Topic changes and the guest education score (can lag until teleport) are not tested yet"
      ]
     },
     {

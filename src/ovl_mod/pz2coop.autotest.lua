@@ -49,6 +49,7 @@ local c_tPlans = {
   mob_sync_career = { mod = "PZ2Coop.AT_Mob_Sync",        entry = "ms_setup",           needsMenu = false, needsHost = true,  loopback = false, career = "CAREER_0_Career_Zoo_01_01" },
   -- A zoo with visitors: the test zoo has none and gets none (no appeal), Career zoos keep theirs in the save.
   visitor_sync_career = { mod = "PZ2Coop.AT_Visitor_Sync", entry = "vs_setup",          needsMenu = false, needsHost = true,  loopback = false, career = "CAREER_0_Career_Zoo_01_01" },
+  education_career = { mod = "PZ2Coop.AT_Education",    entry = "ed_start",           needsMenu = false, needsHost = true,  loopback = false, career = "CAREER_0_Career_Zoo_01_01" },
   physics_sync    = { mod = "PZ2Coop.AT_Physics_Sync",    entry = "ps_spawn",           needsMenu = false, needsHost = true,  loopback = false },
   build_water     = { mod = "PZ2Coop.AT_Build_Water",     entry = "bw_case",            needsMenu = false, needsHost = true,  loopback = true  },
   build_water_career = { mod = "PZ2Coop.AT_Build_Water", entry = "bw_case",           needsMenu = false, needsHost = true,  loopback = true,  career = "CAREER_0_Career_Zoo_01_01" },
