@@ -38,6 +38,7 @@ SHORT = [
     ('Apparent Time-of-Day lighting & weather sync', 'Live 2-PC / Partial (weather/season: Live Solo)', 'o', 'Host time change verified 2-PC (v0.6.3); Builder time (SIM-05) goes to the host, Live Solo sl_friend_tod_request PASS, needs 2-PC'),
     ('Research tier unlocks', 'Offline Only', 's', 'Offline only; needs live & 2-PC verification'),
     ('Park open/closed & guest spawner open toggles', 'Live Solo', 'b', 'coop_ui & mirror_place solo PASS; needs 2-PC'),
+    ('Education board species/topic sync', 'Offline Only', 's', 'tools/test_educationsync.py + 38/38 offline; module loads live (animal_career, guest_resync, join_hold, session_ledger PASS) but no live check places a board and...'),
     ('Conservation Credits overwrite', 'Blocked / Planned', 'o', 'No engine setter exists (tWorldAPIs.money has ModifyCash only)'),
     ('Staff & habitat animal live movement mirror', 'Live 2-PC + Offline', 'w', 'Movement verified 2-PC; distance-tiering & shutdown fix offline only'),
     ('Park visitor crowd mirror', 'Live 2-PC + Offline', 'w', 'Verified 2-PC; visitor_sync_career solo PASS (10.5 us/peep); time-slice upgrades offline only'),
