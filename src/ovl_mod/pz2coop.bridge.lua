@@ -1416,6 +1416,15 @@ local TrackSession = function(_tEvent)
       crash = type(_tEvent.crash) == "string" and _tEvent.crash or "",
       shots = type(_tEvent.shots) == "table" and _tEvent.shots or {},
     }
+  elseif sEvent == "report_clip" then
+    -- Windows clipboard for the Issue Reporter's Ctrl+V (UI-05), percent-encoded UTF-8; seq tells the UI it is new.
+    local sText = type(_tEvent.text) == "string" and _tEvent.text or ""
+    if string.find(sText, "[^%w%%%-%._~]") ~= nil then
+      sText = ""
+    end
+    local nSeq = ((tSession.tReportClip or {}).seq or 0) + 1
+    tSession.tReportClip = {seq = nSeq, text = sText}
+    Bridge.Log("reporter: clipboard paste " .. #sText .. " bytes")
   elseif sEvent == "report_result" then
     tSession.tReportResult = {
       ok = _tEvent.ok == true,

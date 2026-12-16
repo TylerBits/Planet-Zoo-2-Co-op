@@ -452,6 +452,21 @@ local c_tCommands = {
     local tSession = Bridge.GetSession()
     tSession.tReportInfo = nil
     tSession.tReportResult = nil
+    tSession.tReportClip = nil
+  end,
+  -- Issue Reporter Ctrl+C/X (UI-05): the game's web view has no clipboard; version.dll writes the Windows one.
+  -- Arg: encodeURIComponent'd selection (no quotes or backslashes survive it). Logs the size only, never the text.
+  report_clip_set = function(_sArg)
+    if type(_sArg) ~= "string" or _sArg == "" or #_sArg > 30000 or string.find(_sArg, "[\"\\]") ~= nil then
+      return
+    end
+    Bridge.Log("reporter: clipboard copy " .. #_sArg .. " bytes")
+    Bridge.SendCommand("report_clip_set", {text = _sArg})
+  end,
+  -- Ctrl+V: version.dll answers with a report_clip event (pz2coop.bridge.lua) -> pz2coopState.reportClip.
+  report_clip_get = function()
+    Bridge.Log("reporter: clipboard paste asked")
+    Bridge.SendCommand("report_clip_get")
   end,
   report_reset = function()
     Bridge.GetSession().tReportResult = nil
@@ -786,6 +801,7 @@ local BuildState = function()
     recentCrashSummary = rawget(global, "__PZ2CoopAutotestState") == nil and tSession.sRecentCrashSummary or nil,
     reportInfo = tSession.tReportInfo,
     reportResult = tSession.tReportResult,
+    reportClip = tSession.tReportClip,
     friendsAvailable = tSession.bFriendsAvailable,
     friends = tFriends,
     dev = (function()

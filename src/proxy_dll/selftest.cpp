@@ -1164,6 +1164,9 @@ int main(int argc, char** argv) {
               "report: path-like or malformed screenshot names rejected");
         check(pz2::screenshotTimeLabel("20261209123456_1.jpg") == "2026-12-09 12:34", "report: screenshot time label");
         check(pz2::urlDecode("a%20b%7C%22%E2%9C%93%") == "a b|\"\xE2\x9C\x93%", "report: urlDecode utf-8 and stray %");
+        check(pz2::percentEncode("a b|\"\\\n\xE2\x9C\x93-_.~") == "a%20b%7C%22%5C%0A%E2%9C%93-_.~" &&
+                  pz2::urlDecode(pz2::percentEncode("line1\r\nline2 %41")) == "line1\r\nline2 %41",
+              "report: percentEncode is ASCII-only and round-trips (clipboard, UI-05)");
 
         const auto req = pz2::parseReportRequest("Co-op%20Sync%20%2F%20Multiplayer|Path%20%22vanished%22|line1%0Aline2|"
                                                  "20261209123456_1.jpg,20261209123500_2.jpg|1|0");

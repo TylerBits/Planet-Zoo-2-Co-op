@@ -72,6 +72,24 @@ export function packReport(r) {
     ].join('|');
 }
 
+// Clipboard edit of a reporter text box (UI-05): replaces [start, end) with insert, kept under max characters.
+// The game InputField reverts any value holding '|', and the one-line Title gets spaces for line breaks.
+export function spliceText(value, start, end, insert, max, singleLine) {
+    const v = String(value || '');
+    const a = Math.max(0, Math.min(start ?? v.length, v.length));
+    const b = Math.max(a, Math.min(end ?? a, v.length));
+    let clean = String(insert || '').replace(/\r/g, '').replace(/\|/g, '/');
+    if (singleLine) {
+        clean = clean.replace(/\n/g, ' ');
+    }
+    const room = Math.max(0, max - (v.length - (b - a)));
+    const ins = clean.slice(0, room);
+    return { value: v.slice(0, a) + ins + v.slice(b), caret: a + ins.length };
+}
+
+// Ctrl+A/C/V/X key codes the reporter handles itself (the game's web view has no clipboard).
+const CLIP_KEYS = { 65: 'all', 67: 'copy', 86: 'paste', 88: 'cut' };
+
 // Standard base64 -> byte array (Gameface has no atob).
 export function decodeBase64Bytes(text) {
     const b64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -180,15 +198,77 @@ export const BugReporterModal = Focusable.decorate(class BugReporterModal extend
         RadialMenuAccess.requestRadialDisable(this._radialRequestName);
         this.props.send('report_info');
     }
-    // Game InputFieldBase confirms on every Enter (window keydown); let Shift+Enter reach the textarea as a newline (UI-05).
-    _onShiftEnter = (e) => {
-        if (e.keyCode == 13 && e.shiftKey && e.target && e.target.tagName == 'TEXTAREA') e.stopImmediatePropagation();
+    // Text box keys (UI-05). Game InputFieldBase confirms on every Enter (window keydown): Shift+Enter must reach
+    // the textarea as a newline. Ctrl+A/C/X/V: the web view has no clipboard, so copy/paste go through
+    // version.dll (report_clip_set / report_clip_get -> pz2coopState.reportClip).
+    _onKey = (e) => {
+        const el = e.target;
+        if (!el || (el.tagName != 'TEXTAREA' && el.tagName != 'INPUT')) {
+            return;
+        }
+        if (e.keyCode == 13 && e.shiftKey && el.tagName == 'TEXTAREA') {
+            e.stopImmediatePropagation();
+            return;
+        }
+        const action = e.ctrlKey && !e.altKey ? CLIP_KEYS[e.keyCode] : undefined;
+        if (!action) {
+            return;
+        }
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (action == 'all') {
+            el.select();
+            return;
+        }
+        const value = String(el.value || '');
+        const start = el.selectionStart ?? 0;
+        const end = el.selectionEnd ?? value.length;
+        if (action == 'paste') {
+            this._paste = { el, start, end, seq: this.props.coopState?.reportClip?.seq };
+            this.props.send('report_clip_get');
+        } else if (end > start) {
+            this.props.send('report_clip_set', encodeURIComponent(value.slice(start, end)));
+            if (action == 'cut') {
+                this.setFieldText(el, spliceText(value, start, end, '', Infinity, false));
+            }
+        }
     };
+    // Writes the box the way typing does: the game InputField reads the value on its 'input' event.
+    setFieldText(el, r) {
+        el.value = r.value;
+        el.setSelectionRange?.(r.caret, r.caret);
+        let ev;
+        try {
+            ev = new Event('input', { bubbles: true });
+        } catch (_) {
+            ev = document.createEvent('Event');
+            ev.initEvent('input', true, false);
+        }
+        el.dispatchEvent(ev);
+    }
+    applyPaste() {
+        const clip = this.props.coopState?.reportClip;
+        const p = this._paste;
+        if (!p || !clip || clip.seq == p.seq) {
+            return;
+        }
+        this._paste = null;
+        let text = '';
+        try {
+            text = decodeURIComponent(clip.text || '');
+        } catch (_) {
+            return;
+        }
+        const multiline = p.el.tagName == 'TEXTAREA';
+        if (text) {
+            this.setFieldText(p.el, spliceText(p.el.value, p.start, p.end, text, multiline ? MAX_DESCRIPTION : MAX_TITLE, !multiline));
+        }
+    }
     componentDidMount() {
-        window.addEventListener('keydown', this._onShiftEnter, true);
+        window.addEventListener('keydown', this._onKey, true);
     }
     componentWillUnmount() {
-        window.removeEventListener('keydown', this._onShiftEnter, true);
+        window.removeEventListener('keydown', this._onKey, true);
         this._timers.forEach(clearTimeout);
         document.body.style.opacity = '';
         Input.getControlContext(this._componentName)?.destroy();
@@ -196,6 +276,7 @@ export const BugReporterModal = Focusable.decorate(class BugReporterModal extend
         this.props.send('report_close');
     }
     componentDidUpdate() {
+        this.applyPaste();
         const shots = this.props.coopState?.reportInfo?.shots;
         if (!this._before || !shots) {
             return;
