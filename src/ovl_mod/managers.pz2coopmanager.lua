@@ -1687,8 +1687,10 @@ PZ2CoopManager._ApplyLedger = function(self, _tData)
   local money = tWorldAPIs.money
   if not money:HasUnlimitedCash() then
     local nBefore = money:GetCash()
-    local nDelta = _tData.cash / 100 - nBefore
-    if math.abs(nDelta) >= 0.01 then
+    -- Compare in integer cents: a 1-cent gap as a float delta can come out 0.00999.. and never converge (SYNC-04).
+    local nDeltaCents = math.floor(_tData.cash + 0.5) - math.floor(nBefore * 100 + 0.5)
+    local nDelta = nDeltaCents / 100
+    if nDeltaCents ~= 0 then
       Bridge.BeginApply()
       money:ModifyCash(nDelta, tWorldAPIs.park.ExpenditureCategory_Rewards)
       Bridge.EndApply()
