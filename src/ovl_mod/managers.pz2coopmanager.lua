@@ -747,7 +747,7 @@ PZ2CoopManager._SendHandshakeHello = function(self)
     scenario = self.sScenarioCode,
     diff = self.sGameDifficulty,
     wild = self.bIsWildArea == true,
-    ver = Bridge.GetModVersion and Bridge.GetModVersion() or "0.6.6",
+    ver = Bridge.GetModVersion and Bridge.GetModVersion() or "0.6.7",
   }
   if Bridge.GetRole() == "host" or Bridge.IsLoopback() then
     local tPrefs = Bridge.GetPrefs and Bridge.GetPrefs() or nil

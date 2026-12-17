@@ -3,6 +3,19 @@
 Feature status follows `docs/HANDOFF.md` "Current state". "Not 2-PC tested" means the feature works solo or
 offline but has not yet been confirmed between two players.
 
+## 0.6.7 (2026-12-18)
+### New
+- **Education boards sync:** changing a habitat education board's species now syncs between players. Not 2-PC tested. <!-- icon:paw -->
+### Fixed
+- **Career feeder crash guard:** capped repeated toy re-seats and paused them right after placing enrichment to prevent the guest Career crash. Not 2-PC tested. <!-- icon:shield -->
+- **Faster aquarium undo:** undoing wide-spread builds now deletes parts in one batch instead of one by one. Not 2-PC tested. <!-- icon:undo -->
+- **Step height climbs ledges:** raised step height now lets avatars climb ledges cleanly. Not 2-PC tested. <!-- icon:path -->
+- **Cash $0.01 drift fix:** guest cash now compares in integer cents to avoid one-cent rounding drift. Not 2-PC tested. <!-- icon:coin -->
+- **Bug reporter & UI polish:** added scrolling, Shift+Enter newlines, Ctrl+A/C/X/V clipboard support, white tag icons, and accurate crash-log metadata. Clipboard keys not verified in game. <!-- icon:menu -->
+- **Explore camera cleanup:** removed door-open animations and Donate / Read Info popups while walking. Offline only, not verified in game. <!-- icon:co-op -->
+### Known issues
+- **Season & education lag:** investigating why host season slider changes do not reach the guest and why guest education score updates lag in Career. <!-- icon:sync -->
+
 ## 0.6.6 (2026-12-15)
 ### Fixed
 - **Undo works after placing large habitats:** Ctrl+Z could stop working after placing a big ready-made habitat. Not 2-PC tested. <!-- icon:undo -->
