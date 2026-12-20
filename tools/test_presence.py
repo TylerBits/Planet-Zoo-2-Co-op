@@ -147,6 +147,7 @@ local walkingData = {
 }
 local WalkingCamera = {
   GetDefaultWalkingHeight = function() return 1.55 end,
+  GetCollisionFlags = function() return 7 end,
   GetStartingPos = function() return vec(1, 2, 3) end,
   SweepAndSlide = function(physId, vStart, vEnd, flags, radius, iters)
     call("SweepAndSlide", flags, radius)
@@ -357,9 +358,10 @@ assert(has("dropped friend avatar packet (invalid group)") and has("dropped frie
 -- 3) prompt bar: "Switch Camera" inserted once before Back, "Nearest Path" (hold R) once before Back on mouse and
 -- keyboard only, and "Crouch" removed from mouse + gamepad
 local tm = promptData.Empty.WalkingCamera.tMouse
-assert(#tm == 4 and tm[2].sLogicalControl == "GameCamera_ToggleThirdPerson" and tm[3].sLogicalControl == "Vehicle_Respawn" and
+assert(#tm == 5 and tm[2].sLogicalControl == "GameCamera_ToggleThirdPerson" and tm[3].sLogicalControl == "Vehicle_Respawn" and
   tm[3].sLocString == "STRING_LITERAL:Value=|Nearest Path|" and tm[3].sLocation == "HUD_CenterPrompts" and
-  tm[4].sLogicalControl == "MouseRight", "prompt not before Back")
+  tm[4].sLogicalControl == "Editors_ToggleRotationSnap" and tm[4].sLocString == "STRING_LITERAL:Value=|Jump|" and
+  tm[5].sLogicalControl == "MouseRight", "prompt not before Back")
 for _, e in ipairs(tm) do assert(e.sLogicalControl ~= "GameCamera_Crouch", "mouse crouch prompt must be removed") end
 assert(#promptData.Empty.WalkingCamera.tGamepad == 3, "gamepad prompt missing")
 for _, e in ipairs(promptData.Empty.WalkingCamera.tGamepad) do assert(e.sLogicalControl ~= "GameCamera_Crouch", "gamepad crouch prompt must be removed") end
@@ -1891,6 +1893,143 @@ do
     math.abs(__PZ2CoopPresenceState.tFollow.x - 12.5) < 0.01 and
     math.abs(__PZ2CoopPresenceState.tFollow.z - 14.2) < 0.01,
     "AVA-07: 3P follow must seed to exact stand-up X/Z with zero spring-back")
+end
+-- FEAT-03: Space jump on foot: ballistic height on top of the ground-level walking camera, host gravity, sync.
+do
+  local st, C = __PZ2CoopPresenceState, Presence.tJumpCfg
+  Presence.Reset()
+  Bridge.SetLoopback(true)
+  __PZ2CoopBridgeState.nHostJumpGravity = nil
+  mode, uiMode, lakeSurfaceY, sphereCheckEmpty, nearbyAquariumSurfaceY = "Walking", "WalkingCamera", nil, false, nil
+  physicsRayHit, shortWallZ = nil, nil
+  Bridge.GetPrefs().jump_gravity, Bridge.GetPrefs().step_height = 100, 32
+  local DT = 1 / 60
+  local ground = 10
+  local function frame()
+    camPos = vec(5, ground + 1.55, 5)
+    walkingData.tFinal.vCameraPos = camPos
+    WalkingCamera.Advance(walkingData, tWorldAPIs, DT)
+    Presence.Update(DT, true)
+    for _, m in ipairs(__PZ2CoopBridgeState.tLoopIn or {}) do
+      if m.nType == 0x10 then -- only these nine numbers survive the DLL's fixed CursorTransformPayload
+        local d = {}
+        for _, k in ipairs({"cx", "cy", "cz", "px", "py", "pz", "yaw", "m", "pitch"}) do d[k] = m.tData[k] end
+        m.tData = d
+      end
+      Presence.OnPacket(m)
+    end
+    __PZ2CoopBridgeState.tLoopIn = {}
+  end
+  Presence.SetThirdPerson(true)
+  for _ = 1, 90 do frame() end
+  local own = st.tOwnBody
+  assert(own and own.nAvatar and own.tAnim, "own avatar missing before the jump")
+  local function bodyY() return transforms[own.tParent.nId].pos:GetY() end
+  local function jump()
+    Presence.RequestJump()
+    local nPeak, nFrames = 0, 0
+    repeat
+      frame()
+      nFrames = nFrames + 1
+      nPeak = math.max(nPeak, Presence.GetJumpOffset())
+      assert(math.abs(walkingData.tFinal.vCameraPos:GetY() - (ground + 1.55)) < 1e-9, "jump must never move vCameraPos")
+      assert(math.abs(bodyY() - ground - Presence.GetJumpOffset()) < 1e-6, "body must follow the jump height")
+    until st.tJump == nil or nFrames > 400
+    return nPeak, nFrames * DT
+  end
+  local nPeak, nAir = jump()
+  assert(math.abs(nPeak - 25 / 32) < 0.01 and math.abs(nAir - 0.625) < 0.04, "default jump: " .. nPeak .. " m " .. nAir .. " s")
+  assert(Presence.GetJumpOffset() == 0 and own.tAnim.sOverrideSuffix == nil and own.tAnim.sClip == "TM$StandBaseIdle01",
+    "landing must end the jump clip, got " .. tostring(own.tAnim.sClip))
+  -- host gravity wins over the own setting; half gravity doubles height and time
+  Bridge.GetPrefs().jump_gravity = 200
+  __PZ2CoopBridgeState.nHostJumpGravity = 50
+  nPeak, nAir = jump()
+  assert(math.abs(nPeak - 25 / 16) < 0.02 and math.abs(nAir - 1.25) < 0.04, "50 % gravity: " .. nPeak .. " m " .. nAir .. " s")
+  __PZ2CoopBridgeState.nHostJumpGravity = nil
+  Bridge.GetPrefs().jump_gravity = 100
+  -- clip, rate, step limit and the friend's mirror while airborne
+  assert(math.abs(Presence.MaxStepUpM() - 0.32) < 1e-9, "step limit on the ground")
+  for _ = 1, 60 do frame() end
+  calls = {}
+  Presence.RequestJump()
+  for _ = 1, 18 do frame() end
+  assert(own.tAnim.sClip == "TM$CoasterCrash_Air" and own.tAnim.nRate == 0.5, "airborne clip wrong: " .. tostring(own.tAnim.sClip))
+  assert(math.abs(Presence.MaxStepUpM() - Presence.GetJumpOffset()) < 1e-9 and Presence.MaxStepUpM() > 0.7, "step limit mid-air")
+  local p = st.tPlayers[0]
+  assert(p.tFriend.j > 0.3 and p.tShown.j > 0.2, "friend jump height not synced: " .. tostring(p.tFriend.j))
+  assert(p.tFriendBody.tAnim.sOverrideSuffix == C.sClip, "friend must show the airborne clip")
+  -- a 0.6 m ledge slides under the feet: no pop in body height, and landing is on top of it
+  local yBefore = bodyY()
+  ground = 10.6
+  frame()
+  assert(math.abs(bodyY() - yBefore) < 0.1 and st.tJump ~= nil, "ledge under the feet must not move the body")
+  for _ = 1, 60 do frame() end
+  assert(st.tJump == nil and math.abs(bodyY() - 10.6) < 0.02, "must land on the ledge, got " .. bodyY())
+  assert(p.tShown.j == 0 and p.tFriendBody.tAnim.sOverrideSuffix == nil, "friend must land too")
+  ground = 10
+  for _ = 1, 60 do frame() end
+  -- first person lifts the view
+  Presence.SetThirdPerson(false)
+  for _ = 1, 120 do frame() end
+  Presence.RequestJump()
+  for _ = 1, 10 do frame() end
+  assert(math.abs(walkingData.tFinal.transformQ.pos:GetY() - 11.55 - Presence.GetJumpOffset()) < 1e-6 and
+    Presence.GetJumpOffset() > 0.3, "first person view must rise")
+  for _ = 1, 60 do frame() end
+  -- ceiling 0.35 m above the eye stops the rise at 0.10 m
+  physicsRayHit = {vNormal = vec(0, -1, 0), vImpactPoint = vec(5, 11.90, 5)}
+  Presence.RequestJump()
+  local nCeil = 0
+  for _ = 1, 40 do
+    nCeil = math.max(nCeil, Presence.GetJumpOffset())
+    if Presence.GetJumpOffset() > 0 then physicsRayHit = nil end
+    frame()
+  end
+  assert(nCeil <= 0.1001, "ceiling must cap the jump, got " .. nCeil)
+  physicsRayHit = nil
+  for _ = 1, 30 do frame() end
+  -- blocked: seat, water, open wheel, another override, other UI modes
+  local function refused(sWhy)
+    Presence.RequestJump()
+    local pos = vec(5, 11.55, 5)
+    assert(Presence.StepJump(pos, DT) == 0 and st.tJump == nil, "jump must be refused: " .. sWhy)
+    st.nJumpReq = nil
+  end
+  st.tSeatOverride = {x = 5, y = 10, z = 5} refused("seated") st.tSeatOverride = nil
+  st.bOwnInWater = true refused("water") st.bOwnInWater = false
+  Presence.SetWheelOpenCheck(function() return true end, function() return true end) refused("wheel")
+  Presence.SetWheelOpenCheck(nil, nil)
+  own = st.tOwnBody
+  own.tAnim.sOverrideSuffix = "$StandReactMusic" refused("emote loop") own.tAnim.sOverrideSuffix = nil
+  uiMode = "Photo" refused("photo mode") uiMode = "WalkingCamera"
+  -- teleport ends a running jump
+  Presence.RequestJump()
+  assert(Presence.StepJump(vec(5, 11.55, 5), DT) > 0)
+  assert(Presence.StepJump(vec(50, 11.55, 5), DT) == 0 and st.tJump == nil, "teleport must end the jump")
+  -- untrusted eye height
+  local function rx(cy, cx)
+    Presence.OnPacket({nType = 0x10, nSender = 0, tData = {cx = cx or 1, cy = cy, cz = 1, px = 1, py = 1, pz = 1, yaw = 0, m = 2}})
+    return st.tPlayers[0].tFriend.j
+  end
+  assert(rx(2.55) == 0 and rx(2.56) == 0 and rx(-3) == 0 and rx(99) == 4 and math.abs(rx(3.05) - 0.5) < 1e-9,
+    "friend jump height must be derived and clamped")
+  assert(rx(3.05, 9) == 0, "an eye not above the feet (seat, vehicle) is no jump")
+  for _, bad in ipairs({"x", 0 / 0, math.huge}) do
+    local v = rx(bad)
+    assert(v == v and v >= 0 and v <= 4, "bad cy must never give a bad height")
+  end
+  -- hostflags carry the setting
+  local sent
+  local origSend = Bridge.SendPacket
+  Bridge.SendPacket = function(a, b, t) if type(t) == "table" and t.op == "hostflags" then sent = t end return origSend(a, b, t) end
+  __PZ2CoopBridgeState.sRole = "host"
+  Bridge.GetPrefs().jump_gravity = 25
+  Presence.FlushHostFlags()
+  Presence.Update(0.05, true)
+  Bridge.SendPacket = origSend
+  assert(sent and sent.jgrv == 25, "hostflags must carry jgrv")
+  Bridge.GetPrefs().jump_gravity = 100
 end
 return "ok: presence"
 """

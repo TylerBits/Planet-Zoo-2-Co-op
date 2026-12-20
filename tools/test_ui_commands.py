@@ -338,6 +338,17 @@ sent = {}
 cmd("setting:step_height=abc")
 assert(#sent == 0 and prefs.step_height == 100, "invalid step_height must be ignored")
 
+-- 12b) FEAT-03: jump_gravity setting validation & clamping (25..200 %)
+cmd("setting:jump_gravity=50")
+assert(prefs.jump_gravity == 50 and last() == "prefs jump_gravity=50", "jump_gravity valid percent failed")
+cmd("setting:jump_gravity=1")
+assert(prefs.jump_gravity == 25, "jump_gravity low clamp failed")
+cmd("setting:jump_gravity=999")
+assert(prefs.jump_gravity == 200, "jump_gravity high clamp failed")
+sent = {}
+cmd("setting:jump_gravity=abc")
+assert(#sent == 0 and prefs.jump_gravity == 200, "invalid jump_gravity must be ignored")
+
 -- 13) UI-02: in-world resync transitions waitzoo -> download -> loading -> joined without StartScreen load timeout
 role, connected, menu = "client", true, false
 session.tZoo = {nGot = 10, nTotal = 10, nBytes = 1024, bReceived = true}

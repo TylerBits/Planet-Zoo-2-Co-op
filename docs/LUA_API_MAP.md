@@ -406,6 +406,13 @@ code → **inspect at runtime**). Sync-relevant types:
   `tWorldAPIs.billboardwidgets.WidgetType_WidgetLabel`, `SetBillboardWidgetUIInfo(type, 1, {sLabel, vPos, nOpacity})`,
   `SetBillboardWidgetData(type, {...})`, `ClearBillboardWidgetData(type)` (`V/editors.volume.volumeedithelper.lua:67-68,599-608`).
   Shared with the volume / fence / camera-route editors.
+- Airborne clips for a jump (`FEAT-03`; measured 2026-12-20 from the `Guests.ovl` baked clips, feet / hip / head per frame).
+  Player bodies are `AF`, `AM`, `TF`, `TM`; staff `.mani` clips do not play on `BakedAnimation` avatars.
+  - `$CoasterCrash_Air`: all four, 1.30-1.43 s loop, arms out, hip at standing height, no vertical travel. **Used.**
+  - `$CoasterCrash_Air_Neutral`: `AF`/`TF` only; `AM`/`TM` are 3-4 frame stubs with the body collapsed at the origin.
+  - `$CoasterCrash_Air_Ball`: all four, bent forward 45-75 degrees. `$PickedUp_In/Loop/Out`: 3 m of lift baked in.
+  - `$StandReactExcitedJump` (a real jump): children only (`CF`/`CM`), different skeleton.
+- Space on foot: `InputManager:GetKeyPressed("ToggleRotationSnap")` (logical control `Editors_ToggleRotationSnap`).
 
 ## 13. Part customisation and plumbing (decompiled + live `build_water`, 2026-11-29)
 - Scale: `tWorldAPIs.scenery:GetPartScaleData(nPartID)` -> `{nScale, nMinScale, nMaxScale}`

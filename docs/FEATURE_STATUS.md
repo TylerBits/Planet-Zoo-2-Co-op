@@ -88,7 +88,7 @@ Single source of truth for feature verification status (auto-published to `docs/
 | Feature | State | % | Notes / Gaps |
 |---|---|---|---|
 | Radial Emote Wheel (`B` / `0x12 k="action"`) | Live 2-PC | **100%** | Verified on both screens (Social & Reactions active; Props hidden) |
-| Third-person explore on foot, animated avatars & overhead name tags (`AVA-03`, `AVA-08`, `AVA-04`, `AVA-05`, `FEAT-01`) | Live 2-PC / Partial | **92%** | Explore/clothing/`AVA-06`, run speed (`AVA-04`) & name tags (`AVA-03`/`AVA-08`) verified 2-PC; step height `FEAT-01` fixed Live Solo (ledges 0.45-0.85 m climb at 1.00 m, blocked at 0.32 m), not yet tested 2-PC |
+| Third-person explore on foot, animated avatars & overhead name tags (`AVA-03`, `AVA-08`, `AVA-04`, `AVA-05`, `FEAT-01`, `FEAT-03`) | Live 2-PC / Partial | **92%** | Explore/clothing/`AVA-06`, run speed (`AVA-04`) & name tags (`AVA-03`/`AVA-08`) verified 2-PC; step height `FEAT-01` fixed Live Solo (ledges 0.45-0.85 m climb at 1.00 m, blocked at 0.32 m), not yet tested 2-PC; jump on Space `FEAT-03` Live Solo (0.78 m high, lands on a 0.65 m ledge, 0.92 m ledge and habitat wall block), the key press itself and 2-PC not yet tested |
 | World interactions (photo boards, doors/gates) | Live 2-PC / Partial | **80%** | Staff doors & guest gates verified 2-PC (v0.6.3); `AVA-11` food-stall / shop / Restaurant Station staff doors locked (no prompt) and `FEAT-02` placeable scenery doors & shutters switched off (`c_bSceneryDoorsEnabled`): offline only, NOT verified in game; `avatar_ui` regression Live Solo |
 | 4-seat Research Vehicles (`0x12`/`0x13`, `pz2coop.vehicles.lua`) | Live 2-PC / Partial | **85%** | `VEH-08`/`VEH-06`/`VEH-03` & Guest outpost place/rotate (`VEH-05`) 2-PC; open bugs: seat-swap teleport (`VEH-13`), `VEH-09`/`VEH-10`/`VEH-11`/`VEH-01`/`VEH-04` |
 | World seating (benches, picnic/restaurant tables, animal talk bleachers, chairs + NPC/player occupancy — `pz2coop.seats.lua`) | Live 2-PC / Partial | **75%** | NPC blocking & chair sit 2-PC; open bugs: `AVA-07` partner sit rubberband (re-confirmed v0.6.3), `AVA-09` Host stand-up wrong clip; `AVA-10` Restaurant Station no longer a seat (matcher narrowed to `restauranttable`): offline only, NOT verified in game; `seats` plan all 44 seats + live sit Live Solo green (stool `bOmniDir` slot flag fixed) |
@@ -249,6 +249,8 @@ Indented lines are problems or extra jobs still open. Ticks made on the site are
 - [2] Run speed shared with your friend
 - [1s] Step height setting
   - Check on two PCs that both players step onto knee-high ledges when the Host raises Step Height
+- [1] Jump with Space while walking, with a Jump Gravity setting for the Host
+  - Check on two PCs that your friend sees you jump and that both use the Host's gravity
 - [1] Using photo boards
 - [2] Using doors and gates
   - Check on two PCs that food stall staff no longer show an Open Door button (fix is in)
