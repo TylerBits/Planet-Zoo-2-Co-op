@@ -412,6 +412,11 @@ code → **inspect at runtime**). Sync-relevant types:
   - `$CoasterCrash_Air_Neutral`: `AF`/`TF` only; `AM`/`TM` are 3-4 frame stubs with the body collapsed at the origin.
   - `$CoasterCrash_Air_Ball`: all four, bent forward 45-75 degrees. `$PickedUp_In/Loop/Out`: 3 m of lift baked in.
   - `$StandReactExcitedJump` (a real jump): children only (`CF`/`CM`), different skeleton.
+  - No adult clip is a takeoff or a landing. The first pose of `$PicnicSitNoFood` is a squat on `AM`/`TF`/`TM` (feet flat,
+    hips 0.36-0.43 m down); `AF` crosses her ankles there, so she uses `$PicnicSitHoldFoodR` (0.50 m). `$StandReactDuck`
+    bows `AM`/`TM` 80-110 degrees; `$StandTerrified` bends only 0.07-0.18 m.
+- `SetBaseAnimation` during a running crossfade (live neck trace 2026-12-20): the engine finishes the running blend first,
+  then starts the new one. No snap, but a blend cannot be cut short to get a half-way pose.
 - Space on foot: `InputManager:GetKeyPressed("ToggleRotationSnap")` (logical control `Editors_ToggleRotationSnap`).
 
 ## 13. Part customisation and plumbing (decompiled + live `build_water`, 2026-11-29)

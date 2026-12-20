@@ -811,7 +811,8 @@ local SendPose = function()
     else
       tPacket.px, tPacket.py, tPacket.pz = tPacket.cx, tPacket.cy - WalkingHeight(), tPacket.cz
       -- The DLL packs exactly these nine numbers, so a jump travels as extra eye height: j = cy - py - walking height.
-      tPacket.cy = tPacket.cy + Presence.GetJumpOffset()
+      -- Wind-up and landing (feet on the ground, knees bent) travel as a slightly lowered eye.
+      tPacket.cy = tPacket.cy + (Presence.IsJumpCrouched() and -Presence.tJumpCfg.nCrouchMark or Presence.GetJumpOffset())
     end
   elseif s.tVehicleOwnOverride ~= nil or CurrentUIMode() == "DriveVehicle" then
     tPacket.m = 2
@@ -1376,7 +1377,11 @@ local UpdateFriend = function(p, _nDt)
             Avatar.ClearBaseOverride(tBody.tAnim, tBody.nAvatar, 0.18)
           end
         end
-        Presence.StepJumpClip(tBody.tAnim, tBody.nAvatar, sh.j > 0.05 and not bInWater)
+        local sJumpPose = nil
+        if not bInWater and tVehFriend == nil and p.tFriendSeatOverride == nil then
+          sJumpPose = t.bCrouch and "crouch" or ((nJumpGoal > 0 or sh.j > 0.05) and "air" or nil)
+        end
+        Presence.StepJumpClip(tBody.tAnim, tBody.nAvatar, sJumpPose, nFriendSpeed >= Presence.tJumpCfg.nMoveSpeed)
         Avatar.UpdateAnimation(tBody.tAnim, tBody.nAvatar, nFriendSpeed, _nDt, bInWater, s.sWeather, true, false,
           t.m == 1 and nFriendYawRate or 0)
         local bFriendSeatedIdle = tVehFriend ~= nil or (p.tFriendSeatOverride ~= nil and
@@ -2647,8 +2652,17 @@ end
 -- collision start), so the jump is a separate height on top of it: s.tJump.y is the absolute feet height, nOff =
 -- y - ground. Only the view, the drawn body and the sent pose (`j`) add nOff. Clip: CoasterCrash_Air is the only
 -- upright airborne clip that all four player bodies ship (docs/LUA_API_MAP.md section 12).
+-- Phases (s.tJump.sPhase): "wind" (knees bend, nWind s) -> "air" -> "land" (knees absorb it). No adult clip is a takeoff
+-- or a landing, so both blend into the first pose of a sitting clip: feet flat, hips 0.4-0.5 m down, a squat. The adult
+-- woman crosses her ankles in the common clip and uses another one.
 Presence.tJumpCfg = {nV0 = 5.0, nG = 16.0, nLandMax = 1.0, nHeadGap = 0.25, sClip = "$CoasterCrash_Air", nRate = 0.5,
-  nBlendIn = 0.10, nBlendOut = 0.12, nBuffer = 0.15, nMaxOff = 4.0}
+  nBlendIn = 0.10, nBuffer = 0.15, nMaxOff = 4.0,
+  tCrouchClip = {AF = "$PicnicSitHoldFoodR"}, sCrouchClip = "$PicnicSitNoFood", nCrouchRate = 0.1,
+  -- The engine always finishes a running blend before it starts the next one, so the squat must be reached before the
+  -- push: down in nPush s, then the legs straighten while the feet leave the ground at nWind s.
+  nWind = 0.15, nPush = 0.10, nWindBlend = 0.10,
+  nLandBlend = 0.08, nLandStand = 0.15, nLandMove = 0.06, -- standing still / moving
+  nRiseStand = 0.20, nRiseMove = 0.10, nMoveSpeed = 0.4, nCrouchMark = 0.06}
 
 Presence.JumpGravityPct = function()
   local n = Bridge.GetHostJumpGravity ~= nil and Bridge.GetHostJumpGravity() or nil
@@ -2661,6 +2675,11 @@ end
 
 Presence.GetJumpOffset = function()
   return s.tJump ~= nil and s.tJump.nOff or 0
+end
+
+-- Feet on the ground with bent knees: the wind-up before takeoff or the landing after it.
+Presence.IsJumpCrouched = function()
+  return s.tJump ~= nil and s.tJump.sPhase ~= "air"
 end
 
 Presence.RequestJump = function()
@@ -2681,21 +2700,37 @@ Presence.StepJump = function(_vEye, _nDt)
   local x, z, nGround = _vEye:GetX(), _vEye:GetZ(), _vEye:GetY() - WalkingHeight()
   local j = s.tJump
   if s.tSeatOverride ~= nil or s.tVehicleOwnOverride ~= nil or s.bOwnInWater or s.tExploreCamEase ~= nil or
-    (s.fnIsWheelOpen ~= nil and s.fnIsWheelOpen() and j == nil) or
+    (s.fnIsWheelOpen ~= nil and s.fnIsWheelOpen() and (j == nil or j.sPhase ~= "air")) or
     (j ~= nil and (math.abs(nGround - j.nGround) > 4.0 or (x - j.x) ^ 2 + (z - j.z) ^ 2 > 9.0)) then
     s.tJump, s.nJumpReq = nil, nil
     return 0
   end
-  if j == nil then
+  if j == nil or (j.sPhase == "land" and bWanted) then
     local tAnim = s.tOwnBody ~= nil and s.tOwnBody.tAnim or nil
-    if not bWanted or CurrentUIMode() ~= "WalkingCamera" or (tAnim ~= nil and tAnim.sOverrideSuffix ~= nil) then
+    local sOther = tAnim ~= nil and tAnim.sOverrideSuffix or nil
+    if bWanted and CurrentUIMode() == "WalkingCamera" and (sOther == nil or Presence.IsJumpClip(sOther)) then
+      s.nJumpReq = nil
+      j = {sPhase = "wind", nT = 0, nOff = 0}
+      s.tJump = j
+    elseif j == nil then
       return 0
     end
-    s.nJumpReq = nil
-    j = {y = nGround, vy = C.nV0}
-    s.tJump = j
   end
   j.x, j.z, j.nGround = x, z, nGround
+  if j.sPhase ~= "air" then
+    j.nT = j.nT + nDt
+    if j.sPhase == "land" then
+      if j.nT >= ((s.nOwnSpeed or 0) >= C.nMoveSpeed and C.nLandMove or C.nLandStand) then
+        s.tJump = nil
+      end
+      return 0
+    end
+    if j.nT < C.nWind then
+      return 0
+    end
+    nDt = j.nT - C.nWind -- the rest of this frame is already flight
+    j.sPhase, j.y, j.vy = "air", nGround, C.nV0
+  end
   local nG = C.nG * Presence.JumpGravityPct() / 100.0
   -- Exact constant-acceleration step: the jump height does not depend on the frame rate.
   j.y = j.y + j.vy * nDt - 0.5 * nG * nDt * nDt
@@ -2715,7 +2750,7 @@ Presence.StepJump = function(_vEye, _nDt)
   end
   if j.y <= nGround then
     if j.vy <= 0 then
-      s.tJump = nil
+      j.sPhase, j.nT, j.nOff = "land", 0, 0
       return 0
     end
     j.y = nGround
@@ -2724,19 +2759,47 @@ Presence.StepJump = function(_vEye, _nDt)
   return j.nOff
 end
 
--- Plays or ends the airborne clip. Never replaces or clears another override (seat, emote, photo pose).
-Presence.StepJumpClip = function(_tAnim, _nAvatar, _bAirborne)
+Presence.IsJumpClip = function(_sSuffix)
+  local C = Presence.tJumpCfg
+  if _sSuffix == C.sClip or _sSuffix == C.sCrouchClip then
+    return true
+  end
+  for _, sClip in pairs(C.tCrouchClip) do
+    if _sSuffix == sClip then
+      return true
+    end
+  end
+  return false
+end
+
+-- Plays or ends the jump clips. _sPose: "crouch" (wind-up, landing), "air" or nil (no jump). Never replaces or clears
+-- another override (seat, emote, photo pose): _tAnim.sJumpPose marks an override as ours, so a seated picnic clip with
+-- the same name stays.
+Presence.StepJumpClip = function(_tAnim, _nAvatar, _sPose, _bMoving)
   local C = Presence.tJumpCfg
   if _tAnim == nil then
     return
   end
-  if _bAirborne and _tAnim.sOverrideSuffix == nil then
-    if _tAnim.bOneShotActive then
-      Avatar.CancelOneShot(_tAnim, _nAvatar)
-    end
+  local sPrev = _tAnim.sJumpPose
+  if sPrev ~= nil and not Presence.IsJumpClip(_tAnim.sOverrideSuffix) then
+    sPrev, _tAnim.sJumpPose = nil, nil -- something else took over
+  end
+  if _sPose == sPrev or (sPrev == nil and _tAnim.sOverrideSuffix ~= nil) then
+    return
+  end
+  _tAnim.sJumpPose = _sPose
+  if _sPose == nil then
+    Avatar.ClearBaseOverride(_tAnim, _nAvatar, _bMoving and C.nRiseMove or C.nRiseStand)
+    return
+  end
+  if _tAnim.bOneShotActive then
+    Avatar.CancelOneShot(_tAnim, _nAvatar)
+  end
+  if _sPose == "air" then
     Avatar.SetBaseOverride(_tAnim, _nAvatar, C.sClip, C.nBlendIn, C.nRate)
-  elseif not _bAirborne and _tAnim.sOverrideSuffix == C.sClip then
-    Avatar.ClearBaseOverride(_tAnim, _nAvatar, C.nBlendOut)
+  else
+    Avatar.SetBaseOverride(_tAnim, _nAvatar, C.tCrouchClip[_tAnim.sGroup] or C.sCrouchClip,
+      sPrev == "air" and C.nLandBlend or C.nWindBlend, C.nCrouchRate)
   end
 end
 
@@ -3759,7 +3822,7 @@ local UpdateOwnBody = function(_nDt)
   if s.tSeatOverride ~= nil and s.tSeatOverride.phase ~= "approaching" then
     s.nOwnGroundY = t.y
     bInWater, nWaterSurf = false, nil
-  elseif s.tJump ~= nil and not bInWater then
+  elseif s.tJump ~= nil and s.tJump.sPhase == "air" and not bInWater then
     s.nOwnGroundY = t.y -- airborne: no ground easing, the body keeps its exact jump height over a ledge
   else
     s.nOwnGroundY = ComputeAvatarY(s.nOwnGroundY, t.x, t.y, t.z, _nDt, bInWater, nWaterSurf)
@@ -3859,7 +3922,12 @@ local UpdateOwnBody = function(_nDt)
         Avatar.ClearBaseOverride(tBody.tAnim, tBody.nAvatar)
       end
     end
-    Presence.StepJumpClip(tBody.tAnim, tBody.nAvatar, s.tJump ~= nil)
+    local sJumpPose = nil
+    if s.tJump ~= nil then
+      local bUp = s.tJump.sPhase == "air" or (s.tJump.sPhase == "wind" and s.tJump.nT >= Presence.tJumpCfg.nPush)
+      sJumpPose = bUp and "air" or "crouch"
+    end
+    Presence.StepJumpClip(tBody.tAnim, tBody.nAvatar, sJumpPose, nOwnSpeed >= Presence.tJumpCfg.nMoveSpeed)
     if bRev then
       Avatar.TriggerPivot180(tBody.tAnim, tBody.nAvatar, bLeft)
     end
@@ -5880,14 +5948,16 @@ Presence.OnPacket = function(_tMsg)
   end
   local nPitch = (type(d.pitch) == "number" and d.pitch == d.pitch) and d.pitch or 0
   -- FEAT-03: on foot the eye stands exactly above the feet, so anything over the walking height is a jump.
-  local nJump = 0
+  local nJump, bCrouch = 0, false
   if d.m >= 1 and IsFiniteNum(d.cx) and IsFiniteNum(d.cy) and IsFiniteNum(d.cz) and
     math.abs(d.cx - d.px) < 0.01 and math.abs(d.cz - d.pz) < 0.01 then
-    nJump = Clamp(d.cy - d.py - WalkingHeight(), 0, Presence.tJumpCfg.nMaxOff)
+    local nRaw = d.cy - d.py - WalkingHeight()
+    nJump = Clamp(nRaw, 0, Presence.tJumpCfg.nMaxOff)
+    bCrouch = nRaw <= -0.03 and nRaw >= -0.10
   end
   p.tFriend = {cx = d.cx, cy = d.cy, cz = d.cz, px = d.px, py = d.py, pz = d.pz, yaw = d.yaw, pitch = nPitch, m = d.m,
     nAge = 0, vx = vx, vy = vy, vz = vz, nRxAt = s.nClock,
-    j = nJump >= 0.02 and nJump or 0}
+    j = nJump >= 0.02 and nJump or 0, bCrouch = bCrouch}
   if not p.bLoggedRx then
     p.bLoggedRx = true
     Log("first friend pose received (mode " .. tostring(d.m) .. ")")
