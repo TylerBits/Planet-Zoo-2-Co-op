@@ -124,6 +124,8 @@ local c_tWalkPrompts = {
     sLocation = "HUD_CenterPrompts"},
   tHoldR = {sLocString = "STRING_LITERAL:Value=|Nearest Path|", sLogicalControl = "Vehicle_Respawn",
     sLocation = "HUD_CenterPrompts"},
+  tJump = {sLocString = "STRING_LITERAL:Value=|Jump|", sLogicalControl = "Editors_ToggleRotationSnap",
+    sLocation = "HUD_CenterPrompts"},
 }
 
 -- Kept in _G like the other modules' state: the game can re-run module files.
@@ -808,6 +810,8 @@ local SendPose = function()
       tPacket.px, tPacket.py, tPacket.pz = s.tSeatOverride.x, s.tSeatOverride.y, s.tSeatOverride.z
     else
       tPacket.px, tPacket.py, tPacket.pz = tPacket.cx, tPacket.cy - WalkingHeight(), tPacket.cz
+      -- The DLL packs exactly these nine numbers, so a jump travels as extra eye height: j = cy - py - walking height.
+      tPacket.cy = tPacket.cy + Presence.GetJumpOffset()
     end
   elseif s.tVehicleOwnOverride ~= nil or CurrentUIMode() == "DriveVehicle" then
     tPacket.m = 2
@@ -1266,6 +1270,12 @@ local UpdateFriend = function(p, _nDt)
     sh.pitch = (sh.pitch or 0) + (nTargetPitch - (sh.pitch or 0)) * k
   end
   sh = p.tShown
+  -- FEAT-03: friend's jump height above their ground point, eased between the 20 Hz poses.
+  local nJumpGoal = (tVehFriend == nil and p.tFriendSeatOverride == nil) and t.j or 0
+  sh.j = (sh.j or 0) + (nJumpGoal - (sh.j or 0)) * (1 - math.exp(-18.0 * _nDt))
+  if nJumpGoal == 0 and sh.j < 0.01 then
+    sh.j = 0
+  end
   local bWalking = (t.m or 0) >= 1 or tVehFriend ~= nil
   local bAvatarDrawn = false
   if bWalking and p.tFriendAvatarData ~= nil and not p.bFriendAvatarFailed then
@@ -1345,7 +1355,7 @@ local UpdateFriend = function(p, _nDt)
           Place(tBody.tParent, tVehFriend.lx, tVehFriend.ly, tVehFriend.lz, 0, 0, 0)
         end
       else
-        Place(tBody.tParent, sh.x, sh.ySmooth, sh.z, p.nFriendBodyYaw, nPitch, nRoll)
+        Place(tBody.tParent, sh.x, sh.ySmooth + sh.j, sh.z, p.nFriendBodyYaw, nPitch, nRoll)
       end
       local bOk, sError = pcall(AdvanceFriendAvatar, p, tBody, _nDt)
       if not bOk then
@@ -1366,6 +1376,7 @@ local UpdateFriend = function(p, _nDt)
             Avatar.ClearBaseOverride(tBody.tAnim, tBody.nAvatar, 0.18)
           end
         end
+        Presence.StepJumpClip(tBody.tAnim, tBody.nAvatar, sh.j > 0.05 and not bInWater)
         Avatar.UpdateAnimation(tBody.tAnim, tBody.nAvatar, nFriendSpeed, _nDt, bInWater, s.sWeather, true, false,
           t.m == 1 and nFriendYawRate or 0)
         local bFriendSeatedIdle = tVehFriend ~= nil or (p.tFriendSeatOverride ~= nil and
@@ -1406,7 +1417,7 @@ local UpdateFriend = function(p, _nDt)
   elseif p.tFriendBuildRing ~= nil and p.tFriendBuildRing.bReady then
     Place(p.tFriendBuildRing, c_vHidden:GetX(), c_vHidden:GetY(), c_vHidden:GetZ(), 0)
   end
-  local bLabel, sError = pcall(ShowLabel, p, sh.x, (sh.ySmooth or sh.y) + c_nLabelHeight, sh.z)
+  local bLabel, sError = pcall(ShowLabel, p, sh.x, (sh.ySmooth or sh.y) + (sh.j or 0) + c_nLabelHeight, sh.z)
   if not bLabel and not s.bLabelErrorLogged then
     s.bLabelErrorLogged = true
     Log("name label error: " .. tostring(sError))
@@ -1493,6 +1504,7 @@ local ApplyThirdPerson = function(_tData, _nDt)
   end
   local nDt = type(_nDt) == "number" and _nDt > 0 and _nDt or 1 / 60
   HandleWheel()
+  local nJump = Presence.StepJump(tFinal.vCameraPos, nDt)
 
   local tEase = s.tExploreCamEase
   if tEase ~= nil then
@@ -1543,6 +1555,8 @@ local ApplyThirdPerson = function(_tData, _nDt)
       if s.bOwnInWater and type(s.nOwnWaterSurface) == "number" then
         local nWaterEyeY = math.max(vEyeFP:GetY(), s.nOwnWaterSurface + 0.35)
         tFinal.transformQ = tFinal.transformQ:WithPos(Vector3:new(vEyeFP:GetX(), nWaterEyeY, vEyeFP:GetZ()))
+      elseif nJump > 0 then
+        tFinal.transformQ = tFinal.transformQ:WithPos(Vector3:new(vEyeFP:GetX(), vEyeFP:GetY() + nJump, vEyeFP:GetZ()))
       end
       s.tOwnPose = {
         x = vEyeFP:GetX(), y = vEyeFP:GetY() - WalkingHeight(), z = vEyeFP:GetZ(),
@@ -1564,6 +1578,7 @@ local ApplyThirdPerson = function(_tData, _nDt)
     -- Lift third-person pivot to the waterline so the camera floats cleanly above deep lakes instead of underwater.
     nEyeY = math.max(nEyeY, s.nOwnWaterSurface + 0.35)
   end
+  nEyeY = nEyeY + nJump
   local f = s.tFollow
   local dx, dy, dz = nEyeX - (f and f.x or 0), nEyeY - (f and f.y or 0), nEyeZ - (f and f.z or 0)
   if f == nil or dx * dx + dy * dy + dz * dz > c_nFollowSnap * c_nFollowSnap then
@@ -2622,7 +2637,107 @@ Presence.MaxStepUpM = function()
   if nCm ~= nCm or nCm == math.huge or nCm == -math.huge then
     nCm = 32
   end
-  return Clamp(nCm / 100.0, 0.20, 1.00)
+  local nStep = Clamp(nCm / 100.0, 0.20, 1.00)
+  -- FEAT-03: mid-jump the feet clear anything below their height, so a ledge that high can be landed on.
+  return math.max(nStep, math.min(Presence.GetJumpOffset(), Presence.tJumpCfg.nLandMax))
+end
+
+-- ---- FEAT-03: jump on foot (Space) ---------------------------------------------------------------
+-- The walking camera stays glued to the ground (vanilla reads tFinal.vCameraPos back as next frame's ground and
+-- collision start), so the jump is a separate height on top of it: s.tJump.y is the absolute feet height, nOff =
+-- y - ground. Only the view, the drawn body and the sent pose (`j`) add nOff. Clip: CoasterCrash_Air is the only
+-- upright airborne clip that all four player bodies ship (docs/LUA_API_MAP.md section 12).
+Presence.tJumpCfg = {nV0 = 5.0, nG = 16.0, nLandMax = 1.0, nHeadGap = 0.25, sClip = "$CoasterCrash_Air", nRate = 0.5,
+  nBlendIn = 0.10, nBlendOut = 0.12, nBuffer = 0.15, nMaxOff = 4.0}
+
+Presence.JumpGravityPct = function()
+  local n = Bridge.GetHostJumpGravity ~= nil and Bridge.GetHostJumpGravity() or nil
+  n = n or tonumber(Pref("jump_gravity", 100)) or 100
+  if n ~= n then
+    n = 100
+  end
+  return Clamp(n, 25, 200)
+end
+
+Presence.GetJumpOffset = function()
+  return s.tJump ~= nil and s.tJump.nOff or 0
+end
+
+Presence.RequestJump = function()
+  s.nJumpReq = Presence.tJumpCfg.nBuffer
+end
+
+-- Advances the jump one frame from the ground-level walking eye. Returns the height to add to the view.
+Presence.StepJump = function(_vEye, _nDt)
+  local C = Presence.tJumpCfg
+  local nDt = math.min(_nDt, 0.1)
+  local bWanted = s.nJumpReq ~= nil
+  if bWanted then
+    s.nJumpReq = s.nJumpReq - nDt
+    if s.nJumpReq <= 0 then
+      s.nJumpReq = nil
+    end
+  end
+  local x, z, nGround = _vEye:GetX(), _vEye:GetZ(), _vEye:GetY() - WalkingHeight()
+  local j = s.tJump
+  if s.tSeatOverride ~= nil or s.tVehicleOwnOverride ~= nil or s.bOwnInWater or s.tExploreCamEase ~= nil or
+    (s.fnIsWheelOpen ~= nil and s.fnIsWheelOpen() and j == nil) or
+    (j ~= nil and (math.abs(nGround - j.nGround) > 4.0 or (x - j.x) ^ 2 + (z - j.z) ^ 2 > 9.0)) then
+    s.tJump, s.nJumpReq = nil, nil
+    return 0
+  end
+  if j == nil then
+    local tAnim = s.tOwnBody ~= nil and s.tOwnBody.tAnim or nil
+    if not bWanted or CurrentUIMode() ~= "WalkingCamera" or (tAnim ~= nil and tAnim.sOverrideSuffix ~= nil) then
+      return 0
+    end
+    s.nJumpReq = nil
+    j = {y = nGround, vy = C.nV0}
+    s.tJump = j
+  end
+  j.x, j.z, j.nGround = x, z, nGround
+  local nG = C.nG * Presence.JumpGravityPct() / 100.0
+  -- Exact constant-acceleration step: the jump height does not depend on the frame rate.
+  j.y = j.y + j.vy * nDt - 0.5 * nG * nDt * nDt
+  j.vy = j.vy - nG * nDt
+  if j.vy > 0 and api.physics ~= nil and api.physics.RayCast ~= nil then
+    pcall(function()
+      local WalkingCamera = require("Components.Cameras.WalkingCamera")
+      local nReach = j.y - nGround + C.nHeadGap
+      local tHits = api.physics.RayCast(api.entity.FindEntityByName("MainPhysicsWorld"), _vEye,
+        Vector3:new(x, _vEye:GetY() + nReach, z), WalkingCamera.GetCollisionFlags(true), 1)
+      local tHit = type(tHits) == "table" and tHits[1] or nil
+      if tHit ~= nil and tHit.vImpactPoint ~= nil then
+        j.y = math.min(j.y, nGround + math.max(0, tHit.vImpactPoint:GetY() - _vEye:GetY() - C.nHeadGap))
+        j.vy = 0
+      end
+    end)
+  end
+  if j.y <= nGround then
+    if j.vy <= 0 then
+      s.tJump = nil
+      return 0
+    end
+    j.y = nGround
+  end
+  j.nOff = math.min(j.y - nGround, C.nMaxOff)
+  return j.nOff
+end
+
+-- Plays or ends the airborne clip. Never replaces or clears another override (seat, emote, photo pose).
+Presence.StepJumpClip = function(_tAnim, _nAvatar, _bAirborne)
+  local C = Presence.tJumpCfg
+  if _tAnim == nil then
+    return
+  end
+  if _bAirborne and _tAnim.sOverrideSuffix == nil then
+    if _tAnim.bOneShotActive then
+      Avatar.CancelOneShot(_tAnim, _nAvatar)
+    end
+    Avatar.SetBaseOverride(_tAnim, _nAvatar, C.sClip, C.nBlendIn, C.nRate)
+  elseif not _bAirborne and _tAnim.sOverrideSuffix == C.sClip then
+    Avatar.ClearBaseOverride(_tAnim, _nAvatar, C.nBlendOut)
+  end
 end
 
 -- Checks whether an uphill move from (sx, sy, sz) to (ex, ey, ez) follows a continuous walkable slope/path/stairs
@@ -3476,6 +3591,9 @@ end
 
 local UpdateOwnBody = function(_nDt)
   local tVehOwn = s.tVehicleOwnOverride
+  if tVehOwn ~= nil then
+    s.tJump = nil
+  end
   if tVehOwn ~= nil and not s.bOwnUnavailable then
     local nWantVehParent = tVehOwn.nVehicle
     if s.tOwnBody ~= nil and s.tOwnBody.nVehicleParent ~= nWantVehParent then
@@ -3590,7 +3708,7 @@ local UpdateOwnBody = function(_nDt)
     end
     s.nVehicleExitAdoptUntil = nil
     if not bWalking then
-      s.tOwnPose = nil
+      s.tOwnPose, s.tJump = nil, nil
     end
     DestroyOwnBody()
     return
@@ -3641,6 +3759,8 @@ local UpdateOwnBody = function(_nDt)
   if s.tSeatOverride ~= nil and s.tSeatOverride.phase ~= "approaching" then
     s.nOwnGroundY = t.y
     bInWater, nWaterSurf = false, nil
+  elseif s.tJump ~= nil and not bInWater then
+    s.nOwnGroundY = t.y -- airborne: no ground easing, the body keeps its exact jump height over a ledge
   else
     s.nOwnGroundY = ComputeAvatarY(s.nOwnGroundY, t.x, t.y, t.z, _nDt, bInWater, nWaterSurf)
   end
@@ -3707,7 +3827,7 @@ local UpdateOwnBody = function(_nDt)
   else
     s.tFpNeckLocal = nil
   end
-  Place(tBody.tParent, nPlaceX, s.nOwnGroundY, nPlaceZ, nPlaceYaw, nPitch, nRoll)
+  Place(tBody.tParent, nPlaceX, s.nOwnGroundY + Presence.GetJumpOffset(), nPlaceZ, nPlaceYaw, nPitch, nRoll)
   local bOk, sError = pcall(AdvanceOwnAvatar, tBody, _nDt)
   if not bOk then
     Log("own avatar error: " .. tostring(sError))
@@ -3739,6 +3859,7 @@ local UpdateOwnBody = function(_nDt)
         Avatar.ClearBaseOverride(tBody.tAnim, tBody.nAvatar)
       end
     end
+    Presence.StepJumpClip(tBody.tAnim, tBody.nAvatar, s.tJump ~= nil)
     if bRev then
       Avatar.TriggerPivot180(tBody.tAnim, tBody.nAvatar, bLeft)
     end
@@ -4263,16 +4384,18 @@ local AddSwitchPrompt = function()
   end
   local tMouse = tWalking.tMouse
   if tMouse ~= nil then
-    local bHas = false
-    for _, tEntry in ipairs(tMouse) do
-      bHas = bHas or tEntry.sLogicalControl == c_tWalkPrompts.tHoldR.sLogicalControl
-    end
-    if not bHas then
-      local tEntry = {}
-      for k, v in pairs(c_tWalkPrompts.tHoldR) do
-        tEntry[k] = v
+    for _, tPrompt in ipairs({c_tWalkPrompts.tHoldR, c_tWalkPrompts.tJump}) do
+      local bHas = false
+      for _, tEntry in ipairs(tMouse) do
+        bHas = bHas or tEntry.sLogicalControl == tPrompt.sLogicalControl
       end
-      table.insert(tMouse, math.max(1, #tMouse), tEntry)
+      if not bHas then
+        local tEntry = {}
+        for k, v in pairs(tPrompt) do
+          tEntry[k] = v
+        end
+        table.insert(tMouse, math.max(1, #tMouse), tEntry)
+      end
     end
   end
   Log("switch camera and hold R prompts added, crouch prompt removed on foot")
@@ -4287,8 +4410,11 @@ Presence.RemoveHoldRPrompt = function()
     return
   end
   for i = #tMouse, 1, -1 do
-    if tMouse[i].sLocString == c_tWalkPrompts.tHoldR.sLocString and tMouse[i].sLogicalControl == c_tWalkPrompts.tHoldR.sLogicalControl then
-      table.remove(tMouse, i)
+    for _, tPrompt in ipairs({c_tWalkPrompts.tHoldR, c_tWalkPrompts.tJump}) do
+      if tMouse[i].sLocString == tPrompt.sLocString and tMouse[i].sLogicalControl == tPrompt.sLogicalControl then
+        table.remove(tMouse, i)
+        break
+      end
     end
   end
 end
@@ -4682,6 +4808,10 @@ local InstallStrictGuestWraps = function()
           local bPaused = self.mainHUD ~= nil and self.mainHUD:GetFullScreenUIPause() == true
           local bDown = s.bTestHoldR == true or (not bPaused and inp ~= nil and inp:GetKeyDown("Vehicle_Respawn") == true)
           Presence.StepHoldR(bDown, tonumber(_nUnscaledDt) or tonumber(_nDt) or 0)
+          -- Space. Same key reading as the emote cancel in Actions; menus that pause the HUD swallow it.
+          if not bPaused and inp ~= nil and inp:GetKeyPressed("ToggleRotationSnap") == true then
+            Presence.RequestJump()
+          end
         end)
         return r
       end
@@ -5599,6 +5729,7 @@ Presence.Update = function(_nDt, _bActive)
     local bTags = Pref("host_hide_tags", false) == true
     local nWspd = math.max(50, math.min(250, math.floor((tonumber(Pref("walk_speed", 100)) or 100) + 0.5)))
     local nSth = math.max(20, math.min(100, math.floor((tonumber(Pref("step_height", 32)) or 32) + 0.5)))
+    local nJgrv = math.max(25, math.min(200, math.floor((tonumber(Pref("jump_gravity", 100)) or 100) + 0.5)))
     local nPeerCount = 0
     if Bridge.GetPlayers ~= nil then
       for _ in pairs(Bridge.GetPlayers()) do
@@ -5606,7 +5737,8 @@ Presence.Update = function(_nDt, _bActive)
       end
     end
     local bPeerChanged = nPeerCount ~= s.nHostFlagsPeerCount
-    local bChanged = s.bHostFlagsSent ~= bTags or s.nHostWspdSent ~= nWspd or s.nHostSthSent ~= nSth
+    local bChanged = s.bHostFlagsSent ~= bTags or s.nHostWspdSent ~= nWspd or s.nHostSthSent ~= nSth or
+      s.nHostJgrvSent ~= nJgrv
     s.nHostFlagsTimer = (s.nHostFlagsTimer or 0) - _nDt
     if s.nHostFlagsTimer <= 0 or s.bHostFlagsForce or bPeerChanged or bChanged then
       if bChanged and s.bHostFlagsSent ~= nil then
@@ -5614,7 +5746,8 @@ Presence.Update = function(_nDt, _bActive)
       end
       s.nHostFlagsTimer, s.bHostFlagsForce = 1.0, false
       s.bHostFlagsSent, s.nHostWspdSent, s.nHostSthSent, s.nHostFlagsPeerCount = bTags, nWspd, nSth, nPeerCount
-      Bridge.SendPacket(c_nAvatar, nil, {k = "session", op = "hostflags", htags = bTags, wspd = nWspd, sth = nSth})
+      s.nHostJgrvSent = nJgrv
+      Bridge.SendPacket(c_nAvatar, nil, {k = "session", op = "hostflags", htags = bTags, wspd = nWspd, sth = nSth, jgrv = nJgrv})
     end
   end
   -- AVA-06: remember the last explored valid path point while walking on foot for far-from-path Hold-R fallback.
@@ -5746,8 +5879,15 @@ Presence.OnPacket = function(_tMsg)
     end
   end
   local nPitch = (type(d.pitch) == "number" and d.pitch == d.pitch) and d.pitch or 0
+  -- FEAT-03: on foot the eye stands exactly above the feet, so anything over the walking height is a jump.
+  local nJump = 0
+  if d.m >= 1 and IsFiniteNum(d.cx) and IsFiniteNum(d.cy) and IsFiniteNum(d.cz) and
+    math.abs(d.cx - d.px) < 0.01 and math.abs(d.cz - d.pz) < 0.01 then
+    nJump = Clamp(d.cy - d.py - WalkingHeight(), 0, Presence.tJumpCfg.nMaxOff)
+  end
   p.tFriend = {cx = d.cx, cy = d.cy, cz = d.cz, px = d.px, py = d.py, pz = d.pz, yaw = d.yaw, pitch = nPitch, m = d.m,
-    nAge = 0, vx = vx, vy = vy, vz = vz, nRxAt = s.nClock}
+    nAge = 0, vx = vx, vy = vy, vz = vz, nRxAt = s.nClock,
+    j = nJump >= 0.02 and nJump or 0}
   if not p.bLoggedRx then
     p.bLoggedRx = true
     Log("first friend pose received (mode " .. tostring(d.m) .. ")")
@@ -6072,6 +6212,7 @@ Presence.Shutdown = function()
   s.nSeatExitGraceUntil = nil
   s.tLastValidPathPos = nil
   s.nPathTrackTimer = 0
+  s.tJump, s.nJumpReq = nil, nil
   s.bHostFlagsSent, s.nHostWspdSent, s.nHostSthSent, s.nHostFlagsPeerCount = nil, nil, nil, nil
   s.bHostFlagsForce = true
   s.bLastHideTags = nil
@@ -6112,6 +6253,7 @@ Presence.Reset = function()
   s.nSeatExitGraceUntil = nil
   s.tLastValidPathPos = nil
   s.nPathTrackTimer = 0
+  s.tJump, s.nJumpReq = nil, nil
   s.bHostFlagsSent, s.nHostWspdSent, s.nHostSthSent, s.nHostFlagsPeerCount = nil, nil, nil, nil
   s.bHostFlagsForce = true
   s.bLastHideTags = nil

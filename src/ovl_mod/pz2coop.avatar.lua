@@ -377,18 +377,20 @@ Avatar.CancelOneShot = function(_tAnim, _nAvatarID)
   end
 end
 
-Avatar.SetBaseOverride = function(_tAnim, _nAvatarID, _sClipSuffix, _nBlendTime)
+-- _nRate: playback rate held while the override lasts (nil = 1.0).
+Avatar.SetBaseOverride = function(_tAnim, _nAvatarID, _sClipSuffix, _nBlendTime, _nRate)
   if _tAnim == nil then
     return false
   end
   _tAnim.sOverrideSuffix = _sClipSuffix
+  _tAnim.nOverrideRate = _nRate
   if _tAnim.bAnimated and _nAvatarID ~= nil and type(_sClipSuffix) == "string" then
     local sClip = _tAnim.sGroup .. _sClipSuffix
     if sClip ~= _tAnim.sClip then
-      local bOk = ApplyBaseAnimation(_nAvatarID, sClip, 1.0, _nBlendTime or c_nBlendOverride)
+      local bOk = ApplyBaseAnimation(_nAvatarID, sClip, _nRate or 1.0, _nBlendTime or c_nBlendOverride)
       if bOk then
         _tAnim.sClip = sClip
-        _tAnim.nRate = 1.0
+        _tAnim.nRate = _nRate or 1.0
       end
       return bOk
     end
@@ -401,6 +403,7 @@ Avatar.ClearBaseOverride = function(_tAnim, _nAvatarID, _nBlendTime)
     return
   end
   _tAnim.sOverrideSuffix = nil
+  _tAnim.nOverrideRate = nil
   if _tAnim.bAnimated and _nAvatarID ~= nil then
     local sClip = Avatar.GetClipName(_tAnim.sGroup, _tAnim.sState)
     if ApplyBaseAnimation(_nAvatarID, sClip, 1.0, _nBlendTime or c_nBlendOverride) then
@@ -1026,7 +1029,7 @@ Avatar.UpdateAnimation = function(_tAnim, _nAvatarID, _nSpeed, _nDt, _bInWater, 
   end
 
   local sTargetClip = ResolveDesiredClip(_tAnim, sNextState)
-  local nTargetRate = _tAnim.sOverrideSuffix ~= nil and 1.0 or TargetPlaybackRate(sNextState, _tAnim.nSmoothSpeed)
+  local nTargetRate = _tAnim.sOverrideSuffix ~= nil and (_tAnim.nOverrideRate or 1.0) or TargetPlaybackRate(sNextState, _tAnim.nSmoothSpeed)
   if c_bAllowReversePlayback and _bReverse == true and _tAnim.sOverrideSuffix == nil and
     sNextState ~= "idle" and sNextState ~= "swim" then
     nTargetRate = -nTargetRate

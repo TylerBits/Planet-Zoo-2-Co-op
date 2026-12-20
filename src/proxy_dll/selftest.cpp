@@ -102,6 +102,17 @@ int main(int argc, char** argv) {
         step.resetSettings();
         check(step.stepHeightCm == 32, "resetSettings restores step_height to 32 cm");
 
+        // FEAT-03: host-controlled jump gravity (25..200 %, default 100 %).
+        pz2::CoopPrefs jump;
+        check(jump.jumpGravityPct == 100 && jump.serialize().find("jump_gravity") == std::string::npos, "jump_gravity defaults to 100 %");
+        check(jump.setOption("jump_gravity", "50") && jump.jumpGravityPct == 50, "jump_gravity accepts valid percent");
+        check(pz2::CoopPrefs::parse(jump.serialize()).jumpGravityPct == 50, "jump_gravity round-trips through prefs");
+        check(jump.setOption("jump_gravity", "0") && jump.jumpGravityPct == 25, "jump_gravity clamps low to 25 %");
+        check(jump.setOption("jump_gravity", "999") && jump.jumpGravityPct == 200, "jump_gravity clamps high to 200 %");
+        check(!jump.setOption("jump_gravity", "abc") && jump.jumpGravityPct == 200, "jump_gravity rejects non-integer");
+        jump.resetSettings();
+        check(jump.jumpGravityPct == 100, "resetSettings restores jump_gravity to 100 %");
+
         // Role on joining: explicit builder/viewer overrides persist across reload and override defaultRole (NET-04).
         pz2::CoopPrefs roles;
         check(!roles.joinsAsBuilder(5, false) && roles.joinsAsBuilder(5, true), "strangers join as guests, friends as builders");

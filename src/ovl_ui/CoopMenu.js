@@ -72,6 +72,7 @@ const DEFAULT_PREFS = {
     veh_auto_gates: true,
     walk_speed: 100,
     step_height: 32,
+    jump_gravity: 100,
     cam_view: 'last',
     cam_shoulder: 'right',
     sprint_fov: true,
@@ -1060,6 +1061,26 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
                 }
             },
         });
+        const jumpGravitySlider = (key, label, tooltip) => preact.h(SliderListItem, {
+            key,
+            label: literal(label),
+            tooltip: tooltip ? literal(tooltip) : undefined,
+            modifiers: 'wideSlide',
+            min: 25,
+            max: 200,
+            step: 25,
+            snap: 25,
+            showArrows: false,
+            editable: false,
+            value: Number(this.prefValue(s, key)),
+            formatter: (v) => literal(`${Math.round(Number(v))}%`),
+            onChange: (val) => {
+                const rounded = Math.max(25, Math.min(200, Math.round(Number(val) / 25) * 25));
+                if (rounded !== Number(this.prefValue(s, key))) {
+                    this.setSetting(key, rounded);
+                }
+            },
+        });
         const stepHeightSlider = (key, label, tooltip) => preact.h(SliderListItem, {
             key,
             label: literal(label),
@@ -1089,7 +1110,8 @@ export const CoopMenu = Focusable.decorate(class CoopMenu extends preact.Compone
                 checkbox('veh_free_roam', 'Free-roam driving', 'Disables lookahead auto-brake and habitat keep-out zones while keeping real physical wall collisions intact.'),
                 checkbox('veh_auto_gates', 'Auto-open gates while driving', 'Automatically opens guest, safari, and habitat gates as you drive up to them.'),
                 host && speedSlider('walk_speed', 'On-foot walk / sprint speed', 'Scales walking and sprinting speed on foot for everyone in rooms you host (0.50x to 2.50x).'),
-                host && stepHeightSlider('step_height', 'On-foot step height', 'Maximum ledge height players can step up onto while exploring on foot in rooms you host (0.20 m to 1.00 m; default 0.32 m).')),
+                host && stepHeightSlider('step_height', 'On-foot step height', 'Maximum ledge height players can step up onto while exploring on foot in rooms you host (0.20 m to 1.00 m; default 0.32 m).'),
+                host && jumpGravitySlider('jump_gravity', 'Jump gravity', 'Gravity while jumping on foot (Space) for everyone in rooms you host. Lower means higher and longer jumps (25% to 200%; default 100%).')),
             preact.h(InnerPanel, { rootClassName: 'CoopMenu_settingsGroup', modifiers: 'mediumSpacing', headerText: literal('Camera and Comfort') },
                 stepper('cam_view', 'Default on-foot camera', 'Choose whether Explore on Foot starts in first person, third person, or remembers your last view.'),
                 stepper('cam_shoulder', 'Third-person framing', 'Positions the third-person on-foot camera over your right shoulder, centered, or left shoulder.'),

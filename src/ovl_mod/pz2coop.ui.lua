@@ -236,6 +236,13 @@ local ApplySetting = function(_sArg)
       tPrefs[sKey] = n
       sWire = tostring(n)
     end
+  elseif sKey == "jump_gravity" then
+    local n = tonumber(sVal)
+    if n ~= nil and n == n and n ~= math.huge and n ~= -math.huge then
+      n = math.max(25, math.min(200, math.floor(n / 5 + 0.5) * 5))
+      tPrefs[sKey] = n
+      sWire = tostring(n)
+    end
   elseif sKey == "visitor_cap" then
     local n = tonumber(sVal)
     if n ~= nil and c_tVisitorCaps[n] then

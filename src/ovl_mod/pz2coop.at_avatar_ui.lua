@@ -23,9 +23,9 @@ Plan.Register = function(ctx)
   local s, Log, Record = ctx.s, ctx.Log, ctx.Record
   s.au = nil -- per-run state (Register runs once per Autotest.Start)
   -- --case <name>: run only that group of stages, then clean up.
-  local c_tCaseStart = {door = "au_door", fac_door = "au_fac_door", vine = "au_vine", step = "au_step", hat = "au_hat_inject",
+  local c_tCaseStart = {door = "au_door", fac_door = "au_fac_door", vine = "au_vine", step = "au_step", jump = "au_jump", hat = "au_hat_inject",
     label = "au_label_setup", label_mux = "au_label_mux", hover_exit = "au_hover_exit", holdr = "au_holdr", holdr_clear = "au_holdr_clear", holdr_open = "au_holdr_open", props = "au_props", emote = "au_emote"}
-  local c_tStageCase = {au_door = "door", au_fac_door = "fac_door", au_vine = "vine", au_step = "step", au_hat_inject = "hat",
+  local c_tStageCase = {au_door = "door", au_fac_door = "fac_door", au_vine = "vine", au_step = "step", au_jump = "jump", au_hat_inject = "hat",
     au_hat_check = "hat", au_label_setup = "label", au_label_seated = "label", au_label_mux = "label_mux",
     au_hover_exit = "hover_exit", au_holdr = "holdr", au_holdr_clear = "holdr_clear", au_holdr_open = "holdr_open", au_props = "props", au_emote = "emote"}
   local SetStage = function(_sStage)
@@ -504,7 +504,196 @@ Plan.Register = function(ctx)
         Fmt(c), sE1, sE2))
       VinePacket(0x21, c, true)
     end
-    SetStage("au_hat_inject")
+    SetStage("au_jump")
+  end
+
+  -- FEAT-03: jump on foot. A standing jump (height, airtime, clip, friend's copy), then the real vanilla walking code
+  -- is driven with the forward key held: onto a 0.65 m ledge, at a 0.92 m one (higher than the jump: must block), and
+  -- at a 2.5 m habitat wall with 25 % gravity (jump about 3 m high: the wall must still block).
+  local HoldForward = function(_bOn)
+    local inp = api.world.GetWorldAPIs().InputManager
+    local j = s.au.jump
+    if _bOn and j.fnKeyDown == nil then
+      local fnOld = inp.GetKeyDown
+      j.fnKeyDown = fnOld
+      inp.GetKeyDown = function(self, _sKey, ...)
+        if _sKey == "GameCamera_Forward" then
+          return true
+        end
+        return fnOld(self, _sKey, ...)
+      end
+    elseif not _bOn and j.fnKeyDown ~= nil then
+      inp.GetKeyDown = j.fnKeyDown
+      j.fnKeyDown = nil
+    end
+  end
+  local StepJump = function()
+    s.au = s.au or {}
+    local j, P = s.au.jump, Presence()
+    local tPose, tOwn = P.GetOwnPose(), P.GetOwnBody()
+    local nOff = P.GetJumpOffset()
+    if j == nil then
+      if s.nStageTime < 3.0 then
+        return -- the ledges of the step case before this one are still being removed and would count as ground
+      end
+      local v = api.world.GetWorldAPIs().CameraModeManager:GetPosYPRZoom()
+      local x, z = v:GetX() + 8.0, v:GetZ() + 6.0
+      j = {sPhase = "build", t = s.nStageTime, nPeak = 0, nFriend = 0}
+      -- The tester's own saved settings must not decide the result (a 1.00 m step height walks up both ledges).
+      local Bridge = require("PZ2Coop.Bridge")
+      local tPrefs = Bridge.GetPrefs()
+      j.nStep0, j.nGrav0 = tPrefs.step_height, tPrefs.jump_gravity
+      tPrefs.step_height, tPrefs.jump_gravity = 32, 100
+      -- Obstacle heights count from the highest ground on the run-up (the walking camera's own probe).
+      local RunUpY = function(_x, _z)
+        local nMax = -math.huge
+        for i = 0, 8 do
+          nMax = math.max(nMax, GroundY(_x - 2.5 + i * 0.25, _z, v:GetY()) or -math.huge)
+        end
+        return nMax > -math.huge and nMax or v:GetY() - 1.55
+      end
+      s.au.jump = j
+      for i, nTall in ipairs({0.65, 0.92}) do
+        local c = {n = c_sStepPart, nTall = nTall, x = x, z = z + (i - 1) * 7.0}
+        c.nLow = RunUpY(c.x, c.z)
+        c.y = c.nLow - (0.95 - nTall)
+        j[i] = c
+        VinePacket(0x20, c)
+      end
+      local f = {x = x, z = z + 16.0}
+      f.nLow = RunUpY(f.x, f.z)
+      local p1 = H.MakePost(f.x, RaycastGroundY(f.x, f.z - 3, v:GetY()), f.z - 3, 0, 1, "Brick_Red", 2.5)
+      local p2 = H.MakePost(f.x, RaycastGroundY(f.x, f.z + 3, v:GetY()), f.z + 3, 0, 1, "Brick_Red", 2.5)
+      f.tBox = {x0 = math.floor((f.x - 2) * 100), y0 = math.floor((f.nLow - 5) * 100), z0 = math.floor((f.z - 5) * 100),
+        x1 = math.floor((f.x + 2) * 100), y1 = math.floor((f.nLow + 8) * 100), z1 = math.floor((f.z + 5) * 100)}
+      local t = {k = "fence", mode = "pieces", n = 3, posts = H.Arr(p1, p2), panels = H.Arr(H.MakePanel(1, 2, p1, p2, "Brick_Red"))}
+      for k, n in pairs(f.tBox) do
+        t[k] = n
+      end
+      require("PZ2Coop.RegionSync").OnPacket({nType = 0x22, tData = t})
+      j[3] = f
+      return
+    end
+    local nT = s.nStageTime - j.t
+    local Phase = function(_sPhase)
+      j.sPhase, j.t = _sPhase, s.nStageTime
+    end
+    local Finish = function()
+      HoldForward(false)
+      local Bridge = require("PZ2Coop.Bridge")
+      local tPrefs = Bridge.GetPrefs()
+      tPrefs.step_height, tPrefs.jump_gravity = j.nStep0, j.nGrav0
+      for i = 1, 2 do
+        VinePacket(0x21, j[i], true)
+      end
+      local t = {k = "fence", n = 0}
+      for k, n in pairs(j[3].tBox) do
+        t[k] = n
+      end
+      require("PZ2Coop.RegionSync").OnPacket({nType = 0x22, tData = t})
+      SetStage("au_hat_inject")
+    end
+    if tPose == nil then
+      if nT > 15.0 then
+        Record("jump_rises_and_lands", false, "no own pose in phase " .. j.sPhase)
+        Finish()
+      end
+      return
+    end
+    if j.sPhase == "build" then
+      if nT >= 5.0 and tOwn ~= nil and tOwn.nAvatar ~= nil then
+        P.TeleportToPoint(j[1].x - 2.5, j[1].nLow, j[1].z, math.pi / 2)
+        Phase("stand")
+      elseif nT > 20.0 then
+        Record("jump_rises_and_lands", false, "own avatar never built")
+        Finish()
+      end
+    elseif j.sPhase == "stand" and nT >= 2.0 then
+      j.nFeet = tPose.y
+      P.RequestJump()
+      Phase("air")
+    elseif j.sPhase == "air" then
+      j.nPeak = math.max(j.nPeak, nOff)
+      local tF = P.GetFriendPose()
+      j.nFriend = math.max(j.nFriend, tF ~= nil and tF.j or 0)
+      if nOff > 0 then
+        j.nAirFrom = j.nAirFrom or s.nStageTime
+        j.nAirTo = s.nStageTime
+        if nOff > 0.5 then
+          local vB = WorldPos(tOwn.nAvatar)
+          j.nBody = math.max(j.nBody or 0, vB ~= nil and vB.y - tPose.y or 0)
+          j.sClip = tOwn.tAnim.sClip
+          local bOk, bPlay = pcall(api.animationcontrol.IsRequestedBaseAnimationPlayingNow, tOwn.nAvatar)
+          j.bPlaying = j.bPlaying or (bOk and bPlay == true)
+        end
+      end
+      if nT >= 1.5 then
+        local nAir = (j.nAirTo or 0) - (j.nAirFrom or 0)
+        Record("jump_rises_and_lands", j.nPeak > 0.70 and j.nPeak < 0.80 and nAir > 0.45 and nAir < 0.75 and nOff == 0 and
+          (j.nBody or 0) > 0.6 and j.nFriend > 0.4 and math.abs(tPose.y - j.nFeet) < 0.05, string.format(
+          "peak=%.2f m (want 0.78) air=%.2f s (want 0.62) body=%.2f friend=%.2f m landed=%s feet %.2f -> %.2f",
+          j.nPeak, nAir, j.nBody or 0, j.nFriend, tostring(nOff == 0), j.nFeet, tPose.y))
+        Record("jump_clip_plays", j.sClip ~= nil and string.find(j.sClip, "$CoasterCrash_Air", 1, true) ~= nil and
+          j.bPlaying == true and tOwn.tAnim.sOverrideSuffix == nil, string.format("clip=%s playing=%s after landing=%s",
+          tostring(j.sClip), tostring(j.bPlaying), tostring(tOwn.tAnim.sClip)))
+        j.i = 0
+        Phase("next")
+      end
+    elseif j.sPhase == "next" then
+      j.i = j.i + 1
+      local c = j[j.i]
+      if c == nil then
+        return Finish()
+      end
+      require("PZ2Coop.Bridge").GetPrefs().jump_gravity = j.i == 3 and 25 or 100
+      c.nEdge = c.x - (j.i == 3 and 0 or 0.475)
+      c.nTop, c.nFar, c.nPeak = 0, -99, 0
+      P.TeleportToPoint(c.x - 2.5, c.nLow, c.z, math.pi / 2)
+      Phase("settle")
+    elseif j.sPhase == "settle" and nT >= 2.0 then
+      local c = j[j.i]
+      c.nRise = (GroundY(c.x, c.z, c.nLow + 2.0) or c.nLow) - c.nLow
+      local bOk, sErr = pcall(HoldForward, true)
+      c.sKeyErr = not bOk and tostring(sErr) or nil
+      Phase("run")
+    elseif j.sPhase == "run" then
+      local c = j[j.i]
+      if not c.bJumped and tPose.x >= c.nEdge - 0.80 then
+        c.bJumped, c.nTakeoff = true, tPose.y - c.nLow
+        P.RequestJump()
+      end
+      c.nTop, c.nFar = math.max(c.nTop, tPose.y - c.nLow), math.max(c.nFar, tPose.x - c.nEdge)
+      c.nPeak = math.max(c.nPeak, nOff)
+      -- The step onto the obstacle: ground before and after it, and the jump height just before it.
+      local nFeet = tPose.y - c.nLow
+      if c.nPrevFeet ~= nil and nFeet - c.nPrevFeet > (c.nClimb or 0.15) then
+        c.nClimb, c.nClimbFrom, c.nClimbOff = nFeet - c.nPrevFeet, c.nPrevFeet, c.nPrevOff
+      end
+      c.nPrevFeet, c.nPrevOff = nFeet, nOff
+      if tPose.x >= c.x + (j.i == 3 and 1.0 or 0) then
+        HoldForward(false) -- on top (or through the wall)
+      end
+      if nT >= 5.0 then
+        HoldForward(false)
+        local sD = string.format("start %.2f m before the edge, jumped=%s peak=%.2f m, got %.2f m past the edge, feet rose %.2f m " ..
+          "(obstacle %.2f m, takeoff ground %.2f m)%s", 2.5 - (c.x - c.nEdge), tostring(c.bJumped == true), c.nPeak, c.nFar, c.nTop, c.nRise, c.nTakeoff or 0,
+          c.sKeyErr and (" key: " .. c.sKeyErr) or "")
+        if c.nClimb ~= nil then
+          sD = sD .. string.format(" climbed %.2f m in one frame from %.2f m at jump height %.2f m", c.nClimb, c.nClimbFrom, c.nClimbOff)
+        end
+        if j.i == 1 then
+          Record("jump_lands_on_ledge", c.nRise > 0.5 and c.bJumped == true and (c.nTakeoff or 1) < 0.05 and
+            math.abs(c.nTop - c.nRise) < 0.06 and c.nFar > 0.2, sD)
+        elseif j.i == 2 then
+          Record("jump_too_tall_blocks", c.nRise > 0.85 and c.bJumped == true and c.nPeak > 0.7 and c.nTop < 0.10 and c.nFar < 0, sD)
+        else
+          local nPosts, nPanels = H.CountFenceInBox(c.x, c.nLow, c.z, 5)
+          Record("jump_blocked_by_fence", nPanels >= 1 and c.bJumped == true and c.nPeak > 2.5 and c.nFar < 0 and c.nFar > -0.8,
+            sD .. string.format(" posts=%d panels=%d", nPosts, nPanels))
+        end
+        Phase("next")
+      end
+    end
   end
 
   local StepHatInject = function()
@@ -1610,6 +1799,7 @@ Plan.Register = function(ctx)
     au_fac_door = StepFacDoor,
     au_vine = StepVine,
     au_step = StepStep,
+    au_jump = StepJump,
     au_hat_inject = StepHatInject,
     au_hat_check = StepHatCheck,
     au_label_setup = StepLabelSetup,

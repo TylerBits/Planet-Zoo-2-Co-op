@@ -794,6 +794,15 @@ window.STATUS={
      ]
     },
     {
+     "feature": "Jump with Space while walking, with a Jump Gravity setting for the Host",
+     "level": 2,
+     "solo": false,
+     "backlog": false,
+     "jobs": [
+      "Check on two PCs that your friend sees you jump and that both use the Host's gravity"
+     ]
+    },
+    {
      "feature": "Using photo boards",
      "level": 2,
      "solo": false,

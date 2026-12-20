@@ -92,6 +92,9 @@ struct CursorTransformPayload {
 };
 
 ```
+Jump (`FEAT-03`, no extra field): on foot `cam_pos` is exactly the walking height above `cursor_pos`, so the sender raises
+`cam_pos.y` by the jump height and the receiver reads `jump = cam_y - cursor_y - walking height` (only when both share
+X/Z; under 0.02 m = none; clamped to 4 m). Older versions ignore the extra height.
 
 ### `PRESENCE_AVATAR` `0x12` (Channel 0 — JSON) `[IMPLEMENTED]` (verified in retail game)
 Sent once per connection (and in loopback mirror mode) by `src/ovl_mod/pz2coop.presence.lua`. Carries the player's
@@ -102,6 +105,8 @@ while walking. Also multiplexes reliable player activity events (`k = "action"`)
 events (`k = "vehicle"`, `op = "seat" | "seats" | "lights" | "recall" | "respawn"`; `seats` is sent by a guest whose park just started: it sits
 nowhere, and every rider answers with its own seat), plus session control (`k = "session"`,
 handled by `managers.pz2coopmanager.lua` / `pz2coop.bridge.lua`):
+- `op = "hostflags"` (host -> guests): room-wide settings `htags` (hide names), `wspd` (walk speed %), `sth` (step height cm,
+  20..100), `jgrv` (jump gravity %, 25..200, `FEAT-03`); the guest clamps them and drops them when it leaves the room.
 - `op = "speed"`, `speed` 0..3 (guest -> host): the guest paused / changed speed itself; the host applies it through
   `MainHUD:ChangeSimulationSpeedSettings` and its next `0x11` ledger carries it to both.
 - `op = "rep"` (host -> guest, every 5th ledger): the host's `ParkRatingManager` reputation table (`nReputation`,

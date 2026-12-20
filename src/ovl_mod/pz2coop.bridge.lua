@@ -653,6 +653,14 @@ Bridge.GetHostStepHeightCm = function()
   return nil
 end
 
+-- FEAT-03: the host's jump gravity (percent, 25..200); nil = this player's own setting.
+Bridge.GetHostJumpGravity = function()
+  if s.sRole == "client" or s.bLoopback then
+    return s.nHostJumpGravity
+  end
+  return nil
+end
+
 Bridge.GetHostVehSpeed = function()
   if s.sRole == "client" or s.bLoopback then
     return s.nHostVehSpeed
@@ -1190,6 +1198,7 @@ local DefaultPrefs = function()
     veh_auto_gates = true,
     walk_speed = 100,
     step_height = 32,
+    jump_gravity = 100,
     cam_view = "last",
     cam_shoulder = "right",
     sprint_fov = true,
@@ -1337,6 +1346,7 @@ local TrackSession = function(_tEvent)
     s.bHostHideTags = nil
     s.nHostWalkSpeed = nil
     s.nHostStepHeight = nil
+    s.nHostJumpGravity = nil
     tSession.sPartner = nil
     tSession.nPing = nil
     tSession.tZoo = nil
@@ -1353,6 +1363,7 @@ local TrackSession = function(_tEvent)
     s.bHostHideTags = nil
     s.nHostWalkSpeed = nil
     s.nHostStepHeight = nil
+    s.nHostJumpGravity = nil
     s.sRole = "none"
     s.tVersionMismatch = nil
     s.sHostMode = nil
@@ -1392,6 +1403,10 @@ local TrackSession = function(_tEvent)
     if type(_tEvent.step_height) == "number" and _tEvent.step_height == _tEvent.step_height and
         _tEvent.step_height ~= math.huge and _tEvent.step_height ~= -math.huge then
       p.step_height = math.max(20, math.min(100, math.floor(_tEvent.step_height + 0.5)))
+    end
+    if type(_tEvent.jump_gravity) == "number" and _tEvent.jump_gravity == _tEvent.jump_gravity and
+        _tEvent.jump_gravity ~= math.huge and _tEvent.jump_gravity ~= -math.huge then
+      p.jump_gravity = math.max(25, math.min(200, math.floor(_tEvent.jump_gravity + 0.5)))
     end
     if type(_tEvent.cam_view) == "string" then p.cam_view = _tEvent.cam_view end
     if type(_tEvent.cam_shoulder) == "string" then p.cam_shoulder = _tEvent.cam_shoulder end
@@ -1939,6 +1954,10 @@ Bridge.Pump = function(_nDeltaTime)
           tMsg.tData.sth ~= math.huge and tMsg.tData.sth ~= -math.huge and math.floor(tMsg.tData.sth + 0.5) or nil
         if nSth ~= nil then
           s.nHostStepHeight = math.max(20, math.min(100, nSth))
+        end
+        local nJg = tMsg.tData.jgrv
+        if type(nJg) == "number" and nJg == nJg and nJg ~= math.huge and nJg ~= -math.huge then
+          s.nHostJumpGravity = math.max(25, math.min(200, math.floor(nJg + 0.5)))
         end
         if s.bHostHideTags ~= bPrevTags or s.nHostWalkSpeed ~= nPrevWspd or s.nHostStepHeight ~= nPrevSth then
           Bridge.Log("hostflags applied: htags=" .. tostring(s.bHostHideTags) ..

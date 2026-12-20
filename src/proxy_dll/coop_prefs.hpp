@@ -34,6 +34,7 @@ struct CoopPrefs {
     bool vehicleAutoGates = true;          // auto-open guest/safari/habitat gates when driving up
     int walkSpeedPct = 100;                // 50..250 (100 = 1.0x vanilla)
     int stepHeightCm = 32;                 // 20..100 cm (0.20..1.00 m; 32 = default)
+    int jumpGravityPct = 100;              // 25..200 (100 = default; lower = higher, longer jumps)
     std::string camView = "last";          // "last" | "first" | "third"
     std::string camShoulder = "right";     // "right" | "center" | "left"
     bool sprintFov = true;                 // sprint camera pullback & FOV kick
@@ -74,6 +75,7 @@ struct CoopPrefs {
         vehicleAutoGates = true;
         walkSpeedPct = 100;
         stepHeightCm = 32;
+        jumpGravityPct = 100;
         camView = "last";
         camShoulder = "right";
         sprintFov = true;
@@ -118,6 +120,12 @@ struct CoopPrefs {
             int n = 0;
             if (!parseInt(val, n)) return false;
             stepHeightCm = clampStepHeightCm(n);
+            return true;
+        }
+        if (key == "jump_gravity") {
+            int n = 0;
+            if (!parseInt(val, n)) return false;
+            jumpGravityPct = n < 25 ? 25 : (n > 200 ? 200 : n);
             return true;
         }
         if (key == "cam_view") {
@@ -276,6 +284,7 @@ struct CoopPrefs {
         if (!vehicleAutoGates) out += "opt veh_auto_gates 0\n";
         if (walkSpeedPct != 100) out += "opt walk_speed " + std::to_string(walkSpeedPct) + "\n";
         if (stepHeightCm != 32) out += "opt step_height " + std::to_string(stepHeightCm) + "\n";
+        if (jumpGravityPct != 100) out += "opt jump_gravity " + std::to_string(jumpGravityPct) + "\n";
         if (camView != "last") out += "opt cam_view " + camView + "\n";
         if (camShoulder != "right") out += "opt cam_shoulder " + camShoulder + "\n";
         if (!sprintFov) out += "opt sprint_fov 0\n";

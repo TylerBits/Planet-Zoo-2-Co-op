@@ -206,6 +206,13 @@ assert(Bridge.GetHostHideTags() == false and Bridge.GetHostWalkSpeed() == 150 an
 pump(fromPkt(0, 0x12, {k = "session", op = "hostflags", htags = true, wspd = 200, sth = 5}))
 assert(Bridge.GetHostHideTags() == true and Bridge.GetHostWalkSpeed() == 200 and Bridge.GetHostStepHeightCm() == 20,
   "AVA-05/FEAT-01: hostflags failed to clamp low sth")
+-- FEAT-03: jump gravity rides on hostflags, clamped, junk ignored
+pump(fromPkt(0, 0x12, {k = "session", op = "hostflags", htags = true, wspd = 200, sth = 5, jgrv = 1}))
+assert(Bridge.GetHostJumpGravity() == 25, "FEAT-03: jgrv failed to clamp low")
+pump(fromPkt(0, 0x12, {k = "session", op = "hostflags", htags = true, wspd = 200, sth = 5, jgrv = 900}))
+assert(Bridge.GetHostJumpGravity() == 200, "FEAT-03: jgrv failed to clamp high")
+pump(fromPkt(0, 0x12, {k = "session", op = "hostflags", htags = true, wspd = 200, sth = 5, jgrv = "x"}))
+assert(Bridge.GetHostJumpGravity() == 200, "FEAT-03: junk jgrv must be ignored")
 -- 3) survives world reload (SetHandler nil -> fn)
 Bridge.SetHandler(nil)
 Bridge.SetHandler(function() end)
@@ -220,6 +227,7 @@ assert(Bridge.GetHostWalkSpeed() == 180 and Bridge.GetHostHideTags() == true and
 pump({sKind = "event", tData = {event = "left"}})
 assert(Bridge.GetHostWalkSpeed() == nil and Bridge.GetHostHideTags() == false and Bridge.GetHostStepHeightCm() == nil,
   "host room flags must clear on disconnect/left")
+assert(Bridge.GetHostJumpGravity() == nil, "jump gravity must clear on left")
 
 -- AVA-03 / AVA-08: real host (non-loopback) reads local host_hide_tags pref cleanly without throwing on Session().
 state.sRole = "host"
