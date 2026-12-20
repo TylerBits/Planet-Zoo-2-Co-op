@@ -1925,22 +1925,49 @@ do
   local own = st.tOwnBody
   assert(own and own.nAvatar and own.tAnim, "own avatar missing before the jump")
   local function bodyY() return transforms[own.tParent.nId].pos:GetY() end
+  local tOrder, tAt, nLift
   local function jump()
     Presence.RequestJump()
-    local nPeak, nFrames = 0, 0
+    local nPeak, nFrames, nAll = 0, 0, 0
+    tOrder, tAt, nLift = {}, {}, nil
     repeat
       frame()
-      nFrames = nFrames + 1
+      if Presence.GetJumpOffset() > 0 then nFrames = nFrames + 1 end
+      nAll = nAll + 1
+      if Presence.GetJumpOffset() > 0 and nLift == nil then nLift = nAll * DT end
+      if tOrder[#tOrder] ~= own.tAnim.sClip then
+        table.insert(tOrder, own.tAnim.sClip)
+        table.insert(tAt, nAll * DT)
+      end
       nPeak = math.max(nPeak, Presence.GetJumpOffset())
       assert(math.abs(walkingData.tFinal.vCameraPos:GetY() - (ground + 1.55)) < 1e-9, "jump must never move vCameraPos")
       assert(math.abs(bodyY() - ground - Presence.GetJumpOffset()) < 1e-6, "body must follow the jump height")
-    until st.tJump == nil or nFrames > 400
+    until st.tJump == nil or nAll > 400
+    tAt.nEnd = nAll * DT
     return nPeak, nFrames * DT
   end
   local nPeak, nAir = jump()
   assert(math.abs(nPeak - 25 / 32) < 0.01 and math.abs(nAir - 0.625) < 0.04, "default jump: " .. nPeak .. " m " .. nAir .. " s")
   assert(Presence.GetJumpOffset() == 0 and own.tAnim.sOverrideSuffix == nil and own.tAnim.sClip == "TM$StandBaseIdle01",
     "landing must end the jump clip, got " .. tostring(own.tAnim.sClip))
+  -- wind-up (0.15 s on the ground) -> air -> landing -> idle
+  local sOrder = table.concat(tOrder, " ")
+  assert(sOrder == "TM$PicnicSitNoFood TM$CoasterCrash_Air TM$PicnicSitNoFood TM$StandBaseIdle01", "clip order: " .. sOrder)
+  assert(math.abs(tAt[2] - C.nPush) < 0.035 and math.abs(nLift - 0.15) < 0.035, "wind-up: push " .. tAt[2] .. " lift " .. nLift)
+  assert(math.abs(tAt.nEnd - tAt[3] - 0.15) < 0.035, "standing landing length " .. tAt.nEnd - tAt[3])
+  -- the adult woman crosses her ankles in the common squat clip
+  do
+    local a = {sGroup = "AF", bAnimated = true, sState = "idle", sClip = "AF$StandBaseIdle01", nRate = 1}
+    Presence.StepJumpClip(a, own.nAvatar, "crouch", false)
+    assert(a.sClip == "AF$PicnicSitHoldFoodR" and a.nOverrideRate == C.nCrouchRate, "AF squat clip " .. a.sClip)
+    Presence.StepJumpClip(a, own.nAvatar, nil, false)
+    assert(a.sOverrideSuffix == nil)
+    -- a seat with the very same clip is not ours to replace or clear
+    a.sOverrideSuffix = "$PicnicSitNoFood"
+    Presence.StepJumpClip(a, own.nAvatar, "air", false)
+    Presence.StepJumpClip(a, own.nAvatar, nil, false)
+    assert(a.sOverrideSuffix == "$PicnicSitNoFood", "seated clip must survive")
+  end
   -- host gravity wins over the own setting; half gravity doubles height and time
   Bridge.GetPrefs().jump_gravity = 200
   __PZ2CoopBridgeState.nHostJumpGravity = 50
@@ -1953,7 +1980,14 @@ do
   for _ = 1, 60 do frame() end
   calls = {}
   Presence.RequestJump()
-  for _ = 1, 18 do frame() end
+  for _ = 1, 8 do frame() end
+  do
+    local q = st.tPlayers[0]
+    assert(Presence.IsJumpCrouched() and Presence.GetJumpOffset() == 0 and Presence.MaxStepUpM() < 0.33, "feet stay down in the wind-up")
+    assert(q.tFriend.bCrouch == true and q.tFriend.j == 0 and q.tShown.j == 0, "friend wind-up not synced")
+    assert(q.tFriendBody.tAnim.sClip == "TM$PicnicSitNoFood", "friend must bend the knees")
+  end
+  for _ = 1, 19 do frame() end
   assert(own.tAnim.sClip == "TM$CoasterCrash_Air" and own.tAnim.nRate == 0.5, "airborne clip wrong: " .. tostring(own.tAnim.sClip))
   assert(math.abs(Presence.MaxStepUpM() - Presence.GetJumpOffset()) < 1e-9 and Presence.MaxStepUpM() > 0.7, "step limit mid-air")
   local p = st.tPlayers[0]
@@ -1967,13 +2001,56 @@ do
   for _ = 1, 60 do frame() end
   assert(st.tJump == nil and math.abs(bodyY() - 10.6) < 0.02, "must land on the ledge, got " .. bodyY())
   assert(p.tShown.j == 0 and p.tFriendBody.tAnim.sOverrideSuffix == nil, "friend must land too")
+  -- landing: shorter while moving, Space starts the next jump, every cancel rule works in every phase
+  do
+    local pos = vec(5, 10.6 + 1.55, 5)
+    local function reach(sPhase)
+      st.tJump, st.nJumpReq = nil, nil
+      Presence.RequestJump()
+      for _ = 1, 200 do
+        Presence.StepJump(pos, DT)
+        if st.tJump and st.tJump.sPhase == sPhase then return end
+      end
+      error("phase never reached: " .. sPhase)
+    end
+    local function landTime(nSpeed)
+      reach("land")
+      st.nOwnSpeed = nSpeed
+      local n = 0
+      while st.tJump do n = n + 1 Presence.StepJump(pos, DT) end
+      return n * DT
+    end
+    local nStand, nMove = landTime(0), landTime(3)
+    assert(nStand > 0.13 and nStand < 0.19 and nMove > 0.03 and nMove < 0.09, "landing times " .. nStand .. " " .. nMove)
+    st.nOwnSpeed = 0
+    reach("land")
+    Presence.RequestJump()
+    Presence.StepJump(pos, DT)
+    assert(st.tJump and st.tJump.sPhase == "wind", "Space during the landing must jump again")
+    for _, sPhase in ipairs({"wind", "air", "land"}) do
+      reach(sPhase) st.tSeatOverride = {x = 5, y = 10, z = 5} Presence.StepJump(pos, DT) st.tSeatOverride = nil
+      assert(st.tJump == nil, "seat must cancel " .. sPhase)
+      reach(sPhase) st.bOwnInWater = true Presence.StepJump(pos, DT) st.bOwnInWater = false
+      assert(st.tJump == nil, "water must cancel " .. sPhase)
+      reach(sPhase) Presence.StepJump(vec(60, 12.15, 5), DT)
+      assert(st.tJump == nil, "teleport must cancel " .. sPhase)
+    end
+    -- same height at any frame rate
+    for _, nStep in ipairs({1 / 30, 1 / 144}) do
+      st.tJump, st.nJumpReq = nil, nil
+      Presence.RequestJump()
+      local nTop = 0
+      for _ = 1, 200 do nTop = math.max(nTop, Presence.StepJump(pos, nStep)) end
+      assert(math.abs(nTop - 25 / 32) < 0.015, "peak at dt " .. nStep .. ": " .. nTop)
+    end
+  end
   ground = 10
   for _ = 1, 60 do frame() end
   -- first person lifts the view
   Presence.SetThirdPerson(false)
   for _ = 1, 120 do frame() end
   Presence.RequestJump()
-  for _ = 1, 10 do frame() end
+  for _ = 1, 19 do frame() end
   assert(math.abs(walkingData.tFinal.transformQ.pos:GetY() - 11.55 - Presence.GetJumpOffset()) < 1e-6 and
     Presence.GetJumpOffset() > 0.3, "first person view must rise")
   for _ = 1, 60 do frame() end
@@ -2005,7 +2082,8 @@ do
   uiMode = "Photo" refused("photo mode") uiMode = "WalkingCamera"
   -- teleport ends a running jump
   Presence.RequestJump()
-  assert(Presence.StepJump(vec(5, 11.55, 5), DT) > 0)
+  for _ = 1, 12 do Presence.StepJump(vec(5, 11.55, 5), DT) end
+  assert(Presence.GetJumpOffset() > 0)
   assert(Presence.StepJump(vec(50, 11.55, 5), DT) == 0 and st.tJump == nil, "teleport must end the jump")
   -- untrusted eye height
   local function rx(cy, cx)
@@ -2014,6 +2092,12 @@ do
   end
   assert(rx(2.55) == 0 and rx(2.56) == 0 and rx(-3) == 0 and rx(99) == 4 and math.abs(rx(3.05) - 0.5) < 1e-9,
     "friend jump height must be derived and clamped")
+  for _, t in ipairs({{2.49, true}, {2.55, false}, {2.53, false}, {2.35, false}, {3.05, false}, {0 / 0, false}}) do
+    rx(t[1])
+    assert(st.tPlayers[0].tFriend.bCrouch == t[2], "crouch mark for cy " .. t[1])
+  end
+  rx(2.49, 9)
+  assert(st.tPlayers[0].tFriend.bCrouch == false, "no crouch when the eye is not above the feet")
   assert(rx(3.05, 9) == 0, "an eye not above the feet (seat, vehicle) is no jump")
   for _, bad in ipairs({"x", 0 / 0, math.huge}) do
     local v = rx(bad)

@@ -95,6 +95,8 @@ struct CursorTransformPayload {
 Jump (`FEAT-03`, no extra field): on foot `cam_pos` is exactly the walking height above `cursor_pos`, so the sender raises
 `cam_pos.y` by the jump height and the receiver reads `jump = cam_y - cursor_y - walking height` (only when both share
 X/Z; under 0.02 m = none; clamped to 4 m). Older versions ignore the extra height.
+Wind-up and landing (knees bent, feet down): the sender lowers `cam_pos.y` by 0.06 m; a value 0.03..0.10 m under the walking
+height means "crouched". Older versions read it as no jump.
 
 ### `PRESENCE_AVATAR` `0x12` (Channel 0 — JSON) `[IMPLEMENTED]` (verified in retail game)
 Sent once per connection (and in loopback mirror mode) by `src/ovl_mod/pz2coop.presence.lua`. Carries the player's
