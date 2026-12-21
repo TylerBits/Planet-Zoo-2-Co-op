@@ -2054,8 +2054,8 @@ end
 
 -- Closed doors with no physics collider (facility Door parts): each slab is a segment (ax, az)-(bx, bz) the move
 -- (sx, sz)->(rx, rz) may not cross or come within the body pad of; slides along it like ResolveFenceCollision.
-local ResolveDoorSlabCollision = function(_nSx, _nSz, _nRx, _nRz, _tSlabs)
-  local nPad = 0.24
+local ResolveDoorSlabCollision = function(_nSx, _nSz, _nRx, _nRz, _tSlabs, _nPad)
+  local nPad = _nPad or 0.24
   local rx, rz, bHit = _nRx, _nRz, false
   for _, t in ipairs(_tSlabs) do
     local ax, az, abx, abz = t[1], t[2], t[3] - t[1], t[4] - t[2]
@@ -2073,6 +2073,13 @@ local ResolveDoorSlabCollision = function(_nSx, _nSz, _nRx, _nRz, _tSlabs)
         if sSide < 0 then
           nx, nz = -nx, -nz
         end
+        if not bCrossed and (u <= 0 or u >= 1) then
+          -- Past an end: away from the end point, so a body can round a corner and a bend's short pieces do not catch it.
+          local nDist = math.sqrt((rx - cx) ^ 2 + (rz - cz) ^ 2)
+          if nDist > 1e-4 then
+            nx, nz = (rx - cx) / nDist, (rz - cz) / nDist
+          end
+        end
         local nSigned = (rx - cx) * nx + (rz - cz) * nz
         if nSigned < nPad then
           rx, rz = rx + nx * (nPad - nSigned), rz + nz * (nPad - nSigned)
@@ -2089,8 +2096,55 @@ end
 -- Joins between path chunks are outline edges too, so an edge is open wherever path deck continues on both sides.
 local c_sNoRailingType = "DUMMY"
 local tRailingCache = {nAt = -math.huge, x = 0, y = 0, z = 0, tSegs = {}}
--- shortcut: straight segments between outline points (what nRadius means for curved edges is unverified, the error
--- is unmeasured); sample the curve if players report clipping on bends.
+-- A point with nRadius > 0 is a rounded corner: the drawn edge leaves the line that far before the point and joins the
+-- next line that far after it (vanilla volumedrawingmode.lua CalcArc / CalcArcPos, same formula here). Issue #24.
+Presence.RailEdgePoints = function(_tOut)
+  -- {x, y, z, sRail, tLeg} along the outline; sRail = the railing of the edge that starts there. The nav deck is not
+  -- rounded (live probe 2026-12-21), so on an arc "is there deck on both sides" is asked on the straight leg: tLeg.
+  local n, tPts = #_tOut, {}
+  local Rail = function(p)
+    local tStyle = type(p) == "table" and p.tEdgeStyle or nil
+    return type(tStyle) == "table" and tStyle.sRailingOverrideType or nil
+  end
+  for i = 1, n do
+    local a, p, b = _tOut[(i - 2) % n + 1], _tOut[i], _tOut[i % n + 1]
+    if type(p) == "table" and p.vPos ~= nil then
+      local x, y, z = p.vPos:GetX(), p.vPos:GetY(), p.vPos:GetZ()
+      local r = type(p.nRadius) == "number" and p.nRadius or 0
+      if r > 0.01 and type(a) == "table" and a.vPos ~= nil and type(b) == "table" and b.vPos ~= nil then
+        local Toward = function(q)
+          local dx, dy, dz = q.vPos:GetX() - x, q.vPos:GetY() - y, q.vPos:GetZ() - z
+          local u = r / math.max(math.sqrt(dx * dx + dy * dy + dz * dz), (q.nRadius or 0) + r)
+          return dx * u, dy * u, dz * u
+        end
+        local ax, ay, az = Toward(a)
+        local bx, by, bz = Toward(b)
+        local nArms = math.sqrt(ax * ax + ay * ay + az * az) + math.sqrt(bx * bx + by * by + bz * bz)
+        local k = nArms / math.max(math.sqrt((ax - bx) ^ 2 + (ay - by) ^ 2 + (az - bz) ^ 2), 1e-6)
+        local m = k * k - 1
+        local Leg = function(lx, ly, lz)
+          local nLen = math.max(math.sqrt(lx * lx + lz * lz), 1e-6)
+          return {x + lx * 0.5, y + ly * 0.5, z + lz * 0.5, -lz / nLen * 0.35, lx / nLen * 0.35}
+        end
+        local tLegA, tLegB = Leg(ax, ay, az), Leg(bx, by, bz)
+        -- Pieces of about 0.75 m: within 4 cm of the curve from 2 m radius up, and few colliders for vehicles.
+        local nSteps = math.max(4, 2 * math.ceil(nArms / 1.5))
+        for j = 0, nSteps do
+          local t = 2 * j / nSteps - 1
+          local t2 = t * t
+          local nBeta = (1 - t2) / (2 * k) + (1 - t2 * t2) * m / (8 * k ^ 3) + (1 - t2 ^ 3) * m * m / (16 * k ^ 5)
+          local nAlpha = (1 - nBeta + t) / (2 * (1 - nBeta))
+          local w = 1 - nBeta
+          tPts[#tPts + 1] = {x + (ax + (bx - ax) * nAlpha) * w, y + (ay + (by - ay) * nAlpha) * w,
+            z + (az + (bz - az) * nAlpha) * w, Rail(j < nSteps / 2 and a or p), j < nSteps / 2 and tLegA or j < nSteps and tLegB or nil}
+        end
+      else
+        tPts[#tPts + 1] = {x, y, z, Rail(p)}
+      end
+    end
+  end
+  return tPts
+end
 -- _nR (optional): query radius, uncached (walker default 8 m, cached 0.25 s).
 local CollectRailingSegments = function(_nX, _nZ, _nFeetY, _nR)
   local c = tRailingCache
@@ -2114,14 +2168,11 @@ local CollectRailingSegments = function(_nX, _nZ, _nFeetY, _nR)
         tVols[nVol] = true
         local bO, tOut = pcall(vol.GetVolumeOutline, vol, nVol)
         if bO and type(tOut) == "table" then
-          for i = 1, #tOut do
-            local a, b = tOut[i], tOut[i % #tOut + 1]
-            local tStyle = type(a) == "table" and a.tEdgeStyle or nil
-            local sRail = type(tStyle) == "table" and tStyle.sRailingOverrideType or nil
-            if type(sRail) == "string" and sRail ~= "" and sRail ~= c_sNoRailingType and type(b) == "table" and
-              a.vPos ~= nil and b.vPos ~= nil then
-              tSegs[#tSegs + 1] = {a.vPos:GetX(), a.vPos:GetZ(), b.vPos:GetX(), b.vPos:GetZ(),
-                (a.vPos:GetY() + b.vPos:GetY()) * 0.5, a.vPos:GetY(), b.vPos:GetY()}
+          local tPts = Presence.RailEdgePoints(tOut)
+          for i, a in ipairs(tPts) do
+            local b, sRail = tPts[i % #tPts + 1], a[4]
+            if type(sRail) == "string" and sRail ~= "" and sRail ~= c_sNoRailingType then
+              tSegs[#tSegs + 1] = {a[1], a[3], b[1], b[3], (a[2] + b[2]) * 0.5, a[2], b[2], a[5]}
             end
           end
         end
@@ -2153,6 +2204,15 @@ local IsPathDeckAt = function(_nX, _nY, _nZ)
 end
 
 Presence.IsPathDeckAt = IsPathDeckAt
+
+-- True where path deck continues on both sides of railing segment _t at (x, y, z): a join between chunks, not a railing.
+Presence.IsRailingOpenAt = function(_t, _nX, _nY, _nZ, _nNx, _nNz)
+  local l = _t[8]
+  if l ~= nil then
+    _nX, _nY, _nZ, _nNx, _nNz = l[1], l[2], l[3], l[4], l[5]
+  end
+  return IsPathDeckAt(_nX + _nNx, _nY, _nZ + _nNz) and IsPathDeckAt(_nX - _nNx, _nY, _nZ - _nNz)
+end
 
 -- Hold R clearance (module fields: the main chunk is at Lua's 200-local limit). Body mask = vanilla's on-foot
 -- WalkingCamera.GetCollisionFlags(true) (animals, buildings, scenery, tree trunks/branches, first-person obstructions,
@@ -2353,7 +2413,7 @@ end
 -- Railing collision for the move (sx, sz)->(rx, rz) of a body whose feet are at _nFeetY: closed railing edges near the
 -- move slide it like closed door slabs.
 local ResolveRailingCollision = function(_nSx, _nSz, _nRx, _nRz, _nFeetY)
-  local nPad = 0.24
+  local nPad = 0.35 -- half a body: at 0.24 the avatar's arm and hip went through the railing (issue #24)
   local tClosed = {}
   for _, t in ipairs(CollectRailingSegments(_nRx, _nRz, _nFeetY)) do
     -- Railing stands on the deck (~1 m tall): ignore it from far below (under a bridge) or above.
@@ -2368,7 +2428,7 @@ local ResolveRailingCollision = function(_nSx, _nSz, _nRx, _nRz, _nFeetY)
         if (sSide * rSide < 0 and u > 0 and u < 1) or (_nRx - cx) ^ 2 + (_nRz - cz) ^ 2 < nPad * nPad then
           local abLen = math.sqrt(abLenSq)
           local nx, nz = -abz / abLen * 0.35, abx / abLen * 0.35
-          if not (IsPathDeckAt(cx + nx, t[5], cz + nz) and IsPathDeckAt(cx - nx, t[5], cz - nz)) then
+          if not Presence.IsRailingOpenAt(t, cx, t[5], cz, nx, nz) then
             tClosed[#tClosed + 1] = t
           end
         end
@@ -2378,7 +2438,7 @@ local ResolveRailingCollision = function(_nSx, _nSz, _nRx, _nRz, _nFeetY)
   if #tClosed == 0 then
     return _nRx, _nRz, false
   end
-  return ResolveDoorSlabCollision(_nSx, _nSz, _nRx, _nRz, tClosed)
+  return ResolveDoorSlabCollision(_nSx, _nSz, _nRx, _nRz, tClosed, nPad)
 end
 
 -- Closed railing edges within _nR of (x, y, z), cut into level pieces of at most 1 m for the driven vehicle's
@@ -2397,7 +2457,7 @@ local GetClosedRailingPieces = function(_nX, _nY, _nZ, _nR, _tOpen)
         if (x - _nX) ^ 2 + (z - _nZ) ^ 2 <= _nR * _nR then
           local sKey = string.format("%.1f|%.1f|%.1f", x, y, z)
           if not _tOpen[sKey] and tPieces[sKey] == nil then
-            if IsPathDeckAt(x + nx, y, z + nz) and IsPathDeckAt(x - nx, y, z - nz) then
+            if Presence.IsRailingOpenAt(t, x, y, z, nx, nz) then
               _tOpen[sKey] = true
             else
               tPieces[sKey] = {x = x, y = y, z = z, yaw = math.atan(dx, dz)}

@@ -510,6 +510,94 @@ Plan.Register = function(ctx)
     return nMax, bOk and "" or (" err=" .. tostring(sErr))
   end
 
+  -- Issue #24: walks 1.5 m before to 1.5 m past the middle of the zoo's rounded, railed path corners, out of and onto the
+  -- deck. The body must reach the drawn (rounded) railing and never come closer than half a body to it.
+  local CheckCurvedRail = function()
+    local V = require("Vector3")
+    local WalkingCamera = require("Components.Cameras.WalkingCamera")
+    local tWorld, P = api.world.GetWorldAPIs(), Presence()
+    local sp, vol = tWorld.spatial, tWorld.volumes
+    local vCam = tWorld.CameraModeManager:GetPosYPRZoom()
+    local tHits = sp:CylinderQuery(V:new(vCam:GetX(), -500, vCam:GetZ()), V:new(vCam:GetX(), 1500, vCam:GetZ()), 1500,
+      sp.Flag_Path, 0, 4000)
+    local nPhys, nFlags = api.entity.FindEntityByName("MainPhysicsWorld"), WalkingCamera.GetCollisionFlags(true)
+    local nWalkH = WalkingCamera.GetDefaultWalkingHeight()
+    local tSeen, nTried, nGood, sBad, sGood = {}, 0, 0, "", ""
+    -- Walks along (ux, uz) through the arc's middle; returns the nearest the body came to the arc (points _nA.._nB).
+    local Walk = function(_tPts, _nA, _nB, mx, y, mz, ux, uz)
+      local x, z = mx - ux * 1.5, mz - uz * 1.5
+      local nMin = math.huge
+      for _ = 1, 60 do
+        local v = WalkingCamera.SweepAndSlide(nPhys, V:new(x, y + nWalkH, z), V:new(x + ux * 0.05, y + nWalkH, z + uz * 0.05),
+          nFlags, 0.15, 4)
+        x, z = v:GetX(), v:GetZ()
+        for k = _nA, _nB - 1 do
+          local a, b = _tPts[k], _tPts[k + 1]
+          local dx, dz = b[1] - a[1], b[3] - a[3]
+          local u = math.max(0, math.min(1, ((x - a[1]) * dx + (z - a[3]) * dz) / math.max(dx * dx + dz * dz, 1e-9)))
+          nMin = math.min(nMin, math.sqrt((x - a[1] - dx * u) ^ 2 + (z - a[3] - dz * u) ^ 2))
+        end
+      end
+      return nMin
+    end
+    for _, nEnt in ipairs(tHits) do
+      local nVol = vol:GetVolumeIDFromEntityID(nEnt)
+      if nVol ~= nil and not tSeen[nVol] and nTried < 60 then
+        tSeen[nVol] = true
+        local tOut = vol:GetVolumeOutline(nVol) or {}
+        local tPts = P.RailEdgePoints(tOut)
+        for i, p in ipairs(tOut) do
+          local r = p.nRadius or 0
+          if r >= 2.0 and nTried < 60 then
+            -- The arc's middle point: the polyline point nearest the corner.
+            local cx, cy, cz = p.vPos:GetX(), p.vPos:GetY(), p.vPos:GetZ()
+            local tM, nBest = nil, math.huge
+            for k, q in ipairs(tPts) do
+              local d = (q[1] - cx) ^ 2 + (q[3] - cz) ^ 2
+              if q[5] ~= nil and d < nBest then
+                tM, nBest = {k = k, q = q}, d
+              end
+            end
+            local q = tM ~= nil and tM.q or nil
+            local nOff = math.sqrt(nBest)
+            local bRail = q ~= nil and type(q[4]) == "string" and q[4] ~= "" and q[4] ~= "DUMMY"
+            local nA, nB = tM ~= nil and tM.k or 1, tM ~= nil and tM.k or 1
+            if bRail then
+              while nA > 1 and tPts[nA - 1][5] ~= nil do nA = nA - 1 end
+              while tPts[nB][5] ~= nil and tPts[nB + 1] ~= nil do nB = nB + 1 end
+              -- Both legs need a closed railing: where one is a join to the next path chunk, walking through is right.
+              for k = nA, nB - 1 do
+                local sR = tPts[k][4]
+                bRail = bRail and type(sR) == "string" and sR ~= "" and sR ~= "DUMMY" and
+                  not P.IsRailingOpenAt({[8] = tPts[k][5]}, 0, 0, 0, 0, 0)
+              end
+            end
+            if bRail and nOff > 0.6 and nOff < 3.0 then
+              nTried = nTried + 1
+              local ux, uz = (cx - q[1]) / nOff, (cz - q[3]) / nOff
+              local nOut = Walk(tPts, nA, nB, q[1], q[2], q[3], ux, uz)
+              local nIn = Walk(tPts, nA, nB, q[1], q[2], q[3], -ux, -uz)
+              local sAt = string.format("(%.1f,%.1f,%.1f) corner->arc=%.2f nearest walking to the corner=%.2f from it=%.2f",
+                q[1], q[2], q[3], nOff, nOut, nIn)
+              if nOut < 0.30 or nIn < 0.30 then
+                sBad = sBad == "" and sAt or sBad -- through (or into) the drawn railing
+              elseif nOut < 0.45 and nIn < 0.45 then
+                nGood = nGood + 1
+                sGood = sGood == "" and sAt or sGood
+              end -- else: something else on the way stopped the body first; proves nothing
+            end
+          end
+        end
+      end
+    end
+    if nTried == 0 then
+      Log("curved_railing_blocks not checked: this zoo has no closed railing on a rounded path corner")
+      return
+    end
+    Record("curved_railing_blocks", sBad == "" and nGood >= 1, string.format(
+      "corners=%d stopped at the drawn railing from both sides=%d, first %s | first walked through: %s", nTried, nGood, sGood,
+      sBad == "" and "none" or sBad))
+  end
   local StepStep = function()
     if s.au.steps == nil then
       s.au.steps = {}
@@ -544,6 +632,7 @@ Plan.Register = function(ctx)
         Fmt(c), sE1, sE2))
       VinePacket(0x21, c, true)
     end
+    CheckCurvedRail()
     SetStage("au_jump")
   end
 
