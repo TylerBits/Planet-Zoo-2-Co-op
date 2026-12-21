@@ -6,5 +6,11 @@ window.CHECKS={
  "Sitting on benches|Works between two PCs": true,
  "Name tags above players|Works between two PCs": true,
  "Seeing where your friend is about to build|Works in the game on one PC": true,
- "Seeing where your friend is about to build|Works between two PCs": true
+ "Seeing where your friend is about to build|Works between two PCs": true,
+ "Time of day lighting|Fixed, not yet tried on two computers: a friend with building rights can change the time of day": true,
+ "Career mode goals and cutscenes|Works between two PCs": true,
+ "Water treatment pipes|Works between two PCs": true,
+ "Park reputation display for friends|Works in the game on one PC": true,
+ "Park reputation display for friends|Works between two PCs": true,
+ "Opening and closing the park|Works between two PCs": true
 };
