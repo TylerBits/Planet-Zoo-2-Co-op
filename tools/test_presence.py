@@ -1927,6 +1927,27 @@ do
   assert(vFallback ~= nil and math.abs(vFallback:GetX() - 142) < 0.01 and math.abs(vFallback:GetZ() - (-88)) < 0.01,
     "AVA-06: must fall back to last valid explored path position instead of (0,0,0)")
   __PZ2CoopPresenceState.tLastValidPathPos = nil
+  -- AVA-14: something stands on the spawn point (the coach at the Coach Zoo Entrance): spawn on the nearest clear path
+  -- spot, not on its roof. A free spawn point is kept.
+  do
+    local savedStub, savedFind, nRoof = stubs["Components.Cameras.CameraUtils"], Presence.FindNearestPathPoint, 3.1
+    local savedCwt = tWorldAPIs.transform.CalculateWorldTransform
+    stubs["Components.Cameras.CameraUtils"] = {FocusRaycast = function(_, _, vStart)
+      return vec(vStart:GetX(), vStart:GetX() == 50 and nRoof or 0, vStart:GetZ())
+    end}
+    Presence.FindNearestPathPoint = function() return 56, 0, 61 end
+    tWorldAPIs.park.GetSpawnPoints = function() return {9191} end
+    tWorldAPIs.transform.CalculateWorldTransform = function(_, id)
+      return id == 9191 and {GetPos = function() return vec(50, 0, 60) end, GetOr = function() return nil end} or nil
+    end
+    local v = Presence.GetEntranceSpawnPose()
+    assert(v:GetX() == 56 and v:GetZ() == 61 and v:GetY() < 2.5, "AVA-14: spawned on the bus at x=" .. v:GetX() .. " y=" .. v:GetY())
+    nRoof = 0.1
+    v = Presence.GetEntranceSpawnPose()
+    assert(v:GetX() == 50 and v:GetZ() == 60, "AVA-14: a free spawn point must be kept, got x=" .. v:GetX())
+    stubs["Components.Cameras.CameraUtils"], Presence.FindNearestPathPoint = savedStub, savedFind
+    tWorldAPIs.transform.CalculateWorldTransform = savedCwt
+  end
   tWorldAPIs.park, tWorldAPIs.research, tWorldAPIs.spatial = savedPark, savedResearch, savedSpatial
 
   -- AVA-07: CompleteSeatExit atomically clears tSeatOverride, arms handoff + prop grace, and seeds WalkingCamera

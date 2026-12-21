@@ -768,7 +768,9 @@ window.STATUS={
      "level": 3,
      "solo": false,
      "backlog": false,
-     "jobs": []
+     "jobs": [
+      "Check on two PCs that a joining friend no longer appears on top of the entrance bus (fix is in)"
+     ]
     },
     {
      "feature": "Character clothing",
