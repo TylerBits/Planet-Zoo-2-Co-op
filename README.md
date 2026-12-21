@@ -4,6 +4,16 @@ Unofficial peer-to-peer multiplayer co-op mod for *Planet Zoo 2* (Sandbox and Ch
 
 > **Disclaimer:** Unofficial community mod. Not affiliated with or endorsed by Frontier Developments. Requires a legitimate Steam copy of *Planet Zoo 2* (AppID `3219030`). Co-op automatically disables itself in Franchise mode.
 
+<details>
+<summary><b>Disclosures: AI use, unofficial mod, cost and source</b></summary>
+
+- **AI:** PZ2 Co-op is built with AI assistance (Claude by Anthropic).
+- **Unofficial:** this is a fan-made mod, not affiliated with or endorsed by Frontier Developments. Planet Zoo 2 is a trademark of Frontier Developments plc.
+- **Cost:** it is free and will never cost money.
+- **Source:** the source code is public in this repository. See [`LICENSE`](LICENSE) for what you may do with it.
+
+</details>
+
 ## Overview
 
 `PZ2-Coop` connects two players peer-to-peer through Valve's **Steam Datagram Relay** (`ISteamNetworkingSockets`) with no port forwarding or external servers:
