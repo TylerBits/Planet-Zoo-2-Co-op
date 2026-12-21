@@ -226,7 +226,9 @@ void noteFile(const wchar_t* api, const wchar_t* path, bool ok) {
     bool log = false;
     {
         std::lock_guard lock(g_logMutex);
-        if (ours && g_packLines < kMaxPackLines) {
+        if (!ours && !ok) {
+            // The game probes ~16 optional files of its own per launch; only a miss on our files means anything.
+        } else if (ours && g_packLines < kMaxPackLines) {
             ++g_packLines;
             log = true;
         } else if (!ours && containsNoCase(path, L"ovldata") && g_ovldataLines < kMaxOvldataLines) {

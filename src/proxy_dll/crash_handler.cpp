@@ -24,11 +24,27 @@ namespace {
 constexpr std::size_t kRingCapacity = 120;
 constexpr std::size_t kRingLineMax = 256;
 constexpr std::size_t kMaxStackFrames = 32;
+constexpr std::size_t kActionCapacity = 10;
+constexpr std::size_t kActionLineMax = 160;
+constexpr std::string_view kLuaLinePrefix = "LOG  lua: ";
 constexpr std::size_t kMaxIssueUrlLen = 1800;
 
 struct CrashRing {
     std::atomic_flag lock = ATOMIC_FLAG_INIT;
     char lines[kRingCapacity][kRingLineMax]{};
+    std::size_t head = 0; // next write slot
+    std::size_t count = 0;
+};
+
+struct ActionSlot {
+    char text[kActionLineMax]{};
+    ULONGLONG tick = 0;
+    unsigned repeats = 0;
+};
+
+// Last player/friend actions, kept apart from g_ring: routine lines push them out of it. Guarded by g_ring.lock.
+struct ActionRing {
+    ActionSlot slots[kActionCapacity];
     std::size_t head = 0; // next write slot
     std::size_t count = 0;
 };
@@ -48,6 +64,7 @@ struct CrashContext {
 };
 
 CrashRing g_ring;
+ActionRing g_actions;
 CrashContext g_ctx;
 // Thread that last wrote a Lua line: tells a crash inside our own Lua call apart from one on a game worker thread.
 std::atomic<DWORD> g_luaThreadId{0};
@@ -82,6 +99,38 @@ bool acquireSpin(std::atomic_flag& flag, int maxSpins = 2000) {
 
 void releaseSpin(std::atomic_flag& flag) {
     flag.clear(std::memory_order_release);
+}
+
+// Same text apart from numbers (ids, positions, counts).
+bool sameActionShape(std::string_view a, std::string_view b) {
+    auto skip = [](char c) { return (c >= '0' && c <= '9') || c == '.' || c == '-'; };
+    std::size_t i = 0;
+    std::size_t j = 0;
+    for (;;) {
+        while (i < a.size() && skip(a[i])) ++i;
+        while (j < b.size() && skip(b[j])) ++j;
+        if (i == a.size() || j == b.size()) {
+            return i == a.size() && j == b.size();
+        }
+        if (a[i++] != b[j++]) {
+            return false;
+        }
+    }
+}
+
+// Caller holds g_ring.lock. A repeat of the newest action (terrain strokes) updates it instead of filling the list.
+void recordActionLocked(std::string_view line) {
+    const std::string_view text = line.substr(kLuaLinePrefix.size(), kActionLineMax - 1);
+    ActionSlot& newest = g_actions.slots[(g_actions.head + kActionCapacity - 1) % kActionCapacity];
+    const bool repeat = g_actions.count > 0 && sameActionShape(newest.text, text);
+    ActionSlot& slot = repeat ? newest : g_actions.slots[g_actions.head];
+    copyFixed(slot.text, sizeof(slot.text), text);
+    slot.tick = GetTickCount64();
+    slot.repeats = repeat ? slot.repeats + 1 : 1;
+    if (!repeat) {
+        g_actions.head = (g_actions.head + 1) % kActionCapacity;
+        g_actions.count = std::min(g_actions.count + 1, kActionCapacity);
+    }
 }
 
 const char* exceptionCodeName(DWORD code) {
@@ -219,6 +268,30 @@ void writeContextRaw(const RawWriter& w, char* buf, std::size_t bufSize) {
     w.line(buf);
 }
 
+void writeRecentActionsRaw(const RawWriter& w) {
+    w.line("");
+    w.line("--- Last Actions (newest last, not proof of cause) ---");
+    if (g_actions.count == 0) {
+        w.line("  (none logged)");
+    }
+    const ULONGLONG now = GetTickCount64();
+    const std::size_t count = std::min(g_actions.count, kActionCapacity);
+    const std::size_t start = (g_actions.head + kActionCapacity - count) % kActionCapacity;
+    for (std::size_t i = 0; i < count; ++i) {
+        const ActionSlot& slot = g_actions.slots[(start + i) % kActionCapacity];
+        const ULONGLONG ageMs = now - slot.tick;
+        char buf[64] = {};
+        std::snprintf(buf, sizeof(buf), "  -%llu.%llu s  ", ageMs / 1000, ageMs % 1000 / 100);
+        w.str(buf);
+        writeScrubbedRaw(w, slot.text, g_ctx.userName, g_ctx.computerName);
+        if (slot.repeats > 1) {
+            std::snprintf(buf, sizeof(buf), " (x%u)", slot.repeats);
+            w.str(buf);
+        }
+        w.line("");
+    }
+}
+
 void writeRecentDiagRaw(const RawWriter& w) {
     w.line("");
     w.line("--- Recent Diagnostic Lines ---");
@@ -301,6 +374,8 @@ void writeCrashFileRaw(DWORD code, const void* faultAddr, const CONTEXT* cpu, co
         writeScrubbedRaw(w, g_ctx.lastLuaError, g_ctx.userName, g_ctx.computerName);
         w.line("");
     }
+
+    writeRecentActionsRaw(w);
 
     void* frames[kMaxStackFrames] = {};
     const USHORT nFrames = RtlCaptureStackBackTrace(0, static_cast<DWORD>(kMaxStackFrames), frames, nullptr);
@@ -510,6 +585,31 @@ std::vector<std::string> readTailLines(const std::filesystem::path& path, std::s
 
 } // namespace
 
+bool isActionLine(std::string_view line) {
+    if (!line.starts_with(kLuaLinePrefix)) {
+        return false;
+    }
+    line.remove_prefix(kLuaLinePrefix.size());
+    for (const std::string_view start : {"tool: ", "co-op phase: ", "co-op command ", "[PhysicsSync] re-seat "}) {
+        if (line.starts_with(start)) {
+            return true;
+        }
+    }
+    if (line.starts_with("undo: ")) {
+        return line.find("hook installed") == std::string_view::npos;
+    }
+    if (line.starts_with("presence: ")) {
+        return false; // avatar upkeep ("friend pose lost")
+    }
+    // "<module>: local|remote|friend ...": every sync module words its actions this way.
+    const std::size_t colon = line.find(": ");
+    if (colon == std::string_view::npos) {
+        return false;
+    }
+    line.remove_prefix(colon + 2);
+    return line.starts_with("local ") || line.starts_with("remote ") || line.starts_with("friend ");
+}
+
 bool isFatalVehException(std::uint32_t code, std::uint32_t flags) {
     // Never treat benign C++ throws, debugger notifications, or guard pages as crashes in first-chance VEH.
     switch (code) {
@@ -574,6 +674,9 @@ void recordDiagLineForCrash(std::string_view line) {
     g_ring.head = (g_ring.head + 1) % kRingCapacity;
     if (g_ring.count < kRingCapacity) {
         ++g_ring.count;
+    }
+    if (isActionLine(line)) {
+        recordActionLocked(line);
     }
     releaseSpin(g_ring.lock);
 }
@@ -656,15 +759,22 @@ bool writeLuaStallReport(double stalledSeconds) {
             std::snprintf(buf, sizeof(buf), "active_tool: %s", g_ctx.activeTool);
             w.line(buf);
         }
+        if (g_ctx.lastLuaError[0] != '\0') {
+            w.str("last_lua_error: ");
+            writeScrubbedRaw(w, g_ctx.lastLuaError, g_ctx.userName, g_ctx.computerName);
+            w.line("");
+        }
         releaseSpin(g_ctx.lock);
+    }
+    // Logs first: resolving a frozen thread's stack can block on the loader lock that thread holds.
+    if (acquireSpin(g_ring.lock)) {
+        writeRecentActionsRaw(w);
+        writeRecentDiagRaw(w);
+        releaseSpin(g_ring.lock);
     }
     w.line("");
     w.line("--- Thread Stacks (module+RVA) ---");
     writeThreadStacksRaw(w);
-    if (acquireSpin(g_ring.lock)) {
-        writeRecentDiagRaw(w);
-        releaseSpin(g_ring.lock);
-    }
     FlushFileBuffers(h);
     CloseHandle(h);
     return true;
@@ -708,18 +818,33 @@ std::string scrubSensitiveText(std::string_view text, std::string_view userName,
             const char sep = text[i];
             out.append(text.substr(i, 7));
             i += 7;
-            const std::size_t segStart = i;
-            while (i < text.size() && text[i] != '\\' && text[i] != '/' && text[i] != ' ' && text[i] != '"' &&
-                   text[i] != '\'' && text[i] != '\r' && text[i] != '\n') {
-                ++i;
+            while (i < text.size() && text[i] == sep) { // JSON-escaped path: C:\\Users\\name
+                out.push_back(text[i++]);
             }
-            const std::string_view seg = text.substr(segStart, i - segStart);
+            // The folder name runs to the next path separator: names may hold spaces ("John Smith").
+            std::size_t end = i;
+            while (end < text.size() && std::strchr("\\/\":*?|\r\n", text[end]) == nullptr) {
+                ++end;
+            }
+            // No separator after it: free text may follow ("C:\Users\John not found"), so the known name goes
+            // first when it is there (an already scrubbed <USER> counts as known).
+            if (end == text.size() || (text[end] != '\\' && text[end] != '/')) {
+                for (const std::string_view name : {userName, std::string_view("<USER>")}) {
+                    const std::size_t n = name.size();
+                    if (n > 0 && end - i > n && equalsNoCase(text.substr(i, n), name) &&
+                        !std::isalnum(static_cast<unsigned char>(text[i + n]))) {
+                        end = i + n;
+                        break;
+                    }
+                }
+            }
+            const std::string_view seg = text.substr(i, end - i);
             if (!seg.empty() && !equalsNoCase(seg, "public") && !equalsNoCase(seg, "default")) {
                 out += "<USER>";
             } else {
                 out.append(seg);
             }
-            (void)sep;
+            i = end;
             continue;
         }
         // 2. Scrub explicit userName when path-delimited.

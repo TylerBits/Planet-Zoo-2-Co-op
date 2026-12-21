@@ -79,7 +79,10 @@ PLAN_RULES = {
     "src/ovl_mod/pz2coop.driftsync.lua": ["guest_resync"],
     "src/ovl_mod/pz2coop.opensync.lua": ["mirror_place", "coop_ui"],
     "src/ovl_mod/pz2coop.educationsync.lua": ["education_career"],
-    "src/ovl_mod/pz2coop.at_education.lua": ["education_career"],
+    # Generate the shipped Anims.ovl / Init.ovl (jump clips), checked by the avatar plan.
+    "tools/build_jump_anim.py": ["avatar_ui"],
+    "tools/anim_ovl.py": ["avatar_ui"],
+    "assets/ual_jump_cc0.npz": ["avatar_ui"],
     # Pure logic covered by pz2coop_selftest: no live plan, only a current offline stamp.
     "src/proxy_dll/coop_prefs.hpp": [],
     "src/proxy_dll/diag_rotate.hpp": [],
@@ -99,14 +102,16 @@ LIVE_FIXTURES = {
 }
 FIXTURE_BACKUP_REL = "build/fixtures"
 
+# Files outside src/ whose content ends up in the shipped pack.
+PACK_BUILD_FILES = ("tools/build_ovl_mod.py", "tools/build_jump_anim.py", "tools/anim_ovl.py", "assets/ual_jump_cc0.npz")
 PROXY_SUFFIXES = {".cpp", ".hpp", ".h", ".c", ".cc", ".def", ".rc", ".cmake", ".manifest"}
 TEST_FILES = ("src/ovl_mod/pz2coop.autotest.lua", "tools/test_live_game.py")
 
 
 # ---- hashing ---------------------------------------------------------------------------------------------
 def is_production(rel: str) -> bool:
-    """rel: repo-relative POSIX path. Production = shipped mod Lua, proxy DLL sources, the OVL builder."""
-    if rel == "tools/build_ovl_mod.py":
+    """rel: repo-relative POSIX path. Production = shipped mod Lua, proxy DLL sources, the OVL builders and their data."""
+    if rel in PACK_BUILD_FILES:
         return True
     if rel.startswith("src/ovl_mod/") and rel.endswith(".lua"):
         name = rel.rsplit("/", 1)[-1]
@@ -128,8 +133,7 @@ def production_files(root: pathlib.Path) -> list[str]:
         d = root / base
         if d.is_dir():
             out += [p.relative_to(root).as_posix() for p in d.rglob("*") if p.is_file()]
-    if (root / "tools" / "build_ovl_mod.py").is_file():
-        out.append("tools/build_ovl_mod.py")
+    out += [r for r in PACK_BUILD_FILES if (root / r).is_file()]
     return sorted(r for r in set(out) if is_production(r))
 
 
