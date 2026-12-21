@@ -1899,6 +1899,13 @@ do
   Bridge.IsPeerConnected = savedConn
   Presence.Update(0.1, false)
 
+  -- PHY-02: 0x12 is shared. Every packet that names a kind belongs to another module (the manager asks Presence before
+  -- PhysicsSync), so a guest's toy claim must not be taken for a broken avatar.
+  for _, sKind in ipairs({"action", "vehicle", "phys_claim", "phys_pose"}) do
+    assert(Presence.OnPacket({nType = 0x12, nSender = 1, tData = {k = sKind, h = 3, seq = 1}}) == false,
+      "PHY-02: presence swallowed a " .. sKind .. " packet")
+  end
+
   -- AVA-06: GetEntranceSpawnPose / TeleportToEntrance never warps blindly to (0, 0, 0) on empty Sandbox maps.
   Presence.Reset()
   local savedPark, savedResearch = tWorldAPIs.park, tWorldAPIs.research

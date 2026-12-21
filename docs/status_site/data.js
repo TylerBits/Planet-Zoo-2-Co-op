@@ -544,7 +544,7 @@ window.STATUS={
      "solo": false,
      "backlog": false,
      "jobs": [
-      "Fix: your friend cannot knock toys around in your zoo",
+      "Check on two PCs that your friend can knock toys around in your zoo (fix is in)",
       "Check on two PCs that your friend can join a Career zoo without a crash (fix is in)",
       "Check on two PCs that your friend's game no longer crashes while animals use their toys (fix is in, cause not certain)"
      ]
