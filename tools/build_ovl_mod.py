@@ -305,6 +305,12 @@ def build(release: bool = False) -> Path:
     ovl.write_bytes(tmp_ovl.read_bytes())
     (out_dir / "Manifest.xml").write_text(MANIFEST, encoding="utf-8")
     verify(ovl, {s.name: s.read_bytes() for s in sources} | generated)
+    import build_jump_anim  # imports this module back, so not at the top
+
+    build_jump_anim.build(out_dir / "Anims.ovl")
+    # Names the clip archive for the avatar's AssetPackageLoader. The game only registers packages found in a content
+    # pack's Init.ovl; the same entry in Main.ovl is never found and the avatar then waits for ever.
+    build_jump_anim.anim_ovl.write_ovl(out_dir / "Init.ovl", {}, {"pz2coopanims": rf"ovldata\{PACK_NAME}\Anims"})
     build_ui(out_dir)
     mode = "release (solo test stripped)" if release else "dev"
     print(f"[build_ovl_mod] built {out_dir} [{mode}]")

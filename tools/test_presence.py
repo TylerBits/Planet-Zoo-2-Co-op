@@ -1947,24 +1947,39 @@ do
     return nPeak, nFrames * DT
   end
   local nPeak, nAir = jump()
-  assert(math.abs(nPeak - 25 / 32) < 0.01 and math.abs(nAir - 0.625) < 0.04, "default jump: " .. nPeak .. " m " .. nAir .. " s")
+  assert(math.abs(nPeak - 25 / 32) < 0.01 and math.abs(nAir - 0.56) < 0.035, "default jump: " .. nPeak .. " m " .. nAir .. " s")
+  for _ = 1, 15 do frame() end
   assert(Presence.GetJumpOffset() == 0 and own.tAnim.sOverrideSuffix == nil and own.tAnim.sClip == "TM$StandBaseIdle01",
     "landing must end the jump clip, got " .. tostring(own.tAnim.sClip))
-  -- wind-up (0.15 s on the ground) -> air -> landing -> idle
+  -- lifts off in the frame of the press -> rise -> fall -> crouch -> idle
   local sOrder = table.concat(tOrder, " ")
-  assert(sOrder == "TM$PicnicSitNoFood TM$CoasterCrash_Air TM$PicnicSitNoFood TM$StandBaseIdle01", "clip order: " .. sOrder)
-  assert(math.abs(tAt[2] - C.nPush) < 0.035 and math.abs(nLift - 0.15) < 0.035, "wind-up: push " .. tAt[2] .. " lift " .. nLift)
-  assert(math.abs(tAt.nEnd - tAt[3] - 0.15) < 0.035, "standing landing length " .. tAt.nEnd - tAt[3])
-  -- the adult woman crosses her ankles in the common squat clip
+  assert(sOrder == "TM$PZ2CoopJumpStand TM$PZ2CoopJumpRise TM$PZ2CoopJumpFall TM$PZ2CoopJumpCrouch TM$PZ2CoopJumpStand", "clip order: " .. sOrder)
+  assert(nLift < 1.5 * DT, "takeoff must be instant: " .. nLift)
   do
-    local a = {sGroup = "AF", bAnimated = true, sState = "idle", sClip = "AF$StandBaseIdle01", nRate = 1}
-    Presence.StepJumpClip(a, own.nAvatar, "crouch", false)
-    assert(a.sClip == "AF$PicnicSitHoldFoodR" and a.nOverrideRate == C.nCrouchRate, "AF squat clip " .. a.sClip)
+    local a = {sGroup = "AF", bAnimated = true, sState = "idle", sClip = "AF$StandBaseIdle01", nRate = 1, nClock = 0}
+    Presence.StepJumpClip(a, own.nAvatar, "fall", false) -- friend whose first packets were lost
+    assert(a.sClip == "AF$PZ2CoopJumpStand", "our poses start from the standing pose " .. a.sClip)
+    Presence.StepJumpClip(a, own.nAvatar, "fall", false)
+    assert(a.sClip == "AF$PZ2CoopJumpFall", "late fall clip " .. a.sClip)
     Presence.StepJumpClip(a, own.nAvatar, nil, false)
-    assert(a.sOverrideSuffix == nil)
-    -- a seat with the very same clip is not ours to replace or clear
+    assert(a.sClip == "AF$PZ2CoopJumpStand", "our poses end in the standing pose " .. a.sClip)
+    a.nClock = a.nClock + 1
+    Presence.StepJumpClip(a, own.nAvatar, nil, false)
+    assert(a.sOverrideSuffix == nil and a.sJumpPose == nil)
+    -- from a run: the game's own stride, slowed, never our archive, not even when the player stops in the air
+    for _, bStop in ipairs({false, true}) do
+      a.sState, a.sClip, a.nRate = "run", "AF$RunBase", 1
+      for _, sPose in ipairs({"rise", "fall"}) do
+        Presence.StepJumpClip(a, own.nAvatar, sPose, sPose == "rise" or not bStop)
+        assert(a.sClip == "AF$RunBase" and a.nOverrideRate == C.nStrideRate, "stride jump " .. a.sClip)
+      end
+      Presence.StepJumpClip(a, own.nAvatar, bStop and "crouch" or nil, not bStop)
+      assert(a.sOverrideSuffix == nil and a.sJumpPose == nil and a.nOverrideRate == nil, "stride jump must end at once")
+      Presence.StepJumpClip(a, own.nAvatar, nil, not bStop)
+    end
+    -- a seat clip is not ours to replace or clear
     a.sOverrideSuffix = "$PicnicSitNoFood"
-    Presence.StepJumpClip(a, own.nAvatar, "air", false)
+    Presence.StepJumpClip(a, own.nAvatar, "rise", false)
     Presence.StepJumpClip(a, own.nAvatar, nil, false)
     assert(a.sOverrideSuffix == "$PicnicSitNoFood", "seated clip must survive")
   end
@@ -1972,7 +1987,7 @@ do
   Bridge.GetPrefs().jump_gravity = 200
   __PZ2CoopBridgeState.nHostJumpGravity = 50
   nPeak, nAir = jump()
-  assert(math.abs(nPeak - 25 / 16) < 0.02 and math.abs(nAir - 1.25) < 0.04, "50 % gravity: " .. nPeak .. " m " .. nAir .. " s")
+  assert(math.abs(nPeak - 25 / 16) < 0.02 and math.abs(nAir - 1.125) < 0.04, "50 % gravity: " .. nPeak .. " m " .. nAir .. " s")
   __PZ2CoopBridgeState.nHostJumpGravity = nil
   Bridge.GetPrefs().jump_gravity = 100
   -- clip, rate, step limit and the friend's mirror while airborne
@@ -1980,19 +1995,12 @@ do
   for _ = 1, 60 do frame() end
   calls = {}
   Presence.RequestJump()
-  for _ = 1, 8 do frame() end
-  do
-    local q = st.tPlayers[0]
-    assert(Presence.IsJumpCrouched() and Presence.GetJumpOffset() == 0 and Presence.MaxStepUpM() < 0.33, "feet stay down in the wind-up")
-    assert(q.tFriend.bCrouch == true and q.tFriend.j == 0 and q.tShown.j == 0, "friend wind-up not synced")
-    assert(q.tFriendBody.tAnim.sClip == "TM$PicnicSitNoFood", "friend must bend the knees")
-  end
   for _ = 1, 19 do frame() end
-  assert(own.tAnim.sClip == "TM$CoasterCrash_Air" and own.tAnim.nRate == 0.5, "airborne clip wrong: " .. tostring(own.tAnim.sClip))
+  assert(own.tAnim.sClip == "TM$PZ2CoopJumpFall" and own.tAnim.nRate == 1.0, "airborne clip wrong: " .. tostring(own.tAnim.sClip))
   assert(math.abs(Presence.MaxStepUpM() - Presence.GetJumpOffset()) < 1e-9 and Presence.MaxStepUpM() > 0.7, "step limit mid-air")
   local p = st.tPlayers[0]
   assert(p.tFriend.j > 0.3 and p.tShown.j > 0.2, "friend jump height not synced: " .. tostring(p.tFriend.j))
-  assert(p.tFriendBody.tAnim.sOverrideSuffix == C.sClip, "friend must show the airborne clip")
+  assert(Presence.IsJumpClip(p.tFriendBody.tAnim.sOverrideSuffix), "friend must show the airborne clip")
   -- a 0.6 m ledge slides under the feet: no pop in body height, and landing is on top of it
   local yBefore = bodyY()
   ground = 10.6
@@ -2021,13 +2029,13 @@ do
       return n * DT
     end
     local nStand, nMove = landTime(0), landTime(3)
-    assert(nStand > 0.13 and nStand < 0.19 and nMove > 0.03 and nMove < 0.09, "landing times " .. nStand .. " " .. nMove)
+    assert(nStand > 0.08 and nStand < 0.14 and nMove <= DT + 1e-9, "landing times " .. nStand .. " " .. nMove)
     st.nOwnSpeed = 0
     reach("land")
     Presence.RequestJump()
     Presence.StepJump(pos, DT)
-    assert(st.tJump and st.tJump.sPhase == "wind", "Space during the landing must jump again")
-    for _, sPhase in ipairs({"wind", "air", "land"}) do
+    assert(st.tJump and st.tJump.sPhase == "air", "Space during the landing must jump again")
+    for _, sPhase in ipairs({"air", "land"}) do
       reach(sPhase) st.tSeatOverride = {x = 5, y = 10, z = 5} Presence.StepJump(pos, DT) st.tSeatOverride = nil
       assert(st.tJump == nil, "seat must cancel " .. sPhase)
       reach(sPhase) st.bOwnInWater = true Presence.StepJump(pos, DT) st.bOwnInWater = false
@@ -2035,12 +2043,32 @@ do
       reach(sPhase) Presence.StepJump(vec(60, 12.15, 5), DT)
       assert(st.tJump == nil, "teleport must cancel " .. sPhase)
     end
-    -- same height at any frame rate
-    for _, nStep in ipairs({1 / 30, 1 / 144}) do
+    -- running on: no crouch, locomotion is back just before the touchdown, and the body and camera take the impact
+    st.tJump, st.nJumpReq, st.nOwnSpeed, st.nJumpDip, st.nJumpDipVel = nil, nil, 3, 0, 0
+    Presence.RequestJump()
+    local bSeenNil, nDipMax = false, 0
+    for _ = 1, 60 do
+      Presence.StepJump(pos, DT)
+      nDipMax = math.max(nDipMax, Presence.StepJumpDip(DT))
+      if st.tJump then
+        local sPose = Presence.GetJumpPose(true)
+        assert(sPose ~= "crouch" and st.tJump.sPhase == "air", "no landing pose while moving")
+        if sPose == nil then bSeenNil = true assert(Presence.GetJumpOffset() < 0.3, "locomotion back too early") end
+      end
+    end
+    assert(st.tJump == nil and bSeenNil, "locomotion must start before the touchdown")
+    assert(nDipMax > 0.8 and nDipMax < 1.1 and st.nJumpDip < 0.05, "camera dip " .. nDipMax .. " left " .. st.nJumpDip)
+    st.nOwnSpeed = 0
+    -- same height and airtime at any frame rate
+    for _, nStep in ipairs({1 / 30, 1 / 60, 1 / 144}) do
       st.tJump, st.nJumpReq = nil, nil
       Presence.RequestJump()
-      local nTop = 0
-      for _ = 1, 200 do nTop = math.max(nTop, Presence.StepJump(pos, nStep)) end
+      local nTop, nUpFrames = 0, 0
+      for _ = 1, 200 do
+        local nH = Presence.StepJump(pos, nStep)
+        nTop, nUpFrames = math.max(nTop, nH), nUpFrames + (nH > 0 and 1 or 0)
+      end
+      assert(math.abs(nUpFrames * nStep - 0.56) <= nStep, "airtime at dt " .. nStep .. ": " .. nUpFrames * nStep)
       assert(math.abs(nTop - 25 / 32) < 0.015, "peak at dt " .. nStep .. ": " .. nTop)
     end
   end
