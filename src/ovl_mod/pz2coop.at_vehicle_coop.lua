@@ -253,6 +253,21 @@ Plan.Register = function(ctx)
       Record("veh_compass_hidden_sandbox", st.nLocalSeat == 2 and cm ~= nil and cm.context == nil and bSandbox and bCareer,
         string.format("seat=%s compassOn=%s hideHere=%s careerKeeps=%s", tostring(st.nLocalSeat),
           tostring(cm ~= nil and cm.context ~= nil), tostring(bSandbox), tostring(bCareer)))
+      -- VEH-15: read from the game's own prompt manager, after it polled the condition: a passenger gets no driving keys.
+      local mode = st.tDriveModeSelf
+      local mgr = mode ~= nil and mode.buttonPromptsManager or nil
+      local tC = mgr ~= nil and mgr.tConditions ~= nil and mgr.tConditions.PZ2CoopDriver or nil
+      local nDriving, nOpen = 0, 0
+      for _, e in ipairs(require("Database.GameDatabase").GetButtonPromptData("Empty").DriveVehicle.tMouse) do
+        if e.tConditions ~= nil and e.tConditions.PZ2CoopDriver == true then
+          nDriving = nDriving + 1
+        elseif e.sLogicalControl == "Car_Forward_Button" or e.sLogicalControl == "Car_Handbrake" then
+          nOpen = nOpen + 1
+        end
+      end
+      Record("veh_passenger_prompts", st.nLocalSeat == 2 and tC ~= nil and tC.value == false and nDriving >= 3 and nOpen == 0,
+        string.format("localSeat=%s condition=%s driverOnlyPrompts=%d unmarked=%d", tostring(st.nLocalSeat),
+          tostring(tC ~= nil and tostring(tC.value) or "missing"), nDriving, nOpen))
       SetFriendSeat(3)
       SetStage("vc_seated")
     end

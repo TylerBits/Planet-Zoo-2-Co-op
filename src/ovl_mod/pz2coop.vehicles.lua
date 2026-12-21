@@ -2915,6 +2915,32 @@ local AddVehiclePrompts = function()
   return true
 end
 
+-- VEH-15: keys only the driver can use, shown only in seat 1. The condition is polled by vanilla's prompt manager
+-- (managers.buttonpromptsmanager.lua Advance). The mark goes off again with the drive mode (_oManager nil): a prompt that
+-- names a condition the manager does not know is a script error there.
+local c_tDriverControls = {Car_Forward = true, Car_Forward_Button = true, Car_Steer = true, Car_TurnLeft_Button = true,
+  Car_Handbrake = true, Vehicle_Respawn = true, GameCamera_Torch = true}
+Vehicles.MarkDriverPrompts = function(_oManager)
+  local bOk, sErr = pcall(function()
+    local tDrive = require("Database.GameDatabase").GetButtonPromptData("Empty").DriveVehicle
+    local tCond = nil
+    if _oManager ~= nil and type(_oManager.tConditions) == "table" then
+      _oManager.tConditions.PZ2CoopDriver = {fnUpdate = function() return s.nLocalSeat == nil or s.nLocalSeat == 1 end}
+      tCond = {PZ2CoopDriver = true}
+    end
+    for _, tList in ipairs({tDrive.tMouse, tDrive.tGamepad}) do
+      for _, tE in ipairs(tList) do
+        if c_tDriverControls[tE.sLogicalControl] then
+          tE.tConditions = tCond
+        end
+      end
+    end
+  end)
+  if not bOk then
+    Log("driver prompts: " .. tostring(sErr))
+  end
+end
+
 local InstallDriveModeWrap = function()
   local bOk, DriveVehicleUIMode = pcall(require, "Editors.Vehicle.DriveVehicleUIMode")
   if not bOk or type(DriveVehicleUIMode) ~= "table" or
@@ -2988,6 +3014,7 @@ local InstallDriveModeWrap = function()
     AssignPeerToSeat("local", nSeat, tSession and tSession.sSelf or "You", tV)
 
     local r = fnOrigIn(self, tParams, ...)
+    Vehicles.MarkDriverPrompts(self.buttonPromptsManager)
 
     if self.nVehicle ~= nil and s.nVehicle == nil then
       s.nVehicle = self.nVehicle
@@ -3028,6 +3055,7 @@ local InstallDriveModeWrap = function()
   end
 
   DriveVehicleUIMode.TransitionOut = function(self, ...)
+    Vehicles.MarkDriverPrompts(nil)
     if self.inputManager ~= nil and self.inputManager.RemoveGamepadTemporaryContext ~= nil then
       pcall(self.inputManager.RemoveGamepadTemporaryContext, self.inputManager, "PZ2CoopVehiclePad")
     end
@@ -3885,6 +3913,7 @@ Vehicles.Reset = function()
   s.tRemotePose = nil
   s.tSmoothPose = nil
   s.bPromptsAdded = false
+  Vehicles.MarkDriverPrompts(nil)
   s.bSwapKeyWasDown = false
   s.bLightsKeyWasDown = false
   s.nLastSwapAt = -10.0
