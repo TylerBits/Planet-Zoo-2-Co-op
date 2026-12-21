@@ -6061,11 +6061,12 @@ Presence.Update = function(_nDt, _bActive)
 end
 
 -- Returns true when the packet was a presence packet.
--- Leaves 0x12 action packets (d.k == "action") unhandled so PZ2Coop.Actions processes them.
+-- Leaves 0x12 packets of another kind (d.k = "action", "vehicle", "phys_claim", ...) unhandled for their own module.
 Presence.OnPacket = function(_tMsg)
   local d = _tMsg.tData
   if _tMsg.nType == c_nAvatar then
-    if type(d) == "table" and (d.k == "action" or d.k == "vehicle") then
+    -- An avatar has no kind. PHY-02: anything else (phys_claim, phys_pose) goes on to its own module.
+    if type(d) == "table" and d.k ~= nil and d.k ~= "avatar_req" then
       return false
     end
     if type(d) == "table" and d.k == "avatar_req" then
