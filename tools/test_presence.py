@@ -1031,6 +1031,43 @@ for _, p in pairs(Presence.GetClosedRailingPieces(5, 10, 10, 30, tOpenKeys)) do
 end
 for _ in pairs(tOpenKeys) do nOpenKeys = nOpenKeys + 1 end
 assert(nPieces == 24 and nOpenKeys == 4, "want 24 closed + 4 open pieces, got " .. nPieces .. " + " .. nOpenKeys)
+-- Issue #24: the drawn railing keeps a body's half width away (0.35 m), from both sides.
+assert(vRailSide:GetZ() < 11.66 and vRailIn:GetZ() > 12.34, "body must stay 0.35 m off the railing, got z=" ..
+  tostring(vRailSide:GetZ()) .. " / " .. tostring(vRailIn:GetZ()))
+-- Issue #24: a rounded corner (nRadius) is an arc from 2 m before to 2 m after the corner point, not the corner itself.
+-- On the diagonal of corner (0, 12) with radius 2 the arc is about 0.83 m from the corner point. The nav deck keeps the
+-- sharp corner (live probe path_curve_probe.lua 2026-12-21), so there is deck on both sides of the arc.
+do
+  local vol = tWorldAPIs.volumes
+  local fnPlain = vol.GetVolumeOutline
+  vol.GetVolumeOutline = function(_, id)
+    local t = fnPlain(_, id)
+    if id == 7 then t[1].nRadius = 2 end
+    return t
+  end
+  WalkingCamera.SweepAndSlide(1, vec(100, 11.55, 100), vec(100.1, 11.55, 100), 7, 0.15, 4) -- moves the 0.25 s segment cache away
+  local Off = function(v) return math.sqrt((v:GetX() - 2) ^ 2 + (v:GetZ() - 10) ^ 2) end -- from the arc's centre
+  local vOut = vec(1.2, 11.55, 10.8)
+  for _ = 1, 12 do
+    vOut = WalkingCamera.SweepAndSlide(1, vOut, vec(vOut:GetX() - 0.1, 11.55, vOut:GetZ() + 0.1), 7, 0.15, 4)
+  end
+  assert(Off(vOut) < 1.70, "walking out through a curved railing must stop inside it, got " .. Off(vOut) .. " m from the arc centre")
+  local vIn = vec(-0.6, 11.55, 12.6)
+  for _ = 1, 12 do
+    vIn = WalkingCamera.SweepAndSlide(1, vIn, vec(vIn:GetX() + 0.1, 11.55, vIn:GetZ() - 0.1), 7, 0.15, 4)
+  end
+  assert(Off(vIn) > 2.30 and Off(vIn) < 2.50, "walking in must reach the curved railing and stop there, got " .. Off(vIn))
+  vol.GetVolumeOutline = fnPlain
+  WalkingCamera.SweepAndSlide(1, vec(100, 11.55, 100), vec(100.1, 11.55, 100), 7, 0.15, 4) -- moves the 0.25 s segment cache away
+end
+-- Hugging the outside of a corner, the body goes round it (it is not held back by the edge it already passed).
+do
+  local v = vec(-0.36, 11.55, 9)
+  for _ = 1, 24 do
+    v = WalkingCamera.SweepAndSlide(1, v, vec(v:GetX() + 0.05, 11.55, v:GetZ() - 0.1), 7, 0.15, 4)
+  end
+  assert(v:GetX() > 0.2 and v:GetZ() < 7.7, "must round the outside corner (0, 8), got " .. tostring(v:GetX()) .. ", " .. tostring(v:GetZ()))
+end
 -- Hold R clearance: the nearest deck spot to (5, z=20) is the path middle (5, 10), not the old 0.75 m edge offset
 -- (5, 11.25); a solid body across the deck at x 4..6 must push the pick to the next clear spot along the edge
 -- (>= 1 m away), and a fully blocked path must give no spot.
