@@ -1375,6 +1375,29 @@ Plan.Register = function(ctx)
             end
           end
         end
+        -- The pieces come in random order, so each run tested another spot. Always the run-up with the most room to other
+        -- railings (they have no collision until a car is driven, so the sweep below cannot see them).
+        local RoomOf = function(_sx, _sz, _dx, _dz)
+          local nMin = math.huge
+          for _, q in pairs(tP) do
+            for u = -2.5, 4.0, 0.5 do
+              local nD = math.sqrt((q.x - _sx - _dx * u) ^ 2 + (q.z - _sz - _dz * u) ^ 2)
+              if nD < nMin then nMin = nD end
+            end
+          end
+          return nMin
+        end
+        -- The sweep below does not report what it starts in: the car was spawned inside a wall and thrown out sideways
+        -- (traced 2026-12-21). Its whole length must be free first.
+        local StartFree = function(_sx, _sy, _sz, _dx, _dz)
+          for _, u in ipairs({-2.0, 0, 2.0}) do
+            local bI, tI = pcall(ph.IntersectSphere, nPhys, Vector3:new(_sx + _dx * u, _sy + 0.9, _sz + _dz * u), 1.4, nSolid)
+            if not bI or type(tI) == "table" and tI[1] ~= nil then
+              return false
+            end
+          end
+          return true
+        end
         local best = nil
         local nPieces, nSweepHit, sHit = 0, 0, ""
         for _, p in pairs(tP or {}) do
@@ -1402,13 +1425,15 @@ Plan.Register = function(ctx)
                   sHit = tostring(nE) .. ":" .. tostring(bN and sN or "?")
                 end
               end
-              if bS and (type(tH) ~= "table" or tH[1] == nil) then
-                best = {sx = sx, sy = sy, sz = sz, rx = p.x, ry = p.y, rz = p.z, dx = dx, dz = dz, yaw = math.atan(dx, dz)}
-                break
+              if bS and (type(tH) ~= "table" or tH[1] == nil) and StartFree(sx, sy, sz, dx, dz) then
+                local nRoom = RoomOf(sx, sz, dx, dz)
+                if best == nil or nRoom > best.nRoom or nRoom == best.nRoom and (sx < best.sx or sx == best.sx and sz < best.sz) then
+                  best = {sx = sx, sy = sy, sz = sz, rx = p.x, ry = p.y, rz = p.z, dx = dx, dz = dz, yaw = math.atan(dx, dz),
+                    nRoom = nRoom}
+                end
               end
             end
           end
-          if best ~= nil then break end
         end
         if best == nil then
           Record("veh_path_railing", false, string.format(
@@ -1421,8 +1446,8 @@ Plan.Register = function(ctx)
           TransformQ.FromOrPos(Quaternion.FromYawPitchRoll(Vector3:new(best.yaw, 0, 0)), Vector3:new(best.sx, best.sy + 0.25, best.sz)),
           api.entity.NullEntityID, true, {})
         rl.nVeh = bOk and nV or nil
-        Log(string.format("vc_rail: spawned buggy=%s at (%.1f,%.2f,%.1f) -> rail (%.1f,%.2f,%.1f) dir=(%.2f,%.2f)",
-          tostring(rl.nVeh), best.sx, best.sy, best.sz, best.rx, best.ry, best.rz, best.dx, best.dz))
+        Log(string.format("vc_rail: spawned buggy=%s at (%.1f,%.2f,%.1f) -> rail (%.1f,%.2f,%.1f) dir=(%.2f,%.2f) room=%.1f",
+          tostring(rl.nVeh), best.sx, best.sy, best.sz, best.rx, best.ry, best.rz, best.dx, best.dz, best.nRoom))
         return
       end
       if tWorld.transform:HasTransform(rl.nVeh) and nT >= 0.5 then
@@ -1467,6 +1492,18 @@ Plan.Register = function(ctx)
         Bridge.SendCommand("autotest_drive", {on = "0"})
         local nBodies = 0
         for _ in pairs(vst.tRailBodies or {}) do nBodies = nBodies + 1 end
+        if rl.maxSpd <= 1.0 then
+          pcall(function()
+            local p, ph, tNames = tWorld.transform:CalculateWorldTransform(rl.nVeh):GetPos(), api.physics, {}
+            local nAll = (ph.Flag_Guest or 0) | (ph.Flag_Staff or 0) | (ph.Flag_Path or 0)
+            for _, k in ipairs(c_tSolidFlags) do nAll = nAll | (ph[k] or 0) end
+            for _, h in ipairs(ph.IntersectSphere(api.entity.FindEntityByName("MainPhysicsWorld"), p, 2.0, nAll) or {}) do
+              local nE = type(h) == "table" and (h.nEntityID or h.entityID) or h
+              tNames[#tNames + 1] = tostring(nE) .. ":" .. tostring(api.entity.GetName and api.entity.GetName(nE) or "?")
+            end
+            Log("vc_rail: car " .. tostring(rl.nVeh) .. " did not move, touching: " .. table.concat(tNames, " "))
+          end)
+        end
         local bReached = rl.maxAlong >= -3.5
         local bStopped = rl.maxAlong <= 0.2
         Record("veh_path_railing", rl.maxSpd > 1.0 and bReached and bStopped,
