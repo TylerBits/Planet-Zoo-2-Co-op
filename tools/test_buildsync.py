@@ -616,6 +616,68 @@ assert(nBpTries == 2 and terrainAction == 0 and terrainEdits == false,
   "BLD-11: bTerrainEditFailed did not fall back immediately to TerrainActionType_None (tries=" .. nBpTries .. " action=" .. tostring(terrainAction) .. ")")
 assert(premadeLog.collisionArgs ~= nil and premadeLog.collisionArgs[1] == false,
   "BLD-11: premade did not relax terrain edit collision flags")
+-- VEH-13: a group touched by a path gains a nameless joint part. No blueprint carries that part, so it must not count for
+-- the group's key: the box centre moved by 4 m and the friend's outposts (and their cars) stood 4 m off.
+do
+  local sg = tWorldAPIs.scenery_group
+  local fnBox, fnMembers = sg.CalculateBuildingGroupAABB, sg.GetGroupMembers
+  local tMembers, nJoint, nMove = {941}, 0, 0
+  parts[941] = {name = "FAC_Outpost", pos = vec(300, 0, 300)}
+  parts[942] = {name = "", pos = vec(300, 0, 312)}
+  parts[943] = {name = "Bench", pos = vec(301, 0, 301)}
+  sg.GetGroupMembers = function() return tMembers end
+  sg.CalculateBuildingGroupAABB = function() return vec(295 + nMove, 0, 295), vec(305 + nMove, 4, 305 + nJoint) end
+  local tPlain = BuildSync.KeyOf(701)
+  tMembers, nJoint = {942, 941}, 8
+  local tJoined = BuildSync.KeyOf(701)
+  assert(tPlain.z == 30000 and tJoined.sSig == tPlain.sSig, "VEH-13: a path joint moved the group's key: " .. tPlain.sSig ..
+    " -> " .. tJoined.sSig)
+  parts[941].pos, nMove = vec(305, 0, 300), 5
+  local tMoved = BuildSync.KeyOf(701)
+  assert(tMoved.x == 30500 and tMoved.z == 30000 and tMoved.nMembers == 1 and tMoved.sSig ~= tPlain.sSig,
+    "VEH-13: a moved group with a joint must keep its own box, got " .. tMoved.sSig)
+  nJoint = 9
+  assert(BuildSync.KeyOf(701).ez == 1900, "VEH-13: a resized group must not keep its old box")
+  nJoint = 8
+  tMembers = {942, 941, 943}
+  assert(BuildSync.KeyOf(701).ez == 1800, "VEH-13: an edited group must not keep its old box")
+  sg.CalculateBuildingGroupAABB, sg.GetGroupMembers = fnBox, fnMembers
+  parts[941], parts[942], parts[943] = nil, nil, nil
+end
+-- BLD-24: a changed building (delete + place with one mv) is swapped in ONE change: the old one never leaves a gap.
+do
+  local sg, sc = tWorldAPIs.scenery_group, tWorldAPIs.scenery
+  local SEH = require("Editors.Scenery.SceneryEditHelper")
+  local fnBox, fnMembers, fnTry, fnSet = sg.CalculateBuildingGroupAABB, sg.GetGroupMembers, sg.TryGetBuildingGroupForPart, sc.CreateBuildingPartSet
+  local fnAdd, fnHier = SEH.NonYielding_AddSelectionToDestroyIntoCompositeObject, tWorldAPIs.editors.CreateUndoOperationsHierarchy
+  local tGoneIDs, tHier = {}, {}
+  parts[951] = {name = "Glass_Wall", pos = vec(700, 0, 700)}
+  sg.CalculateBuildingGroupAABB = function(_, g) if g == 702 then return vec(699, 0, 699), vec(701, 2, 701) end error("not a group") end
+  sg.GetGroupMembers = function(_, g) return g == 702 and {951} or nil end
+  sg.TryGetBuildingGroupForPart = function(_, p) return p == 951 and 702 or nil end
+  sc.CreateBuildingPartSet = function()
+    local ids = {}
+    return {Add = function(_, id) table.insert(ids, id) end, Count = function() return #ids end, _ids = ids}
+  end
+  SEH.NonYielding_AddSelectionToDestroyIntoCompositeObject = function(h, _, ps) table.insert(tGoneIDs, ps._ids[1]); tHier.gone = h end
+  local fnBp = hierarchyMT.AddBlueprintToCompositeObject
+  hierarchyMT.AddBlueprintToCompositeObject = function(h) tHier.new = h end
+  local tDel = {h = 702, x = 70000, y = 100, z = 70000, r = 250, mv = 9, ex = 200, ey = 200, ez = 200, m = 1}
+  BuildSync.OnPacket({nType = 0x21, nSender = 1, tData = tDel})
+  for _ = 1, 10 do BuildSync.Update(0.1, true) end
+  assert(#tGoneIDs == 0, "BLD-24: the old building was removed before the new one came")
+  BuildSync.OnPacket({nType = 0x20, nSender = 1, sFile = "/run/PZ2Coop/rx_3.bin", tData = {x = 70100, y = 100, z = 70000, ex = 400, ez = 200, mv = 9}})
+  for _ = 1, 10 do BuildSync.Update(0.1, true) end
+  assert(#tGoneIDs == 1 and tGoneIDs[1] == 702 and tHier.gone ~= nil and tHier.gone == tHier.new,
+    "BLD-24: old building not replaced in the same change, removed " .. #tGoneIDs)
+  -- The new version never comes: the old one still goes.
+  BuildSync.OnPacket({nType = 0x21, nSender = 1, tData = {h = 702, x = 70000, y = 100, z = 70000, r = 250, mv = 10, ex = 200, ey = 200, ez = 200, m = 1}})
+  for _ = 1, 120 do BuildSync.Update(0.1, true) end
+  assert(#tGoneIDs == 2, "BLD-24: a delete whose place never came was lost")
+  sg.CalculateBuildingGroupAABB, sg.GetGroupMembers, sg.TryGetBuildingGroupForPart, sc.CreateBuildingPartSet = fnBox, fnMembers, fnTry, fnSet
+  SEH.NonYielding_AddSelectionToDestroyIntoCompositeObject, hierarchyMT.AddBlueprintToCompositeObject = fnAdd, fnBp
+  parts[951] = nil
+end
 -- BLD-09b: Existing group scaled in place (even with small AABB delta <= 15 cm) must NOT be misclassified as pure gmove!
 local origCalcAABB = tWorldAPIs.scenery_group.CalculateBuildingGroupAABB
 local origTryGroup = tWorldAPIs.scenery_group.TryGetBuildingGroupForPart

@@ -1406,6 +1406,7 @@ local Emit = function(_sWhat, _obj, _tKey, _bSending, _nMv, _tBatch)
 end
 
 local Job_ApplyPlace, Job_ApplyDelete, QueueRemote -- defined below; used by the landing-offset correction
+local FindNear -- defined below (remote deletes); also finds the part just placed for its texture edit
 local IsRetry -- the running remote job failed before
 local IsAlreadyThere
 
@@ -2081,7 +2082,43 @@ Guard.WaitBlueprintReady = function(_hierarchy, _sLabel)
   return true
 end
 
-Job_ApplyPlace = function(_sFile, _tData)
+-- Sets a building group into a destroy composite of this change list. Vanilla building delete
+-- (components.ui.selectandeditcomponent.lua:268-282, DeleteModularScenery): Yielding_DestroyCompositeContents sets the
+-- refund position (SetCashPos from the OBB) and destroys the emptied group itself. The hand-made teardown it replaces
+-- (copied from a blueprint-swap debug path) set no cash position: the refund message carried a garbage vPos.
+Guard.DestroyGroupIn = function(_hierarchy, _nGroupID)
+  local tWorldAPIs = api.world.GetWorldAPIs()
+  local sc = tWorldAPIs.scenery
+  if sc == nil or sc.CreateBuildingPartSet == nil then
+    return false
+  end
+  local partSet = sc:CreateBuildingPartSet()
+  local bAddOk = pcall(partSet.Add, partSet, _nGroupID)
+  if not bAddOk or partSet:Count() == 0 then
+    return false
+  end
+  local composite = _hierarchy:CreateCompositeObject({})
+  SceneryEditHelper.NonYielding_AddSelectionToDestroyIntoCompositeObject(_hierarchy, composite, partSet)
+  SceneryEditHelper.Yielding_DestroyCompositeContents(tWorldAPIs, _hierarchy, composite)
+  return true
+end
+
+Guard.ForgetGroup = function(_nGroupID, _tData)
+  NoteGone(_tData)
+  s.tKnown[_nGroupID] = nil
+  s.tSeen[_nGroupID] = nil
+  s.tLive[_nGroupID] = nil
+  s.tNetKey[_nGroupID] = nil
+end
+
+-- BLD-24: a changed building (each wall added to a group) comes as a delete and a place with the same mv. Applied one
+-- after the other the building vanished and was loaded again (flicker). _tOld: that delete; the old group goes in the
+-- same commit as the new one comes.
+Job_ApplyPlace = function(_sFile, _tData, _tOld)
+  local nOld = _tOld ~= nil and FindNear(_tOld) or nil
+  if nOld ~= nil then
+    NoteRemote(_tOld.x, _tOld.y, _tOld.z, "delete")
+  end
   if IsNum(_tData.dlc) and _tData.dlc ~= 0 and not Guard.IsDLCMaskOwned(_tData.dlc) then
     Guard.LogSkippedDLC("group:dlc:" .. tostring(_tData.dlc))
     return
@@ -2123,6 +2160,9 @@ Job_ApplyPlace = function(_sFile, _tData)
         end
       end)
     end
+    if nOld ~= nil and not Guard.DestroyGroupIn(hierarchy, nOld) then
+      return false
+    end
     -- tNet: a corrected re-place keeps the original target as the position the partner knows it by.
     s.tPendingNetKey = _tData.tNet or {x = _tData.x, y = _tData.y, z = _tData.z, sFile = _sFile}
     Breadcrumb("preview, drift check, commit")
@@ -2136,7 +2176,15 @@ Job_ApplyPlace = function(_sFile, _tData)
     ClearTerrainPreview()
   end
   if bSkippedDLC then
+    if nOld ~= nil then
+      Job_ApplyDelete(_tOld, true) -- the new version cannot be shown here; the old one is gone all the same
+    end
     return
+  end
+  if bCommitted and nOld ~= nil then
+    Guard.ForgetGroup(nOld, _tOld)
+    Count("applied group delete")
+    Bridge.Log("build sync: group " .. tostring(nOld) .. " replaced in one change")
   end
   if bCommitted == nil or (bCommitted and bViaEditor) then
     return -- retry later, or the editor route already counted and logged it
@@ -2679,7 +2727,6 @@ end
 
 -- A part is re-created by name, as the asset showroom spawns scenery
 -- (managers.assetsshowroomdebugmanager.lua: Yielding_CreateNewPart_Scenery + SetTransform).
-local FindNear -- defined below (remote deletes); also finds the part just placed for its texture edit
 local Job_ApplyPlacePart = function(_tData)
   if not IsPlaceablePart(_tData.n, _tData.dlc) then
     return
@@ -3031,23 +3078,7 @@ Job_ApplyDelete = function(_tData, _bMayMiss)
   end
   Breadcrumb("delete " .. Label(obj, KeyOf(obj)))
   local bDeleted, bViaEditor = Yielding_ApplyChange("group delete", _tData, function(hierarchy)
-    -- Vanilla building delete (components.ui.selectandeditcomponent.lua:268-282, DeleteModularScenery): the group's
-    -- part set into a destroy composite, then Yielding_DestroyCompositeContents, which sets the refund position
-    -- (SetCashPos from the OBB) and destroys the emptied group itself. The hand-made teardown it replaces (copied
-    -- from a blueprint-swap debug path) set no cash position: the refund message carried a garbage vPos.
-    local sc = tWorldAPIs.scenery
-    if sc == nil or sc.CreateBuildingPartSet == nil then
-      return false
-    end
-    local partSet = sc:CreateBuildingPartSet()
-    local bAddOk = pcall(partSet.Add, partSet, obj)
-    if not bAddOk or partSet:Count() == 0 then
-      return false
-    end
-    local composite = hierarchy:CreateCompositeObject({})
-    SceneryEditHelper.NonYielding_AddSelectionToDestroyIntoCompositeObject(hierarchy, composite, partSet)
-    SceneryEditHelper.Yielding_DestroyCompositeContents(tWorldAPIs, hierarchy, composite)
-    return true
+    return Guard.DestroyGroupIn(hierarchy, obj)
   end)
   if bDeleted == nil then
     return
@@ -3055,11 +3086,7 @@ Job_ApplyDelete = function(_tData, _bMayMiss)
     s.tFail = {sWhy = "removal"}
     return
   end
-  NoteGone(_tData)
-  s.tKnown[obj] = nil
-  s.tSeen[obj] = nil
-  s.tLive[obj] = nil
-  s.tNetKey[obj] = nil
+  Guard.ForgetGroup(obj, _tData)
   if bViaEditor then
     return -- the editor route already counted and logged it
   end
@@ -3811,9 +3838,16 @@ BuildSync.OnPacket = function(_tMsg)
     local fnMine = ClaimFile(sFile)
     local tArea = PlaceArea(tData)
     NoteRemoteEdit(tArea, tData.x, tData.y, tData.z, nil, bFromPeer)
+    local tHeld = s.tSwap[_tMsg.nSender or 0]
+    local tOld = tHeld ~= nil and tData.mv ~= nil and tHeld[tData.mv] or nil
+    if tOld ~= nil then
+      tHeld[tData.mv] = nil
+      tArea = UnionArea(tArea, tOld.tArea)
+    end
     QueueRemote(function()
-      if fnMine() and not IsAlreadyThere(_tMsg, tData) then
-        Job_ApplyPlace(sFile, tData)
+      -- With the old group still here, a group "already there" is that one.
+      if fnMine() and (tOld ~= nil and FindNear(tOld.tData) ~= nil or not IsAlreadyThere(_tMsg, tData)) then
+        Job_ApplyPlace(sFile, tData, tOld ~= nil and tOld.tData or nil)
       end
     end, true, true, tArea)
     return true
@@ -3837,6 +3871,13 @@ BuildSync.OnPacket = function(_tMsg)
     local bReplay = _tMsg.bReplay == true
     local tArea = DeleteArea(tData)
     NoteRemoteEdit(tArea, tData.x, tData.y, tData.z, tData.k == "p" and tData.n or nil, bFromPeer)
+    if tData.k ~= "p" and IsNum(tData.mv) then
+      -- BLD-24: its new version follows with the same mv; Guard.StepSwaps deletes it if that never comes.
+      local nFrom = _tMsg.nSender or 0
+      s.tSwap[nFrom] = s.tSwap[nFrom] or {}
+      s.tSwap[nFrom][tData.mv] = {tData = tData, tArea = tArea, bReplay = bReplay, nAt = s.nClock}
+      return true
+    end
     QueueRemote(function() Job_ApplyDelete(tData, bReplay) end, false, true, tArea, false, tData.k == "p")
     local tQueued = s.tJobs[#s.tJobs]
     if tQueued ~= nil and tData.k == "p" then
@@ -3928,6 +3969,7 @@ end
 BuildSync.ResetTransient = function()
   local nDropped = #s.tJobs
   s.tJobs = {}
+  s.tSwap = {}
   s.tRecentRemote = {}
   s.tUndo = {}
   s.tRedo = {}
@@ -4453,6 +4495,17 @@ local LogPerf = function(_nDt)
 end
 
 -- _bSending: this client is in a session (hosting or joined); detections are logged either way.
+Guard.StepSwaps = function()
+  for _, tHeld in pairs(s.tSwap) do
+    for nMv, t in pairs(tHeld) do
+      if s.nClock - t.nAt > 10.0 then
+        tHeld[nMv] = nil
+        QueueRemote(function() Job_ApplyDelete(t.tData, t.bReplay) end, false, true, t.tArea)
+      end
+    end
+  end
+end
+
 BuildSync.Update = function(_nDeltaTime, _bSending)
   if s.rawUndo == nil then
     return
@@ -4460,6 +4513,7 @@ BuildSync.Update = function(_nDeltaTime, _bSending)
   s.nClock = s.nClock + _nDeltaTime
   s.bSending = _bSending == true
   LogPerf(_nDeltaTime)
+  Guard.StepSwaps()
   for i = #s.tRecentRemote, 1, -1 do
     if s.nClock - s.tRecentRemote[i].nTime > c_nEchoWindow then
       table.remove(s.tRecentRemote, i)

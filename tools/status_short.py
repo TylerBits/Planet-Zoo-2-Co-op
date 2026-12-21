@@ -27,7 +27,7 @@ SHORT = [
     ('Fences & habitat walls', 'Live 2-PC / Partial', 'o', 'Habitat sync & BLD-16 Null barriers verified 2-PC (v0.6.3); vehicles collide with path fences 2-PC'),
     ('Premade game-DB blueprints sent whole — incl. rotated habitats, aviaries & unifor...', 'Live 2-PC', 'w', 'BLD-10/BLD-11 verified 2-PC; BLD-09 scale & BLD-13 DLC guard pending 2-PC'),
     ('Recent building speed & fidelity upgrades', 'Live Solo', 'b', 'PERF-02 (64/20 KB wire, 256-part commit) solo-verified; needs 2-PC'),
-    ('Per-player Undo / Redo (Ctrl+Z/Ctrl+Y) — groups, loose parts, paths, scenery-set...', 'Live 2-PC / Partial', 'o', 'Undo works 2-PC (some lag; Guest lake undo OK); open bugs: path gaps (BLD-17)'),
+    ('Per-player Undo / Redo (Ctrl+Z/Ctrl+Y) — groups, loose parts, paths, scenery-set...', 'Live 2-PC / Partial', 'o', 'Undo works 2-PC (some lag; Guest lake undo OK); BLD-24 a changed building is swapped in one step instead of deleted and loaded again, offline only, needs 2-PC'),
     ('Live partner build-intent ghost ring & [Tool] label', 'Offline Only', 's', 'Coded & unit-tested; NOT verified in game'),
     ('Dynamic physics / enrichment object sync (IMP-01)', 'Live Solo / Partial', 'o', 'physics_sync solo PASS; PHY-02 Guest toy hits reach the Host again (the avatar code swallowed the claim), offline two-peer test, needs 2-PC'),
     ('Host cash ledger overwrite', 'Live Solo', 'b', 'Verified live ($8 float32 steps at $100M); guest compares in integer cents (SYNC-04, 3c2f2c8); needs 2-PC purchase check'),
