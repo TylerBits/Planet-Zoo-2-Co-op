@@ -1587,6 +1587,36 @@ local BoundaryNear = function(_x, _y, _z, _nR)
   return n
 end
 
+-- The same hits by kind, as text: shapes per kind, distinct objects in brackets.
+local BoundaryKinds = function(_x, _y, _z, _nR)
+  local Vector3 = require("Vector3")
+  local tW = api.world.GetWorldAPIs()
+  local c_tKinds = {"panel", "post", "prop", "pillar", "roof", "other"}
+  local tN, tD, tSeen = {}, {}, {}
+  for _, e in ipairs(tW.spatial:SphereQuery(Vector3:new(_x, _y, _z), _nR, tW.spatial.Flag_HabitatBoundary or 0, 0, 8000) or {}) do
+    local nKind, nOwner = 6, e
+    local bUp, nUp = pcall(function() return tW.transform:GetParent(e) end)
+    for _, nTry in ipairs({bUp and nUp or e, e}) do
+      local t = table.pack(pcall(function() return tW.habitatboundary:GetBoundaryObjectFromEntity(nTry) end))
+      if t[1] and t[2] and nKind == 6 then
+        for i = 1, 5 do
+          if t[i + 2] ~= nil and nKind == 6 then nKind, nOwner = i, nTry end
+        end
+      end
+    end
+    tN[nKind] = (tN[nKind] or 0) + 1
+    if not tSeen[nOwner] then
+      tSeen[nOwner] = true
+      tD[nKind] = (tD[nKind] or 0) + 1
+    end
+  end
+  local tText = {}
+  for i, sKind in ipairs(c_tKinds) do
+    if tN[i] ~= nil then table.insert(tText, sKind .. "=" .. tN[i] .. "(" .. tD[i] .. ")") end
+  end
+  return table.concat(tText, " ")
+end
+
 -- The premade's scenery on the player's side and on the friend's (+c_nMirrorDxM) side.
 local PremadeSides = function(_c)
   local x, y, z = _c.tAt.x / 100, _c.tAt.y / 100, _c.tAt.z / 100
@@ -1629,14 +1659,43 @@ local StepPremadeUndo = function(_c)
   local nGroundM = GridMaxDelta(_c.tGroundM0, GroundGrid(x + c_nMirrorDxM, z))
   local bPass = _c.nWalls0 > 0 and _c.nWallsM0 > 0 and bGone and nGround <= c_nPremadeUndoGroundCm and
     nGroundM <= c_nPremadeUndoGroundCm and _c.sUndoErr == nil
-  FinishMPCase(bPass, _c.sPlaceDetail .. string.format(
+  local sDetail = _c.sPlaceDetail .. string.format(
     " | undo: parts=%d copy=%d walls=%d->%d wallsCopy=%d->%d groundPlacedCm=%d groundCm=%d groundCopyCm=%d tol=%d t=%.1fs%s",
     #tOrig, #tCopy, _c.nWalls0, nWalls, _c.nWallsM0, nWallsM, _c.nGroundPlaced or -1, nGround, nGroundM,
     c_nPremadeUndoGroundCm, _c.nT,
-    _c.sUndoErr and (" err=" .. _c.sUndoErr) or ""))
+    _c.sUndoErr and (" err=" .. _c.sUndoErr) or "")
+  if not bPass then
+    FinishMPCase(false, sDetail)
+    return
+  end
+  _c.sPlaceDetail, _c.sPhase = sDetail, "rot_redo"
+  ResetCaseClock(_c)
+  local bOk, sErr = RequestUndoRedo(false)
+  if not bOk then
+    _c.sRedoErr = tostring(sErr)
+  end
+end
+
+-- BLD-23: Ctrl+Y after that brings all of it back on both sides: every scenery part and every wall.
+local StepPremadeRedo = function(_c)
+  local BuildSync = require("PZ2Coop.BuildSync")
+  local x, y, z = _c.tAt.x / 100, _c.tAt.y / 100, _c.tAt.z / 100
+  local tOrig, tCopy = PremadeSides(_c)
+  local nWalls, nWallsM = BoundaryNear(x, y, z, c_nPremadeWallR), BoundaryNear(x + c_nMirrorDxM, y, z, c_nPremadeWallR)
+  local bBack = #tOrig == _c.nParts0 and #tCopy == _c.nParts0 and nWalls == _c.nWalls0 and nWallsM == _c.nWallsM0
+  if not (bBack and _c.nT >= 8.0 and BuildSync.IsIdle()) and _c.nT < c_nPremadeUndoWait then
+    return
+  end
+  FinishMPCase(bBack and _c.sRedoErr == nil, _c.sPlaceDetail .. string.format(
+    " | redo: parts=%d copy=%d (of %d) walls=%d/%d wallsCopy=%d/%d {%s} was {%s} t=%.1fs%s", #tOrig, #tCopy,
+    _c.nParts0, nWalls, _c.nWalls0, nWallsM, _c.nWallsM0, BoundaryKinds(x, y, z, c_nPremadeWallR), _c.sKinds0, _c.nT, _c.sRedoErr and (" err=" .. _c.sRedoErr) or ""))
 end
 
 local StepRotatedCase = function(_c)
+  if _c.sPhase == "rot_redo" then
+    StepPremadeRedo(_c)
+    return
+  end
   if _c.sPhase == "rot_undo" then
     StepPremadeUndo(_c)
     return
@@ -1712,8 +1771,9 @@ local StepRotatedCase = function(_c)
       c_nRotTolCm, _c.nT, nWorstSc > 0.03 and sWorstPair or "")
   if _c.tCase.bUndo and _c.tCase.bPremade and bPlacePass then
     local x, y, z = _c.tAt.x / 100, _c.tAt.y / 100, _c.tAt.z / 100
-    _c.sPlaceDetail = sPlaceDetail
+    _c.sPlaceDetail, _c.nParts0 = sPlaceDetail, #tOrig
     _c.nWalls0 = BoundaryNear(x, y, z, c_nPremadeWallR)
+    _c.sKinds0 = BoundaryKinds(x, y, z, c_nPremadeWallR)
     _c.nWallsM0 = BoundaryNear(x + c_nMirrorDxM, y, z, c_nPremadeWallR)
     _c.nGroundPlaced = GridMaxDelta(_c.tGround0, GroundGrid(x, z))
     _c.sPhase = "rot_undo"
@@ -2107,8 +2167,10 @@ local StepMPCase = function()
   local c = mp.case
   c.nT = s.nStageTime - c.nT0
   if c.sPhase == "open" then
-    if c.nT < 1.5 then
-      return -- let the tool finish opening
+    -- Let the tool finish opening. A case run alone (--case) also waits out RegionSync's 5 s after load, in which the
+    -- zoo's own fences are reported and ignored.
+    if c.nT < (s.sCase ~= nil and 7.0 or 1.5) then
+      return
     end
     local tCase = c.tCase
     local SetRouteFlags = function()

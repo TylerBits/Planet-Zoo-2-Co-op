@@ -173,6 +173,7 @@ Loose-part & group-move extensions (`0x20`/`0x21`, `pz2coop.buildsync.lua`):
   inside the grown area: the receiver replaces all of its own chunks inside the area) (0 = area emptied), `cx,cy,cz` = centre of their AABB (cm),
   `by0` = bottom of their pieces (cm), `wp = 1` = place the blueprint where it was saved (it keeps the sender's
   world position; receivers without `wp` re-target it to `cx,cy,cz`), attachment = blueprint holding those chunks;
+- fence as a blueprint (whole habitats): `n`, `cx,cy,cz`, `by0`, `wp = 1` as for path;
 - fence: `posts`, `panels` = every connected fence touching the area as `GetAllData()` tables
   `{f = plain fields, v = {name = [x,y,z] metres}, r = {name = post index}}`, local IDs stripped.
 The receiver removes its own paths / fences in the area and places / rebuilds the sent content

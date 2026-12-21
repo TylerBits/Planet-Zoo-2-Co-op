@@ -353,6 +353,13 @@ assert(count("RemoveRoof") == 1 and lastCall("RemoveRoof").args[1] == 5 and has(
 assert(count("DeleteMultiSelection") == 1 and count("LoadBlueprintFromFile") == 1 and count("CommitPreview") == 2,
   "fence apply incomplete:\n" .. dump())
 assert(count("AddControlPost") == 0 and count("AddPanel") == 0, "fences must not be built by hand")
+assert(math.abs(lastCall("SetTransform").args[1]:GetX() - 61.2) < 1e-9, "fence not kept at its saved x = 11.2 + 50 (BLD-23)")
+-- a packet without wp (older sender) is still placed at its cx
+fp.d.wp = nil
+queryResult[FLAG_FENCE] = {31, 41, 42}
+RegionSync.OnPacket({nType = 0x22, sFile = "/run/PZ2Coop/" .. fp.f, tData = fp.d})
+tick(30)
+queryResult[FLAG_FENCE] = {31}
 assert(math.abs(lastCall("SetTransform").args[1]:GetX() - 57.1) < 1e-9, "fence blueprint not placed at x = 7.1 + 50")
 -- 5) open fence (no habitat record): pieces sent with vanilla new-piece fields, rebuilt via prepared fence change list
 --    with LakesInLimbo + unshifted unit direction vectors (regression test for 2026-11-12 hang!)
@@ -790,6 +797,11 @@ local tU19 = fencePackets(nPkU19)
 local nPkR19 = #packets
 assert(BuildSync.HandleUndoRedo(false) == true, "BLD-19: redo not handled")
 tick(25)
+do
+  -- BLD-23: re-targeted by the centre of its box, an uneven aviary came back 1.1 m beside its place (live).
+  local tKeep = fencePackets(nPkR19)
+  assert(#tKeep == 1 and tKeep[1].d.wp == 1, "BLD-23: habitat fence must ask to keep the saved position")
+end
 local tR19 = fencePackets(nPkR19)
 assert(#tU19 == 1 and #tR19 == 1 and tR19[1].d.n == 1 and tR19[1].f ~= nil and
   (tU19[1].d.n == 0 or tU19[1].f ~= tR19[1].f),

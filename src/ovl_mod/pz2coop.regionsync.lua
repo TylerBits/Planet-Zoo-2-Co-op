@@ -1575,6 +1575,9 @@ Job_SendFence = function(_r, _nTry, _b, _bRepair, _bPremade)
     local c = Centre(tBox)
     tData.cx, tData.cy, tData.cz = c.x, c.y, c.z
     tData.by0 = Cm(tBox.y0)
+    -- BLD-23: re-targeting puts the centre of the blueprint's outer box (net roof included) on the centre of the walls:
+    -- an uneven aviary landed 1.1 m beside its place.
+    tData.wp = 1
   elseif nPieces > 0 then
     return SendFencePieces(_r, tPosts, tPanels, nil, _b, _bRepair, _bPremade)
   end
