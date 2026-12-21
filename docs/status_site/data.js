@@ -890,7 +890,7 @@ window.STATUS={
      "backlog": false,
      "jobs": [
       "Fix: you snap back and forth on benches",
-      "Fix: your friend sitting down snaps back and forth on your screen"
+      "Check on two PCs that a friend sitting down moves smoothly on your screen (fix is in)"
      ]
     },
     {

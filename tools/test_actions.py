@@ -302,6 +302,27 @@ for _, c in ipairs(calls) do if c.name == "Spawn" and c.args[1] == "mch_balloonp
 assert(bPopped, "balloon pop VFX not spawned")
 Actions.SetPropsEnabled(false)
 
+-- AVA-07: a friend glides from where they stand into the seat over the sit clip, as on their own screen. They used to be
+-- put on the seat at once, with the clip (which starts standing) played there: seen as rubberbanding.
+do
+  local savedPose = Presence.GetFriendPose
+  Presence.GetFriendPose = function() return {x = 9.55, y = 0, z = 10.8, yaw = math.pi} end
+  Actions.OnPacket({nType = 0x12, tData = {k = "action", op = "sit", id = "bench", x = 955, y = 0, z = 1000, yaw = 0}})
+  local tSeat = rawget(_G, "__PZ2CoopActionsState").tFriends[0].tSeat
+  assert(math.abs(tSeat.z - 10.8) < 1e-6 and tSeat.seatZ == 10, "AVA-07: friend jumped to the seat at once, z=" .. tSeat.z)
+  local nLast = tSeat.z
+  for _ = 1, 24 do
+    Actions.Update(0.1, true)
+    assert(tSeat.z <= nLast + 1e-9 and nLast - tSeat.z < 0.25, "AVA-07: friend's sit is not one smooth glide")
+    nLast = tSeat.z
+  end
+  assert(tSeat.phase == "seated" and math.abs(tSeat.z - 10) < 1e-6 and math.abs(tSeat.yaw) < 1e-6, "AVA-07: friend not on the seat")
+  -- A late joiner is told of a seat already taken: no glide.
+  Actions.OnPacket({nType = 0x12, tData = {k = "action", op = "sit", id = "bench", x = 955, y = 0, z = 1000, yaw = 0, immediate = true}})
+  assert(rawget(_G, "__PZ2CoopActionsState").tFriends[0].tSeat.z == 10, "AVA-07: an immediate sit must start on the seat")
+  Presence.GetFriendPose = savedPose
+end
+
 -- 4) 2-seat bench + full 4-phase NPC sitting (walk-up -> $SitBenchIn -> $SitBenchIdle -> $SitBenchOut -> stand):
 --    Friend takes slot 0 -> plays $SitBenchIn first, then settles into $SitBenchIdle.
 Actions.OnPacket({nType = 0x12, tData = {k = "action", op = "sit", id = "bench", x = 955, y = 0, z = 1000, yaw = 0}})
