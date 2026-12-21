@@ -505,6 +505,15 @@ window.STATUS={
      ]
     },
     {
+     "feature": "Redo of a ready-made habitat",
+     "level": 2,
+     "solo": true,
+     "backlog": false,
+     "jobs": [
+      "Check on two PCs that redo brings back three habitats with their walls and water in the right place (fix is in)"
+     ]
+    },
+    {
      "feature": "Redo for paths",
      "level": 3,
      "solo": false,
