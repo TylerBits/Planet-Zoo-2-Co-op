@@ -141,7 +141,16 @@ def test_flaky_means_same_build_mixed() -> None:
         # Newest full run failed on a new build: failing, not flaky.
         run("players", True, "d1")
         run("players", False, "d2")
+        # A renamed plan whose newest run the autotest refused is dropped, not reported as failing.
+        run("visitor_sync", True, "f1")
+        run("visitor_sync", False, "f2", signatures=[("lua: AUTOTEST_CHECK plan_load FAIL | unknown plan: visitor_sync", 1, 5)])
+        # A plan renamed in the autotest's alias table is dropped too, even if it never ran after the rename.
+        run("old_plan", False, "g1")
+        lua = tmp / "src" / "ovl_mod" / "pz2coop.autotest.lua"
+        lua.parent.mkdir(parents=True)
+        lua.write_text('local tAliases = {old_plan = "new_plan", other = "x"}\n', encoding="utf-8")
         plans = {p["plan"]: p for p in al.analyze(tmp)["plans"]}
+        assert "visitor_sync" not in plans and "old_plan" not in plans, sorted(plans)
         assert not plans["avatar_ui"]["flaky"] and not plans["avatar_ui"]["failing"], plans["avatar_ui"]
         assert plans["avatar_ui"]["full_runs"] == 6 and plans["avatar_ui"]["pass_rate"] == 50.0, plans["avatar_ui"]
         assert plans["build_water"]["flaky"] and not plans["build_water"]["failing"], plans["build_water"]

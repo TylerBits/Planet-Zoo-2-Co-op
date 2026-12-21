@@ -1780,8 +1780,24 @@ def verdict(fn, known):
     return ("no longer fails: move it from KNOWN_FAILURES to CASES", "") if known else (None, "ok")
 
 
+def shard_cases(k: int, n: int) -> list:
+    """Shard k of n (0-based) for parallel runs: shard 0 is the 36-pair case_conflict_pairs alone (~65 s, about a
+    third of the suite), the other shards split the rest round-robin. Together they run every case exactly once."""
+    heavy = [case_conflict_pairs]
+    if n < 2:
+        return CASES + KNOWN_FAILURES
+    if k == 0:
+        return heavy
+    rest = [fn for fn in CASES + KNOWN_FAILURES if fn not in heavy]
+    return rest[k - 1::n - 1]
+
+
 def main() -> int:
     only = [a for a in sys.argv[1:] if not a.startswith("-")]
+    shard = next((a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--shard=")), None)
+    if shard:
+        k, n = (int(x) for x in shard.split("/"))
+        only = [fn.__name__ for fn in shard_cases(k, n)]
     failed = 0
     for fn in CASES + KNOWN_FAILURES:
         if only and fn.__name__ not in only:
@@ -1794,6 +1810,9 @@ def main() -> int:
             print(f"{fn.__name__}: {note}")
     if failed:
         return 1
+    if shard:
+        print(f"ok: four-peer E2E shard {shard} ({len(only)} cases)")
+        return 0
     if only:
         print("ok: " + " ".join(only))
         return 0
