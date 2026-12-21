@@ -12,7 +12,7 @@ SHORT = [
     ('Baseline save transfer & load on join', 'Live 2-PC / Offline', 'w', 'Save fence passes solo (join_hold); save_fail recovery offline only, needs 2-PC'),
     ('Join step progress, 0x01 mode/version mismatch, Host Resync Zoo & Guest Resync zoo', 'Live 2-PC / Solo', 'w', 'UI-02, Guest resync (ANI-02) verified 2-PC'),
     ('Overhead camera Jump to Friend / Walk Beside', 'Live 2-PC', 'w', 'Jump to Friend, Walk-Beside, and Hold R (AVA-06) verified 2-PC'),
-    ('Esc Co-op menu & Join HUD', 'Live 2-PC', 'w', 'IMP-06 layout & UI-01 solo-verified, pending 2-PC; UI-04 re-invite fix (d671a39, after v0.6.3) offline only; v0.6.3 release failed after a kick'),
+    ('Esc Co-op menu & Join HUD', 'Live 2-PC', 'w', 'IMP-06 layout & UI-01 solo-verified, pending 2-PC; UI-04 re-invite fix (after v0.6.3), kick and ban now tested offline, pending 2-PC'),
     ('Streamer mode (hide/show room code) & persistent coop_prefs.txt', 'Live Solo', 'b', 'AVA-04/AVA-05 solo-verified (needs 2-PC); FEAT-01 step height fixed Live Solo (step_height_climbs_ledge), needs 2-PC'),
     ('Roles (Builder / Guest), Steam-friend auto-Builder, Kick / Ban / Unban', 'Live 2-PC', 'w', 'Roles, Ban/Unban & NET-04 verified 2-PC; maxBuilders handoff offline only'),
     ('Controller / Steam Deck menu focus support', 'Live Solo / Offline', 'b', 'Gamepad focus works; auto-scroll (scrollFocusedIntoView) offline only, needs eye-check'),

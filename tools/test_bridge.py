@@ -130,6 +130,15 @@ pump({sKind = "event", tData = {event = "invited", id = "8"}}, {sKind = "event",
 pump({sKind = "event", tData = {event = "players", self = 0, list = {{slot = 0, role = "host", id = "9", name = "H"},
   {slot = 1, role = "viewer", id = "8", name = "B"}}}})
 assert(Bridge.GetSession().tInvited["8"] == nil and Bridge.GetSession().tInvited["6"] == true, "used invite not cleared")
+-- UI-04: a kick (or ban) does not bring the used invite back, so the Invite button is there again.
+for _, sReason in ipairs({"kicked", "banned"}) do
+  pump({sKind = "event", tData = {event = "peer_disconnected", slot = 1, id = "8", connected = false, reason = sReason}},
+    {sKind = "event", tData = {event = "players", self = 0, list = {{slot = 0, role = "host", id = "9", name = "H"}}}})
+  assert(Bridge.GetSession().tInvited["8"] == nil, "UI-04: still shown as invited after being " .. sReason)
+  pump({sKind = "event", tData = {event = "peer_connected", slot = 1, id = "8"}},
+    {sKind = "event", tData = {event = "players", self = 0, list = {{slot = 0, role = "host", id = "9", name = "H"},
+      {slot = 1, role = "viewer", id = "8", name = "B"}}}})
+end
 local function list(sRole)
   return packet(4, {self = 1, list = {{slot = 0, role = "host", id = "9", name = "H"}, {slot = 1, role = sRole, id = "8", name = "B"}}})
 end
