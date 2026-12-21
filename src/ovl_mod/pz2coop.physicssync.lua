@@ -529,6 +529,21 @@ local PusherNear = function(_tWorld, _nEnt)
   return (x - v:GetX()) ^ 2 + (y - v:GetY()) ^ 2 + (z - v:GetZ()) ^ 2 < c_nPusherClearM * c_nPusherClearM
 end
 
+-- PHY-03: in all five guest crashes at PlanetZoo2.exe+0x13A77A5E (reports #16, #17, #19, #22, #23) the last toy event
+-- is a re-seat, in four of them the load of the new body. Caps, holds and waiting for animals near the toy did not stop
+-- it. So a guest swaps no toy body while the zoo has any habitat animal (or the list call fails): the toy is still drawn
+-- at the host's pose by the overlay.
+-- shortcut: the toy's collision can stay up to c_nReseatM or more away from where it is drawn until it is moved again;
+-- upgrade when a way to move a Havok body without a new entity is found.
+local ZooHasAnimals = function(_tWorld)
+  local dh = _tWorld ~= nil and _tWorld.animalsDataHelpers or nil
+  if dh == nil then
+    return false
+  end
+  local bList, tIds = pcall(dh.GetAllAnimalEntities, dh, dh.AnimalListType_Habitat)
+  return not bList or type(tIds) ~= "table" or next(tIds) ~= nil
+end
+
 -- Checks whether any habitat animal is within c_nAnimalClearM of an enrichment toy (cached 0.5 s).
 -- Destroying a toy entity while an animal AI/physics job holds it risks a native crash in populated Career zoos (CAR-01).
 local AnimalNear = function(_tWorld, _nEnt)
@@ -1114,9 +1129,8 @@ local GuestUpdate = function(_nDt, _tWorld)
             (m.nReseatN or 0) < c_nReseatMaxN and s.nClock - (m.nReseatStartAt or -999) >= c_nReseatStartGap and
             s.nClock - (m.nReseatAt or -10) >= c_nReseatGap and s.nClock - m.nLastClaimAt >= c_nReseatGap + c_nReseatSettle and
             (sx - m.tTo[1]) ^ 2 + (sy - m.tTo[2]) ^ 2 + (sz - m.tTo[3]) ^ 2 > c_nReseatM * c_nReseatM then
-            -- PHY-03 (report #15): the guest crashed right after a second solid body was loaded over a feeder an animal was
-            -- using. It stays single until the animal left; checked again after c_nReseatGap.
-            if AnimalNear(_tWorld, m.nEnt) then
+            -- Checked again after c_nReseatGap.
+            if ZooHasAnimals(_tWorld) then
               m.nReseatAt = s.nClock
             else
               StartReseat(nHandle, m, m.tTo, math.sqrt((sx - m.tTo[1]) ^ 2 + (sy - m.tTo[2]) ^ 2 + (sz - m.tTo[3]) ^ 2))

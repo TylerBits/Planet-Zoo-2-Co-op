@@ -560,10 +560,16 @@ def test_no_reseat_while_animal_uses_toy():
     for _ in range(60):
         G.Update(0.1)
         assert m.tReseat is None and not m.bReseated, "second body loaded while an animal uses the toy"
-    g_lua.execute("entities[7000].x = 40.0")
+    # Reports #16-#23: animals further off crashed too. Any animal in the zoo means no body swap at all.
+    g_lua.execute("entities[7000].x = 400.0")
+    for _ in range(900):
+        G.Update(0.1)
+        assert m.tReseat is None and not m.bReseated, "toy body swapped in a zoo that has animals"
+    assert not to_list(g_lua.globals().destroyed), "toy body destroyed in a zoo that has animals"
+    g_lua.execute("api.world.GetWorldAPIs().animalsDataHelpers.GetAllAnimalEntities = function() return {} end")
     for _ in range(30):
         G.Update(0.1)
-    assert m.tReseat is not None or m.bReseated, "toy never re-seated after the animal left"
+    assert m.tReseat is not None or m.bReseated, "toy never re-seated in a zoo without animals"
     print("[test_physicssync] no re-seat at an animal PASS")
 
 
