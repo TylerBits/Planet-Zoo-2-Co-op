@@ -840,9 +840,9 @@ window.STATUS={
      "solo": false,
      "backlog": false,
      "jobs": [
-      "Fix: the car jumps away when the host gets out",
+      "Check on two PCs that the car stays when the host gets out (likely the same fix)",
       "Fix: a passenger getting out of a friend's car can glitch",
-      "Fix: switching to the driver seat sends the car back to its station"
+      "Check on two PCs that switching to the driver seat keeps the car where it is (fix is in)"
      ]
     },
     {
