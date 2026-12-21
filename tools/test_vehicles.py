@@ -114,7 +114,8 @@ refreshTransforms()
 local promptData = {
   Empty = {
     WalkingCamera = {tMouse = {}, tGamepad = {}},
-    DriveVehicle = {tMouse = {{sLogicalControl = "Vehicle_ExitVehicle"}}, tGamepad = {{sLogicalControl = "Vehicle_ExitVehicle"}}},
+    DriveVehicle = {tMouse = {{sLogicalControl = "Car_Forward_Button"}, {sLogicalControl = "Car_TurnLeft_Button"},
+      {sLogicalControl = "Car_Handbrake"}, {sLogicalControl = "Vehicle_Respawn"}, {sLogicalControl = "Vehicle_ExitVehicle"}}, tGamepad = {{sLogicalControl = "Vehicle_ExitVehicle"}}},
   },
 }
 
@@ -287,6 +288,22 @@ local BaseUIMode = {
   end,
 }
 
+-- Vanilla shape (managers.buttonpromptsmanager.lua): a prompt naming a condition the manager lacks is a script error.
+promptsManager = {tConditions = {CanQuitFirstPerson = {value = true}}}
+function ShownPrompts()
+  local tShown = {}
+  for _, e in ipairs(promptData.Empty.DriveVehicle.tMouse) do
+    local bShow = true
+    for sCond, v in pairs(e.tConditions or {}) do
+      local c = promptsManager.tConditions[sCond]
+      if c.fnUpdate ~= nil then c.value = c.fnUpdate() end
+      bShow = bShow and c.value == v
+    end
+    if bShow then tShown[e.sLogicalControl] = true end
+  end
+  return tShown
+end
+
 local DriveVehicleUIMode = {
   TransitionIn = function(self, params)
     self.nVehicle = params.nVehicle
@@ -296,6 +313,7 @@ local DriveVehicleUIMode = {
     self.modelAPI = tWorldAPIs.model
     self.transformAPI = tWorldAPIs.transform
     self.cameraModeManager = tWorldAPIs.CameraModeManager
+    self.buttonPromptsManager = promptsManager
     self.inputManager = {
       CreateGamepadTemporaryContext = function(_, ctx) call("CreatePadCtx", ctx) end,
       RemoveGamepadTemporaryContext = function(_, ctx) call("RemovePadCtx", ctx) end,
@@ -541,6 +559,18 @@ local driveSelf = {}
 calls, packets = {}, {}
 DriveVehicleUIMode.TransitionIn(driveSelf, {nVehicle = vehId, nSeat = 2, bThirdPersonCamera = true})
 assert(Vehicles.GetLocalSeat() == 2 and Vehicles.IsLocalPassenger() == true, "local player must be in seat 2")
+-- VEH-15: a passenger sees no driving keys; the seat swap and the exit stay.
+do
+  local t = ShownPrompts()
+  assert(not (t.Car_Forward_Button or t.Car_TurnLeft_Button or t.Car_Handbrake or t.Vehicle_Respawn or t.GameCamera_Torch),
+    "VEH-15: driver-only prompts shown to a passenger")
+  assert(t.Vehicle_ExitVehicle and t.GameCamera_Down, "VEH-15: exit / swap prompts must stay for a passenger")
+  local st = Vehicles.GetState()
+  st.nLocalSeat = 1
+  t = ShownPrompts()
+  assert(t.Car_Forward_Button and t.Car_Handbrake and t.Vehicle_Respawn and t.GameCamera_Torch, "VEH-15: driver must see them")
+  st.nLocalSeat = 2
+end
 local ctrlCall = lastCall("SetPlayerControlled")
 assert(ctrlCall and ctrlCall.args[2] == false, "passenger must NOT hold driver control")
 local camReq = lastCall("CameraRequestMode")

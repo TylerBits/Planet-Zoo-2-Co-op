@@ -47,7 +47,7 @@ SHORT = [
     ('Radial Emote Wheel', 'Live 2-PC', 'w', 'Verified on both screens (Social & Reactions active; Props hidden)'),
     ('Third-person explore on foot, animated avatars & overhead name tags', 'Live 2-PC / Partial', 'o', 'Explore/clothing/AVA-06, run speed (AVA-04) & name tags (AVA-03/AVA-08) verified 2-PC'),
     ('World interactions', 'Live 2-PC / Partial', 'o', 'Staff doors & guest gates verified 2-PC (v0.6.3); AVA-11 food-stall / shop / Restaurant Station staff doors locked (no prompt) and FEAT-02 placeable scenery doors &...'),
-    ('4-seat Research Vehicles', 'Live 2-PC / Partial', 'o', 'VEH-08/VEH-06/VEH-03 & Guest outpost place/rotate (VEH-05) 2-PC; open bugs: seat-swap teleport (VEH-13), VEH-09/VEH-10/VEH-11/VEH-01/VEH-04'),
+    ('4-seat Research Vehicles', 'Live 2-PC / Partial', 'o', 'VEH-08/VEH-06/VEH-03 & Guest outpost place/rotate (VEH-05) 2-PC; VEH-15 passengers no longer see driving keys, Live Solo (veh_passenger_prompts)'),
     ('World seating', 'Live 2-PC / Partial', 'o', 'NPC blocking & chair sit 2-PC; open bugs: AVA-07 partner sit rubberband (re-confirmed v0.6.3), AVA-09 Host stand-up wrong clip'),
     ('Held props, shop/vending pickups & trash-bin tossing', 'Deferred / Disabled', 'o', 'Disabled in active build (c_bPropsEnabled = false); revisit post-1.0'),
     ('Host dragging walking Guests (IMP-03)', 'Live 2-PC', 'w', 'Verified 2-PC (v0.6.3)'),
