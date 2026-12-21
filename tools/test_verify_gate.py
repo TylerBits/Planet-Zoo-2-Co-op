@@ -203,11 +203,11 @@ def test_offline_only_files():
         assert not blocked(r)
         edit(r, "src/proxy_dll/coop_prefs.hpp")  # changed after the offline run
         assert blocked(r)
-        edit(r, "src/proxy_dll/dllmain.cpp")  # together with an unlisted file: the live plan is needed
+        edit(r, "src/proxy_dll/dllmain.cpp")  # together with a live-mapped file: its live plan is needed
         vg.write_offline_stamp(r)
         saved, vg.live_blocker = vg.live_blocker, lambda plans, game_dir=None: None
         try:
-            assert vg.required_plans(vg.dirty_production_files(r)) == ["mirror_place"] and blocked(r)
+            assert vg.required_plans(vg.dirty_production_files(r)) == ["session_ledger"] and blocked(r)
         finally:
             vg.live_blocker = saved
 
@@ -275,10 +275,11 @@ def test_failure_packet_signatures_and_slice():
              (13, "61187800 LOG  lua: AUTOTEST_CHECK mp_path_undo FAIL | undoHits=3"),
              (14, "61187801 LOG  lua: path query: hits=4"),
              (15, "61190375 FILE CreateFileW FAIL \\\\?\\C:\\game\\Manifest.xml"),  # file-open trace: noise
-             (16, "61190399 LOG  lua: AUTOTEST_SUMMARY pass=10 fail=1")]
+             (16, "61190399 LOG  lua: AUTOTEST_SUMMARY pass=10 fail=1"),
+             (17, "61190400 LOG  lua: alive: role=host commit messages=3 refused=0 dropped=0")]  # heartbeat
     sigs = live.failure_signatures(lines)
     assert sigs[0] == ("lua: region sync: job failed: entity # at 0x#", 2, 10), sigs
-    # the PASS check, the info line, the FILE trace and the summary are not buckets
+    # the PASS check, the info line, the FILE trace, the summary and the heartbeat are not buckets
     assert len(sigs) == 2 and sigs[1][1:] == (1, 13), sigs
     many = [(i, f"error kind{chr(65 + i)}") for i in range(20)]
     assert len(live.failure_signatures(many)) == 12
@@ -443,6 +444,9 @@ def test_non_production_and_minimal_plan_rules() -> None:
     assert vg.required_plans(["src/proxy_dll/spsc_queue.hpp", "src/proxy_dll/diag_rotate.hpp", "src/proxy_dll/update_check.hpp"]) == []
     assert vg.required_plans(["src/proxy_dll/ui_overlay.cpp", "src/proxy_dll/update_check.cpp"]) == ["coop_ui"]
     assert vg.required_plans(["src/proxy_dll/steam_p2p.hpp"]) == ["host_stress", "session_ledger"]
+    assert vg.required_plans(["src/proxy_dll/crash_handler.cpp", "tools/build_ovl_mod.py"]) == ["session_ledger"]
+    assert vg.required_plans(["src/proxy_dll/file_bridge.cpp"]) == ["mirror_place"]
+    assert vg.required_plans(["src/proxy_dll/new_module.cpp"]) == ["mirror_place"]  # unlisted: the "*" fallback
     assert all(vg.is_production(k) for k in vg.PLAN_RULES if k != "*"), "PLAN_RULES entry that can never match"
 
 

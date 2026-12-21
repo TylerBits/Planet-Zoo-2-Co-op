@@ -282,8 +282,9 @@ def signature(line: str, max_len: int = 110) -> str:
 
 def is_problem_line(text: str) -> bool:
     """Error-like diag.log line. Not: FILE trace lines (the DLL's file-open log, misses are normal), passing
-    checks, the pass/fail summary."""
-    if re.match(r"^﻿?\d+\s+FILE\s", text) or "AUTOTEST_SUMMARY" in text:
+    checks, the pass/fail summary, the manager's periodic "alive: role=..." heartbeat (its counter names match
+    SIGNATURE_RE)."""
+    if re.match(r"^﻿?\d+\s+FILE\s", text) or "AUTOTEST_SUMMARY" in text or " alive: role=" in text:
         return False
     if "AUTOTEST_CHECK " in text and " PASS" in text:
         return False

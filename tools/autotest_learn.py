@@ -549,6 +549,22 @@ def record_lesson(
 
 # ---- analysis & reporting --------------------------------------------------------------------------------
 
+def _renamed_plans(root: pathlib.Path) -> set[str]:
+    """Old plan names the autotest refuses with a hint (tAliases in pz2coop.autotest.lua)."""
+    try:
+        src = (root / "src" / "ovl_mod" / "pz2coop.autotest.lua").read_text(encoding="utf-8")
+    except OSError:
+        return set()
+    m = re.search(r"tAliases\s*=\s*\{([^}]*)\}", src)
+    return set(re.findall(r"(\w+)\s*=", m.group(1))) if m else set()
+
+
+def _is_removed_plan(row: dict[str, Any], renamed: set[str]) -> bool:
+    """Renamed plan, or the run's autotest refused the plan name (pz2coop.autotest.lua: "unknown plan: <name>")."""
+    return str(row.get("plan")) in renamed or any(
+        isinstance(s, dict) and "unknown plan:" in str(s.get("sig", "")) for s in row.get("signatures", []))
+
+
 def analyze(root: pathlib.Path) -> dict[str, Any]:
     live_rows = load_jsonl(_history_path(root, LIVE_HISTORY_REL))
     off_rows = load_jsonl(_history_path(root, OFFLINE_HISTORY_REL))
@@ -561,12 +577,15 @@ def analyze(root: pathlib.Path) -> dict[str, Any]:
         by_plan[str(r.get("plan", "unknown"))].append(r)
         if not r.get("ok"):
             for s in r.get("signatures", []):
-                if isinstance(s, dict) and s.get("sig"):
+                if isinstance(s, dict) and s.get("sig") and " alive: role=" not in f" {s['sig']}":  # heartbeat, not an error
                     sig_counts[str(s["sig"])] += 1
 
     plan_stats: list[dict[str, Any]] = []
     regressions: list[dict[str, Any]] = []
+    renamed = _renamed_plans(root)
     for plan, rows in sorted(by_plan.items()):
+        if _is_removed_plan(rows[-1], renamed):
+            continue  # renamed or deleted plan: its old failures say nothing about the current suite
         total = len(rows)
         # Flakiness is judged on full cold runs only: --case/--hot runs reproduce a bug before its fix and fail by design,
         # and a failure on an older build says nothing about the current one.
