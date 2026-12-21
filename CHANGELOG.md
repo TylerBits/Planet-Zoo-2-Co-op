@@ -4,18 +4,17 @@ Feature status follows `docs/FEATURE_STATUS.md`. "Not 2-PC tested" means the fea
 offline but has not yet been confirmed between two players.
 
 ## 0.6.8 (2026-12-22)
-### New
-- **Guests can drive:** a new host setting lets players with the Guest role drive vehicles. Off by default. Not 2-PC tested. <!-- icon:vehicle -->
 ### Fixed
 - **Guest Career crash:** removed the toy re-seat that came right before every reported guest crash. Likely fix, not reproduced or 2-PC tested. <!-- icon:shield -->
 - **Season and weather reach the guest:** changes made by the host now show up for the guest. Not 2-PC tested. <!-- icon:weather -->
 - **Better undo and redo:** redo no longer leaves gaps in paths or puts habitat walls beside their place. Not 2-PC tested. <!-- icon:undo -->
 - **Less building flicker:** adding a wall to a building no longer makes the whole building vanish and load again for your friend. Offline only, not verified in game. <!-- icon:hammer -->
-- **Vehicles:** switching to the driver seat should no longer send the car back to its station (offline only), and passengers no longer see driving keys. Not 2-PC tested. <!-- icon:vehicle -->
+- **Vehicles:** passengers no longer see driving keys. Not 2-PC tested. <!-- icon:vehicle -->
 - **Guests can knock toys around again** in the host's zoo. Offline only, not verified in game. <!-- icon:toy -->
 - **Joining players** no longer appear on top of the entrance bus. Not 2-PC tested. <!-- icon:person -->
 - **Tab key:** no longer hangs a guest, and returns you to Explore if you came from there. Not 2-PC tested. <!-- icon:keyboard -->
 ### In progress
+- **Guests changing to the driver seat:** the host setting for it is in (off by default), but moving from passenger to driver still needs work. <!-- icon:vehicle -->
 - **Path fences:** curved fences stop you on foot, but you can still get through some fences and the ones along stairs. <!-- icon:fence -->
 - **Jumping:** the jump plays, but it does not get you over small ledges and low borders yet. <!-- icon:path -->
 - **Tab key and your character:** your own character is invisible for a moment after you come back. <!-- icon:keyboard -->
