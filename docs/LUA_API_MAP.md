@@ -415,8 +415,15 @@ code → **inspect at runtime**). Sync-relevant types:
   - No adult clip is a takeoff or a landing. The first pose of `$PicnicSitNoFood` is a squat on `AM`/`TF`/`TM` (feet flat,
     hips 0.36-0.43 m down); `AF` crosses her ankles there, so she uses `$PicnicSitHoldFoodR` (0.50 m). `$StandReactDuck`
     bows `AM`/`TM` 80-110 degrees; `$StandTerrified` bends only 0.07-0.18 m.
-- `SetBaseAnimation` during a running crossfade (live neck trace 2026-12-20): the engine finishes the running blend first,
-  then starts the new one. No snap, but a blend cannot be cut short to get a half-way pose.
+- `SetBaseAnimation` switching rules (live neck traces 2026-12-21, `avatar_ui` jump case):
+  - The new clip starts at the **relative position** of the old one (49 % through -> starts at 49 %), never at 0. One-shots
+    (`QueueOneShotAnimation`) do start at 0, but `ClearOneShotQueueAndForceStopOneShot` cuts in one frame.
+  - `nBlendTime` works only between clips of the **same `.banis` archive** (linear, exact length). Switching between our
+    `Anims.ovl` and `Guests.ovl` always cuts in one frame: do it between matching poses.
+  - A blend that is running is finished first, then the next one starts. `StopAnimation` is nil at runtime.
+- Own baked clips (`.banis` / `.bani` version 8, `tools/anim_ovl.py`): the `.banis` root pointer at offset 0 must lead to a
+  CPU bone map (pool type 4, 256 B per clip: `(bone, 255)` pairs, rest `0xFF`). Without it the game loads and shows the
+  clips, then crashes at `PlanetZoo2.exe+0x1B8E411` when it reads one bone of a playing clip (crash 2026-12-21, read `0x22A`).
 - Space on foot: `InputManager:GetKeyPressed("ToggleRotationSnap")` (logical control `Editors_ToggleRotationSnap`).
 
 ## 13. Part customisation and plumbing (decompiled + live `build_water`, 2026-11-29)

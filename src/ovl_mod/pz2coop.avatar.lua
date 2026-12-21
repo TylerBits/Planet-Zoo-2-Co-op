@@ -677,6 +677,13 @@ local StepDampedSpring = function(_nVal, _nVel, _nTarget, _nOmega, _nDt)
   return _nTarget + (nDiff + nB * _nDt) * nExp, (_nVel - nB * _nOmega * _nDt) * nExp
 end
 
+Avatar.StepDampedSpring = StepDampedSpring
+
+-- One push to the body lean (peak about _nRad, positive = forward); StepBodyLean's spring eases it back out.
+Avatar.KickLean = function(_tAnim, _nRad)
+  _tAnim.nPitchVel = (_tAnim.nPitchVel or 0) + _nRad * math.sqrt(c_nLeanStiffness) * math.exp(1)
+end
+
 -- Smoothly rotates the HeadRig RenderGroup (Head [+ child Hat], Hair, Beard, Glasses) to follow camera look.
 Avatar.UpdateHeadLook = function(_tAnim, _nAvatarID, _nCamYaw, _nCamPitch, _nBodyYaw, _nBodyPitch, _nDt, _bInWater, _bSeated)
   if _tAnim == nil or not _tAnim.bAnimated or _nAvatarID == nil or
@@ -1118,12 +1125,20 @@ local SplitMultipartProps = function(_tAvatar, _tProps)
   return tByPart, bNeedToHideHair
 end
 
+-- Our own clips (Anims.ovl, named by Init.ovl). Off once the game failed to load them: avatars then use game clips only.
+Avatar.bOwnClips = true
+local c_nOwnClipsWaitFrames = 300
+
 -- Builds a clean Lua prefab table for the animated avatar root (BakedAnimation + AnimationControl, no crowd/MotionGraph).
 Avatar.BuildRootPrefab = function(_sSkeletonName, _sDefaultAnim)
+  local tPackages = {"CharacterPatterns", "Guests"}
+  if Avatar.bOwnClips then
+    tPackages[3] = "PZ2CoopAnims"
+  end
   return {
     Components = {
       Transform = {},
-      AssetPackageLoader = {PackageNames = {"CharacterPatterns", "Guests"}},
+      AssetPackageLoader = {PackageNames = tPackages},
       AssetPackageProvider = {},
       ModelSkeleton = {ModelName = _sSkeletonName},
       BakedAnimation = {AnimName = _sDefaultAnim},
@@ -1177,7 +1192,17 @@ Avatar.CreateAnimated = function(_tAvatar, _nParentID, _sRole, _sInitialClipSuff
     if bRootOk and nAvatarID ~= nil then
       local tWorld = WorldAPIs()
       pcall(tWorld.model.SetHidden, tWorld.model, nAvatarID, true)
-      WaitToken(token)
+      local nFrames = 0
+      while not api.entity.HaveRequestsCompleted(token) do
+        nFrames = nFrames + 1
+        if Avatar.bOwnClips and nFrames > c_nOwnClipsWaitFrames then
+          Avatar.bOwnClips = false
+          Log(_sRole .. " avatar: own clips did not load, building again with the game's clips")
+          pcall(api.entity.DestroyEntity, nAvatarID)
+          return Avatar.CreateAnimated(_tAvatar, _nParentID, _sRole, _sInitialClipSuffix)
+        end
+        coroutine.yield()
+      end
 
       local tByPart, bNeedToHideHair = SplitMultipartProps(_tAvatar, tProps)
       local nHeadID = nil

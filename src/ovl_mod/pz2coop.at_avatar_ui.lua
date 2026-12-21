@@ -613,7 +613,8 @@ Plan.Register = function(ctx)
       j.nFeet = tPose.y
       local _, nNeck, _, bLive = require("PZ2Coop.Avatar").GetLocalNeckPivot(tOwn.tAnim, tOwn.nAvatar)
       j.nNeck0, j.bNeckLive = nNeck, bLive
-      j.nWindDrop, j.nLandDrop, j.nSnap, j.tTrace = 0, 0, 0, {}
+      j.nLandDrop, j.nSnap, j.tTrace = 0, 0, {}
+      j.nFrames = 0
       P.RequestJump()
       Phase("air")
     elseif j.sPhase == "air" then
@@ -631,23 +632,25 @@ Plan.Register = function(ctx)
         j.tTrace[#j.tTrace + 1] = string.format("%.2f:%.2f", nT, nDrop)
       end
       if j.nAirFrom == nil and nOff == 0 then
-        j.nWindDrop = math.max(j.nWindDrop, nDrop)
-        j.sWindClip = P.IsJumpCrouched() and tOwn.tAnim.sClip or j.sWindClip
-        j.nWindTo = nT
+        j.nFrames = j.nFrames + 1 -- frames without lift since the request (this stage may run before the camera)
       elseif j.nAirFrom ~= nil and nOff == 0 then
         j.nTouch = j.nTouch or nT
         if nDrop > j.nLandDrop then
           j.nLandDrop = nDrop
         end
-        if nT - j.nTouch > 0.12 and nDrop < 0.04 then
-          j.nUpAt = j.nUpAt or (nT - j.nTouch)
+        if nDrop >= 0.05 then
+          j.nBendAt = j.nBendAt or (nT - j.nTouch)
+        end
+        if j.nUpAt ~= nil then
+          j.nAgain = math.max(j.nAgain or 0, nDrop)
+        elseif nT - j.nTouch > 0.12 and nDrop < 0.04 then
+          j.nUpAt = nT - j.nTouch
         end
       end
       local tF = P.GetFriendPose()
       local tFB = P.GetFriendBody()
       if tFB ~= nil and tFB.tAnim ~= nil and tFB.tAnim.sJumpPose == "crouch" then
         j.sFriendClip = tFB.tAnim.sClip
-        j.bFriendWind = j.bFriendWind or (tF ~= nil and (tF.j or 0) == 0 and j.nPeak < 0.3)
         j.bFriendLand = j.bFriendLand or (j.nTouch ~= nil)
       end
       j.nFriend = math.max(j.nFriend, tF ~= nil and tF.j or 0)
@@ -664,21 +667,19 @@ Plan.Register = function(ctx)
       end
       if nT >= 1.5 then
         local nAir = (j.nAirTo or 0) - (j.nAirFrom or 0)
-        Record("jump_rises_and_lands", j.nPeak > 0.70 and j.nPeak < 0.80 and nAir > 0.45 and nAir < 0.75 and nOff == 0 and
+        Record("jump_rises_and_lands", j.nPeak > 0.70 and j.nPeak < 0.80 and nAir > 0.48 and nAir < 0.64 and nOff == 0 and
           (j.nBody or 0) > 0.6 and j.nFriend > 0.4 and math.abs(tPose.y - j.nFeet) < 0.05, string.format(
-          "peak=%.2f m (want 0.78) air=%.2f s (want 0.62) body=%.2f friend=%.2f m landed=%s feet %.2f -> %.2f",
+          "peak=%.2f m (want 0.78) air=%.2f s (want 0.56) body=%.2f friend=%.2f m landed=%s feet %.2f -> %.2f",
           j.nPeak, nAir, j.nBody or 0, j.nFriend, tostring(nOff == 0), j.nFeet, tPose.y))
-        Record("jump_clip_plays", j.sClip ~= nil and string.find(j.sClip, "$CoasterCrash_Air", 1, true) ~= nil and
+        Record("jump_clip_plays", j.sClip ~= nil and string.find(j.sClip, "$PZ2CoopJump", 1, true) ~= nil and
           j.bPlaying == true and tOwn.tAnim.sOverrideSuffix == nil, string.format("clip=%s playing=%s after landing=%s",
           tostring(j.sClip), tostring(j.bPlaying), tostring(tOwn.tAnim.sClip)))
-        Record("jump_windup_bends", j.bNeckLive == true and j.nWindDrop >= 0.08 and (j.nWindTo or 0) >= 0.10 and
-          (j.nWindTo or 9) <= 0.25 and j.bFriendWind == true, string.format(
-          "neck drop=%.2f m (want >= 0.08) in %.2f s before takeoff clip=%s liveNeck=%s friend=%s",
-          j.nWindDrop, j.nWindTo or 0, tostring(j.sWindClip), tostring(j.bNeckLive), j.bFriendWind and tostring(j.sFriendClip) or "no"))
-        Record("jump_land_reacts", j.bNeckLive == true and j.nLandDrop >= 0.15 and j.nUpAt ~= nil and j.nUpAt <= 0.6 and
+        Record("jump_takeoff_instant", j.nAirFrom ~= nil and j.nFrames <= 1, string.format(
+          "%d frame(s) without lift after the request (want <= 1)", j.nFrames))
+        Record("jump_land_reacts", j.bNeckLive == true and j.nLandDrop >= 0.15 and (j.nBendAt or 9) <= 0.08 and j.nUpAt ~= nil and j.nUpAt <= 0.6 and (j.nAgain or 0) < 0.08 and j.nSnap <= 0.15 and
           j.bFriendLand == true, string.format(
-          "neck drop=%.2f m (want >= 0.15) standing again after %s s (want <= 0.6) biggest change in one frame=%.2f m friend=%s",
-          j.nLandDrop, j.nUpAt and string.format("%.2f", j.nUpAt) or "never", j.nSnap, tostring(j.bFriendLand == true)))
+          "neck drop=%.2f m (want >= 0.15) from %.2f s (want <= 0.08) second dip=%.2f m (want < 0.08) standing again after %s s (want <= 0.6) biggest change in one frame=%.2f m (want <= 0.15) friend=%s",
+          j.nLandDrop, j.nBendAt or -1, j.nAgain or 0, j.nUpAt and string.format("%.2f", j.nUpAt) or "never", j.nSnap, tostring(j.bFriendLand == true)))
         Log("jump neck drop trace (s:m) " .. table.concat(j.tTrace, " "))
         j.i = 0
         Phase("next")
@@ -708,15 +709,21 @@ Plan.Register = function(ctx)
       end
       c.nTop, c.nFar = math.max(c.nTop, tPose.y - c.nLow), math.max(c.nFar, tPose.x - c.nEdge)
       c.nPeak = math.max(c.nPeak, nOff)
-      if j.i == 4 and c.nPeak > 0.3 and nOff == 0 then
-        c.nTouch = c.nTouch or nT
-        if tOwn.tAnim.sOverrideSuffix ~= nil then
-          c.bDip = c.bDip or P.IsJumpCrouched()
-        elseif c.nBackAt == nil then
-          c.nBackAt, c.sBackClip = nT - c.nTouch, tOwn.tAnim.sClip
-        end
-        if nT - c.nTouch > 0.5 then
-          HoldForward(false)
+      if j.i == 4 then
+        -- Running on after the landing: the body must not crouch, neither at touchdown nor late (a rubberband).
+        local _, nNeck = require("PZ2Coop.Avatar").GetLocalNeckPivot(tOwn.tAnim, tOwn.nAvatar)
+        if not c.bJumped and nT > 0.4 then
+          c.nNeckLow = math.min(c.nNeckLow or nNeck, nNeck)
+        elseif c.nPeak > 0.3 and nOff == 0 then
+          c.nTouch = c.nTouch or nT
+          if c.nBackAt == nil and tOwn.tAnim.sOverrideSuffix == nil then
+            c.nBackAt, c.sBackClip = nT - c.nTouch, tOwn.tAnim.sClip
+          end
+          if nT - c.nTouch <= 0.6 and (c.nNeckLow or 0) - nNeck > (c.nDip or -9) then
+            c.nDip, c.nDipAt = (c.nNeckLow or 0) - nNeck, nT - c.nTouch
+          elseif nT - c.nTouch > 0.6 then
+            HoldForward(false)
+          end
         end
       end
       -- The step onto the obstacle: ground before and after it, and the jump height just before it.
@@ -743,10 +750,10 @@ Plan.Register = function(ctx)
           Record("jump_too_tall_blocks", c.nRise > 0.85 and c.bJumped == true and c.nPeak > 0.7 and c.nTop < 0.10 and c.nFar < 0, sD)
         elseif j.i == 4 then
           local sBack = c.sBackClip or "none"
-          Record("jump_land_moving", c.bDip == true and c.nBackAt ~= nil and c.nBackAt <= 0.25 and
-            (string.find(sBack, "Walk") or string.find(sBack, "Jog") or string.find(sBack, "Run")) ~= nil, string.format(
-            "dip=%s back to %s %s s after touchdown (want <= 0.25)", tostring(c.bDip == true), sBack,
-            c.nBackAt and string.format("%.2f", c.nBackAt) or "never"))
+          Record("jump_land_moving", c.nNeckLow ~= nil and c.nDip ~= nil and c.nDip <= 0.08 and c.nBackAt ~= nil and
+            c.nBackAt <= 0.05 and (string.find(sBack, "Walk") or string.find(sBack, "Jog") or string.find(sBack, "Run")) ~= nil,
+            string.format("lowest neck under the walk=%.2f m (want <= 0.08) at %.2f s after touchdown, back to %s after %s s (want <= 0.05)",
+            c.nDip or -1, c.nDipAt or -1, sBack, c.nBackAt and string.format("%.2f", c.nBackAt) or "never"))
         else
           local nPosts, nPanels = H.CountFenceInBox(c.x, c.nLow, c.z, 5)
           Record("jump_blocked_by_fence", nPanels >= 1 and c.bJumped == true and c.nPeak > 2.5 and c.nFar < 0 and c.nFar > -0.8,
