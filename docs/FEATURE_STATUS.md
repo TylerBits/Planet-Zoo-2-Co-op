@@ -245,6 +245,7 @@ Indented lines are problems or extra jobs still open. Ticks made on the site are
 ### Characters, Emotes and Vehicles
 - [2] Emote wheel on the B key
 - [2] Walking around your zoo as a character
+  - Check on two PCs that a joining friend no longer appears on top of the entrance bus (fix is in)
 - [2] Character clothing
 - [2] Name tags above players
 - [2] Run speed shared with your friend

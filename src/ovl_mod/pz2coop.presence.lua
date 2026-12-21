@@ -4783,6 +4783,16 @@ end
   end
   -- Snap to walkable ground via CameraUtils.FocusRaycast (generous vertical range around entrance).
   local nGroundY = TrySampleGroundY(nX, nY + 4.0, nZ, 30.0, 50.0)
+  -- AVA-14: something stands there (the coach at the Coach Zoo Entrance, whose roof is the "ground" found from above):
+  -- the nearest clear path spot instead.
+  if nGroundY ~= nil and (nGroundY > nY + 1.0 or not Presence.IsSpotClear(nX, nGroundY, nZ)) then
+    local px, py, pz = Presence.FindNearestPathPoint(nX, nY, nZ)
+    if px ~= nil then
+      Log(string.format("entrance spawn point %.1f, %.1f, %.1f is taken (ground %.1f m over it), using the path at %.1f, %.1f, %.1f",
+        nX, nY, nZ, nGroundY - nY, px, py, pz))
+      nX, nY, nZ, nGroundY = px, py, pz, nil
+    end
+  end
   if nGroundY ~= nil then
     nY = nGroundY
   end
