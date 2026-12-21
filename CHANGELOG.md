@@ -8,14 +8,22 @@ offline but has not yet been confirmed between two players.
 - **Guests can drive:** a new host setting lets players with the Guest role drive vehicles. Off by default. Not 2-PC tested. <!-- icon:vehicle -->
 ### Fixed
 - **Guest Career crash:** removed the toy re-seat that came right before every reported guest crash. Likely fix, not reproduced or 2-PC tested. <!-- icon:shield -->
-- **Path fences stop you on foot:** you no longer walk through curved path fences or clip into them. Not 2-PC tested. <!-- icon:fence -->
 - **Season and weather reach the guest:** changes made by the host now show up for the guest. Not 2-PC tested. <!-- icon:weather -->
 - **Better undo and redo:** redo no longer leaves gaps in paths or puts habitat walls beside their place. Not 2-PC tested. <!-- icon:undo -->
 - **Less building flicker:** adding a wall to a building no longer makes the whole building vanish and load again for your friend. Offline only, not verified in game. <!-- icon:hammer -->
 - **Vehicles:** switching to the driver seat should no longer send the car back to its station (offline only), and passengers no longer see driving keys. Not 2-PC tested. <!-- icon:vehicle -->
 - **Guests can knock toys around again** in the host's zoo. Offline only, not verified in game. <!-- icon:toy -->
-- **Characters:** a friend sitting down glides into the seat, and a joining player no longer appears on top of the entrance bus. Not 2-PC tested. <!-- icon:person -->
+- **Joining players** no longer appear on top of the entrance bus. Not 2-PC tested. <!-- icon:person -->
 - **Tab key:** no longer hangs a guest, and returns you to Explore if you came from there. Not 2-PC tested. <!-- icon:keyboard -->
+### In progress
+- **Path fences:** curved fences stop you on foot, but you can still get through some fences and the ones along stairs. <!-- icon:fence -->
+- **Jumping:** the jump plays, but it does not get you over small ledges and low borders yet. <!-- icon:path -->
+- **Tab key and your character:** your own character is invisible for a moment after you come back. <!-- icon:keyboard -->
+- **Sitting down and standing up:** you can snap back and forth, and the wrong stand-up animation can play. <!-- icon:person -->
+- **Vehicles:** a new station can duplicate cars, a friend's car can run at a slightly different speed, and its engine sound does not follow it. <!-- icon:vehicle -->
+- **Aquarium and DLC fish** do not always show up for your friend. <!-- icon:water -->
+- **Fired staff who are hired again** do not show up for your friend. <!-- icon:person -->
+- **Seeing your friend:** a friend can stay invisible for up to 40 seconds. <!-- icon:co-op -->
 
 ## 0.6.7 (2026-12-18)
 ### New

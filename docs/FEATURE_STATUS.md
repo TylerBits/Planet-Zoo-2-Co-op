@@ -154,6 +154,7 @@ Indented lines are problems or extra jobs still open. Ticks made on the site are
 - [1s] Remembering your settings
 - [2] Builder and guest permissions
 - [1s] Coming back from the Tab screen to where you were exploring
+  - Fix: your own character is invisible for a moment after you come back
 - [2] Steam friends become builders automatically
 - [2] Kicking a player
 - [2] Banning and unbanning a player
@@ -185,7 +186,7 @@ Indented lines are problems or extra jobs still open. Ticks made on the site are
 - [2] Creating lakes
 - [2] Removing lakes
 - [2] Fences and habitat walls
-  - Fix: fences sometimes let you walk through them (cars already bump into them)
+  - Fix: some path fences and the ones along stairs let you walk through them (cars already bump into them)
 - [2] Invisible barriers
 - [2] Ready-made game blueprints, habitats and aviaries
   - Check on two PCs that the host no longer freezes when the friend places a large aviary (fix is in)
@@ -254,6 +255,7 @@ Indented lines are problems or extra jobs still open. Ticks made on the site are
 - [1s] Step height setting
   - Check on two PCs that both players step onto knee-high ledges when the Host raises Step Height
 - [1] Jump with Space while walking, with a Jump Gravity setting for the Host
+  - Fix: a jump does not get you over small ledges and low borders
   - Check on two PCs that your friend sees you jump and that both use the Host's gravity
 - [1] Using photo boards
 - [2] Using doors and gates

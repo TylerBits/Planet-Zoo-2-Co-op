@@ -257,7 +257,9 @@ window.STATUS={
      "level": 2,
      "solo": true,
      "backlog": false,
-     "jobs": []
+     "jobs": [
+      "Fix: your own character is invisible for a moment after you come back"
+     ]
     },
     {
      "feature": "Steam friends become builders automatically",
@@ -467,7 +469,7 @@ window.STATUS={
      "solo": false,
      "backlog": false,
      "jobs": [
-      "Fix: fences sometimes let you walk through them (cars already bump into them)"
+      "Fix: some path fences and the ones along stairs let you walk through them (cars already bump into them)"
      ]
     },
     {
@@ -817,6 +819,7 @@ window.STATUS={
      "solo": false,
      "backlog": false,
      "jobs": [
+      "Fix: a jump does not get you over small ledges and low borders",
       "Check on two PCs that your friend sees you jump and that both use the Host's gravity"
      ]
     },
