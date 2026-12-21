@@ -3037,7 +3037,7 @@ SweepAndSlideFiltered = function(_nPhysWorld, _vStart, _vEnd, _nFlags, _nRadius,
   if tClosest == nil then
     return _vEnd
   end
-  if s.bWalkDebug and s.tWalkDbg ~= nil and s.tWalkDbg.sSweep == nil then
+  if s.tWalkDbg ~= nil and s.tWalkDbg.sSweep == nil then
     local vI = tClosest.vImpactPoint or tClosest.vCentrePoint
     local vNn = tClosest.vNormal
     s.tWalkDbg.sSweep = string.format("id=%s name=%s y=%.2f hit=(%.2f,%.2f,%.2f) n=(%.2f,%.2f,%.2f)",
@@ -3063,6 +3063,29 @@ SweepAndSlideFiltered = function(_nPhysWorld, _vStart, _vEnd, _nFlags, _nRadius,
     return SweepAndSlideFiltered(_nPhysWorld, vNextStart, vNextEnd, _nFlags, nR, _nIters - 1, _tOpenGates, _fnOrigSweep)
   end
   return vNextStart
+end
+
+-- AVA-15: names what holds a player who walks but does not move for 1.5 s, one log line per 30 s.
+Presence.tStuck = {nSince = nil, nLoggedAt = -30}
+Presence.IsStuckLogDue = function()
+  local t, nNow = Presence.tStuck, s.nClock or 0
+  return t.nSince ~= nil and nNow - t.nSince >= 1.5 and nNow - t.nLoggedAt >= 30
+end
+
+-- _nPart: part of the wanted step that was made, 0..1.
+Presence.NoteWalkProgress = function(_nX, _nFeetY, _nZ, _nPart)
+  local t, nNow = Presence.tStuck, s.nClock or 0
+  if _nPart > 0.1 or nNow - (t.nLastAt or nNow) > 0.5 then
+    t.nSince = nil
+  end
+  t.nLastAt = nNow
+  if _nPart <= 0.1 and t.nSince == nil then
+    t.nSince = nNow
+  elseif Presence.IsStuckLogDue() and s.tWalkDbg ~= nil then
+    t.nLoggedAt = nNow
+    Log(string.format("walk: no way on for %.1f s at feet (%.2f,%.2f,%.2f): sweep=[%s] fence=[%s] slab=[%s]", nNow - t.nSince,
+      _nX, _nFeetY, _nZ, tostring(s.tWalkDbg.sSweep), tostring(s.tWalkDbg.sFence), tostring(s.tWalkDbg.sSlab)))
+  end
 end
 
 local InstallCameraWrap = function()
@@ -3093,7 +3116,7 @@ local InstallCameraWrap = function()
           return Vector3:new(sx, math.min(ey, sy), sz)
         end
         local nWalkH = WalkingHeight()
-        s.tWalkDbg = s.bWalkDebug and {} or nil
+        s.tWalkDbg = (s.bWalkDebug or Presence.IsStuckLogDue()) and {} or nil
         local nGoalDist = math.sqrt(nGoalLenSq)
         local nSweepClimb, bClimbAllowed = VerifyWalkableClimb(sx, sy, sz, ex, ey, ez, nGoalDist, nWalkH)
         -- Include Flag_Prop so chairs, benches, tables, and scenery props are solid, EXCEPT when stepping
@@ -3196,7 +3219,8 @@ local InstallCameraWrap = function()
             end
           end
         end
-        local tDbg = s.tWalkDbg
+        Presence.NoteWalkProgress(sx, sy - nWalkH, sz, ((rx - sx) * dx0 + (rz - sz) * dz0) / nGoalLenSq)
+        local tDbg = s.bWalkDebug and s.tWalkDbg or nil
         if tDbg ~= nil and math.abs(ey - sy) > 0.25 then
           Log(string.format("walkdbg JUMP s=(%.2f,%.2f,%.2f) e=(%.2f,%.2f,%.2f) climb=%.2f climbOk=%s inPortal=%s",
             sx, sy, sz, ex, ey, ez, nSweepClimb, tostring(bClimbAllowed), tostring(bInPortal)))
