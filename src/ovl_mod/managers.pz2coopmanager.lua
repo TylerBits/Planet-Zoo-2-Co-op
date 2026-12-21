@@ -1231,20 +1231,24 @@ PZ2CoopManager._UpdateLedger = function(self, _nDt)
     nTestExtra = 100
   end
   local nSpeed, nTod = self:_ReadSimSpeedAndTod()
-  local nWx, nSeason = self:_ReadSky()
   Bridge.SendPacket(c_nLedgerSync, nil, {
     cash = math.floor(money:GetCash() * 100 + 0.5) + nTestExtra,
     cc = math.floor(money:GetConservationCredits() + 0.5),
     speed = nSpeed,
     tod = nTod,
-    wx = nWx,
-    season = nSeason,
     t = nTestExtra > 0 and 1 or nil,
   })
   self.nLedgerCount = self.nLedgerCount + 1
   self.nLastSentSpeed = nSpeed
-  if self.nLedgerCount % c_nRepEvery == 1 then
+  local bFull = self.nLedgerCount % c_nRepEvery == 1
+  if bFull then
     self:_SendReputation()
+  end
+  -- SIM-06: not in the ledger, the DLL packs that into a fixed struct (cash, cc, speed, tod) and drops other fields.
+  local nWx, nSeason = self:_ReadSky()
+  if bFull or nWx ~= self.nSentWx or math.abs((nSeason or 0) - (self.nSentSeason or 0)) > 0.02 then
+    self.nSentWx, self.nSentSeason = nWx, nSeason
+    Bridge.SendPacket(c_nSessionPacket, nil, {k = "session", op = "hostsky", wx = nWx, season = nSeason})
   end
 end
 
@@ -1380,6 +1384,7 @@ PZ2CoopManager._OnLocalSkyChange = function(self, _sField, _vValue)
 end
 
 PZ2CoopManager._ClearHostOverrides = function(self)
+  self.tHostSky = nil
   if self.nAppliedWx ~= nil or self.nAppliedSeason ~= nil then
     self.nAppliedWx, self.nAppliedSeason = nil, nil
     pcall(self._SetSky, self, false, false)
@@ -1645,6 +1650,8 @@ PZ2CoopManager._OnSessionPacket = function(self, _tData, _nSender)
     self.bLedgerDirty = true
   elseif sOp == "rep" then
     self:_ApplyReputation(_tData, false)
+  elseif sOp == "hostsky" then
+    self.tHostSky = {wx = _tData.wx, season = _tData.season} -- applied with the next ledger (1 Hz)
   elseif sOp == "relocate" then
     local _, nSelf = Bridge.GetPlayers()
     local nTargetSlot = tonumber(_tData.slot)
@@ -1736,8 +1743,8 @@ PZ2CoopManager._ApplyLedger = function(self, _tData)
       self:_LogError("time of day", sError)
     end
   end
-  if Bridge.GetRole() == "client" and (self.nTodRequestHold or 0) <= 0 then
-    self:_ApplySky(_tData.wx, _tData.season)
+  if Bridge.GetRole() == "client" and (self.nTodRequestHold or 0) <= 0 and self.tHostSky ~= nil then
+    self:_ApplySky(self.tHostSky.wx, self.tHostSky.season)
   end
 end
 

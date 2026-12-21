@@ -628,6 +628,13 @@ def make_peer(role: str, group: str, mode: str = "Sandbox", scenario=None, diff=
     return rt
 
 
+def dll_wire(n_type, s_json):
+    """The DLL packs 0x11 into LedgerSyncPayload (steam_p2p.hpp): any other ledger field never reaches the peer (SIM-06)."""
+    if n_type != 0x11:
+        return s_json
+    return json.dumps({k: v for k, v in json.loads(s_json).items() if k in ("cash", "cc", "speed", "tod")})
+
+
 def pump_wire(host, guest, rounds=10):
     sent_h, sent_g = [], []
     for _ in range(rounds):
@@ -636,7 +643,7 @@ def pump_wire(host, guest, rounds=10):
         for pkt in list(host.globals().drainOutbox().values()):
             n_type = int(pkt["nType"])
             s_file = pkt["sFile"]
-            s_json = pkt["json"]
+            s_json = dll_wire(n_type, pkt["json"])
             sent_h.append((n_type, s_file, json.loads(s_json)))
             if n_type == 0x02:
                 # Simulate DLL reassembling baseline save -> 0x03 load commit
@@ -646,7 +653,7 @@ def pump_wire(host, guest, rounds=10):
         for pkt in list(guest.globals().drainOutbox().values()):
             n_type = int(pkt["nType"])
             s_file = pkt["sFile"]
-            s_json = pkt["json"]
+            s_json = dll_wire(n_type, pkt["json"])
             if n_type in HOST_ONLY:
                 continue  # DLL enforces host-only
             sent_g.append((n_type, s_file, json.loads(s_json)))
