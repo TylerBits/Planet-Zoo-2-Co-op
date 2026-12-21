@@ -510,7 +510,7 @@ window.STATUS={
      "solo": false,
      "backlog": false,
      "jobs": [
-      "Fix: redo sometimes leaves gaps in paths"
+      "Check on two PCs that redo leaves no gaps in paths (fix is in)"
      ]
     },
     {

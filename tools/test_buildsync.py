@@ -484,6 +484,9 @@ assert(editorRuns == nRunsBefore + 1, "3 coalesced single-part packets should ru
 -- Undo blueprint file pinning: a pinned clip file is skipped by NextClipFile
 BuildSync.JournalRegion("path", {tPinnedFiles = {"clip_1.bin", "clip_2.bin"}})
 assert(BuildSync.IsFilePinned("clip_1.bin") == true and BuildSync.IsFilePinned("clip_99.bin") == false, "file pinning check failed")
+-- BLD-17: an edit on empty ground has no "before" file, so its list starts with a hole
+BuildSync.JournalRegion("path", {tPinnedFiles = {nil, "clip_3.bin"}})
+assert(BuildSync.IsFilePinned("clip_3.bin") == true, "BLD-17: a list starting with a hole pins nothing")
 -- BLD-05a: Active MultiFeatureMove must hold remote jobs (calling RequestUndoOperation cancels vanilla Move preview & rubberbands!)
 for _ = 1, 20 do BuildSync.Update(0.1, true) end
 parts[930] = {name = "Bench_Move", pos = vec(50, 2, 50)}
