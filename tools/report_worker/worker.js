@@ -6,6 +6,7 @@
 // Logs and screenshots go only to a private Discord channel; the public GitHub issue gets the text and the
 // Discord message id. Secrets (GITHUB_TOKEN, DISCORD_WEBHOOK) live in the Worker, never in the DLL.
 
+import { logFindings } from './log_findings.js';
 import { REPO, pairReport, syncStatuses } from './sync.js';
 
 // Category -> GitHub label (GitHub creates a missing label for a token with write access).
@@ -133,6 +134,9 @@ async function postDiscord(env, report) {
         .then(async (r) => (r.ok ? [{ name: 'category.png', file: await r.blob() }] : []))
         .catch(() => []); // no icon is better than no report
     const embed = { title: meta.title, description: clip(description.join('\n'), 4000) };
+    // Private post only: logs never go to the public issue. A parser bug must not lose the report.
+    const findings = await logFindings(logs).catch((e) => console.log(`log findings: ${e.message}`));
+    if (findings) embed.fields = [{ name: 'What the logs show', value: findings }];
     const send = (tags) => {
         const body = new FormData();
         body.append('payload_json', JSON.stringify({
@@ -179,7 +183,10 @@ async function linkIssue(env, post, issueUrl) {
 }
 
 async function postGitHub(env, report, discordId) {
-    const { meta, logs, shots } = report;
+    const { logs, shots } = report;
+    // Player text goes public under the bot account: a zero-width space after @ stops it pinging GitHub users.
+    const meta = Object.fromEntries(Object.entries(report.meta)
+        .map(([k, v]) => [k, typeof v === 'string' ? v.replaceAll('@', '@\u200B') : v]));
     const body = [
         '### What happened?',
         meta.description || '_(no description)_',
@@ -241,9 +248,15 @@ export default {
         if (report.error) return json(400, { ok: false, error: report.error });
         try {
             const post = await postDiscord(env, report);
-            const issueUrl = await postGitHub(env, report, post.id);
-            await linkIssue(env, post, issueUrl);
-            await pairReport(env, issueUrl, post.id).catch((e) => console.log(`pair report: ${e.message}`));
+            // The report is filed once Discord has it: a GitHub failure must not make the player resend it.
+            const issueUrl = await postGitHub(env, report, post.id).catch((e) => {
+                console.log(`github issue: ${e.message}`);
+                return '';
+            });
+            if (issueUrl) {
+                await linkIssue(env, post, issueUrl);
+                await pairReport(env, issueUrl, post.id).catch((e) => console.log(`pair report: ${e.message}`));
+            }
             return json(200, { ok: true, issue_url: issueUrl });
         } catch (e) {
             return json(502, { ok: false, error: String(e.message || e) });

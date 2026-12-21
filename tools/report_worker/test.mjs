@@ -1,6 +1,7 @@
 // Offline test for the report Worker: node tools/report_worker/test.mjs (mocked fetch, no network).
 import assert from 'node:assert/strict';
 import worker, { parseReport } from './worker.js';
+import { crashFindings, diagFindings, logFindings } from './log_findings.js';
 import { syncStatuses, pairReport, STATUSES } from './sync.js';
 
 const env = { DISCORD_WEBHOOK: 'https://discord.test/api/webhooks/1/x', GITHUB_TOKEN: 't' };
@@ -9,7 +10,7 @@ const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
 function makeRequest(meta, extra = (f) => f, headers = { 'x-pz2coop-version': '0.6.2' }) {
     const form = new FormData();
     form.append('meta', JSON.stringify(meta));
-    form.append('log_0', new Blob(['diag line\n']), 'diag.log');
+    form.append('log_0', new Blob(['diag line\n5 LOG  lua: boat sync failed\n']), 'diag.log');
     extra(form);
     return new Request('https://w.test/report', { method: 'POST', body: form, headers });
 }
@@ -22,6 +23,7 @@ globalThis.fetch = async (url, init) => {
         if (init.method === 'PATCH') {
             assert.ok(String(url).endsWith('/messages/42?thread_id=42'));
             assert.equal(JSON.parse(init.body).embeds[0].url, 'https://github.com/x/1', 'post links to the issue');
+            assert.ok(JSON.parse(init.body).embeds[0].fields[0].value.includes('boat sync'), 'the link edit keeps the findings');
             return new Response('{}', { status: 200 });
         }
         const body = init.body;
@@ -42,7 +44,7 @@ globalThis.fetch = async (url, init) => {
     assert.equal(issue.title, 'Game froze');
     assert.deepEqual(issue.labels, ['in-game-report', 'crash']);
     assert.ok(issue.body.includes('message 42'));
-    assert.ok(!issue.body.includes('diag line'), 'logs never go to the public issue');
+    assert.ok(!issue.body.includes('diag line') && !issue.body.includes('boat sync'), 'logs never go to the public issue');
     return new Response(JSON.stringify({ html_url: 'https://github.com/x/1' }), { status: 201 });
 };
 
@@ -115,6 +117,31 @@ globalThis.fetch = async (url, init) => {
 };
 assert.equal((await worker.fetch(makeRequest(good), env)).status, 200);
 assert.deepEqual(tagTries, [1, 0]);
+
+// GitHub down after the Discord post: still filed, no link, no second Discord call.
+for (const github of [() => new Response('{}', { status: 500 }), () => { throw new Error('offline'); }]) {
+    const discord = [];
+    globalThis.fetch = async (url, init) => {
+        if (String(url).includes('api.github.com')) return github();
+        if (String(url).startsWith('https://discord.test')) discord.push(init.method);
+        return new Response(JSON.stringify({ id: '1' }), { status: 200 });
+    };
+    res = await worker.fetch(makeRequest(good), env);
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { ok: true, issue_url: '' });
+    assert.deepEqual(discord, ['POST']);
+}
+
+// Player text cannot ping GitHub users from the public issue.
+let publicIssue;
+globalThis.fetch = async (url, init) => {
+    if (String(url).includes('api.github.com')) publicIssue = JSON.parse(init.body);
+    return new Response(JSON.stringify({ id: '1', html_url: 'u' }), { status: 200 });
+};
+await worker.fetch(makeRequest({ ...good, title: '@octocat hi', description: 'a @org/team b', mod_version: '@v', game_mode: '@g', role: '@r' }), env);
+assert.equal(publicIssue.title, '@\u200Boctocat hi');
+assert.equal((publicIssue.body.match(/@\u200B/g) ?? []).length, 4);
+assert.ok(!/@(?!\u200B)/.test(publicIssue.title + publicIssue.body), 'every @ is broken up');
 
 // Rate limit: in-memory KV stand-in.
 const store = new Map();
@@ -211,5 +238,39 @@ posts.set('444444444444444444', post('444444444444444444'));
 await pairReport(syncEnv, 'https://github.com/x/y/issues/4', '444444444444444444');
 await syncStatuses(syncEnv);
 assert.deepEqual(deleted, ['post 4']);
+
+// Log findings: fixed rules, known crash table, untrusted text.
+const crashLog = (site, code = '0xC0000005', rest = '') => `=== PZ2-Coop Crash Report ===
+timestamp: 2026-12-18 21:57:52
+trigger: VectoredExceptionHandler
+exception: ${code} (EXCEPTION_ACCESS_VIOLATION) at ${site}
+game_mode: ScenarioCareer scenario=Career_Zoo_02_01
+coop_role: client (peers=1)
+${rest}`;
+const has = (text, part) => assert.ok(crashFindings(text).join('\n').includes(part), part);
+has(crashLog('PlanetZoo2.exe+0x13A77A5E'), 'Known crash site. PHY-03');
+has(crashLog('KERNELBASE.dll+0x1', '0x000FDEAD'), 'CRS-03');
+has(crashLog('PlanetZoo2.exe+0x1234'), 'New crash site: not in the known list');
+has(crashLog('VERSION.dll+0x1234'), 'inside our mod');
+has(crashLog('a+0x1', undefined, `
+--- Last Actions (newest last, not proof of cause) ---
+  -9.0 s  tool: Empty
+  -0.4 s  tool: \`Select\`
+
+--- Stack Trace (module+RVA) ---
+LOG  lua: tool: Wrong
+`), 'Last logged action (not proof of cause): `-0.4 s  tool:  Select`');
+has(crashLog('a+0x1', undefined, 'LOG  lua: build sync: local place part 7\nLOG  net: x\n'), '`build sync: local place part 7`');
+has('timestamp: t\ntrigger: LuaStall (no Lua heartbeat for 60 s)\n', 'Game froze');
+assert.deepEqual(crashFindings('garbage'), []);
+assert.deepEqual(diagFindings([
+    '1 FILE CreateFileW FAIL x', '2 LOG  steam: cmd {"cmd":"dismiss_crash"}', '3 LOG  lua: mob sync: off (failed=0)',
+    '4 LOG  lua: send failed 1', '5 LOG  lua: send failed 2', '6 LOG  lua: ok',
+].join('\n')), ['2x `lua: send failed 2`']);
+const longLog = { name: 'diag.log', file: new Blob(Array.from({ length: 9 }, (_, i) => `1 LOG  failed ${'x'.repeat(i)}${'`@y'.repeat(200)}\n`)) };
+const longField = await logFindings([longLog, { name: 'crash_1.log', file: new Blob([crashLog('b'.repeat(900) + '+0x1', undefined, `last_lua_error: ${'e'.repeat(900)}`)]) }]);
+assert.ok(longField.length <= 1024 && longField.startsWith('- Crash'), 'crash first, within the Discord field limit');
+assert.equal((longField.match(/`/g) ?? []).length % 2, 0, 'code spans stay closed');
+assert.equal(await logFindings([]), '');
 
 console.log('report_worker: PASS');

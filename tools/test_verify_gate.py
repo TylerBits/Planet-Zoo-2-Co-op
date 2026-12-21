@@ -443,6 +443,18 @@ def test_non_production_and_minimal_plan_rules() -> None:
     assert vg.required_plans(["src/proxy_dll/spsc_queue.hpp", "src/proxy_dll/diag_rotate.hpp", "src/proxy_dll/update_check.hpp"]) == []
     assert vg.required_plans(["src/proxy_dll/ui_overlay.cpp", "src/proxy_dll/update_check.cpp"]) == ["coop_ui"]
     assert vg.required_plans(["src/proxy_dll/steam_p2p.hpp"]) == ["host_stress", "session_ledger"]
+    assert all(vg.is_production(k) for k in vg.PLAN_RULES if k != "*"), "PLAN_RULES entry that can never match"
+
+
+def test_jump_anim_inputs_are_production() -> None:
+    """Anims.ovl / Init.ovl ship in the zip: their generators and motion data need the avatar plan."""
+    for rel in ("tools/build_jump_anim.py", "tools/anim_ovl.py", "assets/ual_jump_cc0.npz"):
+        with repo() as r:
+            before = vg.compute_mod_hash(r)
+            (r / rel).parent.mkdir(parents=True, exist_ok=True)
+            (r / rel).write_bytes(b"new")
+            assert vg.dirty_production_files(r) == [rel] and vg.required_plans([rel]) == ["avatar_ui"]
+            assert vg.compute_mod_hash(r) != before and blocked(r)
 
 
 def test_quiet_diag_tail_and_perf_summary() -> None:

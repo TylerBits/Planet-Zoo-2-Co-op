@@ -60,6 +60,8 @@ bool writeLuaStallReport(double stalledSeconds);
 CrashReportInput currentCrashContext();
 
 // Pure helpers (unit-tested in selftest.cpp):
+// True for diag lines that record something a player or friend did ("LOG  lua: build sync: local place ...").
+bool isActionLine(std::string_view line);
 // True for fatal crash codes handled by the Vectored Exception Handler (ignores benign C++/debug/guard exceptions).
 bool isFatalVehException(std::uint32_t code, std::uint32_t flags);
 // Scrubs local Windows usernames, computer names, and optionally 17-digit Steam64 IDs.

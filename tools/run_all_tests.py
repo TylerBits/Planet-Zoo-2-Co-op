@@ -29,6 +29,7 @@ import zipfile
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import autotest_learn  # noqa: E402
+import make_installer  # noqa: E402
 import verify_gate  # noqa: E402
 
 # Map dirty file substrings -> offline check labels for --fast incremental iteration.
@@ -61,6 +62,7 @@ FAST_CHECK_MAP: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("vehicles", ("4-seat vehicles",)),
     ("seats", ("4-seat vehicles",)),
     ("notifications", ("notifications",)),
+    ("make_installer", ("release checks", "release invariants")),
     ("verify_gate", ("verify gate + live stamp",)),
     ("test_live_game", ("verify gate + live stamp",)),
     ("autotest_learn", ("autotest learning",)),
@@ -79,6 +81,13 @@ LUA_BUILTINS = ("next", "pairs", "ipairs", "pcall", "xpcall", "tostring", "tonum
                 "rawget", "rawset", "setmetatable", "getmetatable", "unpack", "load", "loadstring", "require")
 
 
+def uncaptured_builtins(src: str) -> list[str]:
+    """Built-ins called without "local x = global.x": module() hides the globals, so they are nil in game."""
+    code = re.sub(r'"(?:\\.|[^"\\\n])*"|--[^\n]*', "", src)
+    return [name for name in LUA_BUILTINS
+            if re.search(rf"(?<![\w.:]){name}\(", code) and not re.search(rf"\blocal {name}\b", src)]
+
+
 def check_lua_syntax() -> tuple[bool, str]:
     import lupa
 
@@ -88,12 +97,13 @@ def check_lua_syntax() -> tuple[bool, str]:
     for p in files:
         src = p.read_text(encoding="utf-8")
         loader(src, p.name)
-        # module() hides the globals: a built-in that is called but not captured with "local x = global.x" is nil in game.
-        code = re.sub(r'"(?:\.|[^"\\n])*"|--[^\n]*', "", src)
-        for name in LUA_BUILTINS:
-            if re.search(rf"(?<![\w.:]){name}\(", code) and not re.search(rf"\blocal {name}\b", src):
-                return False, f"{p.name}: calls {name}() without a local for it"
+        for name in uncaptured_builtins(src):
+            return False, f"{p.name}: calls {name}() without a local for it"
     return True, f"{len(files)} Lua files ok"
+
+
+# An app id identifier (SteamAppId, kAppId, AppId_t) or RestartAppIfNecessary given Valve's Spacewar test id.
+SPACEWAR = re.compile(r"(?i)(?:app_?id\w*|RestartAppIfNecessary)[^\n;]{1,16}\b480\b")
 
 
 def check_invariants() -> tuple[bool, str]:
@@ -104,13 +114,11 @@ def check_invariants() -> tuple[bool, str]:
             txt = p.read_text(encoding="utf-8", errors="ignore")
             if re.search(r"\bsteam_appid\.txt\b", txt):
                 issues.append(f"steam_appid.txt referenced in {p.relative_to(ROOT)}")
-    zip_path = ROOT / "dist" / "PZ2Coop.zip"
-    if zip_path.is_file():
+            if SPACEWAR.search(txt):
+                issues.append(f"Spacewar AppID 480 in {p.relative_to(ROOT)}")
+    for zip_path in sorted((ROOT / "dist").glob("PZ2Coop*.zip")):
         with zipfile.ZipFile(zip_path) as z:
-            for name in z.namelist():
-                low = name.lower()
-                if low.endswith(".ppuipkg") or low.endswith("pz2coopui.ovl") or "steam_appid.txt" in low:
-                    issues.append(f"banned file in dist/PZ2Coop.zip: {name}")
+            issues += [f"banned file in dist/{zip_path.name}: {name}" for name in make_installer.banned_files(z.namelist())]
     if issues:
         return False, "; ".join(issues)
     return True, "release & security invariants clean"
@@ -220,9 +228,11 @@ def main() -> int:
         ("crash dump symbols", [py, "tools/test_pdb_symbols.py"]),
         ("lua static refs", [py, "tools/test_lua_static_refs.py"]),
         ("lua lint rules", [py, "tools/lint_lua_rules.py"]),
+        ("anim clip archive", [py, "tools/anim_ovl.py"]),
         ("selene lint", [shutil.which("selene"), "src/ovl_mod"] if shutil.which("selene") else None),
         ("2-PC log correlator", [py, "tools/test_analyze_2pc_logs.py"]),
         ("status site sync", [py, "tools/build_status_site.py", "--check"]),
+        ("release checks", [py, "tools/test_release_checks.py"]),
         ("release invariants", check_invariants),
     ]
 

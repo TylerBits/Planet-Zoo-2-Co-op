@@ -1312,6 +1312,69 @@ int main(int argc, char** argv) {
         check(scrubbed.find("<USER>") != std::string::npos && scrubbed.find("<PC>") != std::string::npos &&
                   scrubbed.find("<STEAM_ID>") != std::string::npos,
               "scrub inserts safe placeholders");
+        // SAF-01: a folder name with a space, the USERNAME or another, is scrubbed whole; text after a bare name stays.
+        const auto scrub = [](std::string_view text, std::string_view user) {
+            return pz2::scrubSensitiveText(text, user, "PC1", false);
+        };
+        check(scrub(R"(C:\Users\John Smith\AppData\x)", "John Smith") == R"(C:\Users\<USER>\AppData\x)" &&
+                  scrub(R"(C:\Users\Jane Doe\AppData)", "John Smith") == R"(C:\Users\<USER>\AppData)" &&
+                  scrub(R"(C:\Users\John Smith\x)", "John") == R"(C:\Users\<USER>\x)" &&
+                  scrub(R"({"p":"C:\\Users\\Jane Doe\\x"})", "") == R"({"p":"C:\\Users\\<USER>\\x"})" &&
+                  scrub(R"(C:\Users\<USER> Smith\x)", "") == R"(C:\Users\<USER>\x)",
+              "SAF-01: spaced profile folder names scrubbed whole");
+        check(scrub("open C:\\Users\\John Smith failed\nnext", "John Smith") == "open C:\\Users\\<USER> failed\nnext" &&
+                  scrub("C:\\Users\\Public\\Documents", "John") == "C:\\Users\\Public\\Documents",
+              "SAF-01: text after a path that ends at the name is kept");
+
+        check(pz2::isActionLine("LOG  lua: build sync: local place group 7 at 1,2,3") &&
+                  pz2::isActionLine("LOG  lua: tool: Select") &&
+                  pz2::isActionLine("LOG  lua: [PhysicsSync] re-seat h=3 done 1 -> 2") &&
+                  pz2::isActionLine("LOG  lua: vehicles: friend exited vehicle"),
+              "actions: local, friend, tool and re-seat lines count as actions");
+        check(!pz2::isActionLine("LOG  net: slot 0 link ping 349 ms") && !pz2::isActionLine("LOG  lua: alive: role=host") &&
+                  !pz2::isActionLine("LOG  lua: presence: friend pose lost (no update for 5 s)") &&
+                  !pz2::isActionLine("LOG  lua: undo: Ctrl+Z/Ctrl+Y hook installed") && !pz2::isActionLine(""),
+              "actions: routine lines do not");
+        {
+            namespace fs = std::filesystem;
+            std::error_code aec;
+            const fs::path dir = fs::temp_directory_path() / "pz2coop_selftest_actions";
+            fs::remove_all(dir, aec);
+            fs::create_directories(dir, aec);
+            pz2::setCrashContextLogDir(dir);
+            for (int i = 0; i < 12; ++i) {
+                pz2::recordDiagLineForCrash("LOG  lua: tool: Tool" + std::string(1, static_cast<char>('A' + i)));
+            }
+            for (int i = 1; i <= 3; ++i) {
+                pz2::recordDiagLineForCrash("LOG  lua: terrain sync: remote terrain stroke (" + std::to_string(i) +
+                                            " dabs) applied");
+            }
+            for (int i = 0; i < 200; ++i) {
+                pz2::recordDiagLineForCrash("LOG  net: slot 0 link ping 1 ms");
+            }
+            pz2::setCrashContextLuaError("pz2coop.bridge.lua:12: boom");
+            check(pz2::writeLuaStallReport(60.0), "actions: freeze report written");
+            pz2::setCrashContextLuaError("");
+            std::string name;
+            std::string summary;
+            std::string text;
+            if (pz2::findLatestCrashLog(dir, name, summary)) {
+                std::ifstream in(dir / name, std::ios::binary);
+                text.assign(std::istreambuf_iterator<char>(in), {});
+            }
+            const std::size_t actions = text.find("--- Last Actions");
+            check(actions != std::string::npos && actions < text.find("--- Thread Stacks"),
+                  "actions: listed above the stacks");
+            const std::size_t stacks = text.find("--- Thread Stacks");
+            check(text.find("--- Recent Diagnostic Lines") < stacks &&
+                      text.find("last_lua_error: pz2coop.bridge.lua:12: boom") < actions,
+                  "SAF-09/10: freeze report has the Lua error and the diag lines before the stacks");
+            check(text.find("tool: ToolC") == std::string::npos && text.find("tool: ToolD") != std::string::npos &&
+                      text.find("remote terrain stroke (3 dabs) applied (x3)") != std::string::npos,
+                  "actions: last 10 kept past 200 routine lines, repeats folded into one");
+            pz2::setCrashContextLogDir({});
+            fs::remove_all(dir, aec);
+        }
 
         pz2::CrashReportInput cr;
         cr.exceptionCode = 0xC0000005;
