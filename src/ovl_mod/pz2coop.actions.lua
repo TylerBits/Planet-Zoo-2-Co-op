@@ -855,6 +855,13 @@ local StepOneFriendSeat = function(_nDt, _nSlot, _tFriend)
 
   if tF.phase == "entering" then
     local nDur = tF.nEnterDur or ClipDuration(tInt and tInt.enter, sGroup, 1.80)
+    if tF.enterStartX ~= nil then
+      local u = Smoothstep(tF.nPhaseTime / math.max(0.25, nDur * 0.78))
+      tF.x = tF.enterStartX + (tF.seatX - tF.enterStartX) * u
+      tF.y = tF.enterStartY + (tF.seatY - tF.enterStartY) * u
+      tF.z = tF.enterStartZ + (tF.seatZ - tF.enterStartZ) * u
+      tF.yaw = WrapAngle(tF.enterStartYaw + WrapAngle(tF.seatYaw - tF.enterStartYaw) * u)
+    end
     if tF.nPhaseTime >= math.max(0.20, nDur - 0.15) then
       tF.phase = "seated"
       tF.nPhaseTime = 0
@@ -2473,6 +2480,15 @@ local ApplyFriendAction = function(_tData, _nSlot)
       nEnterDur = ClipDuration(tInt.enter, sGroup, 1.80),
       nExitDur = ClipDuration(tInt.exit, sGroup, 1.50),
     }
+    -- AVA-07: the sit clip starts standing, so the friend glides from where they stand (own side: StepOwnSeat).
+    local tPose = not bImmediate and Presence.GetFriendPose ~= nil and Presence.GetFriendPose(_nSlot) or nil
+    if tPose ~= nil and IsFinite(tPose.x) and IsFinite(tPose.y) and IsFinite(tPose.z) and
+      (tPose.x - sx) ^ 2 + (tPose.y - sy) ^ 2 + (tPose.z - sz) ^ 2 < 9 then
+      local tS = tFriend.tSeat
+      tS.x, tS.y, tS.z = tPose.x, tPose.y, tPose.z
+      tS.yaw = IsFinite(tPose.yaw) and tPose.yaw or nYaw
+      tS.enterStartX, tS.enterStartY, tS.enterStartZ, tS.enterStartYaw, tS.seatYaw = tS.x, tS.y, tS.z, tS.yaw, nYaw
+    end
     Presence.SetFriendSeatOverride(tFriend.tSeat, _nSlot)
     if tBody ~= nil and tBody.tAnim ~= nil and tBody.nAvatar ~= nil then
       Avatar.CancelOneShot(tBody.tAnim, tBody.nAvatar)
