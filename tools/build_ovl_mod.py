@@ -106,8 +106,36 @@ def load_cobra():
     return OvlFile
 
 
+LUACHECK = COBRA / "modules" / "formats" / "utils" / "luacheck" / "luacheck.exe"
+LUACHECK_LINE = re.compile(r"^\s*(.+?\.lua):(\d+):(\d+): \(([EW])(\d+)\) (.*)$")
+# cobra-tools runs luacheck.exe once per plain-text .lua it packs (~1.3 s each, ~70 s for the mod). run_cobra_new
+# checks the whole stage in one luacheck call instead and starts cobra with that per-file check switched off.
+COBRA_NEW_NO_LUACHECK = ("import sys; from modules.formats.utils import lua_conversion; "
+                         "lua_conversion.check_lua_syntax = lambda lua_path: None; "
+                         "import ovl_tool_cmd; ovl_tool_cmd.main(sys.argv[1:])")
+
+
+def luacheck_errors(files: list[Path]) -> list[str]:
+    """Syntax errors (luacheck codes below 100, the ones cobra-tools refuses to pack) in one luacheck run."""
+    if not files:
+        return []
+    result = subprocess.run([str(LUACHECK), *map(str, files), "--codes"], cwd=COBRA, capture_output=True,
+                            text=True, errors="replace")
+    errors = []
+    for line in result.stdout.splitlines():
+        m = LUACHECK_LINE.match(line)
+        if m and int(m.group(5)) < 100:
+            errors.append(f"{Path(m.group(1)).name}: line {m.group(2)}, column {m.group(3)}: ({m.group(4)}{m.group(5)}) {m.group(6)}")
+    if result.returncode >= 3 and not errors:  # luacheck: 3 = could not check a file, 4+ = bad invocation
+        errors.append(f"luacheck exit {result.returncode}: {(result.stdout + result.stderr).strip()[-400:]}")
+    return errors
+
+
 def run_cobra_new(stage: Path, ovl: Path) -> None:
-    cmd = [sys.executable, str(COBRA / "ovl_tool_cmd.py"), "new", "-g", "Planet Coaster 2",
+    errors = luacheck_errors(sorted(stage.rglob("*.lua")))
+    if errors:
+        sys.exit("[build_ovl_mod] Lua syntax errors:\n" + "\n".join(errors))
+    cmd = [sys.executable, "-c", COBRA_NEW_NO_LUACHECK, "new", "-g", "Planet Coaster 2",
            "-i", str(stage), "-o", str(ovl), "--force"]
     result = subprocess.run(cmd, cwd=COBRA, capture_output=True, text=True)
     if result.returncode != 0 or not ovl.is_file():
