@@ -486,7 +486,11 @@ PZ2CoopManager.Activate = function(self)
     end
     -- Returning from an in-zoo hub (Trade Center / Animal Market / Research / Conservation Map) re-activates
     -- the exact same live park: never force a baseline save resend or teleport the guest (NET-06).
-    if Bridge.WasLastResumeFromHub ~= nil and Bridge.WasLastResumeFromHub() then
+    local bFromHub = Bridge.WasLastResumeFromHub ~= nil and Bridge.WasLastResumeFromHub()
+    if Presence.OnParkActivate ~= nil then
+      Presence.OnParkActivate(bFromHub)
+    end
+    if bFromHub then
       Bridge.Log("park manager Activate: resumed from in-zoo hub (same park, no baseline resend)")
     elseif Bridge.GetRole() == "host" and Bridge.IsPeerConnected() then
       self.nAutoBaselineTimer = 1.5

@@ -210,7 +210,20 @@ local stubs = {
   ["Editors.Vehicle.DriveVehicleUIMode"] = DriveVehicleUIMode,
   ["Editors.Cameras.WalkingCameraInitUIMode"] = WalkingCameraInitUIMode,
   ["Editors.Shared.BaseUIMode"] = {GetModeHelperEntity = function() return 9 end,
-    SetNewMode = function(sMode, t) call("SetNewMode", sMode, t) end},
+    SetNewMode = function(sMode, t) call("SetNewMode", sMode, t) end,
+    RequestNewModeWithCallback = function(fn, sMode) uiMode = sMode fn(true) end},
+  -- vanilla windows.saveagent.lua WaitForEditorsToClose (UI half): asks for Select until it gets it.
+  ["Windows.SaveAgent"] = {WaitForEditorsToClose = function()
+    local bChanging
+    local fn = function(b) bChanging = b end
+    local BaseUIMode = require("Editors.Shared.BaseUIMode")
+    BaseUIMode.RequestNewModeWithCallback(fn, "Select")
+    while bChanging ~= true do
+      coroutine.yield()
+      if bChanging == false then BaseUIMode.RequestNewModeWithCallback(fn, "Select") end
+    end
+    while uiMode ~= "Select" do coroutine.yield() end
+  end},
   ["Database.GameDatabase"] = {GetPlayerKey = function() return 1 end,
     GetPlayer = function() return {GetMainAvatarData = function()
       return {tData = {version = 6, group = "TM", actor = 2, voice = 1, variant = 3, skin = 4,
@@ -2142,6 +2155,60 @@ do
   Bridge.SendPacket = origSend
   assert(sent and sent.jgrv == 25, "hostflags must carry jgrv")
   Bridge.GetPrefs().jump_gravity = 100
+end
+-- UI-06: Tab (in-zoo hub) waits for UI mode Select; a strict guest must get through and land back in Explore.
+do
+  local BaseUIMode = require("Editors.Shared.BaseUIMode")
+  local SaveAgent = require("Windows.SaveAgent")
+  local st = __PZ2CoopPresenceState
+  local function openHub()
+    local co = coroutine.create(function() SaveAgent:WaitForEditorsToClose() end)
+    for _ = 1, 10 do
+      if coroutine.status(co) == "dead" then break end
+      assert(coroutine.resume(co))
+      Presence.Update(0.05, true)
+    end
+    return coroutine.status(co) == "dead"
+  end
+  local function settle(n) for _ = 1, n do Presence.Update(0.05, true) end end
+  for _, bGuest in ipairs({true, false}) do
+    Bridge.SetStrictGuestOverride(bGuest)
+    uiMode, mode, camPos, camYPR = "WalkingCamera", "Walking", vec(7, 11.55, 9), vec(1.2, 0, 0)
+    calls = {}
+    assert(openHub(), "hub transition hangs, guest=" .. tostring(bGuest))
+    assert(uiMode == "Select" and count("SetNewMode") == 0, "Explore must not come back before the hub opens")
+    if bGuest then
+      BaseUIMode.RequestNewModeWithCallback(function() end, "Terrain")
+      assert(uiMode == "Select", "a guest must not get other modes during the transition")
+    end
+    camPos = vec(300, 60, 300) -- the camera may have moved; the remembered spot counts
+    Presence.OnParkActivate(true)
+    settle(12)
+    local c = lastCall("SetNewMode")
+    assert(c and c.args[1] == "WalkingCamera" and c.args[2].vStartingPos:GetX() == 7 and
+      c.args[2].vStartingPos:GetZ() == 9 and c.args[2].vStartingYPR:GetX() == 1.2, "Explore not restored")
+    assert(count("SetNewMode") == 1, "restored once")
+  end
+  -- Not exploring: nothing to restore.
+  uiMode, calls = "Terrain", {}
+  assert(openHub())
+  Presence.OnParkActivate(true)
+  settle(12)
+  assert(count("SetNewMode") == 0, "Explore must not open for a player who was building")
+  -- The world switch never came (or another park loaded): the guest lock is back.
+  Bridge.SetStrictGuestOverride(true)
+  uiMode = "WalkingCamera"
+  assert(openHub())
+  Presence.OnParkActivate(false)
+  uiMode = "WalkingCamera"
+  BaseUIMode.RequestNewModeWithCallback(function() end, "Select")
+  assert(uiMode == "WalkingCamera", "guest lock must return")
+  assert(openHub())
+  settle(50)
+  uiMode = "WalkingCamera"
+  BaseUIMode.RequestNewModeWithCallback(function() end, "Select")
+  assert(uiMode == "WalkingCamera", "guest lock must return after the timeout")
+  Bridge.SetStrictGuestOverride(nil)
 end
 return "ok: presence"
 """

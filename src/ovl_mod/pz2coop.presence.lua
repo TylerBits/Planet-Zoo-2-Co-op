@@ -4974,7 +4974,8 @@ local InstallStrictGuestWraps = function()
     if type(BaseUIMode.RequestNewModeWithCallback) == "function" then
       local fnOrigReqUI = BaseUIMode.RequestNewModeWithCallback
       BaseUIMode.RequestNewModeWithCallback = function(_fnCallback, _sMode, ...)
-        if IsStrictGuest() and type(_sMode) == "string" and not c_tGuestAllowedUIModes[_sMode] then
+        if IsStrictGuest() and type(_sMode) == "string" and not c_tGuestAllowedUIModes[_sMode] and
+          not (s.tHubTrip ~= nil and _sMode == "Select") then
           Log("strict guest: blocked UI mode " .. _sMode)
           if type(_fnCallback) == "function" then
             pcall(_fnCallback, false)
@@ -4984,6 +4985,62 @@ local InstallStrictGuestWraps = function()
         return fnOrigReqUI(_fnCallback, _sMode, ...)
       end
     end
+  end
+
+  -- UI-06: Tab opens the in-zoo hub behind a full-screen cover, and vanilla first waits until the UI mode is
+  -- "Select". Refusing that to a strict guest left the cover up for good. s.tHubTrip lets it through and remembers
+  -- where the player was exploring, for the way back (Presence.OnParkActivate).
+  local bSaveOk, SaveAgent = pcall(require, "Windows.SaveAgent")
+  if bSaveOk and type(SaveAgent) == "table" and type(SaveAgent.WaitForEditorsToClose) == "function" and
+    rawget(SaveAgent, "__PZ2CoopHubTrip") == nil then
+    rawset(SaveAgent, "__PZ2CoopHubTrip", true)
+    local fnOrigWait = SaveAgent.WaitForEditorsToClose
+    SaveAgent.WaitForEditorsToClose = function(self, ...)
+      local tTrip = {nUntil = (s.nClock or 0) + 30.0}
+      if CurrentUIMode() == "WalkingCamera" then
+        pcall(function()
+          local vPos, vYPR = WorldAPIs().CameraModeManager:GetPosYPRZoom()
+          tTrip.vEye = Vector3:new(vPos:GetX(), vPos:GetY(), vPos:GetZ())
+          tTrip.vYPR = Vector3:new(vYPR:GetX(), 0, 0)
+        end)
+      end
+      s.tHubTrip = tTrip
+      fnOrigWait(self, ...) -- yields until the editors are closed
+      tTrip.nUntil = (s.nClock or 0) + 2.0 -- the park stops updating within this; if not, the lock comes back
+      Log("hub trip: editors closed, exploring=" .. tostring(tTrip.vEye ~= nil))
+    end
+  end
+end
+
+-- The park is live again. _bFromHub: same park, back from the hub (not a fresh load).
+Presence.OnParkActivate = function(_bFromHub)
+  local tTrip = s.tHubTrip
+  if tTrip == nil then
+    return
+  end
+  if not _bFromHub or tTrip.vEye == nil then
+    s.tHubTrip = nil
+    return
+  end
+  tTrip.nRestoreAt = (s.nClock or 0) + 0.4
+end
+
+s.tGuest.StepHubTrip = function()
+  local tTrip = s.tHubTrip
+  if tTrip == nil then
+    return
+  end
+  if tTrip.nRestoreAt ~= nil then
+    if (s.nClock or 0) >= tTrip.nRestoreAt then
+      s.tHubTrip = nil
+      if CurrentUIMode() == "Select" then
+        local bOk = TeleportLocalToEyePose(tTrip.vEye, tTrip.vYPR)
+        s.nGuestEnforceCooldown = (s.nClock or 0) + 0.5 -- the mode change is not visible yet this frame
+        Log("hub trip: back in Explore ok=" .. tostring(bOk))
+      end
+    end
+  elseif (s.nClock or 0) >= tTrip.nUntil then
+    s.tHubTrip = nil
   end
 end
 
@@ -5919,7 +5976,8 @@ Presence.Update = function(_nDt, _bActive)
     s.bDragErrorLogged = true
     Log("guest drag error: " .. tostring(sDragErr))
   end
-  if s.tGuest.IsStrictGuest() then
+  s.tGuest.StepHubTrip()
+  if s.tHubTrip == nil and s.tGuest.IsStrictGuest() then
     local sMode = CurrentUIMode()
     if sMode ~= nil and not s.tGuest.tAllowedUIModes[sMode] and (s.nClock or 0) >= (s.nGuestEnforceCooldown or 0) then
       s.nGuestEnforceCooldown = (s.nClock or 0) + 0.5
@@ -6346,6 +6404,7 @@ Presence.Shutdown = function()
   s.tExploreCamEase = nil
   s.nExploreDropBaseClearAt = nil
   s.tPendingExploreExitHUD = nil
+  s.tHubTrip = nil
   PublishExploreUIState("idle")
   s.bPendingExploreDrop = false
   s.nExploreDropUntil = 0
@@ -6380,7 +6439,7 @@ Presence.Reset = function()
   s.bLabelsPushed = false
   s.bExploreInitActive, s.tExplorePreview, s.tExploreDrop, s.tExploreCamEase, s.nExploreDropBaseClearAt,
     s.tPendingExploreExitHUD, s.vExploreStartPos, s.bExploreStartPosFresh = false, nil, nil, nil, nil, nil, nil, false
-  s.tGuestDrag, s.bDragErrorLogged, s.nGuestEnforceCooldown = nil, false, 0
+  s.tGuestDrag, s.bDragErrorLogged, s.nGuestEnforceCooldown, s.tHubTrip = nil, false, 0, nil
   s.sExploreUIState = "idle"
   s.bPendingExploreDrop, s.nExploreDropUntil = false, 0
   s.tOwnPose = nil
