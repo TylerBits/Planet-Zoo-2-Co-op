@@ -13,7 +13,6 @@ __pycache__/
 
 # Runtime / crash artefacts
 *.dmp
-diag*.log
 *.log
 *.zip
 
@@ -53,6 +52,13 @@ GEMINI.md
 docs/HANDOFF.md
 docs/RELEASE_CHECKLIST.md
 docs/*_plan/
+docs/plans/
+docs/BUGS.md
+docs/PENDING_2PC.md
+docs/AUTOTEST_LESSONS.md
+/handoff*.md
+/HANDOFF*.md
+/PLAN.md
 docs/personal/
 docs/brand/
 docs/nexus/

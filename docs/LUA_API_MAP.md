@@ -107,7 +107,7 @@ save, player, uioptions, time, render, input, debugui, content, task, online, lo
 gamedatastore, physics, gamevolatileconfig, cursor, json, componentmanager, movie, crowdsimulation, random,
 xmlconfig, globe, steam, presence, gamenet, multipart2, lighting, math, playeravatar, vipguests`.
 
-## 3. Game-mode gating (CLAUDE.md rule 6) — `Content0/Main/managers.scenariomanager.lua`
+## 3. Game-mode gating (`docs/ARCHITECTURE.md` §4) — `Content0/Main/managers.scenariomanager.lua`
 ```lua
 local scenarioManager = api.game.GetEnvironment():RequireInterface("Interfaces.IScenarioManager")
 scenarioManager:GetGameMode()      -- "Sandbox" | "Challenge" | "Franchise" (field self.sGameMode, line 310)
@@ -246,7 +246,7 @@ Manager access: `api.game.GetEnvironment():RequireInterface("Interfaces.IParkLoa
 Neither method is gated on `api.debug.IsDebugAllowed()` in the decompiled source (still verify in retail).
 Steam-slot API (`api.save.*`, 37 functions) incl. `RequestSave`, `RequestLoad`, `RequestAutosave`, `GetSaveMetadata`.
 
-## 7. Economy (CLAUDE.md rule 5) — `tWorldAPIs.money`
+## 7. Economy (`docs/ARCHITECTURE.md` §3E) — `tWorldAPIs.money`
 
 | Function | Verified signature / use |
 | :--- | :--- |

@@ -4,7 +4,7 @@ Receives in-game issue reports from `version.dll` (`src/proxy_dll/bug_report.cpp
 
 - **Private Discord channel** (webhook): description, mod info, scrubbed logs and the chosen screenshots.
   A "What the logs show" section comes from fixed rules in `log_findings.js` (no AI). Add a new crash address to
-  `KNOWN_CRASHES` there when it gets a row in `docs/BUGS.md`, then deploy.
+  `KNOWN_CRASHES` there when it gets a known-bug entry, then deploy.
 - **Public GitHub issue** on `TylerBits/Planet-Zoo-2-Co-op`: title, category, description, mod info only.
   Logs and screenshots never go public.
 

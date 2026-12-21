@@ -1,6 +1,6 @@
 # Changelog
 
-Feature status follows `docs/HANDOFF.md` "Current state". "Not 2-PC tested" means the feature works solo or
+Feature status follows `docs/FEATURE_STATUS.md`. "Not 2-PC tested" means the feature works solo or
 offline but has not yet been confirmed between two players.
 
 ## 0.6.7 (2026-12-18)
