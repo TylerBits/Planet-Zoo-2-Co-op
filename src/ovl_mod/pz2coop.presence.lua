@@ -4923,8 +4923,9 @@ Presence.EnforceStrictGuestMode = function(_bToEntrance)
   end
   if sUIMode == "DriveVehicle" then
     local bVehOk, Vehicles = pcall(require, "PZ2Coop.Vehicles")
-    if bVehOk and Vehicles ~= nil and Vehicles.GetLocalSeat ~= nil and Vehicles.GetLocalSeat() == 1 then
-      -- Driver became a Guest: move to a passenger seat if free, otherwise exit to entrance.
+    if bVehOk and Vehicles ~= nil and Vehicles.GetLocalSeat ~= nil and Vehicles.GetLocalSeat() == 1 and
+      Bridge.MustRide() then
+      -- Driver became a Guest, or the host stopped letting Guests drive (VEH-14): move to a passenger seat if free, otherwise exit to entrance.
       if Vehicles.SwapToNextSeat ~= nil and Vehicles.SwapToNextSeat() then
         return true
       end
@@ -5999,6 +6000,7 @@ Presence.Update = function(_nDt, _bActive)
     local nWspd = math.max(50, math.min(250, math.floor((tonumber(Pref("walk_speed", 100)) or 100) + 0.5)))
     local nSth = math.max(20, math.min(100, math.floor((tonumber(Pref("step_height", 32)) or 32) + 0.5)))
     local nJgrv = math.max(25, math.min(200, math.floor((tonumber(Pref("jump_gravity", 100)) or 100) + 0.5)))
+    local bGdrv = Pref("guest_drive", false) == true
     local nPeerCount = 0
     if Bridge.GetPlayers ~= nil then
       for _ in pairs(Bridge.GetPlayers()) do
@@ -6007,7 +6009,7 @@ Presence.Update = function(_nDt, _bActive)
     end
     local bPeerChanged = nPeerCount ~= s.nHostFlagsPeerCount
     local bChanged = s.bHostFlagsSent ~= bTags or s.nHostWspdSent ~= nWspd or s.nHostSthSent ~= nSth or
-      s.nHostJgrvSent ~= nJgrv
+      s.nHostJgrvSent ~= nJgrv or s.bHostGdrvSent ~= bGdrv
     s.nHostFlagsTimer = (s.nHostFlagsTimer or 0) - _nDt
     if s.nHostFlagsTimer <= 0 or s.bHostFlagsForce or bPeerChanged or bChanged then
       if bChanged and s.bHostFlagsSent ~= nil then
@@ -6015,8 +6017,9 @@ Presence.Update = function(_nDt, _bActive)
       end
       s.nHostFlagsTimer, s.bHostFlagsForce = 1.0, false
       s.bHostFlagsSent, s.nHostWspdSent, s.nHostSthSent, s.nHostFlagsPeerCount = bTags, nWspd, nSth, nPeerCount
-      s.nHostJgrvSent = nJgrv
-      Bridge.SendPacket(c_nAvatar, nil, {k = "session", op = "hostflags", htags = bTags, wspd = nWspd, sth = nSth, jgrv = nJgrv})
+      s.nHostJgrvSent, s.bHostGdrvSent = nJgrv, bGdrv
+      Bridge.SendPacket(c_nAvatar, nil,
+        {k = "session", op = "hostflags", htags = bTags, wspd = nWspd, sth = nSth, jgrv = nJgrv, gdrv = bGdrv})
     end
   end
   -- AVA-06: remember the last explored valid path point while walking on foot for far-from-path Hold-R fallback.
@@ -6049,7 +6052,7 @@ Presence.Update = function(_nDt, _bActive)
   s.tGuest.StepHubTrip()
   if s.tHubTrip == nil and s.tGuest.IsStrictGuest() then
     local sMode = CurrentUIMode()
-    if sMode ~= nil and not s.tGuest.tAllowedUIModes[sMode] and (s.nClock or 0) >= (s.nGuestEnforceCooldown or 0) then
+    if sMode ~= nil and (not s.tGuest.tAllowedUIModes[sMode] or (sMode == "DriveVehicle" and Bridge.MustRide())) and (s.nClock or 0) >= (s.nGuestEnforceCooldown or 0) then
       s.nGuestEnforceCooldown = (s.nClock or 0) + 0.5
       pcall(Presence.EnforceStrictGuestMode, false)
     end

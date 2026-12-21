@@ -213,6 +213,18 @@ pump(fromPkt(0, 0x12, {k = "session", op = "hostflags", htags = true, wspd = 200
 assert(Bridge.GetHostJumpGravity() == 200, "FEAT-03: jgrv failed to clamp high")
 pump(fromPkt(0, 0x12, {k = "session", op = "hostflags", htags = true, wspd = 200, sth = 5, jgrv = "x"}))
 assert(Bridge.GetHostJumpGravity() == 200, "FEAT-03: junk jgrv must be ignored")
+-- VEH-14: "Guests can drive" rides on hostflags; off by default, off again when the host turns it off.
+state.nSelfSlot, state.tPlayers = 3, {[0] = {nSlot = 0, sRole = "host"}, [2] = {nSlot = 2, sRole = "viewer"}, [3] = {nSlot = 3, sRole = "viewer"}}
+assert(Bridge.IsStrictGuest() and Bridge.MustRide() and not Bridge.IsMessageAllowedFromSender({nType = 0x13, nSender = 2, tData = {k = "vpose"}}),
+  "VEH-14: a guest may drive by default")
+pump(fromPkt(0, 0x12, {k = "session", op = "hostflags", htags = true, wspd = 200, sth = 5, gdrv = true}))
+assert(Bridge.IsStrictGuest() and not Bridge.MustRide(), "VEH-14: the host's switch did not reach the guest")
+assert(Bridge.IsMessageAllowedFromSender({nType = 0x13, nSender = 2, tData = {k = "vpose"}}) and
+  not Bridge.IsMessageAllowedFromSender({nType = 0x13, nSender = 2, tData = {k = "bintent"}}) and
+  not Bridge.IsMessageAllowedFromSender({nType = 0x20, nSender = 2, tData = {}}), "VEH-14: a driving guest may send its car pose only")
+pump(fromPkt(0, 0x12, {k = "session", op = "hostflags", htags = true, wspd = 200, sth = 5}))
+assert(Bridge.MustRide(), "VEH-14: the guest may still drive after the host turned it off")
+state.nSelfSlot, state.tPlayers = nil, nil
 -- 3) survives world reload (SetHandler nil -> fn)
 Bridge.SetHandler(nil)
 Bridge.SetHandler(function() end)

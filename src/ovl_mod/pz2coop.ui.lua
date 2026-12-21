@@ -196,6 +196,7 @@ local c_tBoolOptions = {
   sprint_fov = true,
   mob_sync = true,
   host_hide_tags = true,
+  guest_drive = true,
 }
 local c_tVisitorCaps = {[0] = true, [50] = true, [100] = true, [200] = true}
 

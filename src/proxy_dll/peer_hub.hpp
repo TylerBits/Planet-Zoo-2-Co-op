@@ -26,7 +26,8 @@ inline constexpr std::size_t kMaxPlayers = 16; // host included (e.g. 4 builders
 enum class PeerRole : std::uint8_t { Builder, Viewer };
 
 // Host only: what a guest of this role may send. Types that only the host originates are refused for every guest.
-constexpr bool mayGuestSend(PeerRole role, PacketType t) {
+// viewerDrives: the host lets view-only guests drive (VEH-14), so their car pose passes too.
+constexpr bool mayGuestSend(PeerRole role, PacketType t, bool viewerDrives = false) {
     if (isHostOnly(t)) {
         return false;
     }
@@ -34,7 +35,7 @@ constexpr bool mayGuestSend(PeerRole role, PacketType t) {
         return true;
     }
     return t == PacketType::HANDSHAKE_HELLO || t == PacketType::SAVE_LOADING || t == PacketType::CURSOR_TRANSFORM_20HZ ||
-           t == PacketType::PRESENCE_AVATAR;
+           t == PacketType::PRESENCE_AVATAR || (viewerDrives && t == PacketType::VEHICLE_POSE_20HZ);
 }
 
 enum class SendResult { Ok, Full, Failed };
@@ -62,6 +63,8 @@ public:
     };
 
     explicit PeerHub(Callbacks callbacks) : cb_(std::move(callbacks)) {}
+
+    bool viewerDrives = false; // host setting "guest_drive"; kept across reset()
 
     void reset(bool host) {
         host_ = host;
@@ -260,7 +263,7 @@ public:
         }
         // A guest never names its own sender: the host knows it from the connection.
         const std::size_t sender = host_ ? static_cast<std::size_t>(slot) : header.sender;
-        if (host_ ? !mayGuestSend(from.role, type) : (sender >= kMaxPlayers || (isHostOnly(type) && sender != 0))) {
+        if (host_ ? !mayGuestSend(from.role, type, viewerDrives) : (sender >= kMaxPlayers || (isHostOnly(type) && sender != 0))) {
             return;
         }
         if (isUnreliable(type)) {

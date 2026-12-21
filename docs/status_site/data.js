@@ -846,6 +846,15 @@ window.STATUS={
      ]
     },
     {
+     "feature": "Host setting that lets guests drive",
+     "level": 2,
+     "solo": false,
+     "backlog": false,
+     "jobs": [
+      "Check on two PCs that a guest can drive only while the setting is on"
+     ]
+    },
+    {
      "feature": "Placing a new vehicle station",
      "level": 3,
      "solo": false,

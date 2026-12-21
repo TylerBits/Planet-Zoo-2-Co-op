@@ -637,6 +637,15 @@ Bridge.GetHostHideTags = function()
   return false
 end
 
+-- VEH-14: true while the host lets Guests (view-only role) take the driver seat (the host reads its own setting).
+Bridge.GetGuestDrive = function()
+  if s.sRole == "host" and not s.bLoopback then
+    local p = Session().tPrefs
+    return p ~= nil and p.guest_drive == true
+  end
+  return s.bHostGuestDrive == true
+end
+
 -- P2-3: the host's on-foot walk speed (percent); nil = this player's own setting (host, or not in a room).
 Bridge.GetHostWalkSpeed = function()
   if s.sRole == "client" or s.bLoopback then
@@ -1208,6 +1217,7 @@ local DefaultPrefs = function()
     visitor_cap = 200,
     mob_sync = true,
     host_hide_tags = false,
+    guest_drive = false,
     default_privacy = "friends",
     default_role = "friends_builder",
     speed_control = "builders",
@@ -1344,6 +1354,7 @@ local TrackSession = function(_tEvent)
     s.bHostWildArea = false
     s.nHostVehSpeed = nil
     s.bHostHideTags = nil
+    s.bHostGuestDrive = nil
     s.nHostWalkSpeed = nil
     s.nHostStepHeight = nil
     s.nHostJumpGravity = nil
@@ -1361,6 +1372,7 @@ local TrackSession = function(_tEvent)
     s.tHostJoin = nil
     s.nHostVehSpeed = nil
     s.bHostHideTags = nil
+    s.bHostGuestDrive = nil
     s.nHostWalkSpeed = nil
     s.nHostStepHeight = nil
     s.nHostJumpGravity = nil
@@ -1417,6 +1429,7 @@ local TrackSession = function(_tEvent)
     if type(_tEvent.visitor_cap) == "number" then p.visitor_cap = _tEvent.visitor_cap end
     if _tEvent.mob_sync ~= nil then p.mob_sync = _tEvent.mob_sync == true end
     if _tEvent.host_hide_tags ~= nil then p.host_hide_tags = _tEvent.host_hide_tags == true end
+    if _tEvent.guest_drive ~= nil then p.guest_drive = _tEvent.guest_drive == true end
     if type(_tEvent.default_privacy) == "string" then p.default_privacy = _tEvent.default_privacy end
     if type(_tEvent.default_role) == "string" then p.default_role = _tEvent.default_role end
     if type(_tEvent.speed_control) == "string" then p.speed_control = _tEvent.speed_control end
@@ -1638,6 +1651,11 @@ Bridge.IsStrictGuest = function()
   return tSelf ~= nil and tSelf.sRole == "viewer"
 end
 
+-- A Guest who may only ride as a passenger (VEH-14: the host can let Guests drive).
+Bridge.MustRide = function()
+  return Bridge.IsStrictGuest() and not Bridge.GetGuestDrive()
+end
+
 -- A guest's packet that only the host may send, or that its role does not allow, is dropped.
 local IsAllowedFromSender = function(_tMsg)
   local nSender = _tMsg.nSender
@@ -1654,6 +1672,7 @@ local IsAllowedFromSender = function(_tMsg)
     local bAllowViewerSpeed = tPrefs.speed_control == "everyone"
     local bAllowViewerSky = tPrefs.sky_control == "everyone"
     return _tMsg.nType == c_nHandshakeHello or _tMsg.nType == c_nCursor or
+      (_tMsg.nType == 0x13 and d.k == "vpose" and Bridge.GetGuestDrive()) or
       (_tMsg.nType == c_nPresenceAvatar and (d.k == nil or c_tViewerKinds[d.k] == true or
         (d.k == "session" and (d.op == "repair" or d.op == "unsent" or d.op == "drift" or d.op == "viewer_edit" or
           d.op == "guest_ready" or d.op == "resync_request" or (bAllowViewerSpeed and d.op == "speed") or
@@ -1947,6 +1966,7 @@ Bridge.Pump = function(_nDeltaTime)
       if s.sRole == "client" or s.bLoopback then
         local bPrevTags, nPrevWspd, nPrevSth = s.bHostHideTags, s.nHostWalkSpeed, s.nHostStepHeight
         s.bHostHideTags = tMsg.tData.htags == true
+        s.bHostGuestDrive = tMsg.tData.gdrv == true
         local n = type(tMsg.tData.wspd) == "number" and tMsg.tData.wspd == tMsg.tData.wspd and
           tMsg.tData.wspd ~= math.huge and tMsg.tData.wspd ~= -math.huge and math.floor(tMsg.tData.wspd + 0.5) or nil
         s.nHostWalkSpeed = n ~= nil and n >= 50 and n <= 250 and n or nil

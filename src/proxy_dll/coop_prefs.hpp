@@ -43,6 +43,7 @@ struct CoopPrefs {
     std::string notifications = "all";     // "all" | "important" | "off"
     int visitorCap = 200;                  // 0 | 50 | 100 | 200
     bool mobSync = true;                   // mirror habitat animals & staff movement
+    bool guestDrive = false;               // host: Guests (view-only role) may drive vehicles
     bool hostHideTags = false;             // host: hide name tags for every player in the room
     std::string defaultPrivacy = "friends";// "friends" | "public"
     std::string defaultRole = "friends_builder"; // "friends_builder" | "all_builder" | "all_viewer"
@@ -85,6 +86,7 @@ struct CoopPrefs {
         visitorCap = 200;
         mobSync = true;
         hostHideTags = false;
+        guestDrive = false;
         defaultPrivacy = "friends";
         defaultRole = "friends_builder";
         speedControl = "builders";
@@ -162,6 +164,7 @@ struct CoopPrefs {
         }
         if (key == "mob_sync") return parseBool(val, mobSync);
         if (key == "host_hide_tags") return parseBool(val, hostHideTags);
+        if (key == "guest_drive") return parseBool(val, guestDrive);
         if (key == "default_privacy") {
             if (val != "friends" && val != "public") return false;
             defaultPrivacy = std::string(val);
@@ -294,6 +297,7 @@ struct CoopPrefs {
         if (visitorCap != 200) out += "opt visitor_cap " + std::to_string(visitorCap) + "\n";
         if (!mobSync) out += "opt mob_sync 0\n";
         if (hostHideTags) out += "opt host_hide_tags 1\n";
+        if (guestDrive) out += "opt guest_drive 1\n";
         if (defaultPrivacy != "friends") out += "opt default_privacy " + defaultPrivacy + "\n";
         if (defaultRole != "friends_builder") out += "opt default_role " + defaultRole + "\n";
         if (speedControl != "builders") out += "opt speed_control " + speedControl + "\n";
