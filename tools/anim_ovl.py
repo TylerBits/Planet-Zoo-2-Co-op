@@ -94,6 +94,7 @@ def write_ovl(path: Path, sets: dict[str, list[tuple[str, np.ndarray, np.ndarray
 
     if not hasattr(logging, "success"):
         logging.success = logging.info
+    previous = logging.root.manager.disable
     logging.disable(logging.WARNING)
     from generated.formats.ovl import OvlFile
     from modules.formats.BANI import BaniLoader, BanisLoader
@@ -149,15 +150,24 @@ def write_ovl(path: Path, sets: dict[str, list[tuple[str, np.ndarray, np.ndarray
             ovl.save(str(path), commands={"update_aux": False})
     finally:
         BaniLoader.create, BanisLoader.create = create
-        logging.disable(logging.NOTSET)
+        logging.disable(previous)
 
 
 def check_bone_maps(path: Path, sets: int) -> None:
     """Reads a written archive back: every clip must find its bones through the .banis pointer, as the game does."""
+    import logging
+
     from generated.formats.ovl import OvlFile
 
-    ovl = OvlFile()
-    ovl.load(str(path), {})
+    # cobra-tools cannot parse our BaniGpuAnimHeader array and logs a traceback per clip set at ERROR; the asserts
+    # below are the real check, so its log is silenced for the read only.
+    previous = logging.root.manager.disable
+    logging.disable(logging.ERROR)
+    try:
+        ovl = OvlFile()
+        ovl.load(str(path), {})
+    finally:
+        logging.disable(previous)
     found = 0
     for x in ovl.loaders.values():
         if x.ext != ".banis":
