@@ -767,6 +767,7 @@ public:
     Session() {
         std::ifstream in(prefsPath(), std::ios::binary);
         prefs_ = CoopPrefs::parse(std::string(std::istreambuf_iterator<char>(in), {}));
+        hub_.viewerDrives = prefs_.guestDrive;
         lobbyType_ = prefs_.defaultPrivacy == "public" ? steam::kLobbyTypePublic : steam::kLobbyTypeFriendsOnly;
         checkCommandLineInvite();
     }
@@ -989,7 +990,7 @@ private:
                 for (const char* optKey : {"veh_speed", "veh_free_roam", "veh_auto_gates", "walk_speed", "step_height", "jump_gravity",
                                            "cam_view", "cam_shoulder", "sprint_fov", "name_tags",
                                            "hud_ping", "notifications", "visitor_cap", "mob_sync",
-                                           "host_hide_tags", "default_privacy", "default_role", "speed_control",
+                                           "host_hide_tags", "guest_drive", "default_privacy", "default_role", "speed_control",
                                            "sky_control"}) {
                     const std::string val = jsonGetString(json, optKey);
                     if (!val.empty()) {
@@ -1312,6 +1313,7 @@ private:
     }
 
     void emitPrefs() {
+        hub_.viewerDrives = prefs_.guestDrive;
         std::string json = std::string(R"({"event":"prefs","streamer":)") + (prefs_.streamer ? "true" : "false") +
                            R"(,"hud_code":)" + (prefs_.hudCode ? "true" : "false") +
                            R"(,"veh_speed":)" + std::to_string(prefs_.vehicleSpeedPct) +
@@ -1329,6 +1331,7 @@ private:
                            R"(,"visitor_cap":)" + std::to_string(prefs_.visitorCap) +
                            R"(,"mob_sync":)" + (prefs_.mobSync ? "true" : "false") +
                            R"(,"host_hide_tags":)" + (prefs_.hostHideTags ? "true" : "false") +
+                           R"(,"guest_drive":)" + (prefs_.guestDrive ? "true" : "false") +
                            R"(,"default_privacy":)" + jsonQuote(prefs_.defaultPrivacy.c_str()) +
                            R"(,"default_role":)" + jsonQuote(prefs_.defaultRole.c_str()) +
                            R"(,"speed_control":)" + jsonQuote(prefs_.speedControl.c_str()) +

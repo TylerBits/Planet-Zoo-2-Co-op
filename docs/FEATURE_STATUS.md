@@ -90,7 +90,7 @@ Single source of truth for feature verification status (auto-published to `docs/
 | Radial Emote Wheel (`B` / `0x12 k="action"`) | Live 2-PC | **100%** | Verified on both screens (Social & Reactions active; Props hidden) |
 | Third-person explore on foot, animated avatars & overhead name tags (`AVA-03`, `AVA-08`, `AVA-04`, `AVA-05`, `FEAT-01`, `FEAT-03`) | Live 2-PC / Partial | **92%** | Explore/clothing/`AVA-06`, run speed (`AVA-04`) & name tags (`AVA-03`/`AVA-08`) verified 2-PC; step height `FEAT-01` fixed Live Solo (ledges 0.45-0.85 m climb at 1.00 m, blocked at 0.32 m), not yet tested 2-PC; jump on Space `FEAT-03` Live Solo (0.78 m high, lands on a 0.65 m ledge, 0.92 m ledge and habitat wall block; crash and landing rubberband with the new jump clips fixed Live Solo on the TM body 2026-12-21; instant takeoff, faster fall), the key press itself and 2-PC not yet tested |
 | World interactions (photo boards, doors/gates) | Live 2-PC / Partial | **80%** | Staff doors & guest gates verified 2-PC (v0.6.3); `AVA-11` food-stall / shop / Restaurant Station staff doors locked (no prompt) and `FEAT-02` placeable scenery doors & shutters switched off (`c_bSceneryDoorsEnabled`): offline only, NOT verified in game; `avatar_ui` regression Live Solo |
-| 4-seat Research Vehicles (`0x12`/`0x13`, `pz2coop.vehicles.lua`) | Live 2-PC / Partial | **85%** | `VEH-08`/`VEH-06`/`VEH-03` & Guest outpost place/rotate (`VEH-05`) 2-PC; `VEH-15` passengers no longer see driving keys, Live Solo (`veh_passenger_prompts`); open bugs: seat-swap teleport (`VEH-13`), `VEH-09`/`VEH-10`/`VEH-11`/`VEH-01`/`VEH-04` |
+| 4-seat Research Vehicles (`0x12`/`0x13`, `pz2coop.vehicles.lua`) | Live 2-PC / Partial | **85%** | `VEH-08`/`VEH-06`/`VEH-03` & Guest outpost place/rotate (`VEH-05`) 2-PC; `VEH-14` host setting "Guests can drive" (default off), offline only, needs 2-PC; `VEH-15` passengers no longer see driving keys, Live Solo (`veh_passenger_prompts`); open bugs: seat-swap teleport (`VEH-13`), `VEH-09`/`VEH-10`/`VEH-11`/`VEH-01`/`VEH-04` |
 | World seating (benches, picnic/restaurant tables, animal talk bleachers, chairs + NPC/player occupancy — `pz2coop.seats.lua`) | Live 2-PC / Partial | **75%** | NPC blocking & chair sit 2-PC; `AVA-07` a friend sitting down glides from where they stand into the seat (was put there at once), offline only, needs 2-PC; own stand-up still open; open bugs: `AVA-09` Host stand-up wrong clip; `AVA-10` Restaurant Station no longer a seat (matcher narrowed to `restauranttable`): offline only, NOT verified in game; `seats` plan all 44 seats + live sit Live Solo green (stool `bOmniDir` slot flag fixed) |
 | Held props, shop/vending pickups & trash-bin tossing | Deferred / Disabled | **40%** | Disabled in active build (`c_bPropsEnabled = false`); revisit post-1.0 |
 | Host dragging walking Guests (`IMP-03`) | Live 2-PC | **95%** | Verified 2-PC (v0.6.3) |
@@ -261,6 +261,8 @@ Indented lines are problems or extra jobs still open. Ticks made on the site are
   - Fix: the car jumps away when the host gets out
   - Fix: a passenger getting out of a friend's car can glitch
   - Fix: switching to the driver seat sends the car back to its station
+- [1] Host setting that lets guests drive
+  - Check on two PCs that a guest can drive only while the setting is on
 - [2] Placing a new vehicle station
   - Fix: placing a new vehicle station duplicates cars
 - [1] Vehicle speed matches for both players

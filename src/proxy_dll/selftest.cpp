@@ -90,6 +90,14 @@ int main(int argc, char** argv) {
         check(!tags.hostHideTags && tags.setOption("host_hide_tags", "1") && pz2::CoopPrefs::parse(tags.serialize()).hostHideTags &&
                   !pz2::CoopPrefs::parse(pz2::CoopPrefs().serialize()).hostHideTags,
               "host_hide_tags round-trip");
+        check(!tags.guestDrive && tags.setOption("guest_drive", "1") && pz2::CoopPrefs::parse(tags.serialize()).guestDrive &&
+                  !pz2::CoopPrefs::parse(pz2::CoopPrefs().serialize()).guestDrive,
+              "guest_drive round-trip");
+        using pz2::PacketType;
+        check(!pz2::mayGuestSend(pz2::PeerRole::Viewer, PacketType::VEHICLE_POSE_20HZ) &&
+                  pz2::mayGuestSend(pz2::PeerRole::Viewer, PacketType::VEHICLE_POSE_20HZ, true) &&
+                  !pz2::mayGuestSend(pz2::PeerRole::Viewer, PacketType::ACTION_PLACE_OBJECT, true),
+              "VEH-14: a driving guest may send its car pose, still no edits");
 
         // FEAT-01: host-controlled on-foot step height (20..100 cm, default 32 cm) persists, clamps, and resets cleanly.
         pz2::CoopPrefs step;

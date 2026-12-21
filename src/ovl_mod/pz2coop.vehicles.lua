@@ -2604,7 +2604,7 @@ Vehicles.SwapToSeat = function(_nTargetSeat)
   if nTarget == nil or nTarget < 1 or nTarget > 4 or math.floor(nTarget) ~= nTarget then
     return false
   end
-  if Bridge.IsStrictGuest ~= nil and Bridge.IsStrictGuest() and nTarget == 1 then
+  if Bridge.MustRide ~= nil and Bridge.MustRide() and nTarget == 1 then
     PlayUiSound("Staff_Invalid_Placement")
     ShowToast("Guests can ride as passengers", "Red")
     return false
@@ -2650,7 +2650,7 @@ Vehicles.SwapToNextSeat = function()
   end
   local tV = GetActiveVehicleRecord()
   local tSeats = tV ~= nil and tV.tSeats or s.tSeats
-  if Bridge.IsStrictGuest ~= nil and Bridge.IsStrictGuest() then
+  if Bridge.MustRide ~= nil and Bridge.MustRide() then
     local nCur = s.nLocalSeat
     for step = 1, 3 do
       local nCand = ((nCur - 2 + step) % 3) + 2
@@ -2967,7 +2967,7 @@ local InstallDriveModeWrap = function()
     end
     local tV = tParams.nVehicle ~= nil and EnsureVehicleRecord(tParams.nVehicle) or GetActiveVehicleRecord()
     local tSeats = tV ~= nil and tV.tSeats or s.tSeats
-    if Bridge.IsStrictGuest ~= nil and Bridge.IsStrictGuest() and nSeat == 1 then
+    if Bridge.MustRide ~= nil and Bridge.MustRide() and nSeat == 1 then
       local nPass = nil
       for i = 2, 4 do
         if not IsSeatOccupiedByOther(i, "local", tV) then
@@ -3533,7 +3533,7 @@ local InstallWalkEntryWrap = function()
       end
       local nDesiredSeat = tHover.nSeat or 1
       local tV = EnsureVehicleRecord(_nEntityID)
-      if Bridge.IsStrictGuest ~= nil and Bridge.IsStrictGuest() and nDesiredSeat == 1 then
+      if Bridge.MustRide ~= nil and Bridge.MustRide() and nDesiredSeat == 1 then
         local nPass = nil
         for i = 2, 4 do
           if not IsSeatOccupiedByOther(i, "local", tV) then
