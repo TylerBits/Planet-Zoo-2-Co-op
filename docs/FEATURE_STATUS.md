@@ -33,7 +33,7 @@ Single source of truth for feature verification status (auto-published to `docs/
 | Overhead camera **Jump to Friend** / **Walk Beside** | Live 2-PC | **100%** | Jump to Friend, Walk-Beside, and Hold `R` (`AVA-06`) verified 2-PC |
 | Esc Co-op menu & Join HUD (`src/ovl_ui/CoopMenu.js`) | Live 2-PC | **96%** | `IMP-06` layout & `UI-01` solo-verified, pending 2-PC; `UI-04` re-invite fix (`d671a39`, after v0.6.3) offline only; v0.6.3 release failed after a kick; `UI-05` UI polish (readable join error, long-name ellipsis, Close-room/Exit host warnings, toggle switches, emote page dots, HUD pill below compass, reporter fixes (Shift+Enter newline guard, offline only; Ctrl+A/C/X/V through the version.dll clipboard: `cu_report_clip_roundtrip` live, the keys themselves NOT verified in game), Close room pinned bottom-right, Who can join under room code, player rows show Jump/Walk + Manage toggle opening labelled role/Move/Resync/Kick/Ban strip with builder-cap tooltip, room-full hint; controller pass: reporter focus ring + reading-order D-pad, focus returns to the opener after dialogs, Manage strip D-pad order, main-menu pad no longer dead after Exit to Main Menu) screenshot-checked solo, pending 2-PC; main menu without co-op UI after a slow start (report #15: the DLL searched for Lua quickly only in its first 30 s, now 5 min), offline only |
 | Streamer mode (hide/show room code) & persistent `coop_prefs.txt` | Live Solo | **94%** | `AVA-04`/`AVA-05` solo-verified (needs 2-PC); `FEAT-01` step height fixed Live Solo (`step_height_climbs_ledge`), needs 2-PC; `UI-05` streamer mode also hides friend avatars and shortens names in the invite list |
-| Roles (Builder / Guest), Steam-friend auto-Builder, Kick / Ban / Unban | Live 2-PC | **98%** | Roles, Ban/Unban & `NET-04` verified 2-PC; `maxBuilders` handoff offline only |
+| Roles (Builder / Guest), Steam-friend auto-Builder, Kick / Ban / Unban | Live 2-PC | **98%** | Roles, Ban/Unban & `NET-04` verified 2-PC; `maxBuilders` handoff offline only; `UI-06` Tab hub trip hung the loading cover for a Guest: fixed, returns to Explore on the same spot (`pl_hub_trip_guest`, `pl_hub_trip_builder` Live Solo, needs 2-PC) |
 | Controller / Steam Deck menu focus support | Live Solo / Offline | **92%** | Gamepad focus works; auto-scroll (`scrollFocusedIntoView`) offline only, needs eye-check |
 
 ---
@@ -153,6 +153,7 @@ Indented lines are problems or extra jobs still open. Ticks made on the site are
 - [1s] Hiding the room code
 - [1s] Remembering your settings
 - [2] Builder and guest permissions
+- [1s] Coming back from the Tab screen to where you were exploring
 - [2] Steam friends become builders automatically
 - [2] Kicking a player
 - [2] Banning and unbanning a player

@@ -253,6 +253,13 @@ window.STATUS={
      "jobs": []
     },
     {
+     "feature": "Coming back from the Tab screen to where you were exploring",
+     "level": 2,
+     "solo": true,
+     "backlog": false,
+     "jobs": []
+    },
+    {
      "feature": "Steam friends become builders automatically",
      "level": 3,
      "solo": false,

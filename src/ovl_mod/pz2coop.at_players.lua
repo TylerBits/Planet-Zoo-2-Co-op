@@ -374,7 +374,7 @@ Plan.Register = function(ctx)
       Record("pl_guest_relocate", pl.grSpoofBlocked and pl.grHostAllowed and pl.grDragOk and nOff >= 0 and nOff < 1.0,
         string.format("spoofBlocked=%s hostAllowed=%s dragOk=%s off=%.2fm",
           tostring(pl.grSpoofBlocked), tostring(pl.grHostAllowed), tostring(pl.grDragOk), nOff))
-      SetStage("pl_crowd_12p")
+      SetStage("pl_hub_trip")
     end
   end
 
@@ -385,6 +385,65 @@ Plan.Register = function(ctx)
     local nRow = math.floor((n - 1) / 4)
     return pl.x + (nCol + 1) * 3.0, pl.z + 6.0 + nRow * 3.0
   end
+  -- UI-06: real zoo -> hub -> zoo trip (what Tab does) as a builder, then as a strict guest. The park does not update
+  -- while the hub is open, so the hub's own HUD goes back after 3 s, through the same cover the Return button uses.
+  local StepHubTrip = function()
+    local pl = s.pl
+    local Bridge = require("PZ2Coop.Bridge")
+    local cmm = api.world.GetWorldAPIs().CameraModeManager
+    if pl.htStep == nil then
+      pl.htStep, pl.htAt, pl.htRun, pl.htVisits = 1, s.nStageTime, 1, 0
+      local StartScreenHUD = require("StartScreen.Shared.StartScreenHUD")
+      pl.htHud, pl.htOrig, pl.htOrigShow = StartScreenHUD, StartScreenHUD.Activate, StartScreenHUD.UpdateDisplay
+      StartScreenHUD.Activate = function(self, ...)
+        pl.htLeaveIn = 3.0
+        return pl.htOrig(self, ...)
+      end
+      StartScreenHUD.UpdateDisplay = function(self, ...)
+        if pl.htLeaveIn ~= nil and not api.game.IsInWorldSwitch() then
+          pl.htLeaveIn = pl.htLeaveIn - api.time.GetDeltaTimeUnscaled()
+          if pl.htLeaveIn <= 0 then
+            pl.htLeaveIn = nil
+            pl.htVisits = pl.htVisits + 1
+            self.oWorldTransitionScreen:ShowWorldTransition(true)
+          end
+        end
+        return pl.htOrigShow(self, ...)
+      end
+      return
+    end
+    local bGuest = pl.htRun == 2
+    local sName = bGuest and "pl_hub_trip_guest" or "pl_hub_trip_builder"
+    local nWait = s.nStageTime - pl.htAt
+    if pl.htStep == 1 and nWait >= 0.5 then
+      Bridge.SetStrictGuestOverride(bGuest)
+      require("Editors.Shared.BaseUIMode").SetNewMode("WalkingCamera", {vStartingPos = cmm:GetPosYPRZoom()})
+      pl.htStep, pl.htAt = 2, s.nStageTime
+    elseif pl.htStep == 2 and nWait >= 1.5 then
+      local v = cmm:GetPosYPRZoom()
+      pl.htX, pl.htZ, pl.htSeen = v:GetX(), v:GetZ(), pl.htVisits
+      pl.htModeBefore = CurrentUI()
+      api.world.GetScript(api.world.GetActive()):GetHUD():OnWorldTransition_OpenHUB()
+      pl.htStep, pl.htAt = 3, s.nStageTime
+    elseif pl.htStep == 3 and (pl.htVisits > pl.htSeen or nWait >= 20.0) then
+      pl.htStep, pl.htAt = 4, s.nStageTime
+    elseif pl.htStep == 4 and nWait >= 2.0 then
+      local v = cmm:GetPosYPRZoom()
+      local nOff = math.sqrt((v:GetX() - pl.htX) ^ 2 + (v:GetZ() - pl.htZ) ^ 2)
+      local sMode, bVisited = CurrentUI(), pl.htVisits > pl.htSeen
+      Record(sName, bVisited and pl.htModeBefore == "WalkingCamera" and sMode == "WalkingCamera" and nOff < 1.0,
+        string.format("hub=%s before=%s after=%s off=%.2fm", tostring(bVisited), tostring(pl.htModeBefore),
+          tostring(sMode), nOff))
+      if not bGuest and bVisited then
+        pl.htRun, pl.htStep, pl.htAt = 2, 1, s.nStageTime
+        return
+      end
+      pl.htHud.Activate, pl.htHud.UpdateDisplay = pl.htOrig, pl.htOrigShow
+      Bridge.SetStrictGuestOverride(nil)
+      SetStage("pl_crowd_12p")
+    end
+  end
+
   local StepCrowd12p = function()
     local pl = s.pl
     if not pl.bCrowdInit then
@@ -468,6 +527,7 @@ Plan.Register = function(ctx)
     pl_guest_strict = StepGuestStrict,
     pl_guest_entrance = StepGuestEntrance,
     pl_guest_relocate = StepGuestRelocate,
+    pl_hub_trip = StepHubTrip,
     pl_crowd_12p = StepCrowd12p,
     pl_cleanup = StepCleanup,
   }
