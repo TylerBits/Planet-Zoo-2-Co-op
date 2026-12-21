@@ -1617,7 +1617,7 @@ local c_tHostTypes = {[c_nSaveChunkData] = true, [c_nSaveLoadCommit] = true, [c_
   [c_nLedgerSync] = true, [0x31] = true}
 local c_tHostKinds = {roster = true, crowd = true, mobs = true, ground = true, digest = true, phys_roster = true}
 local c_tHostSessionOps = {rep = true, host_left_world = true, host_missing = true, base = true, relocate = true,
-  hostflags = true}
+  hostflags = true, hostsky = true}
 local c_tViewerKinds = {action = true, vehicle = true, avatar_req = true, phys_claim = true, phys_pose = true}
 
 -- True when connected as a client whose assigned room role is "viewer" (Guest).
