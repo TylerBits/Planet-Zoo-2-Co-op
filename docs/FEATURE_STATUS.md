@@ -1,6 +1,6 @@
 # PZ2-Coop — Feature Status & v1.0 Release Estimate (2026-12-12)
 
-Single source of truth for feature verification status (auto-published to `docs/status_site/`). Public claims must match **Live 2-PC** / **Live Solo** states; **Offline Only** items are **NOT verified in game** yet. See [BUGS.md](BUGS.md) for open bugs, [PENDING_2PC.md](PENDING_2PC.md) for solo-verified fixes awaiting 2-PC, and [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) for the release gate.
+Single source of truth for feature verification status (auto-published to `docs/status_site/`). Public claims must match **Live 2-PC** / **Live Solo** states; **Offline Only** items are **NOT verified in game** yet.
 
 ## Legend
 - **Live 2-PC** — verified between two real Steam PCs

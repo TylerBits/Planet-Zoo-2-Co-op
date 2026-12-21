@@ -161,7 +161,7 @@ receiver (it was the sender's copy of the receiver's build)}`.
 Building-group deletes put the sender's **group part ID** in `h` as a lookup hint: both peers loaded the same
 save, so loaded IDs usually match. The receiver only deletes that group if its position lies within `r` of the
 sent position (or of the shared position it recorded when it placed the copy); position stays authoritative
-(CLAUDE.md rule 3).
+(`docs/ARCHITECTURE.md` §3C).
 Loose-part & group-move extensions (`0x20`/`0x21`, `pz2coop.buildsync.lua`):
 - `k = "p"`: single loose part with optional `sc` (scale x1000), `ts`/`tn` (provided custom texture), `st`/`sf` (sign text/font), and `fc` (flat flexicolour array `[tag, r, g, b, ...]`, 0..1000).
 - `k = "pb"`: batched loose parts (`parts = [...]`, up to 64 parts / 20 KB wire cap per packet, bounding box `x, y, z, ex, ez`); receiver coalesces consecutive `p`/`pb` jobs up to 256 parts per `RequestUndoOperation` commit (with 16-part intermediate chunk fallback before 1-by-1 on refusal).

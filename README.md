@@ -81,6 +81,8 @@ python tools/build_ovl_mod.py --uninstall
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — System architecture, shared-memory bridge, echo suppression, and invariants
 - [`docs/NETWORK_PROTOCOL.md`](docs/NETWORK_PROTOCOL.md) — Binary packet headers, Steam P2P channels, and payload schemas
 - [`docs/LUA_API_MAP.md`](docs/LUA_API_MAP.md) — Engine Lua & UI API reference and local `.ovl` extraction guide
+- [`docs/FEATURE_STATUS.md`](docs/FEATURE_STATUS.md) — What works today (Live 2-PC / Live Solo / Offline Only)
+- [`CHANGELOG.md`](CHANGELOG.md) — Release notes
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — Contribution rules and build/test steps
 
 ## License
