@@ -444,6 +444,44 @@ Plan.Register = function(ctx)
       V:new(_x, _nFrom, _z), V:new(0, -1, 0), true, true, true)
     return v and v:GetY() or nil
   end
+  -- Nearest x, z to the wanted one with a bare, level run-up (3 m before to 1 m past the obstacle), 5 m clear of the
+  -- spots in _tUsed (it is added there). The test zoo differs per PC; a slope there changes the obstacle's height.
+  local LevelSpot = function(_x, _z, _tUsed)
+    local IsLevel = function(_nX, _nZ)
+      local nLow, nHigh = math.huge, -math.huge
+      for i = 0, 8 do
+        local x = _nX - 3.0 + i * 0.5
+        local nTerrain = RaycastGroundY(x, _nZ)
+        local g = GroundY(x, _nZ, nTerrain + 2.0)
+        if g == nil or math.abs(g - nTerrain) > 0.02 then
+          return false
+        end
+        nLow, nHigh = math.min(nLow, g), math.max(nHigh, g)
+        if nHigh - nLow > 0.03 then
+          return false
+        end
+      end
+      return true
+    end
+    for r = 0, 40 do
+      for i = -r, r do
+        for k = -r, r, (math.abs(i) == r or r == 0) and 1 or 2 * r do
+          local x, z = _x + i * 3.0, _z + k * 3.0
+          local bFree = true
+          for _, u in ipairs(_tUsed) do
+            bFree = bFree and (math.abs(u.x - x) >= 5.0 or math.abs(u.z - z) >= 5.0)
+          end
+          if bFree and IsLevel(x, z) then
+            _tUsed[#_tUsed + 1] = {x = x, z = z}
+            return x, z
+          end
+        end
+      end
+    end
+    Log("no level ground for an obstacle within 120 m")
+    _tUsed[#_tUsed + 1] = {x = _x, z = _z}
+    return _x, _z
+  end
   -- Highest climb (m above the start ground) reached walking 2 m/s at 60 fps for 2 s along +X from 1.5 m before c.
   local WalkOnto = function(_c, _nStepM)
     local V = require("Vector3")
@@ -476,8 +514,10 @@ Plan.Register = function(ctx)
     if s.au.steps == nil then
       s.au.steps = {}
       local vCam = api.world.GetWorldAPIs().CameraModeManager:GetPosYPRZoom()
+      local tUsed = {}
       for i, nTall in ipairs({0.45, 0.65, 0.85}) do
-        local c = {n = c_sStepPart, nTall = nTall, x = vCam:GetX() + 2.0 + i * 6.0, z = vCam:GetZ() + 6.0}
+        local c = {n = c_sStepPart, nTall = nTall}
+        c.x, c.z = LevelSpot(vCam:GetX() + 2.0 + i * 6.0, vCam:GetZ() + 6.0, tUsed)
         c.nLow = RaycastGroundY(c.x - 1.5, c.z, vCam:GetY())
         c.y = c.nLow - (0.95 - nTall)
         s.au.steps[i] = c
@@ -553,8 +593,11 @@ Plan.Register = function(ctx)
         return nMax > -math.huge and nMax or v:GetY() - 1.55
       end
       s.au.jump = j
+      -- Kept free: the 6 m fence and the run with nothing built.
+      local tUsed = {{x = x, z = z + 13.0}, {x = x, z = z + 16.0}, {x = x, z = z + 19.0}, {x = x, z = z - 7.0}}
       for i, nTall in ipairs({0.65, 0.92}) do
-        local c = {n = c_sStepPart, nTall = nTall, x = x, z = z + (i - 1) * 7.0}
+        local c = {n = c_sStepPart, nTall = nTall}
+        c.x, c.z = LevelSpot(x, z + (i - 1) * 7.0, tUsed)
         c.nLow = RunUpY(c.x, c.z)
         c.y = c.nLow - (0.95 - nTall)
         j[i] = c
