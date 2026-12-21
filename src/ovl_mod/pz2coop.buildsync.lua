@@ -124,6 +124,8 @@ local s = {
   tHooked = {}, -- {t = table, sName = name, fn = original}
   tReceivers = {}, -- message type -> receiver registered by Install
   tKnown = {}, -- object -> last key this client saw (sent or applied)
+  tSwap = {}, -- sender -> mv -> group delete held until its place arrives (Guard.HoldForSwap)
+  tPlainKey = {}, -- group -> its key and named parts from before a path joint (GroupKey)
   tSeen = {}, -- every object seen this session (for summary and native undo resurrection)
   tLive = {}, -- currently-alive objects only (pruned on delete so ProcessSettled stays fast)
   tPre = {}, -- object -> key before the pending local edit (false: had no key)
@@ -258,7 +260,7 @@ local IsSafeFlexiTag = function(_s)
   return type(_s) == "string" and #_s > 0 and #_s <= 64 and string.match(_s, "^[%w_%-%.: ]+$") ~= nil
 end
 
-local GroupKey = function(_nGroupID)
+Guard.EngineGroupKey = function(_nGroupID)
   local tWorldAPIs = api.world.GetWorldAPIs()
   local bOk, vMin, vMax = pcall(function()
     return tWorldAPIs.scenery_group:CalculateBuildingGroupAABB(_nGroupID)
@@ -322,6 +324,65 @@ local GroupKey = function(_nGroupID)
     tostring(tKey.nMembers), tostring(tKey.gyaw), tostring(tKey.gpitch), tostring(tKey.groll),
     tostring(tKey.gsc), tostring(tKey.gscSum))
   return tKey
+end
+
+-- A group's parts without the nameless joint part a touching path adds: how many, one that stands for the group's place
+-- (cm and mrad, "of" = its ID), and how many such joints.
+Guard.NamedParts = function(_nGroupID)
+  local tWorldAPIs = api.world.GetWorldAPIs()
+  local n, nFirst, nJoints = 0, nil, 0
+  for _, nPartID in ipairs(tWorldAPIs.scenery_group:GetGroupMembers(_nGroupID)) do
+    if tWorldAPIs.placement:GetPartResourceName(nPartID) == "" then
+      nJoints = nJoints + 1
+    else
+      n = n + 1
+      nFirst = (nFirst == nil or nPartID < nFirst) and nPartID or nFirst
+    end
+  end
+  local tr = tWorldAPIs.transform:CalculateWorldTransform(tWorldAPIs.scenery_puppets:PlacementIDToEntityID(nFirst))
+  local vPos, vYpr = tr:GetPos(), tr:GetOr():ToYawPitchRoll()
+  return {n = n, of = nFirst, x = Cm(vPos:GetX()), y = Cm(vPos:GetY()), z = Cm(vPos:GetZ()),
+    a = math.floor(vYpr:GetX() * 1000 + 0.5), b = math.floor(vYpr:GetY() * 1000 + 0.5),
+    c = math.floor(vYpr:GetZ() * 1000 + 0.5)}, nJoints
+end
+
+-- VEH-13: a path that touches a group adds a nameless joint part, which stretches the engine's box (4 m for an outpost).
+-- No blueprint carries that part, so the friend's copy was placed by the wrong centre. The key from before the joint is
+-- kept and follows the group while its own parts stay as they were.
+-- shortcut: a group first seen with a joint, or turned or edited with one, uses the engine's box; measure the parts if
+-- those are reported off too (spatial:GetShapeAABB is up to 2.8 m different, probe group_box_probe.lua).
+local GroupKey = function(_nGroupID)
+  local tKey = Guard.EngineGroupKey(_nGroupID)
+  if tKey == nil then
+    return nil
+  end
+  local bOk, tNow, nJoints = pcall(Guard.NamedParts, _nGroupID)
+  if not bOk then
+    return tKey
+  end
+  if nJoints == 0 then
+    s.tPlainKey[_nGroupID] = {tKey = tKey, tParts = tNow}
+    return tKey
+  end
+  local tOld = s.tPlainKey[_nGroupID]
+  local tP = tOld ~= nil and tOld.tParts or nil
+  if tP == nil or tP.n ~= tNow.n or tP.of ~= tNow.of or tP.a ~= tNow.a or tP.b ~= tNow.b or tP.c ~= tNow.c then
+    return tKey
+  end
+  -- The same joints but another size or scale: the group itself was edited.
+  local sSize = string.format("%d,%d,%d,%s", tKey.ex, tKey.ey, tKey.ez, tostring(tKey.gscSum))
+  if tOld.nJoints ~= nJoints then
+    tOld.nJoints, tOld.sSize = nJoints, sSize
+  elseif tOld.sSize ~= sSize then
+    return tKey
+  end
+  local t = {}
+  for k, v in pairs(tOld.tKey) do
+    t[k] = v
+  end
+  t.x, t.y, t.z = t.x + tNow.x - tP.x, t.y + tNow.y - tP.y, t.z + tNow.z - tP.z
+  t.sSig = string.format("%d,%d,%d,", t.x, t.y, t.z) .. string.match(t.sSig, "^[^,]*,[^,]*,[^,]*,(.*)$")
+  return t
 end
 
 -- Reads flexicolour channels for a single placement part as a deterministic flat array {tag, r, g, b, ...}
@@ -3833,7 +3894,7 @@ end
 -- A different park was loaded into the same environment: object IDs and keys no longer apply.
 BuildSync.ResetSnapshot = function()
   s.tKnown = {}
-  s.tSeen = {}
+  s.tSeen, s.tPlainKey, s.tSwap = {}, {}, {}
   s.tLive = {}
   s.tPre = {}
   s.tTouched = {}
