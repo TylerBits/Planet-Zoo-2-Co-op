@@ -620,6 +620,19 @@ lakeSurfaceY = nil
 shortWallZ = 10.0
 local vBlocked = WalkingCamera.SweepAndSlide(1, vec(5, 11.55, 9.5), vec(5, 11.55, 10.5), 0, 0.15, 4)
 assert(math.abs(vBlocked:GetZ() - 10.0) < 1e-5, "short 0.9 m wall must block walking at z=10, got z=" .. tostring(vBlocked:GetZ()))
+-- AVA-15: walking on the spot for 1.5 s logs once what holds the player
+do
+  local n0 = #log
+  for _ = 1, 30 do
+    Presence.Update(0.1)
+    WalkingCamera.SweepAndSlide(1, vec(5, 11.55, 9.99), vec(5, 11.55, 10.09), 0, 0.15, 4)
+  end
+  local nLines = 0
+  for i = n0 + 1, #log do
+    if string.find(log[i], "walk: no way on for", 1, true) then nLines = nLines + 1 end
+  end
+  assert(nLines == 1, "AVA-15: a stuck player must be logged once, got " .. nLines)
+end
 local vStepBlocked = WalkingCamera.SweepAndSlide(1, vec(5, 11.55, 9.5), vec(5, 12.55, 10.5), 0, 0.15, 4)
 assert(vStepBlocked:GetY() <= 11.55 + 1e-5 and math.abs(vStepBlocked:GetZ() - 10.0) < 1e-5,
   "short wall step-up (> 0.32 m) must be clamped and blocked, got y=" .. tostring(vStepBlocked:GetY()) .. " z=" .. tostring(vStepBlocked:GetZ()))
