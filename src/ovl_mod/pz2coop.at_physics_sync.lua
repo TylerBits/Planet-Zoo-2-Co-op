@@ -43,7 +43,8 @@ local c_nSpawnTimeout = 14.0
 local c_nInterpTimeout = 6.0
 local c_nGuestOffsetZ = 12.0 -- metres between the host ball and the stand-in guest copy
 local c_nHitTimeout = 14.0
-local c_nGuestSettle = 3.0
+local c_nGuestSettle = 3.0         -- earliest ps_hit_one_instance verdict (a late duplicate body still shows)
+local c_nGuestSettleTimeout = 8.0  -- then poll the same criteria every frame until they hold, at most this long
 local c_nGuestSlot = 2      -- a second guest slot: proves the self slot comes from the bridge, not a default of 1
 local c_nGrantDelay = 0.3   -- host round trip before the grant row arrives
 local c_nLaunchM = 0.5      -- per-frame body jump that counts as a Havok launch
@@ -457,9 +458,14 @@ Plan.Register = function(ctx)
       local nGhost = tSim and Dist3(tSim[1], tSim[2], tSim[3], h.tTarget[1], h.tTarget[2], h.tTarget[3]) or -1
       local bAlive = m ~= nil and m.nEnt ~= nil and select(2, pcall(World().transform.HasTransform, World().transform, m.nEnt)) == true
       local bOk = nBalls == 1 and bAlive and nGhost >= 0 and nGhost <= 0.35
+      -- The guest copy can still be interpolating towards the host's post-hit pose at 3 s (seen: bodyToSynced=8.97m);
+      -- the kick stage then starts from the wrong spot. Keep streaming and re-check until it holds or times out.
+      if not bOk and s.nStageTime - h.nT1 < c_nGuestSettleTimeout then
+        return
+      end
       Record("ps_hit_one_instance", bOk,
-        string.format("guestBalls=%d (want 1) bodyToSynced=%.2fm (want<=0.35) bound=%s alive=%s | owner=%s bridgeSelf=%s sinceRow=%.2f sinceClaim=%.2f sinceReseat=%.2f",
-          nBalls, nGhost, tostring(m and m.nEnt), tostring(bAlive), tostring(m and m.nOwner),
+        string.format("guestBalls=%d (want 1) bodyToSynced=%.2fm (want<=0.35) bound=%s alive=%s after=%.1fs (max %.0f) | owner=%s bridgeSelf=%s sinceRow=%.2f sinceClaim=%.2f sinceReseat=%.2f",
+          nBalls, nGhost, tostring(m and m.nEnt), tostring(bAlive), s.nStageTime - h.nT1, c_nGuestSettleTimeout, tostring(m and m.nOwner),
           tostring(select(2, require("PZ2Coop.Bridge").GetPlayers())), m and ps.M.GetStateForTest().nClock - (m.nAt or 0) or -1,
           m and ps.M.GetStateForTest().nClock - (m.nLastClaimAt or -10) or -1, m and ps.M.GetStateForTest().nClock - (m.nReseatAt or -10) or -1))
       SetStage("ps_guest_kicks_toy")
