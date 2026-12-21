@@ -1044,7 +1044,7 @@ local IsFilePinned = function(_sFile)
         return true
       end
       if type(tEntry.tPinnedFiles) == "table" then
-        for _, sPin in ipairs(tEntry.tPinnedFiles) do
+        for _, sPin in pairs(tEntry.tPinnedFiles) do -- may start with a hole: no "before" file
           if sPin == _sFile then
             return true
           end
@@ -3714,10 +3714,8 @@ BuildSync.JournalFollowUp = function(_sKind, _tArea, _fnReplay, _tPinnedFiles)
   tLast.tArea = UnionArea(tLast.tArea, _tArea)
   if type(_tPinnedFiles) == "table" then
     tLast.tPinnedFiles = tLast.tPinnedFiles or {}
-    for _, sPin in ipairs(_tPinnedFiles) do
-      if sPin ~= nil then
-        table.insert(tLast.tPinnedFiles, sPin)
-      end
+    for _, sPin in pairs(_tPinnedFiles) do
+      table.insert(tLast.tPinnedFiles, sPin)
     end
   end
   if bOpsMatch then

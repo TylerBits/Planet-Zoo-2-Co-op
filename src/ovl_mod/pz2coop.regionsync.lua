@@ -1121,6 +1121,19 @@ local WithArea = function(_tData, _rOuter)
   return RegionFields(t, _rOuter)
 end
 
+-- BLD-17: applying a state deletes every chunk lying inside its area, so its file must hold them all. Redo clears the
+-- area of both states (_rBoth); saved over the edit's own smaller area, it left gaps in the path beside the edit.
+local Yielding_AfterOver = function(_rBoth, _sFile, _tData)
+  if not Logic.Inside(_rBoth, Logic.RegionFromData(_tData)) then
+    local sFile, tData, bOk = Yielding_CaptureRegion(_rBoth)
+    if bOk then
+      return {sFile = sFile, tData = tData}
+    end
+    Log("undo entry: saving the joined area failed, redo may leave gaps")
+  end
+  return {sFile = _sFile, tData = WithArea(_tData, _rBoth)}
+end
+
 -- The player's own path edit, undone and redone from its saved before/after area: Ctrl+Z keeps working after the
 -- partner built (a remote apply clears the game's undo history; the engine has no undo-free commit).
 local ReplayPath = function(_tEntry, _bUndo)
@@ -1160,11 +1173,12 @@ local Job_JournalPremadePath = function(_rPath, _tWatch)
     tBefore = {sFile = tBefore.sFile, tData = tBefore.tData}
   end
   local rBoth = BoxUnion(rArea, Logic.RegionFromData(tBefore.tData))
+  local tAfter = Yielding_AfterOver(rBoth, sFile, tData)
   local tEntry = {
     tBefore = {sFile = tBefore.sFile, tData = WithArea(tBefore.tData, rBoth)},
-    tAfter = {sFile = sFile, tData = WithArea(tData, rBoth)},
+    tAfter = tAfter,
     tArea = AreaCm(rBoth),
-    tPinnedFiles = {tBefore.sFile, sFile},
+    tPinnedFiles = {tBefore.sFile, sFile, tAfter.sFile ~= sFile and tAfter.sFile or nil},
   }
   tEntry.fnReplay = function(_bUndo) ReplayPath(tEntry, _bUndo) end
   RememberHistory(s.tPathHistory, rArea, {sFile = sFile, tData = tData})
@@ -1274,11 +1288,12 @@ Job_SendPath = function(_r, _bReplay, _nTry, _b, _bRepair)
     if tBefore ~= nil then
       -- Both states cover both areas: undo removes the edit's chunks, redo removes the restored ones.
       local rBoth = BoxUnion(rArea, Logic.RegionFromData(tBefore.tData))
+      local tAfter = Yielding_AfterOver(rBoth, sFile, tData)
       tEntry = {
         tBefore = {sFile = tBefore.sFile, tData = WithArea(tBefore.tData, rBoth)},
-        tAfter = {sFile = sFile, tData = WithArea(tData, rBoth)},
+        tAfter = tAfter,
         tArea = AreaCm(rBoth),
-        tPinnedFiles = {tBefore.sFile, sFile},
+        tPinnedFiles = {tBefore.sFile, sFile, tAfter.sFile ~= sFile and tAfter.sFile or nil},
       }
       tEntry.fnReplay = function(_bUndo) ReplayPath(tEntry, _bUndo) end
     end

@@ -581,6 +581,27 @@ for i = nFastUndoPkt0 + 1, #packets do
   if packets[i].n == 0x22 and packets[i].d.k == "path" and packets[i].d.n == 0 then bFastUndoSent = true end
 end
 assert(bFastUndoSent, "BLD-12: fast Ctrl+Z while path was still in s.tAcc did not flush & undo that path:\n" .. dump())
+-- 11b) BLD-17: redo clears the joined area of both states, so the file it restores must hold every chunk in there
+do
+  for _ = 1, 15 do tick(1) end
+  local b11, b12, fnCan = boxes[11], boxes[12], BuildSync.CanNativeStep
+  boxes[11] = {vec(309, 0, 1), vec(313, 0.2, 5)}
+  boxes[12] = {vec(314, 0, 1), vec(319, 0.2, 5)}
+  queryResult[FLAG_PATH] = {11, 12}
+  BuildSync.CanNativeStep = function() return false end
+  spatial(FLAG_PATH, 309, 319)
+  tick(25)
+  calls = {}
+  spatial(FLAG_PATH, 309, 312) -- the player's next edit touches only the first chunk
+  tick(25)
+  local bNeighbour = false
+  for _, c in ipairs(calls) do
+    if c.name == "AddEntityID" and c.args[1] == 112 then bNeighbour = true end
+  end
+  BuildSync.CanNativeStep = fnCan
+  boxes[11], boxes[12] = b11, b12
+  assert(bNeighbour, "BLD-17: redo would clear the neighbour path chunk without having it saved:\n" .. dump())
+end
 -- 12) BLD-15a: sloped path move — adjacent re-tessellated lower seam chunk must NOT trigger CorrectPathHeight jump
 do
   local L = _G.__PZ2CoopRegionSyncLogic
