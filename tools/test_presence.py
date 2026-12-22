@@ -1081,6 +1081,121 @@ do
   end
   assert(v:GetX() > 0.2 and v:GetZ() < 7.7, "must round the outside corner (0, 8), got " .. tostring(v:GetX()) .. ", " .. tostring(v:GetZ()))
 end
+-- 0.6.8 player test: a stair's fence, a default fence, a low border and a jump.
+do
+  local st, vol = __PZ2CoopPresenceState, tWorldAPIs.volumes
+  local fnOutline, fnNav, fnBase = vol.GetVolumeOutline, vol.GetNavPartFromRay, vol.GetEdgeBaseExternalRenderEdge
+  local Fresh = function() -- moves the 0.25 s segment cache away
+    WalkingCamera.SweepAndSlide(1, vec(100, 11.55, 100), vec(100.1, 11.55, 100), 7, 0.15, 4)
+  end
+  -- A stair along x, 0..10, rising from y 10 to 16 (its one long edge has its middle at 13), z 8..12.
+  local StairY = function(x) return 10 + 0.6 * math.max(0, math.min(10, x)) end
+  local sRail, bGround = "path_guest_pl_wroughtmetal_01_railing", true
+  local tEdge = function() return {sRailingOverrideType = sRail} end
+  vol.GetVolumeOutline = function(_, id)
+    if id ~= 7 then return {} end
+    return {{vPos = vec(0, 10, 12), tEdgeStyle = tEdge()}, {vPos = vec(10, 16, 12), tEdgeStyle = tEdge()},
+      {vPos = vec(10, 16, 8), tEdgeStyle = tEdge()}, {vPos = vec(0, 10, 8), tEdgeStyle = tEdge()}}
+  end
+  local nSideY = nil -- a level plaza beside the stair (z > 12)
+  vol.GetNavPartFromRay = function(_, v)
+    local x, z = v:GetX(), v:GetZ()
+    if x < 0 or x > 10 or z < 8 or (z > 12 and nSideY == nil) then return nil, nil end
+    return {IsGrounded = function() return bGround end}, vec(x, z > 12 and nSideY or StairY(x), z)
+  end
+  for _, x in ipairs({1.0, 5.0, 9.0}) do
+    Fresh()
+    local y = StairY(x) + 1.55
+    local v = WalkingCamera.SweepAndSlide(1, vec(x, y, 11.6), vec(x, y, 12.6), 7, 0.15, 4)
+    assert(v:GetZ() < 11.7, "stair fence must block at x=" .. x .. ", got z=" .. v:GetZ())
+  end
+  -- A plaza beside the lowest steps does not open the stair's side fence where the step is already 0.4 m higher.
+  nSideY = 10
+  Fresh()
+  local vS = WalkingCamera.SweepAndSlide(1, vec(0.7, 11.97, 11.6), vec(0.7, 11.97, 12.6), 7, 0.15, 4)
+  assert(vS:GetZ() < 11.7, "stair fence beside a plaza must block, got z=" .. vS:GetZ())
+  nSideY = nil
+  vol.GetVolumeOutline = function(_, id)
+    if id ~= 7 then return {} end
+    local t = {}
+    for i, c in ipairs({{0, 12}, {10, 12}, {10, 8}, {0, 8}}) do
+      t[i] = {vPos = vec(c[1], 10, c[2]), sEdgeType = "Path_Guest_X", tEdgeStyle = tEdge()}
+    end
+    return t
+  end
+  StairY = function() return 10 end
+  local Cross = function(_nStep) -- walks from z 11 to 13 in steps, like a running player
+    Fresh()
+    local v = vec(5, 11.55, 11)
+    for _ = 1, math.ceil(2 / _nStep) do
+      v = WalkingCamera.SweepAndSlide(1, v, vec(5, 11.55, v:GetZ() + _nStep), 7, 0.15, 4)
+    end
+    return v:GetZ()
+  end
+  -- No override = the edge type's own fence (vanilla "use default railing"); its own type may also be none.
+  sRail = nil
+  vol.GetEdgeBaseExternalRenderEdge = function(_, s) return s == "Path_Guest_X" and "Path_Guest_X_Railing" or "DUMMY" end
+  assert(Cross(0.05) < 11.7, "default fence of an edge must block")
+  vol.GetEdgeBaseExternalRenderEdge = function() return "dummy" end
+  assert(Cross(0.05) > 12.5, "an edge type without a fence must stay open")
+  -- Low border (drawn 0.33 m on the ground): blocks a walker, a default jump clears it, a full fence stays shut.
+  local At = function(_nOff, _sRail, _bGround)
+    sRail, bGround = _sRail, _bGround
+    st.tJump = _nOff > 0 and {sPhase = "air", nOff = _nOff} or nil
+    local z = Cross(0.05)
+    st.tJump = nil
+    return z
+  end
+  local sLow = "path_guest_pl_natural_01_railing"
+  assert(At(0, sLow, true) < 11.7, "low border must stop a walker")
+  assert(At(0.4, sLow, true) > 12.5, "a jump must clear a low border")
+  assert(At(0.15, sLow, true) < 11.7, "feet lower than the border must not clear it")
+  assert(At(0.78, sLow, false) < 11.7, "the same border on a raised path is a full fence")
+  assert(At(0.78, "path_guest_pl_wroughtmetal_01_railing", true) < 11.7, "a default jump must not clear a full fence")
+  assert(At(1.3, "path_guest_pl_wroughtmetal_01_railing", true) > 12.5, "a high jump clears a full fence")
+  -- Coming down just past a low border must not shove the body sideways.
+  sRail, bGround = sLow, true
+  Fresh()
+  local vD = WalkingCamera.SweepAndSlide(1, vec(5, 11.55, 12.10), vec(5, 11.55, 12.15), 7, 0.15, 4)
+  assert(math.abs(vD:GetZ() - 12.15) < 0.02, "landing beside a low border must not jerk, got z=" .. vD:GetZ())
+  -- An inside corner of 50 degrees: running into it must not squeeze the body through either fence.
+  sRail = "path_guest_pl_wroughtmetal_01_railing"
+  vol.GetVolumeOutline = function(_, id)
+    if id ~= 7 then return {} end
+    return {{vPos = vec(0, 10, 0), tEdgeStyle = tEdge()}, {vPos = vec(10, 10, 4.663), tEdgeStyle = tEdge()},
+      {vPos = vec(10, 10, -4.663), tEdgeStyle = tEdge()}}
+  end
+  vol.GetNavPartFromRay = function(_, v)
+    local x, z = v:GetX(), v:GetZ()
+    if x < 0 or x > 10 or math.abs(z) > x * 0.4663 then return nil, nil end
+    return {IsGrounded = function() return true end}, vec(x, 10, z)
+  end
+  for _, nSlope in ipairs({0, 0.2, 0.4, -0.3}) do
+    Fresh()
+    local v = vec(4, 11.55, 0)
+    for _ = 1, 60 do
+      v = WalkingCamera.SweepAndSlide(1, v, vec(v:GetX() - 0.2, 11.55, v:GetZ() + 0.2 * nSlope), 7, 0.15, 4)
+    end
+    assert(v:GetX() > 0 and math.abs(v:GetZ()) < v:GetX() * 0.4663, "squeezed out of a fence corner at (" ..
+      v:GetX() .. ", " .. v:GetZ() .. ")")
+  end
+  -- Jump over a solid thing: every body band is raised by the jump height (less 0.10 m).
+  vol.GetVolumeOutline = function() return {} end
+  Fresh()
+  local fnSweep = api.physics.SphereSweep
+  local nLow
+  api.physics.SphereSweep = function(_, a, b, r) nLow = math.min(nLow, a:GetY() - r, b:GetY() - r) return {} end
+  nLow = math.huge
+  WalkingCamera.SweepAndSlide(1, vec(50, 11.55, 50), vec(50.1, 11.55, 50), 7, 0.15, 4)
+  local nGroundLow = nLow
+  st.tJump, nLow = {sPhase = "air", nOff = 0.6}, math.huge
+  WalkingCamera.SweepAndSlide(1, vec(50, 11.55, 50), vec(50.1, 11.55, 50), 7, 0.15, 4)
+  st.tJump = nil
+  assert(math.abs(nLow - nGroundLow - 0.5) < 0.02, "jump must raise the body's collision by 0.5 m, got " .. (nLow - nGroundLow))
+  api.physics.SphereSweep = fnSweep
+  vol.GetVolumeOutline, vol.GetNavPartFromRay, vol.GetEdgeBaseExternalRenderEdge = fnOutline, fnNav, fnBase
+  Fresh()
+end
 -- Hold R clearance: the nearest deck spot to (5, z=20) is the path middle (5, 10), not the old 0.75 m edge offset
 -- (5, 11.25); a solid body across the deck at x 4..6 must push the pick to the next clear spot along the edge
 -- (>= 1 m away), and a fully blocked path must give no spot.
@@ -2260,12 +2375,20 @@ do
       assert(uiMode == "Select", "a guest must not get other modes during the transition")
     end
     camPos = vec(300, 60, 300) -- the camera may have moved; the remembered spot counts
+    -- The own body must wait in the zoo: built again after the return, it is invisible for a moment.
+    local tBody = {tParent = {}, nAge = 0}
+    st.tOwnBody, mode = tBody, "Overhead"
+    settle(3)
+    assert(st.tOwnBody == tBody, "own body destroyed during the hub trip")
     Presence.OnParkActivate(true)
     settle(12)
     local c = lastCall("SetNewMode")
     assert(c and c.args[1] == "WalkingCamera" and c.args[2].vStartingPos:GetX() == 7 and
       c.args[2].vStartingPos:GetZ() == 9 and c.args[2].vStartingYPR:GetX() == 1.2, "Explore not restored")
     assert(count("SetNewMode") == 1, "restored once")
+    assert(st.tOwnBody == tBody, "own body must still be there when Explore is back")
+    settle(30)
+    assert(st.tOwnBody == nil, "without Explore the waiting body must go")
   end
   -- Not exploring: nothing to restore.
   uiMode, calls = "Terrain", {}

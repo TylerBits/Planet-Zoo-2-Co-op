@@ -1180,6 +1180,9 @@ local AdvanceFriendAvatar = function(p, _tBody, _nDt)
       return
     end
     Log("building friend avatar (group " .. tostring(tAvatar.group) .. ")")
+    if Bridge.SetBusy ~= nil then
+      Bridge.SetBusy("building friend avatar (group " .. tostring(tAvatar.group) .. ")")
+    end
     _tBody.sGroup = tAvatar.group
     local sInitClip = (_tBody.nVehicleParent ~= nil and p.tVehicleFriendOverride ~= nil and p.tVehicleFriendOverride.clip) or nil
     _tBody.co = coroutine.create(function()
@@ -2092,7 +2095,8 @@ end
 
 -- Path railings have no physics collider (live probe 2026-11-30: 16 directions x knee/waist x all 13 physics flags,
 -- no hit). Their geometry is the path volume outline: volumes:GetVolumeOutline(id) is a closed polygon of points at
--- deck height; the edge from point i to i+1 has a railing when tEdgeStyle.sRailingOverrideType is not "DUMMY".
+-- deck height; the edge from point i to i+1 has a railing when tEdgeStyle.sRailingOverrideType is not "DUMMY". Without
+-- an override the game draws the edge type's own railing (vanilla pathedituimode "use default railing").
 -- Joins between path chunks are outline edges too, so an edge is open wherever path deck continues on both sides.
 local c_sNoRailingType = "DUMMY"
 local tRailingCache = {nAt = -math.huge, x = 0, y = 0, z = 0, tSegs = {}}
@@ -2102,9 +2106,17 @@ Presence.RailEdgePoints = function(_tOut)
   -- {x, y, z, sRail, tLeg} along the outline; sRail = the railing of the edge that starts there. The nav deck is not
   -- rounded (live probe 2026-12-21), so on an arc "is there deck on both sides" is asked on the straight leg: tLeg.
   local n, tPts = #_tOut, {}
+  local tWorld = WorldAPIs()
+  local vol = tWorld and tWorld.volumes
   local Rail = function(p)
     local tStyle = type(p) == "table" and p.tEdgeStyle or nil
-    return type(tStyle) == "table" and tStyle.sRailingOverrideType or nil
+    local sRail = type(tStyle) == "table" and tStyle.sRailingOverrideType or nil
+    if sRail == nil and type(p) == "table" and type(p.sEdgeType) == "string" and vol ~= nil and
+      vol.GetEdgeBaseExternalRenderEdge ~= nil then
+      local bOk, sBase = pcall(vol.GetEdgeBaseExternalRenderEdge, vol, p.sEdgeType)
+      sRail = bOk and sBase or nil
+    end
+    return type(sRail) == "string" and string.upper(sRail) == c_sNoRailingType and c_sNoRailingType or sRail
   end
   for i = 1, n do
     local a, p, b = _tOut[(i - 2) % n + 1], _tOut[i], _tOut[i % n + 1]
@@ -2158,7 +2170,7 @@ local CollectRailingSegments = function(_nX, _nZ, _nFeetY, _nR)
   if sp ~= nil and vol ~= nil and sp.CylinderQuery ~= nil and type(sp.Flag_Path) == "number" and
     vol.GetVolumeIDFromEntityID ~= nil and vol.GetVolumeOutline ~= nil then
     local nHalfH = _nR ~= nil and 4.0 or 2.0
-    local nMaxHits = _nR ~= nil and 256 or 64
+    local nMaxHits = 256 -- a busy plaza has more than 64 path parts within 8 m
     local bQ, tHits = pcall(sp.CylinderQuery, sp, Vector3:new(_nX, _nFeetY - nHalfH, _nZ), Vector3:new(_nX, _nFeetY + nHalfH, _nZ),
       _nR or 8.0, sp.Flag_Path, 0, nMaxHits)
     local tVols = {}
@@ -2172,7 +2184,7 @@ local CollectRailingSegments = function(_nX, _nZ, _nFeetY, _nR)
           for i, a in ipairs(tPts) do
             local b, sRail = tPts[i % #tPts + 1], a[4]
             if type(sRail) == "string" and sRail ~= "" and sRail ~= c_sNoRailingType then
-              tSegs[#tSegs + 1] = {a[1], a[3], b[1], b[3], (a[2] + b[2]) * 0.5, a[2], b[2], a[5]}
+              tSegs[#tSegs + 1] = {a[1], a[3], b[1], b[3], (a[2] + b[2]) * 0.5, a[2], b[2], a[5], sRail}
             end
           end
         end
@@ -2185,22 +2197,22 @@ local CollectRailingSegments = function(_nX, _nZ, _nFeetY, _nR)
   return tSegs
 end
 
--- True when a path deck (nav part) lies within 0.5 m of height _nY under (x, z).
-local IsPathDeckAt = function(_nX, _nY, _nZ)
+-- True when a path deck (nav part) lies within _nTol (0.5 m) of height _nY under (x, z). Second result: it lies on the ground.
+local IsPathDeckAt = function(_nX, _nY, _nZ, _nTol)
   local tWorld = WorldAPIs()
   local vol = tWorld and tWorld.volumes
   if vol == nil or vol.GetNavPartFromRay == nil then
     return false
   end
-  local bOk, bDeck = pcall(function()
+  local bOk, bDeck, bGrounded = pcall(function()
     local oNav, vHit = vol:GetNavPartFromRay(Vector3:new(_nX, _nY + 0.5, _nZ), Vector3:new(0, -1, 0))
     if oNav == nil or vHit == nil then
       return false
     end
     local nY = vHit.GetY and vHit:GetY() or vHit:Y()
-    return type(nY) == "number" and math.abs(nY - _nY) <= 0.5
+    return type(nY) == "number" and math.abs(nY - _nY) <= (_nTol or 0.5), oNav.IsGrounded ~= nil and oNav:IsGrounded() == true
   end)
-  return bOk and bDeck == true
+  return bOk and bDeck == true, bOk and bDeck == true and bGrounded == true
 end
 
 Presence.IsPathDeckAt = IsPathDeckAt
@@ -2211,7 +2223,27 @@ Presence.IsRailingOpenAt = function(_t, _nX, _nY, _nZ, _nNx, _nNz)
   if l ~= nil then
     _nX, _nY, _nZ, _nNx, _nNz = l[1], l[2], l[3], l[4], l[5]
   end
-  return IsPathDeckAt(_nX + _nNx, _nY, _nZ + _nNz) and IsPathDeckAt(_nX - _nNx, _nY, _nZ - _nNz)
+  -- 0.3 m: a deck beside a stair is not a join as soon as the steps stand clear of it.
+  return IsPathDeckAt(_nX + _nNx, _nY, _nZ + _nNz, 0.3) and IsPathDeckAt(_nX - _nNx, _nY, _nZ - _nNz, 0.3)
+end
+
+-- Height of railing segment _t over the deck at (x, y, z). The game's models (railing_models.ms2, kerb.ms2) are 0.82 to
+-- 1.19 m tall, except four borders of 0.22 to 0.33 m; the natural path one is a full fence where the path is raised.
+Presence.tLowRailing = {"natural_01", "natural_02", "staff_pl_roughconcretemetal", "staff_pl_woodstump"}
+Presence.RailingHeight = function(_t, _nX, _nY, _nZ, _nNx, _nNz)
+  local sRail = string.lower(_t[9])
+  for _, sLow in ipairs(Presence.tLowRailing) do
+    if string.find(sRail, sLow, 1, true) then
+      local bA, bGroundA = IsPathDeckAt(_nX + _nNx, _nY, _nZ + _nNz)
+      local _, bGroundB = IsPathDeckAt(_nX - _nNx, _nY, _nZ - _nNz)
+      local bGround = bGroundB
+      if bA then
+        bGround = bGroundA
+      end
+      return bGround and 0.33 or 1.1
+    end
+  end
+  return 1.1
 end
 
 -- Hold R clearance (module fields: the main chunk is at Lua's 200-local limit). Body mask = vanilla's on-foot
@@ -2410,35 +2442,66 @@ Presence.FindNearestPathPoint = function(_nX, _nY, _nZ)
   return t.x, t.y, t.z, nBlocked, t.nTier
 end
 
--- Railing collision for the move (sx, sz)->(rx, rz) of a body whose feet are at _nFeetY: closed railing edges near the
--- move slide it like closed door slabs.
+-- Railing collision for the move (sx, sz)->(rx, rz) of a body whose ground is at _nFeetY: closed railing edges near the
+-- move slide it like closed door slabs. A jump that lifts the feet over the railing passes it.
 local ResolveRailingCollision = function(_nSx, _nSz, _nRx, _nRz, _nFeetY)
   local nPad = 0.35 -- half a body: at 0.24 the avatar's arm and hip went through the railing (issue #24)
-  local tClosed = {}
-  for _, t in ipairs(CollectRailingSegments(_nRx, _nRz, _nFeetY)) do
-    -- Railing stands on the deck (~1 m tall): ignore it from far below (under a bridge) or above.
-    if _nFeetY > t[5] - 1.2 and _nFeetY < t[5] + 0.9 then
+  local nJump = Presence.GetJumpOffset()
+  local nX, nZ, bHit = _nRx, _nRz, false
+  -- Being pushed off one fence can lead into the next one (a corner), so the pushed spot is checked again.
+  for nPass = 1, 4 do
+    local tClosed, tLow, nLowPad, bCrossed = {}, {}, nPad, false
+    for _, t in ipairs(CollectRailingSegments(nX, nZ, _nFeetY)) do
       local ax, az, abx, abz = t[1], t[2], t[3] - t[1], t[4] - t[2]
       local abLenSq = abx * abx + abz * abz
       if abLenSq > 1e-6 then
-        local u = Clamp(((_nRx - ax) * abx + (_nRz - az) * abz) / abLenSq, 0, 1)
+        local u = Clamp(((nX - ax) * abx + (nZ - az) * abz) / abLenSq, 0, 1)
         local cx, cz = ax + abx * u, az + abz * u
+        local cy = t[6] + (t[7] - t[6]) * u -- a stair's fence rises with it
         local sSide = abx * (_nSz - az) - abz * (_nSx - ax)
-        local rSide = abx * (_nRz - az) - abz * (_nRx - ax)
-        if (sSide * rSide < 0 and u > 0 and u < 1) or (_nRx - cx) ^ 2 + (_nRz - cz) ^ 2 < nPad * nPad then
+        local rSide = abx * (nZ - az) - abz * (nX - ax)
+        local bCross = sSide * rSide < 0 and u > 0 and u < 1
+        -- Ignore a railing far above (walking under a bridge) or below the feet.
+        if _nFeetY > cy - 1.2 and _nFeetY < cy + 0.9 and
+          (bCross or (nX - cx) ^ 2 + (nZ - cz) ^ 2 < (nPad - 1e-4) ^ 2) then
           local abLen = math.sqrt(abLenSq)
           local nx, nz = -abz / abLen * 0.35, abx / abLen * 0.35
-          if not Presence.IsRailingOpenAt(t, cx, t[5], cz, nx, nz) then
-            tClosed[#tClosed + 1] = t
+          if not Presence.IsRailingOpenAt(t, cx, cy, cz, nx, nz) then
+            local nH = Presence.RailingHeight(t, cx, cy, cz, nx, nz)
+            if nJump <= 0 or _nFeetY + nJump < cy + nH then
+              bCrossed = bCrossed or bCross
+              if nH < 0.5 or nJump > 0 then
+                -- Landing right beside a railing: hold the distance the body has, do not shove it to the full one.
+                local us = Clamp(((_nSx - ax) * abx + (_nSz - az) * abz) / abLenSq, 0, 1)
+                nLowPad = math.min(nLowPad, math.max(0.02,
+                  math.sqrt((_nSx - ax - abx * us) ^ 2 + (_nSz - az - abz * us) ^ 2)))
+                tLow[#tLow + 1] = t
+              else
+                tClosed[#tClosed + 1] = t
+              end
+            end
           end
         end
       end
     end
+    if #tClosed == 0 and #tLow == 0 then
+      break
+    end
+    if nPass == 4 then
+      if bCrossed then
+        nX, nZ, bHit = _nSx, _nSz, true
+      end
+      break
+    end
+    local bA, bB
+    nX, nZ, bA = ResolveDoorSlabCollision(_nSx, _nSz, nX, nZ, tClosed, nPad)
+    nX, nZ, bB = ResolveDoorSlabCollision(_nSx, _nSz, nX, nZ, tLow, nLowPad)
+    bHit = bHit or bA or bB
+    if not (bA or bB) then
+      break -- inside the padding of a low border, but not coming nearer
+    end
   end
-  if #tClosed == 0 then
-    return _nRx, _nRz, false
-  end
-  return ResolveDoorSlabCollision(_nSx, _nSz, _nRx, _nRz, tClosed, nPad)
+  return nX, nZ, bHit
 end
 
 -- Closed railing edges within _nR of (x, y, z), cut into level pieces of at most 1 m for the driven vehicle's
@@ -3157,8 +3220,10 @@ local InstallCameraWrap = function()
             nBandClimb = nAheadY - nFeetY
           end
         end
+        -- FEAT-03: the bands rise with a jump, so it clears what the feet clear (0.10 m kept in hand).
+        local nAir = math.max(0, Presence.GetJumpOffset() - 0.10)
         for _, tBand in ipairs({{0.50, c_nBodyCapsuleRadius}, {0.90, 0.16}, {1.25, 0.16}}) do
-          local nDrop, nBandR = tBand[1], tBand[2]
+          local nDrop, nBandR = tBand[1] - nAir, tBand[2]
           local nBandStartY = sy - nDrop
           local nLift = nSweepClimb
           if bClimbAllowed and nMaxStepNow > c_nMaxStepUpM and nBandClimb > c_nMaxStepUpM and
@@ -3171,7 +3236,7 @@ local InstallCameraWrap = function()
           -- Path tunnel walls are Flag_Landscape only (live probe); chest/waist bands only, so low path edges and
           -- terrain lips under the knee band stay steppable (walkable floor normals are filtered anyway).
           local nThisFlags = nBandFlags
-          if nDrop <= 0.90 and type(api.physics.Flag_Landscape) == "number" then
+          if tBand[1] <= 0.90 and type(api.physics.Flag_Landscape) == "number" then
             nThisFlags = nThisFlags | api.physics.Flag_Landscape
           end
           local vLowRes = SweepAndSlideFiltered(_nPhysWorld, vLowStart, vLowEnd, nThisFlags, nBandR, _nIters, tOpenGates, fnOrigSweep)
@@ -3934,6 +3999,12 @@ local UpdateOwnBody = function(_nDt)
     s.nVehicleExitAdoptUntil = nil
     if not bWalking then
       s.tOwnPose, s.tJump = nil, nil
+    end
+    -- UI-06: Tab closes Explore only for the trip to the hub. The body waits in the zoo, or it is missing while it is
+    -- built again after the return.
+    if not s.bOwnUnavailable and s.tHubTrip ~= nil and s.tHubTrip.vEye ~= nil and s.tOwnBody ~= nil and
+      s.tOwnBody.nVehicleParent == nil then
+      return
     end
     DestroyOwnBody()
     return
@@ -5131,6 +5202,7 @@ s.tGuest.StepHubTrip = function()
       if CurrentUIMode() == "Select" then
         local bOk = TeleportLocalToEyePose(tTrip.vEye, tTrip.vYPR)
         s.nGuestEnforceCooldown = (s.nClock or 0) + 0.5 -- the mode change is not visible yet this frame
+        s.nVehicleExitAdoptUntil = bOk and (s.nClock or 0) + 0.75 or nil -- keep the waiting body until Explore is back
         Log("hub trip: back in Explore ok=" .. tostring(bOk))
       end
     end
