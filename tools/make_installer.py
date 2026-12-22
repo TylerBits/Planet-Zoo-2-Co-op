@@ -86,6 +86,28 @@ def main() -> int:
         manifest = REPO / "latest.json"
         manifest.write_text(json.dumps({"version": m_ver.group(1)}) + "\n", encoding="utf-8")
         print(f"[make_installer] wrote {manifest} (v{m_ver.group(1)}): upload the zip to Nexus, then commit + push it")
+        # Non-blocking Microsoft Defender (WDSI) false-positive brief (opt-out via --no-defender-prep;
+        # pass --open-defender to also launch the WDSI portal + Explorer for manual CAPTCHA submission).
+        defender_helper = REPO / "tools" / "defender_submit.py"
+        if "--no-defender-prep" not in sys.argv and defender_helper.is_file():
+            import subprocess
+            try:
+                cmd = [sys.executable, str(defender_helper), "--zip", str(out), "--version", m_ver.group(1)]
+                if "--open-defender" in sys.argv:
+                    cmd += ["--open", "--copy"]
+                subprocess.run(cmd, check=False)
+                print("[make_installer] Microsoft Defender WDSI brief ready: build/defender_submission.json "
+                      "(use skill pz2-defender-submit or run: python tools/defender_submit.py --open --copy)")
+            except Exception as exc:
+                print(f"[make_installer] note: skipped Defender WDSI prep ({exc})")
+        # Non-blocking local release video draft (never uploads; opt-out via --no-video-draft)
+        video_planner = REPO / "video_studio" / "scripts" / "plan_release_video.py"
+        if "--no-video-draft" not in sys.argv and video_planner.is_file():
+            import subprocess
+            try:
+                subprocess.run([sys.executable, str(video_planner), "--version", m_ver.group(1)], check=False)
+            except Exception as exc:
+                print(f"[make_installer] note: skipped release video draft ({exc})")
     return 0
 
 
