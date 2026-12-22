@@ -262,6 +262,23 @@ LOG  lua: tool: Wrong
 `), 'Last logged action (not proof of cause): `-0.4 s  tool:  Select`');
 has(crashLog('a+0x1', undefined, 'LOG  lua: build sync: local place part 7\nLOG  net: x\n'), '`build sync: local place part 7`');
 has('timestamp: t\ntrigger: LuaStall (no Lua heartbeat for 60 s)\n', 'Game froze');
+has(crashLog('PlanetZoo2.exe+0x25B64EE', undefined, `fault_kind: null object (write at null+0x58): x
+memory: ram_free=300/16000 MB, commit_used=1/2 MB
+signature: game_frames=25B64EE>25B6878
+game_build: PlanetZoo2.exe stamp=0x1 size=0x2
+
+--- Last Actions (newest last, not proof of cause) ---
+  -0.4 s  tool: Empty
+
+--- Last Mod Lines (probe/file/net noise removed, newest last) ---
+LOG  lua: build sync apply: load /run/PZ2Coop/rx_1.bin
+
+--- Recent Diagnostic Lines ---
+`), 'Likely cause: Game-side fault: null object');
+has(crashLog('a+0x1', undefined, '--- Last Mod Lines (x) ---\nLOG  lua: build sync apply: load rx_1.bin\n'), 'applying a remote build');
+has(crashLog('a+0x1', undefined, 'memory: ram_free=300/16000 MB\n'), 'Low memory: only 300 MB');
+has(crashLog('a+0x1', undefined, 'signature: game_frames=AA>BB\ngame_build: PlanetZoo2.exe stamp=0x1 size=0x2\n'), 'Signature `AA>BB` build stamp=0x1');
+has(crashLog('a+0x1'), 'No mod activity in the last lines');
 assert.deepEqual(crashFindings('garbage'), []);
 assert.deepEqual(diagFindings([
     '1 FILE CreateFileW FAIL x', '2 LOG  steam: cmd {"cmd":"dismiss_crash"}', '3 LOG  lua: mob sync: off (failed=0)',
@@ -269,7 +286,7 @@ assert.deepEqual(diagFindings([
 ].join('\n')), ['2x `lua: send failed 2`']);
 const longLog = { name: 'diag.log', file: new Blob(Array.from({ length: 9 }, (_, i) => `1 LOG  failed ${'x'.repeat(i)}${'`@y'.repeat(200)}\n`)) };
 const longField = await logFindings([longLog, { name: 'crash_1.log', file: new Blob([crashLog('b'.repeat(900) + '+0x1', undefined, `last_lua_error: ${'e'.repeat(900)}`)]) }]);
-assert.ok(longField.length <= 1024 && longField.startsWith('- Crash'), 'crash first, within the Discord field limit');
+assert.ok(longField.length <= 1024 && longField.startsWith('- Likely cause'), 'verdict first, within the Discord field limit');
 assert.equal((longField.match(/`/g) ?? []).length % 2, 0, 'code spans stay closed');
 assert.equal(await logFindings([]), '');
 

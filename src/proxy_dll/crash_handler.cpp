@@ -306,6 +306,72 @@ void writeRecentDiagRaw(const RawWriter& w) {
     }
 }
 
+// Game build id: offsets in a crash report only mean something for the exe they came from.
+void writeBuildAndMemoryRaw(const RawWriter& w, char* buf, std::size_t bufSize) {
+    const auto* base = reinterpret_cast<const std::uint8_t*>(GetModuleHandleW(nullptr));
+    if (base != nullptr && base[0] == 'M' && base[1] == 'Z') {
+        const LONG peOff = *reinterpret_cast<const LONG*>(base + 0x3C);
+        const std::uint8_t* pe = base + peOff;
+        if (peOff > 0 && peOff < 0x1000 && pe[0] == 'P' && pe[1] == 'E') {
+            std::snprintf(buf, bufSize, "game_build: PlanetZoo2.exe stamp=0x%08lX size=0x%lX",
+                          static_cast<unsigned long>(*reinterpret_cast<const DWORD*>(pe + 8)),
+                          static_cast<unsigned long>(*reinterpret_cast<const DWORD*>(pe + 24 + 56)));
+            w.line(buf);
+        }
+    }
+    MEMORYSTATUSEX ms{};
+    ms.dwLength = sizeof(ms);
+    if (GlobalMemoryStatusEx(&ms)) {
+        std::snprintf(buf, bufSize, "memory: ram_free=%llu/%llu MB, commit_used=%llu/%llu MB",
+                      static_cast<unsigned long long>(ms.ullAvailPhys >> 20),
+                      static_cast<unsigned long long>(ms.ullTotalPhys >> 20),
+                      static_cast<unsigned long long>((ms.ullTotalPageFile - ms.ullAvailPageFile) >> 20),
+                      static_cast<unsigned long long>(ms.ullTotalPageFile >> 20));
+        w.line(buf);
+    }
+}
+
+// One plain line saying what kind of bad access it was, so a reader need not decode the address.
+void writeFaultKindRaw(const RawWriter& w, char* buf, std::size_t bufSize, const EXCEPTION_RECORD* rec) {
+    if (rec == nullptr || rec->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || rec->NumberParameters < 2) {
+        return;
+    }
+    const ULONG_PTR op = rec->ExceptionInformation[0];
+    const ULONG_PTR addr = rec->ExceptionInformation[1];
+    const char* verb = (op == 0) ? "read" : (op == 1) ? "write" : "execute";
+    if (addr < 0x10000) {
+        std::snprintf(buf, bufSize, "fault_kind: null object (%s at null+0x%llX): code used an object that does not exist",
+                      verb, static_cast<unsigned long long>(addr));
+    } else {
+        std::snprintf(buf, bufSize,
+                      "fault_kind: wild pointer (%s at 0x%llX): object was freed or never valid", verb,
+                      static_cast<unsigned long long>(addr));
+    }
+    w.line(buf);
+}
+
+// Last mod log lines minus probe/file/ping noise: the work that was in flight when the game died.
+void writeLastModLinesRaw(const RawWriter& w) {
+    w.line("");
+    w.line("--- Last Mod Lines (probe/file/net noise removed, newest last) ---");
+    const std::size_t count = std::min(g_ring.count, kRingCapacity);
+    std::size_t picked[8];
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < count && n < 8; ++i) {
+        const std::size_t idx = (g_ring.head + kRingCapacity - 1 - i) % kRingCapacity;
+        const char* line = g_ring.lines[idx];
+        if (std::strncmp(line, "LOG  lua:", 9) != 0 || std::strncmp(line, "LOG  lua: probe ", 16) == 0 ||
+            std::strncmp(line, "LOG  lua: alive:", 16) == 0) {
+            continue;
+        }
+        picked[n++] = idx;
+    }
+    for (std::size_t i = n; i-- > 0;) {
+        writeScrubbedRaw(w, g_ring.lines[picked[i]], g_ctx.userName, g_ctx.computerName);
+        w.line("");
+    }
+}
+
 void writeCrashFileRaw(DWORD code, const void* faultAddr, const CONTEXT* cpu, const char* reasonTag,
                        const EXCEPTION_RECORD* rec = nullptr) {
     if (g_crashing.exchange(true, std::memory_order_acq_rel)) {
@@ -357,6 +423,8 @@ void writeCrashFileRaw(DWORD code, const void* faultAddr, const CONTEXT* cpu, co
         w.line(buf);
     }
 
+    writeFaultKindRaw(w, buf, sizeof(buf), rec);
+    writeBuildAndMemoryRaw(w, buf, sizeof(buf));
     writeContextRaw(w, buf, sizeof(buf));
     {
         const DWORD tid = GetCurrentThreadId();
@@ -381,6 +449,8 @@ void writeCrashFileRaw(DWORD code, const void* faultAddr, const CONTEXT* cpu, co
     const USHORT nFrames = RtlCaptureStackBackTrace(0, static_cast<DWORD>(kMaxStackFrames), frames, nullptr);
     w.line("");
     w.line("--- Stack Trace (module+RVA) ---");
+    char sig[160] = "signature: game_frames=";
+    int sigFrames = 0;
     for (USHORT i = 0; i < nFrames; ++i) {
         char fMod[128] = {};
         std::uint64_t fRva = 0;
@@ -388,8 +458,17 @@ void writeCrashFileRaw(DWORD code, const void* faultAddr, const CONTEXT* cpu, co
         std::snprintf(buf, sizeof(buf), "  #%02u %s+0x%llX", static_cast<unsigned>(i), fMod,
                       static_cast<unsigned long long>(fRva));
         w.line(buf);
+        if (sigFrames < 3 && _stricmp(fMod, "PlanetZoo2.exe") == 0) {
+            const std::size_t used = std::strlen(sig);
+            std::snprintf(sig + used, sizeof(sig) - used, "%s%llX", sigFrames ? ">" : "",
+                          static_cast<unsigned long long>(fRva));
+            ++sigFrames;
+        }
     }
+    w.line("");
+    w.line(sigFrames ? sig : "signature: game_frames=none (fault is not inside the game exe)");
 
+    writeLastModLinesRaw(w);
     writeRecentDiagRaw(w);
 
     FlushFileBuffers(h);

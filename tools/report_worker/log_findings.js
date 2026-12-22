@@ -7,6 +7,8 @@ export const KNOWN_CRASHES = {
     'planetzoo2.exe+0x21f0f6': 'CRS-01: cause not investigated',
     'planetzoo2.exe+0x21ff80': 'CRS-01: cause not investigated',
     'planetzoo2.exe+0x36da7d': 'CAR-01: animal box or habitat query in Career',
+    'planetzoo2.exe+0x25b64ee': 'CRS-05: null write (null+0x58) right after a friend avatar was built; 4 clients in 0.6.8, camera mode explore in 3',
+    'planetzoo2.exe+0x15356ffa': 'wild write while joining (co-op phase loading)',
     'planetzoo2.exe+0x71675e4': 'new single part or fence in our own undo list',
     'planetzoo2.exe+0xb9af7b2': 'crowd guest prefab spawned as an avatar',
     // The game raises this code itself; the KERNELBASE offset depends on the Windows build.
@@ -17,6 +19,35 @@ const MAX_FIELD = 1024; // Discord embed field limit
 const NOT_AN_ERROR = /FILE \w+ FAIL|dismiss_crash|lua: alive:|AUTOTEST/;
 
 const clean = (s, max = 160) => s.replace(/[`\x00-\x1f\x7f]/g, ' ').trim().slice(0, max);
+
+// What the mod was doing when the game died, from the last mod lines / actions. First match wins.
+const ACTIVITY = [
+    [/build sync apply: load|remote (?:place|part|delete|change)/, 'applying a remote build/placement from the other player'],
+    [/friend animated avatar|building friend avatar|received friend avatar/, 'building the other player\'s avatar'],
+    [/PhysicsSync/, 're-seating a physics toy'],
+    [/vehicles: friend (?:entered|exited)|friend driver rig/, 'seating the other player in a vehicle'],
+    [/co-op phase: (?:download|loading|waitzoo)|join: /, 'joining / loading the host\'s zoo'],
+    [/career sync/, 'syncing Career progress'],
+    [/terrain sync|region sync/, 'applying terrain / path sync'],
+    [/tool: WalkingCamera/, 'camera mode explore'],
+];
+
+// Rule-based guess at the cause. Not proof: says what the mod was doing, and whether the fault is ours.
+export function crashVerdict(text, value, site, code) {
+    const lines = [];
+    const modLines = text.split(/^--- Last Mod Lines.*$/m)[1]?.split(/^---/m)[0] ?? '';
+    const actions = text.split(/^--- Last Actions.*$/m)[1]?.split(/^\s*$/m)[0] ?? '';
+    const recent = `${modLines.split('\n').slice(-4).join('\n')}\n${actions.split('\n').slice(-3).join('\n')}`;
+    const doing = ACTIVITY.find(([re]) => re.test(recent))?.[1];
+    if (site?.toLowerCase().startsWith('version.dll+')) lines.push('Fault is inside the mod: our bug');
+    else if (code?.toLowerCase() === '0x000fdead') lines.push('Game raised its own fatal error (not a memory fault)');
+    else if (value('fault_kind')) lines.push(`Game-side fault: ${value('fault_kind')}`);
+    if (doing) lines.push(`Mod was ${doing} just before it (last lines, not proof)`);
+    else lines.push('No mod activity in the last lines: likely vanilla or unrelated to co-op');
+    const ram = value('memory').match(/ram_free=(\d+)\//);
+    if (ram && Number(ram[1]) < 800) lines.push(`Low memory: only ${ram[1]} MB RAM free`);
+    return lines;
+}
 
 export function crashFindings(text) {
     const value = (key) => clean(text.match(new RegExp(`^${key}: (.+)$`, 'm'))?.[1] ?? '');
@@ -32,6 +63,8 @@ export function crashFindings(text) {
         if (known) out.push(`Known crash site. ${known}`);
         else if (site?.toLowerCase().startsWith('version.dll+')) out.push('New crash site, inside our mod');
         else out.push('New crash site: not in the known list');
+        out.unshift(...crashVerdict(text, value, site, code).map((l, i) => (i ? l : `Likely cause: ${l}`)));
+        if (value('signature')) out.push(`Signature \`${value('signature').replace('game_frames=', '')}\` build ${value('game_build').replace(/^PlanetZoo2.exe /, '') || 'unknown'}`);
     } else {
         return [];
     }
