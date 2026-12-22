@@ -52,6 +52,19 @@ void setCrashContextMode(std::string_view mode, std::string_view scenario);
 void setCrashContextRole(std::string_view role, int peerCount);
 void setCrashContextTool(std::string_view tool);
 void setCrashContextLuaError(std::string_view error);
+// Work the mod has in flight ("build apply: terrain"); a crash report prints it with its age. Empty clears.
+void setCrashContextBusy(std::string_view what);
+// Room id (lobby number): stored only as a hash, so reports from one room can be lined up without naming it.
+void setCrashContextRoom(std::string_view room);
+// Session marker (watchdog thread): startSessionMarker notes how the previous run ended and, when memory was nearly
+// full, writes the crash report that run could not. touchSessionMarker refreshes it (call every ~30 s) and returns a
+// "mem: ..." line. markCleanExit deletes it.
+std::string startSessionMarker(const std::filesystem::path& dir);
+std::string touchSessionMarker();
+void markCleanExit();
+bool isLowMemorySample(unsigned long long commitUsedMb, unsigned long long commitLimitMb, unsigned long long ramFreeMb);
+// Selftest only: writes a crash_*.log from a synthetic access violation (write at null+0x58).
+bool writeSyntheticCrashReport();
 // Freeze report: Lua's heartbeat stopped. Writes a crash_<timestamp>.log (trigger LuaStall) with every thread's
 // stack, at most kMaxLuaStallReports per session. Returns false when skipped. Call from a non-game thread.
 inline constexpr int kMaxLuaStallReports = 2;

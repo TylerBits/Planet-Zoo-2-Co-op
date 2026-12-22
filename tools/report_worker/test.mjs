@@ -1,7 +1,8 @@
 // Offline test for the report Worker: node tools/report_worker/test.mjs (mocked fetch, no network).
 import assert from 'node:assert/strict';
 import worker, { parseReport } from './worker.js';
-import { crashFindings, diagFindings, logFindings } from './log_findings.js';
+import { crashFindings, crashKeys, diagFindings, groupNotes, logFindings, netReason } from './log_findings.js';
+import { compareVersions } from './crash_symbols.js';
 import { syncStatuses, pairReport, STATUSES } from './sync.js';
 
 const env = { DISCORD_WEBHOOK: 'https://discord.test/api/webhooks/1/x', GITHUB_TOKEN: 't' };
@@ -264,7 +265,7 @@ has(crashLog('a+0x1', undefined, 'LOG  lua: build sync: local place part 7\nLOG 
 has('timestamp: t\ntrigger: LuaStall (no Lua heartbeat for 60 s)\n', 'Game froze');
 has(crashLog('PlanetZoo2.exe+0x25B64EE', undefined, `fault_kind: null object (write at null+0x58): x
 memory: ram_free=300/16000 MB, commit_used=1/2 MB
-signature: game_frames=25B64EE>25B6878
+signature: game_functions=25B64EE>25B6878
 game_build: PlanetZoo2.exe stamp=0x1 size=0x2
 
 --- Last Actions (newest last, not proof of cause) ---
@@ -277,7 +278,39 @@ LOG  lua: build sync apply: load /run/PZ2Coop/rx_1.bin
 `), 'Likely cause: Game-side fault: null object');
 has(crashLog('a+0x1', undefined, '--- Last Mod Lines (x) ---\nLOG  lua: build sync apply: load rx_1.bin\n'), 'applying a remote build');
 has(crashLog('a+0x1', undefined, 'memory: ram_free=300/16000 MB\n'), 'Low memory: only 300 MB');
-has(crashLog('a+0x1', undefined, 'signature: game_frames=AA>BB\ngame_build: PlanetZoo2.exe stamp=0x1 size=0x2\n'), 'Signature `AA>BB` build stamp=0x1');
+has(crashLog('a+0x1', undefined, 'signature: game_functions=AA>BB\ngame_build: PlanetZoo2.exe stamp=0x1 size=0x2\n'), 'Signature `AA>BB` build stamp=0x1');
+const sig = (stamp, fn, ver = '0.6.9', extra = '') => crashLog('PlanetZoo2.exe+0x25B64EE', undefined, `mod_version: ${ver}\nsignature: game_functions=${fn}>1\ngame_build: PlanetZoo2.exe stamp=0x${stamp} size=0x2\n${extra}`);
+has(sig('6B199D31', '25B64EE'), 'Known crash site. CRS-05');
+has(sig('6B199D31', 'DEAD1'), 'New crash site: not in crash_symbols.js');
+has(sig('11111111', '25B64EE'), 'Game build 11111111 is not in crash_symbols.js');
+has(crashLog('a+0x1', undefined, 'in_flight: building friend avatar (group AM) (set 0.4 s before the crash)\n'), 'building the other player');
+has(crashLog('a+0x1', undefined, 'hardware: cpu=Test CPU; gpu=Test GPU; windows_build=26300\n'), 'Hardware: cpu=Test CPU');
+has('timestamp: 2026-12-22 09:00:00\ntrigger: UnexplainedExit (memory nearly full at the last sample)\nexception: none\nlast_sample_game_commit_mb=6600\nlast_sample_commit_used_mb=19500\nlast_sample_commit_limit_mb=20000\nlast_sample_ram_free_mb=300\n'.replace(/last_sample_(\w+)=/g, 'last_sample_$1: '), 'Windows ended the game before any crash handler ran');
+assert.equal(compareVersions('0.6.10', '0.6.9'), 1);
+assert.equal(compareVersions('0.6.8', '0.6.8'), 0);
+assert.equal(netReason('1 LOG  steam: event {"event":"error","code":"connection_lost"}'), 'Disconnect: connection_lost - the link to the other player dropped (their game, their internet or the relay), not necessarily a game crash');
+assert.equal(netReason('nothing'), '');
+{
+    // Known crash marked fixed: an update fixes it, the same build or later is a regression.
+    const mod = await import('./crash_symbols.js');
+    mod.SYMBOLS['11111111'] = { AB: { label: 'FIXME-1 test crash', status: 'fixed', fixedIn: '0.6.9', firstSeen: '0.6.7' } };
+    has(sig('11111111', 'AB', '0.6.8'), 'fixed in 0.6.9 (player is on 0.6.8)');
+    has(sig('11111111', 'AB', '0.6.9'), 'REGRESSION');
+    delete mod.SYMBOLS['11111111'];
+}
+{
+    const store = new Map();
+    const kv = { get: async (k) => store.get(k), put: async (k, v) => store.set(k, v) };
+    const logs = [{ name: 'crash_1.log', file: new Blob([sig('6B199D31', '25B64EE', '0.6.9', 'room: abc\nutc: 2026-12-22T10:00:05Z\nfault_kind: null object\n')]) }];
+    const keys = await crashKeys(logs);
+    assert.equal(keys.fnFirst, '25B64EE');
+    assert.equal(JSON.parse(keys.json).room, 'abc');
+    assert.deepEqual(await groupNotes(kv, keys), []);
+    const second = await groupNotes(kv, { ...keys, utc: keys.utc + 3000 });
+    assert.ok(second.some((n) => n.startsWith('Seen 2 times')) && second.some((n) => n.includes('1 other crash report within ~20 s from this room')), second.join('|'));
+    assert.deepEqual(await groupNotes(undefined, keys), []);
+    assert.equal(await crashKeys([{ name: 'diag.log', file: new Blob(['x']) }]), null);
+}
 has(crashLog('a+0x1'), 'No mod activity in the last lines');
 assert.deepEqual(crashFindings('garbage'), []);
 assert.deepEqual(diagFindings([

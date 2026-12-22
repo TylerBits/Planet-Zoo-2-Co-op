@@ -3,8 +3,14 @@
 Receives in-game issue reports from `version.dll` (`src/proxy_dll/bug_report.cpp`) and forwards them:
 
 - **Private Discord channel** (webhook): description, mod info, scrubbed logs and the chosen screenshots.
-  A "What the logs show" section comes from fixed rules in `log_findings.js` (no AI). Add a new crash address to
-  `KNOWN_CRASHES` there when it gets a known-bug entry, then deploy.
+  A "What the logs show" section comes from fixed rules in `log_findings.js` (no AI): a "Likely cause" line first,
+  then the known-crash match, signature, hardware and last actions. A "Seen before" field counts the same crash
+  site and other crash reports within 20 s (KV `sig:` / `moment:` keys), and a "Triage (machine-readable)" JSON block
+  carries signature, build, fault, in-flight work, room hash and UTC time.
+  Known crashes live in `crash_symbols.js`, keyed by game build stamp then function start (a game patch moves
+  offsets, so an unknown build is flagged). Fill it with `python tools/crash_triage.py --seed`; mark a fix with
+  `status: 'fixed', fixedIn: '0.6.9'` and a later report shows REGRESSION. `KNOWN_CRASHES` stays only as the fallback
+  for logs from mods older than 0.6.9, which carry no build stamp. Deploy after editing either.
 - **Public GitHub issue** on `TylerBits/Planet-Zoo-2-Co-op`: title, category, description, mod info only.
   Logs and screenshots never go public.
 

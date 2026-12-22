@@ -1384,6 +1384,73 @@ int main(int argc, char** argv) {
             fs::remove_all(dir, aec);
         }
 
+        {
+            namespace fs = std::filesystem;
+            // Crash report writer: synthetic write at null+0x58 (same shape as report #38/#40/#41/#42).
+            const fs::path dir = fs::temp_directory_path() / "pz2coop_selftest_crash2";
+            std::error_code aec;
+            fs::remove_all(dir, aec);
+            fs::create_directories(dir, aec);
+            pz2::setCrashContextLogDir(dir);
+            pz2::setCrashContextRoom("109775243986478921");
+            pz2::setCrashContextBusy("building friend avatar");
+            check(pz2::writeSyntheticCrashReport(), "crash writer: synthetic report written");
+            std::string name, summary, text;
+            if (pz2::findLatestCrashLog(dir, name, summary)) {
+                std::ifstream in(dir / name, std::ios::binary);
+                text.assign(std::istreambuf_iterator<char>(in), {});
+            }
+            check(text.find("fault_kind: null object (write at null+0x58)") != std::string::npos,
+                  "crash writer: null object named");
+            check(text.find("\nutc: 20") != std::string::npos && text.find("\nroom: ") != std::string::npos &&
+                      text.find("109775243986478921") == std::string::npos,
+                  "crash writer: utc + hashed room (lobby number never written)");
+            check(text.find("in_flight: building friend avatar (set ") != std::string::npos,
+                  "crash writer: in-flight work printed with its age");
+            check(text.find("memory: game_commit=") != std::string::npos &&
+                      text.find("game_build: PlanetZoo2.exe stamp=0x") != std::string::npos,
+                  "crash writer: memory + build id");
+            check(text.find("signature: game_functions=") != std::string::npos &&
+                      text.find("--- Last Mod Lines") != std::string::npos,
+                  "crash writer: signature + last mod lines");
+            const std::size_t stackAt = text.find("--- Stack Trace");
+            check(stackAt != std::string::npos && text.find("#00 ", stackAt) != std::string::npos &&
+                      text.find("pz2coop_selftest", stackAt) != std::string::npos,
+                  "crash writer: stack starts at the fault (this exe), not inside the handler");
+            pz2::setCrashContextBusy("");
+            pz2::setCrashContextRoom("");
+            check(!pz2::isLowMemorySample(8000, 20000, 4000) && pz2::isLowMemorySample(8000, 20000, 500) &&
+                      pz2::isLowMemorySample(19000, 20000, 4000),
+                  "session marker: low-memory rule");
+            // A marker left behind by a run with memory nearly full becomes a crash report on the next start.
+            {
+                std::ofstream m(dir / "session.marker", std::ios::binary);
+                m << "utc=2026-12-22T09:00:00Z\nmod_version=0.6.8\ngame_mode=Sandbox\ncoop_role=client\n"
+                     "game_commit_mb=6600\ncommit_used_mb=19500\ncommit_limit_mb=20000\nram_free_mb=300\n"
+                     "ram_total_mb=16000\nlast_action=build sync: remote place applied\n";
+            }
+            for (const auto& e : fs::directory_iterator(dir)) {
+                if (e.path().filename().string().rfind("crash_", 0) == 0) fs::remove(e.path(), aec);
+            }
+            const std::string note = pz2::startSessionMarker(dir);
+            check(note.find("without a clean exit") != std::string::npos &&
+                      note.find("memory was nearly full") != std::string::npos,
+                  "session marker: previous unclean exit noted with memory");
+            std::string name2, summary2, text2;
+            if (pz2::findLatestCrashLog(dir, name2, summary2)) {
+                std::ifstream in(dir / name2, std::ios::binary);
+                text2.assign(std::istreambuf_iterator<char>(in), {});
+            }
+            check(text2.find("trigger: UnexplainedExit") != std::string::npos &&
+                      text2.find("last_sample_commit_used_mb=19500") != std::string::npos,
+                  "session marker: low-memory vanish writes a crash report");
+            check(fs::exists(dir / "session.marker"), "session marker: new marker created for this run");
+            pz2::markCleanExit();
+            check(!fs::exists(dir / "session.marker"), "session marker: clean exit deletes it");
+            pz2::setCrashContextLogDir({});
+            fs::remove_all(dir, aec);
+        }
+
         pz2::CrashReportInput cr;
         cr.exceptionCode = 0xC0000005;
         cr.faultModule = "PlanetZoo2.exe";

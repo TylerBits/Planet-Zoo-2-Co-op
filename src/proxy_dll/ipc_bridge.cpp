@@ -238,6 +238,10 @@ private:
                 }
                 return;
             }
+            if (cmd == "crash_busy") {
+                setCrashContextBusy(jsonGetString(data, "what")); // empty clears
+                return;
+            }
             if (cmd == "crash_ctx") {
                 const std::string ver = jsonGetString(data, "ver");
                 const std::string mode = jsonGetString(data, "mode");

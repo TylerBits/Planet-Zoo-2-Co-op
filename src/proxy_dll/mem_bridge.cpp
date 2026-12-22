@@ -202,6 +202,24 @@ void MemBridge::poll(FileBridge& protocol, const FileBridge::Deliver& deliver, C
     if (firstPoll_ == Clock::time_point{}) {
         firstPoll_ = now;
     }
+    // Session marker + memory trend: a run that vanishes leaves no crash log, so a sample goes to disk every 30 s
+    // and one "mem:" line to diag.log every 60 s (a leak shows as growth before the game dies).
+    {
+        static Clock::time_point lastMarker{};
+        static int markerTicks = 0;
+        if (lastMarker == Clock::time_point{} || now - lastMarker >= std::chrono::seconds(30)) {
+            lastMarker = now;
+            std::string note = markerTicks == 0 ? startSessionMarker(diagLogDir()) : std::string();
+            if (!note.empty()) {
+                diagLog(note);
+            }
+            const std::string mem = markerTicks == 0 ? std::string() : touchSessionMarker();
+            if (!mem.empty() && markerTicks % 2 == 0) {
+                diagLog(mem);
+            }
+            ++markerTicks;
+        }
+    }
     if (base_ == nullptr) {
         if (gameQuitting()) {
             return; // Lua detached its table to quit; a rescan would only read memory being torn down

@@ -822,6 +822,22 @@ Bridge.SetCrashContext = function(_tCtx)
   end
 end
 
+-- Tells version.dll's crash report what work is in flight ("in_flight: building friend avatar (set 0.3 s before the
+-- crash)"). Not cleared: the report prints its age, so a stale entry reads as "not what killed it". Same text again
+-- is only re-sent after 30 calls, so a per-frame call stays cheap.
+Bridge.SetBusy = function(_sWhat)
+  if type(_sWhat) ~= "string" then
+    return
+  end
+  s.nBusyCalls = (s.nBusyCalls or 0) + 1
+  if s.sLastBusy == _sWhat and s.nBusyCalls < 30 then
+    return
+  end
+  s.sLastBusy = _sWhat
+  s.nBusyCalls = 0
+  Bridge.SendCommand("crash_busy", {what = _sWhat})
+end
+
 -- version.dll runtime UI overlay build status (slot 8): 0 = building / no DLL, 1 = ready, -1 = failed.
 Bridge.GetUiOverlayStatus = function()
   return s.t ~= nil and (s.t[c_nSlotUiOverlay] or 0) or 0

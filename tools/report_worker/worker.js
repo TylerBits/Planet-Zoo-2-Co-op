@@ -6,7 +6,7 @@
 // Logs and screenshots go only to a private Discord channel; the public GitHub issue gets the text and the
 // Discord message id. Secrets (GITHUB_TOKEN, DISCORD_WEBHOOK) live in the Worker, never in the DLL.
 
-import { logFindings } from './log_findings.js';
+import { crashKeys, groupNotes, logFindings } from './log_findings.js';
 import { REPO, pairReport, syncStatuses } from './sync.js';
 
 // Category -> GitHub label (GitHub creates a missing label for a token with write access).
@@ -136,7 +136,14 @@ async function postDiscord(env, report) {
     const embed = { title: meta.title, description: clip(description.join('\n'), 4000) };
     // Private post only: logs never go to the public issue. A parser bug must not lose the report.
     const findings = await logFindings(logs).catch((e) => console.log(`log findings: ${e.message}`));
-    if (findings) embed.fields = [{ name: 'What the logs show', value: findings }];
+    const keys = await crashKeys(logs).catch((e) => console.log(`crash keys: ${e.message}`));
+    const notes = await groupNotes(env.RATE, keys).catch((e) => console.log(`group notes: ${e.message}`));
+    embed.fields = [
+        findings && { name: 'What the logs show', value: findings },
+        notes?.length && { name: 'Seen before', value: clip(notes.map((n) => `- ${n}`).join('\n'), 1024) },
+        keys && { name: 'Triage (machine-readable)', value: `\`\`\`json\n${clip(keys.json, 950)}\n\`\`\`` },
+    ].filter(Boolean);
+    if (!embed.fields.length) delete embed.fields;
     const send = (tags) => {
         const body = new FormData();
         body.append('payload_json', JSON.stringify({

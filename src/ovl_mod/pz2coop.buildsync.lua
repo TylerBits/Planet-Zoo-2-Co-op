@@ -1766,6 +1766,9 @@ end
 -- #10/#11). Crash-bisection builds can also set PZ2COOP_DEV_BREADCRUMBS = true for a frame yield before each step.
 local Breadcrumb = function(_sStep)
   Bridge.Log("build sync apply: " .. _sStep)
+  if Bridge.SetBusy ~= nil then
+    Bridge.SetBusy("build sync apply: " .. _sStep)
+  end
   Bridge.Flush(true)
   if c_bYieldBreadcrumbs then
     YieldOpen()

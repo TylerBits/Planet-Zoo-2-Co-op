@@ -1,7 +1,13 @@
 #include "crash_handler.hpp"
 #include "diag_rotate.hpp"
+#include "diag.hpp"
 
+#ifndef PSAPI_VERSION
+#define PSAPI_VERSION 2 // GetProcessMemoryInfo from kernel32, no psapi.lib
+#endif
 #include <windows.h>
+#include <psapi.h>
+#include <intrin.h>
 #include <shellapi.h>
 #include <tlhelp32.h>
 
@@ -14,6 +20,7 @@
 #include <cstring>
 #include <ctime>
 #include <exception>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 
@@ -59,6 +66,10 @@ struct CrashContext {
     int peerCount = 0;
     char activeTool[64] = "";
     char lastLuaError[512] = "";
+    char busy[96] = "";          // work the mod has in flight (set by Lua, stays until replaced)
+    ULONGLONG busyTick = 0;
+    char roomHash[17] = "";      // hashed lobby id: same for every player in one room
+    char hardware[384] = "";     // cpu / gpu / os, filled once by the watchdog thread (never inside a handler)
     char userName[128] = "";
     char computerName[128] = "";
 };
@@ -306,6 +317,8 @@ void writeRecentDiagRaw(const RawWriter& w) {
     }
 }
 
+USHORT unwindStack(const CONTEXT* start, void** frames, USHORT maxFrames);
+
 // Game build id: offsets in a crash report only mean something for the exe they came from.
 void writeBuildAndMemoryRaw(const RawWriter& w, char* buf, std::size_t bufSize) {
     const auto* base = reinterpret_cast<const std::uint8_t*>(GetModuleHandleW(nullptr));
@@ -319,15 +332,48 @@ void writeBuildAndMemoryRaw(const RawWriter& w, char* buf, std::size_t bufSize) 
             w.line(buf);
         }
     }
+    PROCESS_MEMORY_COUNTERS_EX pmc{};
+    pmc.cb = sizeof(pmc);
+    unsigned long long procCommitMb = 0;
+    if (K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof(pmc))) {
+        procCommitMb = static_cast<unsigned long long>(pmc.PrivateUsage >> 20);
+    }
     MEMORYSTATUSEX ms{};
     ms.dwLength = sizeof(ms);
     if (GlobalMemoryStatusEx(&ms)) {
-        std::snprintf(buf, bufSize, "memory: ram_free=%llu/%llu MB, commit_used=%llu/%llu MB",
+        std::snprintf(buf, bufSize, "memory: game_commit=%llu MB, ram_free=%llu/%llu MB, commit_used=%llu/%llu MB",
+                      procCommitMb,
                       static_cast<unsigned long long>(ms.ullAvailPhys >> 20),
                       static_cast<unsigned long long>(ms.ullTotalPhys >> 20),
                       static_cast<unsigned long long>((ms.ullTotalPageFile - ms.ullAvailPageFile) >> 20),
                       static_cast<unsigned long long>(ms.ullTotalPageFile >> 20));
         w.line(buf);
+    }
+}
+
+// UTC time, room, hardware and the work in flight: lets reports from one room be lined up and tells a crash
+// during our own work from one that came out of nowhere.
+void writeSessionLinesRaw(const RawWriter& w, char* buf, std::size_t bufSize) {
+    SYSTEMTIME ut{};
+    GetSystemTime(&ut);
+    std::snprintf(buf, bufSize, "utc: %04u-%02u-%02uT%02u:%02u:%02uZ", ut.wYear, ut.wMonth, ut.wDay, ut.wHour,
+                  ut.wMinute, ut.wSecond);
+    w.line(buf);
+    if (g_ctx.roomHash[0] != '\0') {
+        std::snprintf(buf, bufSize, "room: %s", g_ctx.roomHash);
+        w.line(buf);
+    }
+    if (g_ctx.hardware[0] != '\0') {
+        w.str("hardware: ");
+        w.line(g_ctx.hardware);
+    }
+    if (g_ctx.busy[0] != '\0') {
+        const ULONGLONG ageMs = GetTickCount64() - g_ctx.busyTick;
+        std::snprintf(buf, bufSize, "in_flight: %s (set %llu.%llu s before the crash)", g_ctx.busy, ageMs / 1000,
+                      ageMs % 1000 / 100);
+        w.str("");
+        writeScrubbedRaw(w, buf, g_ctx.userName, g_ctx.computerName);
+        w.line("");
     }
 }
 
@@ -424,6 +470,7 @@ void writeCrashFileRaw(DWORD code, const void* faultAddr, const CONTEXT* cpu, co
     }
 
     writeFaultKindRaw(w, buf, sizeof(buf), rec);
+    writeSessionLinesRaw(w, buf, sizeof(buf));
     writeBuildAndMemoryRaw(w, buf, sizeof(buf));
     writeContextRaw(w, buf, sizeof(buf));
     {
@@ -446,10 +493,17 @@ void writeCrashFileRaw(DWORD code, const void* faultAddr, const CONTEXT* cpu, co
     writeRecentActionsRaw(w);
 
     void* frames[kMaxStackFrames] = {};
-    const USHORT nFrames = RtlCaptureStackBackTrace(0, static_cast<DWORD>(kMaxStackFrames), frames, nullptr);
+    // Unwind from the faulting registers: a trace taken inside this handler starts with our own frames.
+    const USHORT nFrames = cpu != nullptr ? unwindStack(cpu, frames, static_cast<USHORT>(kMaxStackFrames))
+                                          : RtlCaptureStackBackTrace(0, static_cast<DWORD>(kMaxStackFrames), frames, nullptr);
     w.line("");
     w.line("--- Stack Trace (module+RVA) ---");
-    char sig[160] = "signature: game_frames=";
+    char mainExe[MAX_PATH] = {};
+    GetModuleFileNameA(nullptr, mainExe, MAX_PATH);
+    const char* mainName = std::strrchr(mainExe, '\\');
+    mainName = mainName != nullptr ? mainName + 1 : mainExe;
+    char sigFn[160] = "signature: game_functions=";
+    char sigRva[160] = "signature_frames: ";
     int sigFrames = 0;
     for (USHORT i = 0; i < nFrames; ++i) {
         char fMod[128] = {};
@@ -458,15 +512,25 @@ void writeCrashFileRaw(DWORD code, const void* faultAddr, const CONTEXT* cpu, co
         std::snprintf(buf, sizeof(buf), "  #%02u %s+0x%llX", static_cast<unsigned>(i), fMod,
                       static_cast<unsigned long long>(fRva));
         w.line(buf);
-        if (sigFrames < 3 && _stricmp(fMod, "PlanetZoo2.exe") == 0) {
-            const std::size_t used = std::strlen(sig);
-            std::snprintf(sig + used, sizeof(sig) - used, "%s%llX", sigFrames ? ">" : "",
+        if (sigFrames < 3 && _stricmp(fMod, mainName) == 0) {
+            // Function start, not the instruction: it stays put when a call site moves inside the function.
+            DWORD64 imageBase = 0;
+            const DWORD64 probe = reinterpret_cast<DWORD64>(frames[i]) - (i == 0 ? 0 : 1); // return address -> the call
+            PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(probe, &imageBase, nullptr);
+            const unsigned long long fnStart = fn != nullptr ? fn->BeginAddress : fRva;
+            std::size_t used = std::strlen(sigFn);
+            std::snprintf(sigFn + used, sizeof(sigFn) - used, "%s%llX", sigFrames ? ">" : "", fnStart);
+            used = std::strlen(sigRva);
+            std::snprintf(sigRva + used, sizeof(sigRva) - used, "%s%llX", sigFrames ? ">" : "",
                           static_cast<unsigned long long>(fRva));
             ++sigFrames;
         }
     }
     w.line("");
-    w.line(sigFrames ? sig : "signature: game_frames=none (fault is not inside the game exe)");
+    w.line(sigFrames ? sigFn : "signature: game_functions=none (fault is not inside the game exe)");
+    if (sigFrames) {
+        w.line(sigRva);
+    }
 
     writeLastModLinesRaw(w);
     writeRecentDiagRaw(w);
@@ -745,6 +809,11 @@ void installCrashHandler() {
 void recordDiagLineForCrash(std::string_view line) {
     if (line.rfind("LOG  lua:", 0) == 0) {
         g_luaThreadId.store(GetCurrentThreadId(), std::memory_order_relaxed);
+        // Probe lines come in floods and push the real evidence out of the 120-line ring: keep one in ten.
+        static std::atomic<unsigned> probeCount{0};
+        if (line.rfind("LOG  lua: probe ", 0) == 0 && probeCount.fetch_add(1, std::memory_order_relaxed) % 10 != 0) {
+            return;
+        }
     }
     if (!acquireSpin(g_ring.lock, 500)) {
         return; // never block caller if contending
@@ -806,6 +875,29 @@ void setCrashContextTool(std::string_view tool) {
     }
 }
 
+void setCrashContextBusy(std::string_view what) {
+    if (acquireSpin(g_ctx.lock)) {
+        copyFixed(g_ctx.busy, sizeof(g_ctx.busy), what);
+        g_ctx.busyTick = GetTickCount64();
+        releaseSpin(g_ctx.lock);
+    }
+}
+
+void setCrashContextRoom(std::string_view room) {
+    std::uint64_t h = 1469598103934665603ULL; // FNV-1a: not secret, only a stable id that hides the lobby number
+    for (const char c : room) {
+        h = (h ^ static_cast<unsigned char>(c)) * 1099511628211ULL;
+    }
+    if (acquireSpin(g_ctx.lock)) {
+        if (room.empty()) {
+            g_ctx.roomHash[0] = '\0';
+        } else {
+            std::snprintf(g_ctx.roomHash, sizeof(g_ctx.roomHash), "%016llx", static_cast<unsigned long long>(h));
+        }
+        releaseSpin(g_ctx.lock);
+    }
+}
+
 void setCrashContextLuaError(std::string_view error) {
     if (acquireSpin(g_ctx.lock)) {
         copyFixed(g_ctx.lastLuaError, sizeof(g_ctx.lastLuaError), error);
@@ -833,6 +925,8 @@ bool writeLuaStallReport(double stalledSeconds) {
                   stalledSeconds);
     w.line(buf);
     if (acquireSpin(g_ctx.lock)) {
+        writeSessionLinesRaw(w, buf, sizeof(buf));
+        writeBuildAndMemoryRaw(w, buf, sizeof(buf));
         writeContextRaw(w, buf, sizeof(buf));
         if (g_ctx.activeTool[0] != '\0') {
             std::snprintf(buf, sizeof(buf), "active_tool: %s", g_ctx.activeTool);
@@ -1171,6 +1265,192 @@ void openBugReportHelper(const std::filesystem::path& logDir) {
         MultiByteToWideChar(CP_UTF8, 0, url.data(), static_cast<int>(url.size()), wurl.data(), wlen);
         ShellExecuteW(nullptr, L"open", wurl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     }
+}
+
+// ---- session marker: a run that vanishes (killed for memory, power loss) writes no crash log -----------------------
+// session.marker is rewritten every 30 s and deleted on a clean exit. If the next launch finds one, the last sample
+// says whether memory was the likely cause.
+namespace {
+wchar_t g_markerPath[MAX_PATH] = L"";
+std::atomic<bool> g_markerOn{false};
+std::atomic<bool> g_cleanExit{false};
+
+struct MemSample {
+    unsigned long long gameCommitMb = 0, commitUsedMb = 0, commitLimitMb = 0, ramFreeMb = 0, ramTotalMb = 0;
+};
+
+MemSample sampleMemory() {
+    MemSample m;
+    PROCESS_MEMORY_COUNTERS_EX pmc{};
+    pmc.cb = sizeof(pmc);
+    if (K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof(pmc))) {
+        m.gameCommitMb = pmc.PrivateUsage >> 20;
+    }
+    MEMORYSTATUSEX ms{};
+    ms.dwLength = sizeof(ms);
+    if (GlobalMemoryStatusEx(&ms)) {
+        m.commitUsedMb = (ms.ullTotalPageFile - ms.ullAvailPageFile) >> 20;
+        m.commitLimitMb = ms.ullTotalPageFile >> 20;
+        m.ramFreeMb = ms.ullAvailPhys >> 20;
+        m.ramTotalMb = ms.ullTotalPhys >> 20;
+    }
+    return m;
+}
+
+// Pure text helper: value of "key=" in a marker body, or -1.
+long long markerNumber(const std::string& text, const char* key) {
+    const std::string needle = std::string(key) + "=";
+    const std::size_t at = text.find(needle);
+    if (at == std::string::npos) return -1;
+    return std::atoll(text.c_str() + at + needle.size());
+}
+
+// CPU, GPU and Windows build, read once off the watchdog thread (user32 and ntdll calls are not safe in a handler).
+void fillHardwareOnce() {
+    static std::atomic<bool> done{false};
+    if (done.exchange(true)) return;
+    char cpu[64] = {};
+    int regs[4] = {};
+    for (unsigned i = 0; i < 3; ++i) {
+        __cpuid(regs, static_cast<int>(0x80000002 + i));
+        std::memcpy(cpu + i * 16, regs, 16);
+    }
+    std::string cpuText(cpu);
+    while (!cpuText.empty() && cpuText.front() == ' ') cpuText.erase(cpuText.begin());
+    DISPLAY_DEVICEA dd{};
+    dd.cb = sizeof(dd);
+    std::string gpu = "unknown";
+    if (EnumDisplayDevicesA(nullptr, 0, &dd, 0) && dd.DeviceString[0] != '\0') gpu = dd.DeviceString;
+    unsigned long build = 0;
+    using RtlGetVersionFn = LONG(WINAPI*)(OSVERSIONINFOW*);
+    if (HMODULE nt = GetModuleHandleW(L"ntdll.dll")) {
+        if (auto fn = reinterpret_cast<RtlGetVersionFn>(GetProcAddress(nt, "RtlGetVersion"))) {
+            OSVERSIONINFOW vi{};
+            vi.dwOSVersionInfoSize = sizeof(vi);
+            if (fn(&vi) == 0) build = vi.dwBuildNumber;
+        }
+    }
+    char text[384] = {};
+    std::snprintf(text, sizeof(text), "cpu=%s; gpu=%s; windows_build=%lu", cpuText.c_str(), gpu.c_str(), build);
+    if (acquireSpin(g_ctx.lock)) {
+        copyFixed(g_ctx.hardware, sizeof(g_ctx.hardware), text);
+        releaseSpin(g_ctx.lock);
+    }
+}
+} // namespace
+
+bool isLowMemorySample(unsigned long long commitUsedMb, unsigned long long commitLimitMb, unsigned long long ramFreeMb) {
+    return ramFreeMb < 600 || (commitLimitMb > 0 && commitUsedMb * 100 >= commitLimitMb * 92);
+}
+
+std::string touchSessionMarker() {
+    if (!g_markerOn.load() || g_cleanExit.load()) return {};
+    fillHardwareOnce();
+    const MemSample m = sampleMemory();
+    SYSTEMTIME ut{};
+    GetSystemTime(&ut);
+    char last[kActionLineMax] = {};
+    if (acquireSpin(g_ring.lock, 500)) {
+        if (g_actions.count > 0) {
+            const std::size_t newest = (g_actions.head + kActionCapacity - 1) % kActionCapacity;
+            copyFixed(last, sizeof(last), g_actions.slots[newest].text);
+        }
+        releaseSpin(g_ring.lock);
+    }
+    char mode[48] = {}, role[24] = {}, ver[48] = {};
+    if (acquireSpin(g_ctx.lock, 500)) {
+        copyFixed(mode, sizeof(mode), g_ctx.gameMode);
+        copyFixed(role, sizeof(role), g_ctx.coopRole);
+        copyFixed(ver, sizeof(ver), g_ctx.modVersion);
+        releaseSpin(g_ctx.lock);
+    }
+    char text[1024] = {};
+    std::snprintf(text, sizeof(text),
+                  "utc=%04u-%02u-%02uT%02u:%02u:%02uZ\nmod_version=%s\ngame_mode=%s\ncoop_role=%s\n"
+                  "game_commit_mb=%llu\ncommit_used_mb=%llu\ncommit_limit_mb=%llu\nram_free_mb=%llu\n"
+                  "ram_total_mb=%llu\nlast_action=%s\n",
+                  ut.wYear, ut.wMonth, ut.wDay, ut.wHour, ut.wMinute, ut.wSecond, ver, mode, role, m.gameCommitMb,
+                  m.commitUsedMb, m.commitLimitMb, m.ramFreeMb, m.ramTotalMb, last);
+    const HANDLE h = CreateFileW(g_markerPath, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
+                                 FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h != INVALID_HANDLE_VALUE) {
+        DWORD written = 0;
+        WriteFile(h, text, static_cast<DWORD>(std::strlen(text)), &written, nullptr);
+        CloseHandle(h);
+    }
+    char line[200] = {};
+    std::snprintf(line, sizeof(line), "mem: game_commit=%llu MB, commit_used=%llu/%llu MB, ram_free=%llu/%llu MB",
+                  m.gameCommitMb, m.commitUsedMb, m.commitLimitMb, m.ramFreeMb, m.ramTotalMb);
+    return line;
+}
+
+std::string startSessionMarker(const std::filesystem::path& dir) {
+    if (dir.empty()) return {};
+    std::error_code ec;
+    const std::filesystem::path marker = dir / "session.marker";
+    if (g_markerOn.load() && marker.wstring() == g_markerPath) return {}; // already running for this folder
+    std::string note;
+    if (std::filesystem::exists(marker, ec)) {
+        std::ifstream in(marker, std::ios::binary);
+        std::string text((std::istreambuf_iterator<char>(in)), {});
+        const long long used = markerNumber(text, "commit_used_mb"), limit = markerNumber(text, "commit_limit_mb"),
+                        freeMb = markerNumber(text, "ram_free_mb"), game = markerNumber(text, "game_commit_mb");
+        const bool low = used >= 0 && isLowMemorySample(static_cast<unsigned long long>(used),
+                                                         static_cast<unsigned long long>(std::max(limit, 0LL)),
+                                                         static_cast<unsigned long long>(std::max(freeMb, 0LL)));
+        note = "session: previous run ended without a clean exit (killed, power loss or out of memory); last sample: "
+               "game_commit=" + std::to_string(game) + " MB, commit_used=" + std::to_string(used) + "/" +
+               std::to_string(limit) + " MB, ram_free=" + std::to_string(freeMb) + " MB" +
+               (low ? " (memory was nearly full)" : "");
+        if (low) {
+            // The process was gone before any handler ran: write the report the handler could not.
+            SYSTEMTIME st{};
+            GetLocalTime(&st);
+            char name[48] = {};
+            std::snprintf(name, sizeof(name), "crash_%04u%02u%02u_%02u%02u%02u.log", st.wYear, st.wMonth, st.wDay,
+                          st.wHour, st.wMinute, st.wSecond);
+            std::ofstream out(dir / name, std::ios::binary);
+            out << "=== PZ2-Coop Crash Report ===\r\n"
+                << "timestamp: " << st.wYear << '-' << st.wMonth << '-' << st.wDay << ' ' << st.wHour << ':'
+                << st.wMinute << ':' << st.wSecond << "\r\n"
+                << "trigger: UnexplainedExit (memory nearly full at the last sample)\r\n"
+                << "exception: none, the process vanished before any handler ran (Windows low-memory kill, "
+                   "power loss or Task Manager)\r\n";
+            std::istringstream lines(text);
+            for (std::string line; std::getline(lines, line);) {
+                if (line.rfind("mod_version=", 0) == 0) out << "mod_version: " << line.substr(12) << "\r\n";
+                else if (line.rfind("game_mode=", 0) == 0) out << "game_mode: " << line.substr(10) << "\r\n";
+                else if (line.rfind("coop_role=", 0) == 0) out << "coop_role: " << line.substr(10) << "\r\n";
+                else if (line.rfind("utc=", 0) == 0) out << "utc: " << line.substr(4) << "\r\n";
+                else if (line.rfind("last_action=", 0) == 0) out << "\r\n--- Last Actions (newest last, not proof of cause) ---\r\n  " << line.substr(12) << "\r\n";
+                else out << "last_sample_" << line << "\r\n";
+            }
+        }
+    }
+    wcsncpy_s(g_markerPath, marker.wstring().c_str(), _TRUNCATE);
+    g_cleanExit.store(false);
+    g_markerOn.store(true);
+    touchSessionMarker();
+    return note;
+}
+
+void markCleanExit() {
+    if (g_cleanExit.exchange(true)) return;
+    if (g_markerOn.load()) DeleteFileW(g_markerPath);
+}
+
+bool writeSyntheticCrashReport() {
+    EXCEPTION_RECORD rec{};
+    rec.ExceptionCode = EXCEPTION_ACCESS_VIOLATION;
+    rec.NumberParameters = 2;
+    rec.ExceptionInformation[0] = 1; // write
+    rec.ExceptionInformation[1] = 0x58;
+    CONTEXT cpu{};
+    RtlCaptureContext(&cpu);
+    g_crashing.store(false);
+    writeCrashFileRaw(rec.ExceptionCode, reinterpret_cast<const void*>(cpu.Rip), &cpu, "Synthetic", &rec);
+    const bool wrote = g_crashing.exchange(false);
+    return wrote;
 }
 
 } // namespace pz2

@@ -167,6 +167,7 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID /*reserved*/) {
     } else if (reason == DLL_PROCESS_DETACH) {
         // Pure atomic flag only (loader lock held): halts background Steam/patch polling during teardown.
         pz2::markProcessDetaching();
+        pz2::markCleanExit(); // DeleteFileW only: the marker says "this run ended normally"
     }
     return TRUE;
 }

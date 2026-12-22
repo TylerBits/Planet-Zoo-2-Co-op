@@ -816,6 +816,7 @@ public:
         std::lock_guard lock(g_steamMutex);
         leave(false);
         g_gameQuitting.store(true, std::memory_order_release);
+        markCleanExit();
     }
 
     void step() {
@@ -897,6 +898,7 @@ private:
         } else if (cmd == "quitting") {
             leave(false); // the friend sees "closed by peer" at once; Steam's shutdown has no socket or lobby left
             g_gameQuitting.store(true, std::memory_order_release);
+            markCleanExit();
             diagLog("steam: game is quitting; session closed, background Steam pump stopped");
         } else if (cmd == "leave") {
             leave();
@@ -1407,6 +1409,7 @@ private:
     void emitStatus() {
         const char* role = role_ == Role::Host ? "host" : role_ == Role::Client ? "client" : "none";
         setCrashContextRole(role, static_cast<int>(hub_.count()));
+        setCrashContextRoom(lobby_ != 0 ? std::to_string(lobby_) : std::string());
         std::string json = std::string(R"({"event":"status","steam_ready":)") + (ready_ ? "true" : "false") +
                            R"(,"role":")" + role + R"(","connected":)" + (hub_.count() != 0 ? "true" : "false") +
                            R"(,"pending":)" + (pending_ != Pending::None ? "true" : "false") + R"(,"privacy":")" +
@@ -1859,6 +1862,7 @@ void shutdownSessionFromMainThread() {
         g_session->onProcessShutdown();
     } else {
         g_gameQuitting.store(true, std::memory_order_release);
+        markCleanExit();
     }
 }
 

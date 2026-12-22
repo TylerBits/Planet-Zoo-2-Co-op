@@ -502,6 +502,9 @@ local StartReseat = function(_nHandle, _m, _tPose, _nDist)
   end
   local oToken = api.entity.CreateRequestCompletionToken()
   -- Name keeps the "_Prefab <name> <digits>" form NormalizePrefabKey expects.
+  if Bridge ~= nil and Bridge.SetBusy ~= nil then
+    Bridge.SetBusy("physics re-seat " .. tostring(_m.sRawPrefab))
+  end
   local bNew, nNew = pcall(api.entity.InstantiatePrefab, _m.sRawPrefab,
     string.format("_Prefab %s %d", _m.sRawPrefab, 900000 + _nHandle), oToken,
     TransformQ.FromOrPos(q, Vector3:new(_tPose[1], _tPose[2] + 0.02, _tPose[3])))
