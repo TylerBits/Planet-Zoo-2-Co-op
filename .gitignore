@@ -90,3 +90,10 @@ tools/fetch_reports.py
 Thumbs.db
 
 .wrangler/
+
+# Video production (not part of the mod)
+video_studio/
+docs/video/
+
+# Status page (kept locally, not published)
+docs/status_site/

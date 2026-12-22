@@ -160,7 +160,8 @@ def main() -> int:
         stale: list[str] = []
         cur_js = DATA_JS_PATH.read_text(encoding="utf-8") if DATA_JS_PATH.is_file() else ""
         cur_py = SHORT_PY_PATH.read_text(encoding="utf-8") if SHORT_PY_PATH.is_file() else ""
-        if cur_js != data_js:
+        # docs/status_site/ is local only (gitignored): a fresh clone has no page to compare
+        if DATA_JS_PATH.parent.is_dir() and cur_js != data_js:
             stale.append(DATA_JS_PATH.relative_to(ROOT).as_posix())
         if cur_py != status_short_py:
             stale.append(SHORT_PY_PATH.relative_to(ROOT).as_posix())
@@ -170,6 +171,7 @@ def main() -> int:
         print(f"status site in sync ({n_rows} rows, {n_ms} milestones)")
         return 0
 
+    DATA_JS_PATH.parent.mkdir(parents=True, exist_ok=True)
     DATA_JS_PATH.write_text(data_js, encoding="utf-8", newline="\n")
     SHORT_PY_PATH.write_text(status_short_py, encoding="utf-8", newline="\n")
     print(f"{n_rows} rows, {n_ms} milestones (updated data.js + tools/status_short.py)")
