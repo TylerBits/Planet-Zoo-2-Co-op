@@ -888,7 +888,9 @@ def main() -> int:
                 warm = False
             # build_water: + ~70 s of G1 persistence cases (350 ms lag, 10 s hold each).
             # mob_sync: its one recorded cold pass took 184 s wall (park load + 137 s plan).
-            default_to = {"mirror_place": 420, "build_water": 360, "mob_sync_career": 360}.get(plan, 180)
+            # seat_trace: Career load + 80 guest scans + 3 own sits + up to 150 s NPC watch.
+            default_to = {"mirror_place": 420, "build_water": 360, "mob_sync_career": 360,
+                          "seat_trace_career": 420, "seat_film_career": 420}.get(plan, 180)
             plan_timeout = args.timeout or autotest_learn.suggest_timeout(ROOT, plan, default_to, warm=warm)
             next_warm = (not is_last) and can_warm_reuse(plan, plans[idx + 1], allow_warm_chain)
             ok, left_open = run_single_plan(

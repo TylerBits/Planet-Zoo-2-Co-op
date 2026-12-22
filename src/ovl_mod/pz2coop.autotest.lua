@@ -53,6 +53,9 @@ local c_tPlans = {
   physics_sync    = { mod = "PZ2Coop.AT_Physics_Sync",    entry = "ps_spawn",           needsMenu = false, needsHost = true,  loopback = false },
   build_water     = { mod = "PZ2Coop.AT_Build_Water",     entry = "bw_case",            needsMenu = false, needsHost = true,  loopback = true  },
   build_water_career = { mod = "PZ2Coop.AT_Build_Water", entry = "bw_case",           needsMenu = false, needsHost = true,  loopback = true,  career = "CAREER_0_Career_Zoo_01_01" },
+  -- AVA-07 sit/stand trace: loopback adds the friend body; the film variant has no mirror body in the shots.
+  seat_trace_career = { mod = "PZ2Coop.AT_Seat_Trace",   entry = "sx_find",           needsMenu = false, needsHost = true,  loopback = true,  career = "CAREER_0_Career_Zoo_01_01" },
+  seat_film_career = { mod = "PZ2Coop.AT_Seat_Trace",    entry = "sx_find",           needsMenu = false, needsHost = true,  loopback = false, career = "CAREER_0_Career_Zoo_01_01" },
   build_queue     = { mod = "PZ2Coop.AT_Build_Queue",     entry = "bq_order",           needsMenu = false, needsHost = true,  loopback = false },
   join_hold       = { mod = "PZ2Coop.AT_Join_Hold",       entry = "jh_join",            needsMenu = false, needsHost = true,  loopback = true  },
   guest_resync    = { mod = "PZ2Coop.AT_Guest_Resync",    entry = "gr_run",             needsMenu = false, needsHost = true,  loopback = true  },
