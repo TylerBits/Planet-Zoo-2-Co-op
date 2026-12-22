@@ -335,6 +335,36 @@ local ClipDuration = function(_sClipSuffix, _sGroup, _nFallback)
   return _nFallback or 1.6
 end
 
+-- AVA-07: the table lengths run long in game (seat trace: TM $SitBenchIn wraps ~1.0 s in, table 1.60), so a looping base clip
+-- jumped back to its standing first frame before the phase ended (26-33 cm hip pop, sit 2x slower than guests).
+-- Seat transitions now play once as one-shots over the next pose's base clip: the engine stops them at their real end.
+-- ponytail: one scale from the TM trace (bench in/out, picnic out); per-clip lengths if another group still slides.
+local c_nSeatClipScale = 0.62
+local c_sStandIdleClip = "$StandBaseIdle01"
+
+local SeatClipDuration = function(_sClipSuffix, _sGroup, _nFallback)
+  return ClipDuration(_sClipSuffix, _sGroup, _nFallback) * c_nSeatClipScale
+end
+
+-- Plays a sit/stand clip once over _sBaseClip; without one-shots it falls back to looping the clip as the base.
+local PlaySeatTransition = function(_tBody, _sClip, _sBaseClip, _nTableDur)
+  if _tBody == nil or _tBody.tAnim == nil or _tBody.nAvatar == nil or _sClip == nil then
+    return
+  end
+  Avatar.CancelOneShot(_tBody.tAnim, _tBody.nAvatar)
+  local bOneShot = Avatar.PlayOneShot(_tBody.tAnim, _tBody.nAvatar, _sClip, (_nTableDur or 1.6) + 0.3, true)
+  Avatar.SetBaseOverride(_tBody.tAnim, _tBody.nAvatar, bOneShot and _sBaseClip or _sClip, bOneShot and 0.10 or 0.18)
+end
+
+-- A transition ends once its root glide is done and the clip has stopped playing (or ran 0.3 s past its table length).
+local SeatTransitionDone = function(_tBody, _nPhaseTime, _nDur)
+  if _nPhaseTime < _nDur then
+    return false
+  end
+  local bPlaying = _tBody ~= nil and _tBody.tAnim ~= nil and _tBody.tAnim.bOneShotActive == true
+  return not bPlaying or _nPhaseTime >= _nDur / c_nSeatClipScale + 0.3
+end
+
 local CurrentPlayerPose = function()
   local tPose = Presence.GetOwnPose()
   if tPose ~= nil then
@@ -553,11 +583,8 @@ local BeginSeatExit = function(_tSeat, _bNoSend)
       _tSeat.entryY = nGroundY
     end
   end
-  _tSeat.nExitDur = ClipDuration(sExitClip, sGroup, 1.50)
-  if tBody ~= nil and tBody.tAnim ~= nil and tBody.nAvatar ~= nil and sExitClip ~= nil then
-    Avatar.CancelOneShot(tBody.tAnim, tBody.nAvatar)
-    Avatar.SetBaseOverride(tBody.tAnim, tBody.nAvatar, sExitClip, 0.15)
-  end
+  _tSeat.nExitDur = SeatClipDuration(sExitClip, sGroup, 1.50)
+  PlaySeatTransition(tBody, sExitClip, c_sStandIdleClip, ClipDuration(sExitClip, sGroup, 1.50))
   if not _bNoSend then
     SendAction({op = "clear", x = Cm(_tSeat.entryX or _tSeat.x), y = Cm(_tSeat.entryY or _tSeat.y), z = Cm(_tSeat.entryZ or _tSeat.z)})
   end
@@ -578,11 +605,8 @@ local BeginSeatEnter = function(_tSeat)
   _tSeat.nYawRate = 0
   _tSeat.enterStartX, _tSeat.enterStartY, _tSeat.enterStartZ = _tSeat.x, _tSeat.y, _tSeat.z
   _tSeat.enterStartYaw = _tSeat.yaw
-  _tSeat.nEnterDur = ClipDuration(sEnterClip, sGroup, 1.80)
-  if tBody ~= nil and tBody.tAnim ~= nil and tBody.nAvatar ~= nil and sEnterClip ~= nil then
-    Avatar.CancelOneShot(tBody.tAnim, tBody.nAvatar)
-    Avatar.SetBaseOverride(tBody.tAnim, tBody.nAvatar, sEnterClip, 0.18)
-  end
+  _tSeat.nEnterDur = SeatClipDuration(sEnterClip, sGroup, 1.80)
+  PlaySeatTransition(tBody, sEnterClip, SeatIdleClip(_tSeat.kind, sGroup, s.sActiveProp, 1), ClipDuration(sEnterClip, sGroup, 1.80))
   SendAction({op = "sit", id = _tSeat.kind, x = Cm(_tSeat.seatX), y = Cm(_tSeat.seatY), z = Cm(_tSeat.seatZ),
     yaw = math.floor(_tSeat.seatYaw * 1000 + 0.5)})
   Log("sitting down at " .. tostring(_tSeat.kind) .. " (slot " .. tostring(_tSeat.slot) .. ")")
@@ -687,12 +711,7 @@ local StepOwnSeat = function(_nDt, _bMovePressed, _bActionPressed)
   end
 
   if tSeat.phase == "entering" then
-    local sEnterClip = tInt and tInt.enter or "$SitBenchIn"
-    if tBody ~= nil and tBody.tAnim ~= nil and tBody.nAvatar ~= nil and tBody.tAnim.sOverrideSuffix ~= sEnterClip then
-      Avatar.SetBaseOverride(tBody.tAnim, tBody.nAvatar, sEnterClip, 0.18)
-      tSeat.nEnterDur = ClipDuration(sEnterClip, tBody.tAnim.sGroup, tSeat.nEnterDur)
-    end
-    local nDur = tSeat.nEnterDur or 1.80
+    local nDur = tSeat.nEnterDur or 1.10
     local u = Smoothstep(tSeat.nPhaseTime / math.max(0.25, nDur * 0.78))
     tSeat.x = tSeat.enterStartX + (tSeat.seatX - tSeat.enterStartX) * u
     tSeat.y = tSeat.enterStartY + (tSeat.seatY - tSeat.enterStartY) * u
@@ -702,7 +721,7 @@ local StepOwnSeat = function(_nDt, _bMovePressed, _bActionPressed)
     if (_bMovePressed or _bActionPressed) and tSeat.nPhaseTime >= 0.25 then
       tSeat.bPendingExit = true
     end
-    if tSeat.nPhaseTime >= math.max(0.20, nDur - 0.15) then
+    if SeatTransitionDone(tBody, tSeat.nPhaseTime, math.max(0.25, nDur * 0.78)) then
       tSeat.x, tSeat.y, tSeat.z = tSeat.seatX, tSeat.seatY, tSeat.seatZ
       tSeat.yaw = tSeat.seatYaw
       tSeat.eyeHeight = tSeat.sitEyeHeight
@@ -810,21 +829,15 @@ local StepOwnSeat = function(_nDt, _bMovePressed, _bActionPressed)
   end
 
   if tSeat.phase == "exiting" then
-    local sExitClip = tInt and tInt.exit or "$SitBenchOut"
-    if tBody ~= nil and tBody.tAnim ~= nil and tBody.nAvatar ~= nil and tBody.tAnim.sOverrideSuffix ~= sExitClip then
-      Avatar.SetBaseOverride(tBody.tAnim, tBody.nAvatar, sExitClip, 0.15)
-      tSeat.nExitDur = ClipDuration(sExitClip, tBody.tAnim.sGroup, tSeat.nExitDur)
-    end
-    local nDur = tSeat.nExitDur or 1.50
-    local nEndAt = math.max(0.20, nDur - 0.12)
-    local nBlendDur = math.max(0.15, math.min(nDur * 0.85, nEndAt))
+    local nDur = tSeat.nExitDur or 0.90
+    local nBlendDur = math.max(0.15, nDur * 0.85)
     local u = Smoothstep(tSeat.nPhaseTime / nBlendDur)
     tSeat.nExitProgress = u
     tSeat.x = tSeat.exitStartX + (tSeat.entryX - tSeat.exitStartX) * u
     tSeat.y = tSeat.exitStartY + (tSeat.entryY - tSeat.exitStartY) * u
     tSeat.z = tSeat.exitStartZ + (tSeat.entryZ - tSeat.exitStartZ) * u
     tSeat.eyeHeight = tSeat.exitStartEye + (c_nStandEyeHeight - tSeat.exitStartEye) * u
-    if tSeat.nPhaseTime >= nEndAt then
+    if SeatTransitionDone(tBody, tSeat.nPhaseTime, nBlendDur) then
       tSeat.x, tSeat.y, tSeat.z = tSeat.entryX, tSeat.entryY, tSeat.entryZ
       tSeat.eyeHeight = c_nStandEyeHeight
       tSeat.nExitProgress = 1
@@ -854,15 +867,16 @@ local StepOneFriendSeat = function(_nDt, _nSlot, _tFriend)
   tF.nPhaseTime = (tF.nPhaseTime or 0) + nDt
 
   if tF.phase == "entering" then
-    local nDur = tF.nEnterDur or ClipDuration(tInt and tInt.enter, sGroup, 1.80)
+    local nDur = tF.nEnterDur or SeatClipDuration(tInt and tInt.enter, sGroup, 1.80)
+    local nGlide = math.max(0.25, nDur * 0.78)
     if tF.enterStartX ~= nil then
-      local u = Smoothstep(tF.nPhaseTime / math.max(0.25, nDur * 0.78))
+      local u = Smoothstep(tF.nPhaseTime / nGlide)
       tF.x = tF.enterStartX + (tF.seatX - tF.enterStartX) * u
       tF.y = tF.enterStartY + (tF.seatY - tF.enterStartY) * u
       tF.z = tF.enterStartZ + (tF.seatZ - tF.enterStartZ) * u
       tF.yaw = WrapAngle(tF.enterStartYaw + WrapAngle(tF.seatYaw - tF.enterStartYaw) * u)
     end
-    if tF.nPhaseTime >= math.max(0.20, nDur - 0.15) then
+    if SeatTransitionDone(tBody, tF.nPhaseTime, nGlide) then
       tF.phase = "seated"
       tF.nPhaseTime = 0
       if tBody ~= nil and tBody.tAnim ~= nil and tBody.nAvatar ~= nil then
@@ -871,16 +885,15 @@ local StepOneFriendSeat = function(_nDt, _nSlot, _tFriend)
       end
     end
   elseif tF.phase == "exiting" then
-    local nDur = tF.nExitDur or ClipDuration(tInt and tInt.exit, sGroup, 1.50)
-    local nEndAt = math.max(0.20, nDur - 0.12)
+    local nDur = tF.nExitDur or SeatClipDuration(tInt and tInt.exit, sGroup, 1.50)
+    local nBlendDur = math.max(0.15, nDur * 0.85)
     if type(tF.exitStartX) == "number" and type(tF.entryX) == "number" then
-      local nBlendDur = math.max(0.15, math.min(nDur * 0.85, nEndAt))
       local u = Smoothstep(tF.nPhaseTime / nBlendDur)
       tF.x = tF.exitStartX + (tF.entryX - tF.exitStartX) * u
       tF.y = tF.exitStartY + (tF.entryY - tF.exitStartY) * u
       tF.z = tF.exitStartZ + (tF.entryZ - tF.exitStartZ) * u
     end
-    if tF.nPhaseTime >= nEndAt then
+    if SeatTransitionDone(tBody, tF.nPhaseTime, nBlendDur) then
       _tFriend.tSeat = nil
       Presence.SetFriendSeatOverride(nil, _nSlot)
       if tBody ~= nil and tBody.tAnim ~= nil and tBody.nAvatar ~= nil then
@@ -978,6 +991,16 @@ end
 
 Actions.GetActiveSeat = function()
   return s.tActiveSeat
+end
+
+-- First friend seat (any slot); used by the seat trace.
+Actions.GetFriendSeat = function()
+  for _, tF in pairs(s.tFriends) do
+    if tF.tSeat ~= nil then
+      return tF.tSeat
+    end
+  end
+  return nil
 end
 
 Actions.StandUp = function(_bImmediate)
@@ -2477,8 +2500,8 @@ local ApplyFriendAction = function(_tData, _nSlot)
       x = sx, y = sy, z = sz,
       seatX = sx, seatY = sy, seatZ = sz,
       yaw = nYaw,
-      nEnterDur = ClipDuration(tInt.enter, sGroup, 1.80),
-      nExitDur = ClipDuration(tInt.exit, sGroup, 1.50),
+      nEnterDur = SeatClipDuration(tInt.enter, sGroup, 1.80),
+      nExitDur = SeatClipDuration(tInt.exit, sGroup, 1.50),
     }
     -- AVA-07: the sit clip starts standing, so the friend glides from where they stand (own side: StepOwnSeat).
     local tPose = not bImmediate and Presence.GetFriendPose ~= nil and Presence.GetFriendPose(_nSlot) or nil
@@ -2496,7 +2519,8 @@ local ApplyFriendAction = function(_tData, _nSlot)
         local sIdle = SeatIdleClip(_tData.id, tBody.tAnim.sGroup, tFriend.sProp, 1)
         Avatar.SetBaseOverride(tBody.tAnim, tBody.nAvatar, sIdle, 0.22)
       else
-        Avatar.SetBaseOverride(tBody.tAnim, tBody.nAvatar, tInt.enter, 0.18)
+        PlaySeatTransition(tBody, tInt.enter, SeatIdleClip(_tData.id, tBody.tAnim.sGroup, tFriend.sProp, 1),
+          ClipDuration(tInt.enter, tBody.tAnim.sGroup, 1.80))
       end
     end
   elseif sOp == "interact" then
@@ -2669,9 +2693,8 @@ local ApplyFriendAction = function(_tData, _nSlot)
         tOld.entryY = tOld.y
         tOld.entryZ = tOld.z + math.cos(nYaw) * 0.45
       end
-      tOld.nExitDur = ClipDuration(tInt.exit, tBody.tAnim.sGroup, 1.50)
-      Avatar.CancelOneShot(tBody.tAnim, tBody.nAvatar)
-      Avatar.SetBaseOverride(tBody.tAnim, tBody.nAvatar, tInt.exit, 0.15)
+      tOld.nExitDur = SeatClipDuration(tInt.exit, tBody.tAnim.sGroup, 1.50)
+      PlaySeatTransition(tBody, tInt.exit, c_sStandIdleClip, ClipDuration(tInt.exit, tBody.tAnim.sGroup, 1.50))
     else
       tFriend.tSeat = nil
       Presence.SetFriendSeatOverride(nil, _nSlot)

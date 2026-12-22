@@ -490,7 +490,8 @@ Plan.Register = function(ctx)
       if sx.tFriend ~= nil then
         local tFB = Presence.GetFriendBody()
         local sClip = tFB and tFB.tAnim and tFB.tAnim.sOverrideSuffix or nil
-        Sample(sx.tFriend, nNow, ClipPhase(sClip), sClip, sx.tOwnSlot)
+        local tFS = Actions.GetFriendSeat ~= nil and Actions.GetFriendSeat() or nil
+        Sample(sx.tFriend, nNow, tFS ~= nil and tFS.phase or ClipPhase(sClip), sClip, sx.tOwnSlot)
       end
       if tAct ~= nil and tAct.phase == "seated" then
         sx.nSeatedAt = sx.nSeatedAt or nNow

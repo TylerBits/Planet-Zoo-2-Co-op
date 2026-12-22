@@ -326,7 +326,10 @@ end
 -- 4) 2-seat bench + full 4-phase NPC sitting (walk-up -> $SitBenchIn -> $SitBenchIdle -> $SitBenchOut -> stand):
 --    Friend takes slot 0 -> plays $SitBenchIn first, then settles into $SitBenchIdle.
 Actions.OnPacket({nType = 0x12, tData = {k = "action", op = "sit", id = "bench", x = 955, y = 0, z = 1000, yaw = 0}})
-assert(friendAnim.sOverrideSuffix == "$SitBenchIn", "friend must play $SitBenchIn first, got " .. tostring(friendAnim.sOverrideSuffix))
+-- AVA-07: the sit clip plays once (one-shot) over the seated idle base, so it can never loop back to standing.
+local fSitQ = lastCall("QueueOneShot")
+assert(fSitQ ~= nil and fSitQ.args[2]:sub(-11) == "$SitBenchIn" and friendAnim.sOverrideSuffix == "$SitBenchIdle",
+  "friend must play $SitBenchIn once over $SitBenchIdle, got " .. tostring(fSitQ and fSitQ.args[2]) .. " / " .. tostring(friendAnim.sOverrideSuffix))
 for _ = 1, 24 do Actions.Update(0.1, true) end
 assert(friendAnim.sOverrideSuffix == "$SitBenchIdle", "friend seated idle mismatch: " .. tostring(friendAnim.sOverrideSuffix))
 
@@ -352,7 +355,8 @@ end
 assert(bSawWalkSpeed, "approaching chair must drive walk locomotion speed")
 assert(aState.tActiveSeat and aState.tActiveSeat.phase == "entering",
   "after walking up & aligning, must enter sit-down animation, got " .. tostring(aState.tActiveSeat and aState.tActiveSeat.phase))
-assert(ownAnim.sOverrideSuffix == "$SitBenchIn", "entering phase must play $SitBenchIn, got " .. tostring(ownAnim.sOverrideSuffix))
+assert(lastCall("QueueOneShot").args[2]:sub(-11) == "$SitBenchIn" and ownAnim.sOverrideSuffix == "$SitBenchIdle01",
+  "entering phase must play $SitBenchIn once over $SitBenchIdle01, got " .. tostring(lastCall("QueueOneShot").args[2]) .. " / " .. tostring(ownAnim.sOverrideSuffix))
 -- Advance through full TM $SitBenchIn (1.60 s) -> transitions smoothly into teen seated idle $SitBenchIdle01
 for _ = 1, 20 do Actions.Update(0.1, true) end
 assert(aState.tActiveSeat and aState.tActiveSeat.phase == "seated",
@@ -367,19 +371,22 @@ bMoveKeyDown = true
 Actions.Update(0.05, true)
 assert(aState.tActiveSeat ~= nil and aState.tActiveSeat.phase == "exiting",
   "pressing WASD while seated must enter exiting phase, got " .. tostring(aState.tActiveSeat and aState.tActiveSeat.phase))
-assert(ownAnim.sOverrideSuffix == "$SitBenchOut", "exiting must play $SitBenchOut, got " .. tostring(ownAnim.sOverrideSuffix))
+assert(lastCall("QueueOneShot").args[2]:sub(-12) == "$SitBenchOut" and ownAnim.sOverrideSuffix == "$StandBaseIdle01",
+  "exiting must play $SitBenchOut once over $StandBaseIdle01, got " .. tostring(lastCall("QueueOneShot").args[2]) .. " / " .. tostring(ownAnim.sOverrideSuffix))
 -- Mid-way through get-up while STILL holding W: $SitBenchOut must keep playing (not cancelled!)
 Actions.Update(0.4, true)
-assert(aState.tActiveSeat ~= nil and aState.tActiveSeat.phase == "exiting" and ownAnim.sOverrideSuffix == "$SitBenchOut",
+assert(aState.tActiveSeat ~= nil and aState.tActiveSeat.phase == "exiting" and ownAnim.bOneShotActive == true,
   "holding W mid get-up must NOT cancel $SitBenchOut")
 -- Finish full TM $SitBenchOut (1.27 s) -> cleanly released onto standing spot in front of bench!
-for _ = 1, 12 do Actions.Update(0.1, true) end
+-- The stub never steps the own avatar clock, so the one-shot ends by the 0.3 s safety cap here.
+for _ = 1, 16 do Actions.Update(0.1, true) end
 bMoveKeyDown = false
 assert(aState.tActiveSeat == nil and pState.tSeatOverride == nil, "after $SitBenchOut finishes, seat override must clear")
 assert(ownAnim.sOverrideSuffix == nil, "base override must clear back to locomotion after standing up")
 -- Friend receives clear -> plays $SitBenchOut, then clears cleanly
 Actions.OnPacket({nType = 0x12, tData = {k = "action", op = "clear"}})
-assert(friendAnim.sOverrideSuffix == "$SitBenchOut", "friend stand-up must play $SitBenchOut, got " .. tostring(friendAnim.sOverrideSuffix))
+assert(lastCall("QueueOneShot").args[2]:sub(-12) == "$SitBenchOut" and friendAnim.sOverrideSuffix == "$StandBaseIdle01",
+  "friend stand-up must play $SitBenchOut once, got " .. tostring(lastCall("QueueOneShot").args[2]) .. " / " .. tostring(friendAnim.sOverrideSuffix))
 for _ = 1, 18 do Actions.Update(0.1, true) end
 assert(aState.tFriends[0].tSeat == nil and friendAnim.sOverrideSuffix == nil, "friend seat must clear after $SitBenchOut")
 playerPos = {10, 0, 10}
@@ -1097,7 +1104,7 @@ do
   local fSeat = aState.tFriends[0] and aState.tFriends[0].tSeat
   assert(fSeat ~= nil and fSeat.phase == "exiting" and fSeat.z > 12.01 and fSeat.z < 12.60,
     "AVA-07: remote friend must smoothly interpolate toward exit spot during stand-up, got z=" .. tostring(fSeat and fSeat.z))
-  for _ = 1, 15 do Actions.Update(0.1, true) end
+  for _ = 1, 20 do Actions.Update(0.1, true) end -- stub avatar clock is not stepped: 0.3 s safety cap ends the clip
   assert(aState.tFriends[0].tSeat == nil, "remote friend seat must clear cleanly at end of stand-up")
   Presence.CompleteSeatExit = origComplete
   Actions.Reset()
