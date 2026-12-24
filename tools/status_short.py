@@ -21,7 +21,7 @@ SHORT = [
     ('Paths: draw / extend / move / demolish + ground height/action (tg/ta)', 'Live 2-PC / Solo', 'w', 'Path sync 2-PC, no crashes; BLD-08 & BLD-15 sloped path move solo-verified; pending 2-PC'),
     ('Building groups, floors, walls & blueprints', 'Live 2-PC / Solo', 'w', 'Core, duplicating, BLD-14 & BLD-18 verified 2-PC (v0.6.3); BLD-05/BLD-09/BLD-13 solo-verified, pending 2-PC'),
     ('Single scenery pieces', 'Live 2-PC', 'w', 'Sign text & BLD-14 concurrent edits 2-PC; BLD-13 DLC guard pending 2-PC'),
-    ('Water lakes: creation', 'Live 2-PC', 'w', 'Creation, Guest removal & undo verified 2-PC (v0.6.3)'),
+    ('Water lakes: creation', 'Live 2-PC', 'w', 'Creation, Guest removal & undo verified 2-PC (v0.6.3); the look of a lake (tropical, swamp) follows, Live Solo (lake_look), needs 2-PC'),
     ('Part scale, custom screens, sign text, decorations, shops, water filters', 'Live 2-PC / Solo', 'w', 'Sign text, water filters & BLD-14 concurrent decorations verified 2-PC (v0.6.3)'),
     ('Water treatment plumbing', 'Live Solo', 'b', 'Passed build_water solo; needs 2-PC'),
     ('Fences & habitat walls', 'Live 2-PC / Partial', 'o', 'Habitat sync & BLD-16 Null barriers verified 2-PC (v0.6.3); vehicles collide with path fences 2-PC'),
