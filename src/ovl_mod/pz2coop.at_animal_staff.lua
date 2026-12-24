@@ -306,6 +306,7 @@ Plan.Register = function(ctx)
 
   -- Uniform colours through the retail staff API: one group and one staff member, applied as a friend's packet.
   local StepUniform = function()
+    local StaffSync = require("PZ2Coop.StaffSync")
     local staff = api.world.GetWorldAPIs().staff
     local au = s.au
     local Red = function(_tData)
