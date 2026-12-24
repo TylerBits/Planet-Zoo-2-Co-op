@@ -59,6 +59,20 @@ local c_tPlans = {
   build_queue     = { mod = "PZ2Coop.AT_Build_Queue",     entry = "bq_order",           needsMenu = false, needsHost = true,  loopback = false },
   -- A scripted builder and viewer against this real host: role checks, edits, prices, lag (no second PC needed).
   fake_friend     = { mod = "PZ2Coop.AT_Fake_Friend",     entry = "ff_run",             needsMenu = false, needsHost = true,  loopback = false },
+  -- A friend moves or deletes a Research Outpost while its car is in use (CRS-03).
+  -- Friends' avatars built, changed and removed under load while we go in and out of Explore (CRS-05).
+  avatar_churn    = { mod = "PZ2Coop.AT_Avatar_Churn",    entry = "ac_run",             needsMenu = false, needsHost = true,  loopback = false },
+  -- A guest on foot among wandering mirrored animals and staff (CRS-05).
+  mob_churn_career = { mod = "PZ2Coop.AT_Mob_Churn",      entry = "mc_run",             needsMenu = false, needsHost = true,  loopback = false, career = "CAREER_0_Career_Zoo_01_01" },
+  -- Lakes turned "tropical" and back in the info panel, by us and by a friend (WTR-01).
+  lake_look       = { mod = "PZ2Coop.AT_Lake_Look",       entry = "ll_run",             needsMenu = false, needsHost = true,  loopback = false, career = "CAREER_0_Career_Zoo_02_02" },
+  -- Walks and jumps into the fences of a finished zoo's paths and stairs (AVA-16..18).
+  path_rails_career = { mod = "PZ2Coop.AT_Path_Rails",    entry = "pr_run",             needsMenu = false, needsHost = true,  loopback = false, career = "CAREER_0_Career_Zoo_02_02" },
+  -- One car flat out at three frame rates (VEH-11).
+  vehicle_fps     = { mod = "PZ2Coop.AT_Vehicle_Fps",     entry = "vf_run",             needsMenu = false, needsHost = true,  loopback = false },
+  -- Hundreds of simulated walks through a finished zoo: is there always a way out (AVA-15)?
+  walk_stuck_career = { mod = "PZ2Coop.AT_Walk_Stuck",    entry = "ws_run",             needsMenu = false, needsHost = true,  loopback = false, career = "CAREER_0_Career_Zoo_02_02" },
+  outpost_move    = { mod = "PZ2Coop.AT_Outpost_Move",    entry = "om_run",             needsMenu = false, needsHost = true,  loopback = false },
   join_hold       = { mod = "PZ2Coop.AT_Join_Hold",       entry = "jh_join",            needsMenu = false, needsHost = true,  loopback = true  },
   guest_resync    = { mod = "PZ2Coop.AT_Guest_Resync",    entry = "gr_run",             needsMenu = false, needsHost = true,  loopback = true  },
   quit_probe      = { mod = "PZ2Coop.AT_Session_Ledger",  entry = "sl_quit",            needsMenu = false, needsHost = false, loopback = false },
@@ -348,7 +362,7 @@ Autotest.Start = function(_sPlan)
   s.bStaffFireSent = false
   s.nStaffCountBefore = 0
   -- Clear every per-plan state table on s so --warm runs never leak state across plans.
-  local tPlanKeys = {"ac", "ae", "ah", "as", "aw", "au", "bw", "cu", "ep", "ff", "fw", "gp", "hs",
+  local tPlanKeys = {"ac", "ae", "ah", "as", "aw", "au", "bw", "cu", "ep", "ff", "fw", "om", "ac", "mc", "ll", "pr", "vf", "ws", "gp", "hs",
     "mp", "ms", "pl", "ps", "sc", "sl", "slq", "st", "vb", "vc", "vs"}
   for _, sKey in global.ipairs(tPlanKeys) do
     s[sKey] = nil

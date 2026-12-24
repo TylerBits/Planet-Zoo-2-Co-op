@@ -45,7 +45,9 @@ SIGNATURE_RE = re.compile(r"(error|fail|warn|crash|exception|timed out|dropped|r
 FAST_BOOT_ARGS = ["-nointro", "-skipScenarioIntro", "-disablehelppopup", "-skipComms"]
 CASE_PLANS = ("mirror_place", "build_water", "build_water_career", "avatar_ui", "vehicle_coop")  # plans whose module honours ,case.<name>
 # Plans that load the game's flat Sandbox zoo, not PZ2Coop_TestZoo.bin (the user's own, changing zoo).
-FLAT_PLANS = ("mirror_place", "build_water", "players", "coop_ui", "seats", "physics_sync", "vehicle_bounds")
+FLAT_PLANS = ("mirror_place", "build_water", "players", "coop_ui", "seats", "physics_sync", "vehicle_bounds",
+              "outpost_move", "avatar_churn", "mob_churn_career", "lake_look",
+              "path_rails_career", "vehicle_fps", "walk_stuck_career")
 QUIT_PLANS = ("session_ledger", "quit_probe")  # plans that end with api.game.Quit: the exit itself is checked
 # Plans that MUST always boot cold (verify UI overlay/menu startup or clean process exit).
 COLD_ONLY_PLANS = ("coop_ui", "full", *QUIT_PLANS)
