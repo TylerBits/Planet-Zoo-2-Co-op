@@ -4095,7 +4095,57 @@ Vehicles.Update = function(_nDt, _bActive)
   SyncActiveVehicleAliases(bSyncPose)
 end
 
+-- CRS-03 (reports #29, #32, #33, #34): the engine aborts when an outpost, and with it its car, is removed while an avatar
+-- is attached to that car. Empties every car whose outpost stands at _x, _y, _z (m); true while somebody still is in one.
+local c_nOutpostSpawnR = 15.0 -- m, outpost to its car's spawn point (about 10)
+local c_nEmptySettle = 0.5 -- s for the destroyed avatars to be gone
+local c_nRemovingFor = 10.0 -- s without new seat claims
+Vehicles.EmptyCarsNear = function(_x, _y, _z)
+  EnsureMultiTables()
+  local nNow, bWait = s.nClock or 0, false
+  for sVid, tV in pairs(s.tVehicles) do
+    if tV.sx ~= nil and (tV.sx - _x) ^ 2 + (tV.sy - _y) ^ 2 + (tV.sz - _z) ^ 2 <= c_nOutpostSpawnR ^ 2 then
+      if tV.nRemovingUntil == nil or tV.nRemovingUntil < nNow then
+        tV.nRemovingUntil = nNow + c_nRemovingFor
+        tV.nEmptyAt = nil -- nobody had to get out yet
+      end
+      if tV.tFriendDriver ~= nil then
+        DestroyFriendDriver(tV, "outpost is being removed")
+        tV.nEmptyAt = nNow
+      end
+      for i = 1, 4 do
+        local tOcc = tV.tSeats[i]
+        if tOcc ~= nil and tOcc.peer ~= "local" then
+          tV.tSeats[i] = nil
+          tV.nEmptyAt = nNow
+          Presence.SetVehicleFriendOverride(nil, tOcc.peer)
+        end
+      end
+      if s.nLocalSeat ~= nil and s.sLocalVid == sVid then
+        if tV.nEjectAt == nil or nNow - tV.nEjectAt >= 1.0 then
+          tV.nEjectAt = nNow
+          Log("getting out: the outpost of this car is being removed")
+          local vPos, vYPR = nil, nil
+          pcall(function() vPos, vYPR = ResolveSeatExitPose(s.tDriveModeSelf, s.nLocalSeat) end)
+          pcall(function()
+            require("Editors.Shared.BaseUIMode").SetNewMode("WalkingCamera", {vStartingPos = vPos, vStartingYPR = vYPR})
+          end)
+          ShowToast("The outpost of this vehicle was moved or removed", "Red")
+        end
+        tV.nEmptyAt = nNow
+      end
+      if tV.nEmptyAt ~= nil and nNow - tV.nEmptyAt < c_nEmptySettle then
+        bWait = true
+      end
+    end
+  end
+  return bWait
+end
+
 ApplyRemoteSeatClaim = function(_nSlot, _nSeat, _tV, _bLegacyFallback)
+  if _tV ~= nil and _tV.nRemovingUntil ~= nil and (s.nClock or 0) < _tV.nRemovingUntil then
+    return -- its outpost is being removed
+  end
   local sName = Bridge.GetPlayerName ~= nil and Bridge.GetPlayerName(_nSlot) or "Friend"
   -- If a player claimed the seat we're in on THIS SAME vehicle (simultaneous race), the higher slot yields.
   local nSelf = nil

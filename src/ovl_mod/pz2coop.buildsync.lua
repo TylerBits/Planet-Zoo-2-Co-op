@@ -2089,6 +2089,38 @@ end
 -- (components.ui.selectandeditcomponent.lua:268-282, DeleteModularScenery): Yielding_DestroyCompositeContents sets the
 -- refund position (SetCashPos from the OBB) and destroys the emptied group itself. The hand-made teardown it replaces
 -- (copied from a blueprint-swap debug path) set no cash position: the refund message carried a garbage vPos.
+-- Before outposts among _tObjs (groups or parts) are removed: nobody may sit in their cars (Vehicles.EmptyCarsNear). Yields.
+Guard.sOutpost, Guard.nEmptyCarsCap = "fac_wild_researchoutpost", 4.0
+Guard.EmptyCars = function(_tObjs)
+  local tWorldAPIs = api.world.GetWorldAPIs()
+  local tAt = {}
+  for _, obj in ipairs(_tObjs) do
+    pcall(function()
+      for _, nPartID in ipairs(IsPart(obj) and {PartIDOf(obj)} or tWorldAPIs.scenery_group:GetGroupMembers(obj)) do
+        if string.lower(tostring(tWorldAPIs.placement:GetPartResourceName(nPartID))) == Guard.sOutpost then
+          local nEntity = tWorldAPIs.scenery_puppets:PlacementIDToEntityID(nPartID)
+          table.insert(tAt, tWorldAPIs.transform:CalculateWorldTransform(nEntity):GetPos())
+        end
+      end
+    end)
+  end
+  if #tAt == 0 then
+    return
+  end
+  local Vehicles = require("PZ2Coop.Vehicles")
+  local nFrom = s.nClock
+  local bWait = true
+  while bWait and s.nClock - nFrom < Guard.nEmptyCarsCap do
+    bWait = false
+    for _, v in ipairs(tAt) do
+      bWait = Vehicles.EmptyCarsNear(v:GetX(), v:GetY(), v:GetZ()) or bWait
+    end
+    if bWait then
+      coroutine.yield()
+    end
+  end
+end
+
 Guard.DestroyGroupIn = function(_hierarchy, _nGroupID)
   local tWorldAPIs = api.world.GetWorldAPIs()
   local sc = tWorldAPIs.scenery
@@ -2120,6 +2152,7 @@ end
 Job_ApplyPlace = function(_sFile, _tData, _tOld)
   local nOld = _tOld ~= nil and FindNear(_tOld) or nil
   if nOld ~= nil then
+    Guard.EmptyCars({nOld})
     NoteRemote(_tOld.x, _tOld.y, _tOld.z, "delete")
   end
   if IsNum(_tData.dlc) and _tData.dlc ~= 0 and not Guard.IsDLCMaskOwned(_tData.dlc) then
@@ -3045,6 +3078,7 @@ Job_ApplyDelete = function(_tData, _bMayMiss)
     end
     Bridge.Log("build sync: deleting " .. Label(obj, KeyOf(obj)) .. " beside that place instead")
   end
+  Guard.EmptyCars({obj})
   local tWorldAPIs = api.world.GetWorldAPIs()
   if IsPart(obj) then
     -- components.ui.exhibitinfopopup.lua:1818, through the active editor like a popup.
@@ -3136,6 +3170,11 @@ Job_ApplyDeletePartBatch = function(_tParts, _bReplay)
     Job_ApplyDelete(tTargets[1].tData, _bReplay)
     return
   end
+  local tObjs = {}
+  for _, tT in ipairs(tTargets) do
+    table.insert(tObjs, tT.obj)
+  end
+  Guard.EmptyCars(tObjs)
   local tWorldAPIs = api.world.GetWorldAPIs()
   local nAddedLive = 0
   local bDone = Yielding_ModeOperation("part delete batch (" .. #tTargets .. ")", tTargets[1].tData, function(clh)
@@ -3223,6 +3262,7 @@ local Job_ApplyGroupMove = function(_tData)
   end
   local dx, dy, dz = (_tData.nx - tCurKey.x) / 100, (_tData.ny - tCurKey.y) / 100, (_tData.nz - tCurKey.z) / 100
   local tTarget = {x = _tData.nx, y = _tData.ny, z = _tData.nz, ex = _tData.ex, ez = _tData.ez}
+  Guard.EmptyCars({obj})
   Breadcrumb("move group " .. Label(obj, tCurKey))
   local bCommitted, bViaEditor = Yielding_ApplyChange("group move", tTarget, function(hierarchy)
     PrepareBuildHierarchy(hierarchy)
