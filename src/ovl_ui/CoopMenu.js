@@ -341,9 +341,13 @@ export function scrollFocusedIntoView(scrollPane, focusKey, focusApi) {
     return false;
 }
 
-// Connection ping pill for the in-game HUD, '' when disabled or not connected.
+// Connection ping pill for the in-game HUD, null when disabled or not connected. Heavy packet loss always shows: it
+// explains why friends freeze or vanish.
 export function hudPingInfo(json) {
     const s = parseCoopState(json);
+    if (s.connected && s.weakLink) {
+        return { text: 'Poor, catching up', high: true };
+    }
     const mode = (s.prefs && s.prefs.hud_ping) || 'off';
     if (mode === 'off' || !s.connected || typeof s.ping !== 'number' || s.ping < 0) {
         return null;
@@ -479,6 +483,9 @@ export function statusOf(s) {
         const viewer = (s.players || []).some((p) => p.me && p.role === 'viewer');
         return { text: `Connected to ${host}'s zoo${viewer ? ' as a guest' : ''}${ping}`, icon: ICON.people };
     }
+    if (s.rejoining) {
+        return { text: 'Connection lost. Reconnecting to the zoo...', icon: ICON.people, waiting: true };
+    }
     if (s.busy) {
         return { text: `Finding the room...${secs}`, icon: ICON.people, waiting: true };
     }
@@ -561,7 +568,7 @@ export class RoomCodeHud extends preact.Component {
             code !== '' &&
                 preact.h(StatItem, { modifiers: 'small', bgModifiers: 'land', icon: ICON.people, label: literal('Room code'), value: literal(code) }),
             ping !== null &&
-                preact.h(StatItem, { modifiers: 'small', bgModifiers: ping.high ? 'negative' : 'land', icon: ping.high ? ICON.warning : ICON.people, label: literal('Co-op ping'), value: literal(ping.text) }));
+                preact.h(StatItem, { modifiers: 'small', bgModifiers: ping.high ? 'negative' : 'land', icon: ping.high ? ICON.warning : ICON.people, label: literal('Co-op connection'), value: literal(ping.text) }));
     }
     onHudHidden = (hudHidden) => {
         this.setState({ hudHidden });

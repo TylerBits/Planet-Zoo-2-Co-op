@@ -562,6 +562,10 @@ assert.equal(isGuestWorld(JSON.stringify({ role: 'client', guestWorld: false }))
 assert.equal(isGuestWorld(JSON.stringify({ role: 'none', guestWorld: true })), true);
 assert.equal(isGuestWorld(''), false);
 
+assert.match(statusOf({ role: 'none', busy: true, rejoining: true, allowed: true }).text, /Reconnecting/);
+assert.equal(hudPingInfo(JSON.stringify({ connected: true, weakLink: true, ping: 40 })).high, true);
+assert.equal(hudPingInfo(JSON.stringify({ connected: false, weakLink: true, ping: 40 })), null);
+assert.equal(hudPingInfo(JSON.stringify({ connected: true, ping: 40 })), null);
 const stDownload = statusOf({ role: 'client', phase: 'download', partner: 'Alex', zooGot: 4, zooTotal: 8, zooBytes: 2097152, phaseSecs: 12 });
 assert.match(stDownload.text, /Step 3 of 3.*50%.*2\.0 MB.*12 s/);
 assert.equal(stDownload.slow, false);

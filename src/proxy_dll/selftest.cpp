@@ -5,6 +5,7 @@
 #include "diag_rotate.hpp"
 #include "file_bridge.hpp"
 #include "peer_hub.hpp"
+#include "send_rate.hpp"
 #include "ipc_bridge.hpp"
 #include "lz4_codec.hpp"
 #include "mem_bridge.hpp"
@@ -65,6 +66,46 @@ int main(int argc, char** argv) {
     check(!pz2::decodeRoomCode("zzzzzz"), "value above 32 bits rejected");
     check(!pz2::decodeRoomCode("abc"), "short code rejected");
     check(!pz2::decodeRoomCode("ab$def"), "non-Base62 char rejected");
+
+    // Send rate of a joining player's zoo transfer, against a simulated line of `line` bytes per second.
+    {
+        struct Result {
+            int seconds;
+            std::int32_t top;
+            std::int32_t last;
+        };
+        const auto transfer = [](double line, double bytes, bool pingClimbs) {
+            pz2::SendRate control;
+            control.update(0.0, 0, 0, 0, 300);
+            double confirmed = 0.0;
+            std::int32_t rate = pz2::SendRate::kBase;
+            Result r{0, rate, rate};
+            while (confirmed < bytes && r.seconds < 600) {
+                ++r.seconds;
+                confirmed = std::min(bytes, confirmed + std::min<double>(rate, line));
+                const double left = bytes - confirmed;
+                const int ping = pingClimbs && rate > line ? 900 : 300;
+                rate = control.update(r.seconds, static_cast<std::uint64_t>(confirmed + std::min(left, 500000.0)),
+                                      static_cast<std::int64_t>(std::min(left, 500000.0)), 0, ping);
+                r.top = std::max(r.top, rate);
+            }
+            r.last = control.update(r.seconds + 1, static_cast<std::uint64_t>(bytes), 0, 0, 300);
+            return r;
+        };
+        const Result fast = transfer(5e6, 15e6, false);
+        check(fast.top == pz2::SendRate::kMax && fast.seconds < 25, "a good line sends a 15 MB zoo in under 25 s (was 57)");
+        check(fast.last == pz2::SendRate::kBase, "Steam's default rate returns after the transfer");
+        const Result slow = transfer(150e3, 3e6, false);
+        check(slow.top == pz2::SendRate::kBase, "a line slower than the default is never pushed");
+        const Result middle = transfer(500e3, 15e6, true);
+        check(middle.top < 900 * 1024 && middle.seconds < 57, "a climbing ping stops the growth, still faster than before");
+        pz2::SendRate live;
+        std::int32_t rate = 0;
+        for (int i = 0; i < 100; ++i) {
+            rate = std::max(rate, live.update(i, static_cast<std::uint64_t>(i) * 40000, 5000, 3000, 300));
+        }
+        check(rate == pz2::SendRate::kBase, "normal play keeps Steam's default rate");
+    }
 
     // Ban list and streamer mode: survive a save, odd lines never become a ban.
     {

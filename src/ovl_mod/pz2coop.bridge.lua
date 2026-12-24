@@ -1413,6 +1413,7 @@ local TrackSession = function(_tEvent)
     tSession.sSelfId = _tEvent.self_id
     tSession.sPartnerId = _tEvent.partner_id
     tSession.nPing = _tEvent.ping
+    tSession.bWeakLink = _tEvent.weak == true
     tSession.bPending = _tEvent.pending == true
     tSession.nMaxPlayers = tonumber(_tEvent.max_players)
     tSession.nMaxBuilders = tonumber(_tEvent.max_builders)

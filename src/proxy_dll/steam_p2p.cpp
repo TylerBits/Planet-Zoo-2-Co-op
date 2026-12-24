@@ -5,6 +5,7 @@
 #include "diag.hpp"
 #include "file_bridge.hpp"
 #include "peer_hub.hpp"
+#include "send_rate.hpp"
 #include "spsc_queue.hpp"
 #include "vehicle_patch.hpp"
 
@@ -221,6 +222,9 @@ constexpr std::int32_t kConfigCallbackConnectionStatusChanged = 201;
 constexpr std::int32_t kConfigDataTypePtr = 5;
 constexpr int kSendUnreliableNoNagle = 1;
 constexpr int kSendReliable = 8;
+// ESteamNetworkingConfigValue, bytes per second. Steam wants both at the same value.
+constexpr int kConfigSendRateMin = 10;
+constexpr int kConfigSendRateMax = 11;
 constexpr std::int32_t kStateConnecting = 1;
 constexpr std::int32_t kStateConnected = 3;
 constexpr std::int32_t kStateClosedByPeer = 4;
@@ -382,6 +386,7 @@ struct Api {
     void* networkingUtils = nullptr;
 
     void (*InitRelayNetworkAccess)(void*) = nullptr;
+    bool (*SetConnectionConfigValueInt32)(void*, HSteamNetConnection, int, std::int32_t) = nullptr;
 
     SteamAPICall_t (*CreateLobby)(void*, std::int32_t, int) = nullptr;
     SteamAPICall_t (*JoinLobby)(void*, std::uint64_t) = nullptr;
@@ -476,6 +481,7 @@ bool resolve(Api& api) {
         api.networkingUtils = getNetUtilsAccessor();
     }
     load(api.InitRelayNetworkAccess, "SteamAPI_ISteamNetworkingUtils_InitRelayNetworkAccess");
+    load(api.SetConnectionConfigValueInt32, "SteamAPI_ISteamNetworkingUtils_SetConnectionConfigValueInt32");
     api.utils = findOrCreateUserInterface(user, kUtilsVersion);
     api.friends = findOrCreateUserInterface(user, kFriendsVersion);
     load(api.GetPersonaName, "SteamAPI_ISteamFriends_GetPersonaName");
@@ -870,6 +876,10 @@ public:
         if (now >= nextTraffic_) {
             nextTraffic_ = now + 30s;
             logTraffic();
+        }
+        if (ready_ && now >= nextRate_) {
+            nextRate_ = now + 1s;
+            tuneSendRates(now);
         }
         if (ready_ && now >= nextLink_) {
             nextLink_ = now + 10s;
@@ -1440,6 +1450,9 @@ private:
             api_.GetConnectionRealTimeStatus(api_.sockets, shown->conn, &rt, 0, nullptr) == steam::kResultOK) {
             json += R"(,"ping":)" + std::to_string(rt.ping);
         }
+        if (anyWeakLink()) {
+            json += R"(,"weak":true)";
+        }
         std::string crashFile;
         std::string crashSummary;
         if (findLatestCrashLog(diagLogDir(), crashFile, crashSummary) && crashFile != prefs_.lastSeenCrash) {
@@ -1770,6 +1783,61 @@ private:
         }
     }
 
+    // True while a connection loses over 30 % of its packets in either direction (NET-09: friends freeze or vanish).
+    bool anyWeakLink() {
+        if (api_.GetConnectionRealTimeStatus == nullptr) {
+            return false;
+        }
+        const auto weak = [](float quality) { return quality >= 0.0f && quality < 0.7f; }; // -1 = not measured yet
+        for (std::size_t slot = 0; slot < kMaxPlayers; ++slot) {
+            const PeerHub::Peer* p = hub_.peer(slot);
+            steam::RealTimeStatus rt{};
+            if (p != nullptr &&
+                api_.GetConnectionRealTimeStatus(api_.sockets, p->conn, &rt, 0, nullptr) == steam::kResultOK &&
+                (weak(rt.qualityLocal) || weak(rt.qualityRemote))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Per connection, every second: lets a waiting zoo save use more than Steam's default 256 KB/s (send_rate.hpp).
+    void tuneSendRates(Clock::time_point now) {
+        for (std::size_t slot = 0; slot < kMaxPlayers; ++slot) {
+            const PeerHub::Peer* p = hub_.peer(slot);
+            RateSlot& r = rates_[slot];
+            if (p == nullptr) {
+                r = {};
+                continue;
+            }
+            if (r.conn != p->conn) {
+                r = {};
+                r.conn = p->conn;
+            }
+            steam::RealTimeStatus rt{};
+            if (api_.networkingUtils == nullptr || api_.SetConnectionConfigValueInt32 == nullptr ||
+                api_.GetConnectionRealTimeStatus == nullptr ||
+                api_.GetConnectionRealTimeStatus(api_.sockets, p->conn, &rt, 0, nullptr) != steam::kResultOK) {
+                continue;
+            }
+            const double seconds = std::chrono::duration<double>(now.time_since_epoch()).count();
+            const std::int32_t rate = r.control.update(seconds, p->sentBytes, rt.pendingReliable, rt.unackedReliable, rt.ping);
+            if (rate == r.applied) {
+                continue;
+            }
+            // The limits must never cross: the upper one goes first on the way up, the lower one on the way down.
+            const bool up = rate > r.applied;
+            const bool first = api_.SetConnectionConfigValueInt32(
+                api_.networkingUtils, p->conn, up ? steam::kConfigSendRateMax : steam::kConfigSendRateMin, rate);
+            const bool second = api_.SetConnectionConfigValueInt32(
+                api_.networkingUtils, p->conn, up ? steam::kConfigSendRateMin : steam::kConfigSendRateMax, rate);
+            diagLog("net: slot " + std::to_string(slot) + " send rate " + std::to_string(r.applied / 1024) + " -> " +
+                    std::to_string(rate / 1024) + " KB/s, ping " + std::to_string(rt.ping) + " ms" +
+                    (first && second ? "" : " (refused by Steam)"));
+            r.applied = rate;
+        }
+    }
+
     // Per connection, every 10 s: tells packet loss, a full send queue and a relay change apart when one player stops
     // seeing another (NET-09, report #14: the guest lost the host for ~40 s out of every 76 s).
     void logLinks() {
@@ -1824,6 +1892,13 @@ private:
     Clock::time_point nextUnreliableFlush_{};
     Clock::time_point nextTraffic_{};
     Clock::time_point nextLink_{};
+    Clock::time_point nextRate_{};
+    struct RateSlot {
+        steam::HSteamNetConnection conn = 0;
+        std::int32_t applied = SendRate::kBase;
+        SendRate control;
+    };
+    std::array<RateSlot, kMaxPlayers> rates_{};
     std::array<std::uint64_t, kMaxPlayers> trafficBase_{};
     Role role_ = Role::None;
     Pending pending_ = Pending::None;

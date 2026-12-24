@@ -18,6 +18,7 @@ UI_SOURCE = (ROOT / "src" / "ovl_mod" / "pz2coop.ui.lua").read_text(encoding="ut
 HARNESS = r"""
 sent, logs, calls, listeners = {}, {}, {}, {}
 local role, synced, menuLoad = "none", false, nil
+local peerConnected = false
 local hostMode, hostScenario, hostDiff, hostWild, guestWorld = "Sandbox", nil, nil, false, false
 session = {tFriends = {}, tInvited = {}, tAvatars = {}}
 startEnv = {RequireInterface = function(_, sName)
@@ -41,7 +42,8 @@ Bridge = {
   IsStartScreenActive = function() return menuEnv ~= nil end,
   TakeMenuLoad = function() local f = menuLoad menuLoad = nil return f end,
   GetSession = function() return session end,
-  IsPeerConnected = function() return false end,
+  IsPeerConnected = function() return peerConnected end,
+  SetDisconnectReason = function(r) session.sDisconnectReason = r end,
   GetHostMissing = function() return {{sName = "Ann", sWhat = "path"}, {sName = "Ann", sWhat = "fence"}, {sName = "Bob", sWhat = "path"}} end,
   NeedsRepair = function(n) return n == 2 end,
   RequestResync = function(sId) table.insert(sent, "resync:" .. tostring(sId)) end,
@@ -58,6 +60,7 @@ Bridge = {
 function setMenu(b) menuEnv = b and startEnv or nil end
 function setMenuLoad(f) menuLoad = f end
 function setRole(r) role = r end
+function setPeer(b) peerConnected = b end
 function setSynced(b) synced = b end
 function setHostMeta(m, sc, df, w) hostMode, hostScenario, hostDiff, hostWild = m, sc, df, w end
 function clearCalls() calls = {} end
@@ -182,6 +185,72 @@ def main() -> int:
         check(not any("unknown co-op command" in s for s in newLogs), f"dismiss_disconnect parsed ({newLogs})")
         check(g.session.sDisconnectReason is None, f"{reason}: ClearDisconnectReason called")
         check(g.state.disconnectReason is None, f"{reason} modal closed")
+
+    # Automatic reconnect: only after a real connection dropped, only at the main menu, never after a kick or Cancel.
+    def joins():
+        return sum(s == "join:777" for s in sent())
+
+    def live_then_lost(reason):
+        g.session.sError = None
+        g.session.sDisconnectReason = None
+        UI.Update(1.0)
+        select("pz2coop_joinlobby:777")
+        g.setRole("client")
+        g.setPeer(True)
+        UI.Update(1.0)
+        g.setPeer(False)
+        g.setRole("none")
+        g.session.sDisconnectReason = reason
+        g.session.sError = reason
+
+    g.setMenu(True)
+    live_then_lost("connection_lost")
+    g.setMenu(False)
+    n = joins()
+    for _ in range(10):
+        UI.Update(1.0)
+    check(joins() == n, "reconnect waits for the main menu")
+    g.setMenu(True)
+    for _ in range(4):
+        UI.Update(1.0)
+    check(joins() == n + 1, f"reconnect joins the same room once after 3 s ({joins() - n})")
+    check(g.state.busy is True and g.state.disconnectReason is None, "reconnecting shows as joining, without the lost modal")
+    g.session.sError = "connect_failed"
+    for _ in range(7):
+        UI.Update(1.0)
+    check(joins() == n + 2, f"a failed attempt is repeated, later ({joins() - n})")
+    g.setRole("client")
+    g.setPeer(True)
+    UI.Update(1.0)
+    n = joins()
+    for _ in range(30):
+        UI.Update(1.0)
+    check(joins() == n, "no more attempts once connected")
+    g.setPeer(False)
+    g.setRole("none")
+    g.session.sError = "connection_lost"
+    UI.Update(1.0)
+    select("pz2coop_leave")
+    n = joins()
+    for _ in range(30):
+        UI.Update(1.0)
+    check(joins() == n, "Cancel ends the reconnect")
+    for reason in ("kicked", "banned", "host_left", "version_mismatch"):
+        live_then_lost(reason)
+        n = joins()
+        for _ in range(30):
+            UI.Update(1.0)
+        check(joins() == n, f"no reconnect after {reason}")
+    live_then_lost("connection_lost")
+    n = joins()
+    for _ in range(150):
+        UI.Update(1.0)
+        g.session.sError = "connect_failed"
+    tries = joins() - n
+    check(5 <= tries <= 12, f"attempts are spaced out ({tries} in 120 s)")
+    check(g.session.sDisconnectReason == "connection_lost", "the lost modal comes back when reconnecting gives up")
+    g.session.sDisconnectReason = None
+    g.session.sError = None
 
     # Every command the UI JS sends must reach a Lua handler (runs last: the commands change state).
     import re

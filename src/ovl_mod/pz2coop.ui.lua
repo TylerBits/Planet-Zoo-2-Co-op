@@ -165,10 +165,75 @@ local CanJoin = function()
 end
 
 local StartJoin = function(_tArgs)
+  s.tLastJoin = _tArgs
+  if s.tRejoin ~= nil and s.tRejoin.tArgs ~= _tArgs then
+    s.tRejoin = nil -- the player chose another room
+  end
   s.bBusy = true
   s.nBusySince = s.nClock
   Bridge.GetSession().sError = nil
   Bridge.SendCommand("join", _tArgs)
+end
+
+-- ---- automatic reconnect ---------------------------------------------------------------------------------------
+-- A guest whose connection drops goes back to the main menu (Managers.PZ2CoopManager); from there the same room is tried
+-- again for c_nRejoinFor s. The host sends its zoo as for any join. Never after a kick, ban, version mismatch, a full or
+-- closed room, or the player's own Leave / Cancel.
+local c_nRejoinFor = 120.0
+local c_nRejoinWait, c_nRejoinWaitMax = 3.0, 15.0
+local c_tRejoinStop = {kicked = true, banned = true, host_left = true, version_mismatch = true, session_full = true,
+  invalid_room_code = true}
+
+local StopRejoin = function()
+  s.tRejoin, s.tLiveJoin = nil, nil
+end
+
+local TickRejoin = function(_nDt)
+  local tSession = Bridge.GetSession()
+  local sRole = Bridge.GetRole()
+  if sRole == "host" then
+    StopRejoin()
+  elseif sRole == "client" and Bridge.IsPeerConnected() then
+    if s.tRejoin ~= nil then
+      Bridge.Log("reconnect: back in the room")
+    end
+    s.tRejoin, s.tLiveJoin = nil, s.tLastJoin
+  end
+  if sRole ~= "none" then
+    return
+  end
+  local sWhy = tSession.sDisconnectReason or tSession.sError
+  if s.tLiveJoin ~= nil and sWhy ~= nil then
+    if sWhy == "connection_lost" then
+      s.tRejoin = {tArgs = s.tLiveJoin, nLeft = c_nRejoinFor, nWait = c_nRejoinWait, nIn = c_nRejoinWait}
+      Bridge.Log("reconnect: connection lost, trying the same room for " .. c_nRejoinFor .. " s")
+    end
+    s.tLiveJoin = nil
+  end
+  local t = s.tRejoin
+  if t == nil or not Bridge.IsStartScreenActive() then
+    return
+  end
+  local sError = tSession.sError
+  t.nLeft = t.nLeft - _nDt
+  if c_tRejoinStop[sError] or t.nLeft <= 0 then
+    s.tRejoin = nil
+    Bridge.Log("reconnect: given up (" .. (c_tRejoinStop[sError] and sError or "time is up") .. ")")
+    if Bridge.SetDisconnectReason ~= nil then
+      Bridge.SetDisconnectReason(c_tRejoinStop[sError] and sError or "connection_lost")
+    end
+    return
+  end
+  if tSession.bPending == true then
+    return
+  end
+  t.nIn = t.nIn - _nDt
+  if t.nIn <= 0 then
+    t.nWait = math.min(t.nWait * 2, c_nRejoinWaitMax)
+    t.nIn = t.nWait
+    Bridge.Log(string.format("reconnect: joining again, %d s left", math.floor(t.nLeft)))
+    StartJoin(t.tArgs)
+  end
 end
 
 local SendForPlayer = function(_sCmd, _sId)
@@ -320,6 +385,7 @@ local c_tCommands = {
     end
   end,
   leave = function()
+    StopRejoin()
     s.bBusy = false
     Bridge.SendCommand("leave")
   end,
@@ -746,7 +812,7 @@ local BuildState = function()
       invited = tSession.tInvited[tostring(tFriend.id)] == true,
     })
   end
-  local bBusy = s.bBusy or tSession.bPending == true
+  local bBusy = s.bBusy or tSession.bPending == true or s.tRejoin ~= nil
   local sPhase = JoinPhase(tSession, sRole, bBusy)
   if sPhase ~= s.sPhase then
     s.sPhase = sPhase
@@ -772,7 +838,7 @@ local BuildState = function()
     maxBuilders = tSession.nMaxBuilders,
     hostMissing = sRole == "host" and Bridge.GetHostMissing ~= nil and HostMissingText() or nil,
     hostJoin = sRole == "host" and Bridge.GetActiveHostJoin ~= nil and Bridge.GetActiveHostJoin() or nil,
-    disconnectReason = tSession.sDisconnectReason,
+    disconnectReason = s.tRejoin == nil and tSession.sDisconnectReason or nil,
     bans = s.bScreenOpen and BuildBans(tSession) or nil,
     streamer = bStreamer,
     hudCode = tSession.bHudCode == true,
@@ -800,7 +866,9 @@ local BuildState = function()
     avatars = s.tAvatarsPublished,
     partner = tSession.sPartner,
     ping = tSession.nPing,
-    error = tSession.sError,
+    weakLink = tSession.bWeakLink == true or nil,
+    rejoining = s.tRejoin ~= nil or nil,
+    error = s.tRejoin == nil and tSession.sError or nil,
     version = Bridge.GetModVersion and Bridge.GetModVersion() or nil,
     versionMismatch = Bridge.GetVersionMismatch and Bridge.GetVersionMismatch() or nil,
     -- Hidden during autotests so popups never cover a scripted run.
@@ -896,6 +964,7 @@ UI.Update = function(_nDeltaTime)
   if sMenuLoad ~= nil then
     LoadFromMenu(sMenuLoad)
   end
+  TickRejoin(_nDeltaTime)
   if Bridge.TakePendingInviteLobby ~= nil and Bridge.IsStartScreenActive() and Bridge.GetRole() == "none" and CanJoin() then
     local sInviteLobby = Bridge.TakePendingInviteLobby()
     if sInviteLobby ~= nil then
@@ -907,7 +976,9 @@ UI.Update = function(_nDeltaTime)
       s.bBusy = true
       s.nBusySince = s.nClock
       s.nPublishTimer = 0
-      Bridge.SendCommand("join", {lobby = sInviteLobby})
+      StopRejoin()
+      s.tLastJoin = {lobby = sInviteLobby}
+      Bridge.SendCommand("join", s.tLastJoin)
     end
   end
   local sAutotest = Bridge.TakeAutotestPlan and Bridge.TakeAutotestPlan() or nil
