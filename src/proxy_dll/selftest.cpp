@@ -924,6 +924,9 @@ int main(int argc, char** argv) {
                   !pz2::isLuaStall(false, false, std::chrono::seconds(120)) &&
                   !pz2::isLuaStall(true, true, std::chrono::seconds(120)),
               "BLD-freeze watchdog: one report per stall, only on a verified table, not during short loads");
+        check(!pz2::isLuaStall(true, false, std::chrono::seconds(114), true) &&
+                  pz2::isLuaStall(true, false, std::chrono::seconds(300), true),
+              "CRS-02: a zoo that loads for two minutes is not a freeze");
 
         namespace fs = std::filesystem;
         const fs::path dir = fs::temp_directory_path() / "pz2coop_selftest_mem";

@@ -1,4 +1,5 @@
 #include "steam_p2p.hpp"
+#include "mem_bridge.hpp"
 
 #include "coop_prefs.hpp"
 #include "crash_handler.hpp"
@@ -1038,6 +1039,8 @@ private:
                 savePrefs();
             }
             emitStatus();
+        } else if (cmd == "zoo_loading") {
+            pz2::setZooLoading(jsonGetString(json, "on") == "1");
         } else if (cmd == "autotest_drive") {
             pz2::setAutotestDriveThrottle(jsonGetString(json, "on") == "1");
         } else if (cmd == "host" || cmd == "join") {

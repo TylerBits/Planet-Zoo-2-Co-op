@@ -58,9 +58,13 @@ constexpr std::chrono::milliseconds discoveryInterval(bool everAdopted, std::chr
 // Freeze watchdog: a live Lua table whose heartbeat stops this long means the game's main thread is stuck.
 // Long enough to skip loading screens, which also pause Lua for many seconds.
 inline constexpr auto kLuaStallReport = std::chrono::seconds(60);
-constexpr bool isLuaStall(bool verified, bool alreadyReported, std::chrono::steady_clock::duration sinceBeat) {
-    return verified && !alreadyReported && sinceBeat >= kLuaStallReport;
+// CRS-02: a big zoo took 114 s to load and was reported as a freeze. Between two zoos Lua says so ("zoo_loading").
+inline constexpr auto kLuaStallReportLoading = std::chrono::seconds(300);
+constexpr bool isLuaStall(bool verified, bool alreadyReported, std::chrono::steady_clock::duration sinceBeat,
+                          bool zooLoading = false) {
+    return verified && !alreadyReported && sinceBeat >= (zooLoading ? kLuaStallReportLoading : kLuaStallReport);
 }
+void setZooLoading(bool loading);
 
 class MemBridge {
 public:

@@ -207,6 +207,7 @@ end
 
 PZ2CoopManager.Init = function(self, _tProperties, _tEnvironment)
   Bridge.Log("park manager Init")
+  Bridge.SendCommand("zoo_loading", {on = "0"})
   self.tEnvironment = _tEnvironment -- the park's environment; api.game.GetEnvironment() is the game-level one
   self.tLoggedErrors = {}
   self.bDisabled = false
@@ -281,6 +282,8 @@ PZ2CoopManager.Shutdown = function(self)
   BuildSync.Uninstall()
   SaveGuard.Shutdown()
   Bridge.SetSyncedPark(false)
+  -- The next zoo loads now, which can stop Lua for minutes (freeze watchdog, mem_bridge.hpp).
+  Bridge.SendCommand("zoo_loading", {on = "1"})
   Bridge.Log("park manager shut down")
 end
 

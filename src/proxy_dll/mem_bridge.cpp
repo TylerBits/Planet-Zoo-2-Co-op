@@ -5,6 +5,7 @@
 #include "steam_p2p.hpp"
 #include "ui_overlay.hpp"
 
+#include <atomic>
 #include <windows.h>
 
 #include <algorithm>
@@ -16,6 +17,14 @@
 #include <thread>
 
 namespace pz2 {
+
+namespace {
+std::atomic<bool> g_zooLoading{false};
+} // namespace
+
+void setZooLoading(bool loading) {
+    g_zooLoading.store(loading);
+}
 
 namespace {
 
@@ -276,7 +285,7 @@ void MemBridge::poll(FileBridge& protocol, const FileBridge::Deliver& deliver, C
     } else if (!verified_ && now - lastBeatChange_ > kBeatTimeout) {
         lose("no heartbeat after adoption", protocol);
         return;
-    } else if (isLuaStall(verified_, stallReported_, now - lastBeatChange_) && !gameQuitting()) {
+    } else if (isLuaStall(verified_, stallReported_, now - lastBeatChange_, g_zooLoading.load()) && !gameQuitting()) {
         stallReported_ = true;
         const double secs = std::chrono::duration<double>(now - lastBeatChange_).count();
         diagLog("watchdog: no Lua heartbeat for " + std::to_string(static_cast<int>(secs)) +

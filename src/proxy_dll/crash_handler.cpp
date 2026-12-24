@@ -467,6 +467,18 @@ void writeCrashFileRaw(DWORD code, const void* faultAddr, const CONTEXT* cpu, co
                       static_cast<unsigned long long>(cpu->Rip), static_cast<unsigned long long>(cpu->Rsp),
                       static_cast<unsigned long long>(cpu->Rbp));
         w.line(buf);
+        std::snprintf(buf, sizeof(buf), "registers2: RAX=0x%llX RBX=0x%llX RCX=0x%llX RDX=0x%llX RSI=0x%llX RDI=0x%llX",
+                      static_cast<unsigned long long>(cpu->Rax), static_cast<unsigned long long>(cpu->Rbx),
+                      static_cast<unsigned long long>(cpu->Rcx), static_cast<unsigned long long>(cpu->Rdx),
+                      static_cast<unsigned long long>(cpu->Rsi), static_cast<unsigned long long>(cpu->Rdi));
+        w.line(buf);
+        std::snprintf(buf, sizeof(buf),
+                      "registers3: R8=0x%llX R9=0x%llX R10=0x%llX R11=0x%llX R12=0x%llX R13=0x%llX R14=0x%llX R15=0x%llX",
+                      static_cast<unsigned long long>(cpu->R8), static_cast<unsigned long long>(cpu->R9),
+                      static_cast<unsigned long long>(cpu->R10), static_cast<unsigned long long>(cpu->R11),
+                      static_cast<unsigned long long>(cpu->R12), static_cast<unsigned long long>(cpu->R13),
+                      static_cast<unsigned long long>(cpu->R14), static_cast<unsigned long long>(cpu->R15));
+        w.line(buf);
     }
 
     writeFaultKindRaw(w, buf, sizeof(buf), rec);
