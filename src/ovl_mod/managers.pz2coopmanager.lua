@@ -32,6 +32,7 @@ local VisitorSync = require("PZ2Coop.VisitorSync")
 local PhysicsSync = require("PZ2Coop.PhysicsSync")
 local ResearchSync = require("PZ2Coop.ResearchSync")
 local OpenSync = require("PZ2Coop.OpenSync")
+local ParkSync = require("PZ2Coop.ParkSync")
 local EducationSync = require("PZ2Coop.EducationSync")
 local CareerSync = require("PZ2Coop.CareerSync")
 local Presence = require("PZ2Coop.Presence")
@@ -158,6 +159,7 @@ local c_nRepairNotice = 30 -- seconds between "a change could not be shared" not
 local c_nJoinWaitLimit = 120.0 -- s a save waits for edits still to be applied or sent
 local c_nSaveLoadCommit = 0x03
 local c_nLedgerSync = 0x11
+local c_nMaxCredits = 1000000000
 local c_nLedgerInterval = 1.0
 local c_nSessionPacket = 0x12 -- PRESENCE_AVATAR, k = "session": speed requests, reputation, host left world
 local c_nRepEvery = 5 -- ledgers per reputation send (ParkRatingManager recalculates every 5 s)
@@ -266,6 +268,7 @@ PZ2CoopManager.Shutdown = function(self)
   CareerSync.Uninstall()
   ResearchSync.Uninstall()
   OpenSync.Uninstall()
+  ParkSync.Uninstall()
   EducationSync.Uninstall()
   PhysicsSync.Uninstall()
   VisitorSync.Uninstall()
@@ -429,6 +432,7 @@ PZ2CoopManager._Start = function(self)
   PhysicsSync.Install()
   ResearchSync.Install()
   OpenSync.Install()
+  ParkSync.Install()
   EducationSync.Install()
   CareerSync.Install(self.tEnvironment)
   Presence.Install()
@@ -546,6 +550,7 @@ PZ2CoopManager.ParkReset = function(self)
   AnimalSync.ResetSnapshot()
   ResearchSync.ResetSnapshot()
   OpenSync.ResetSnapshot()
+  ParkSync.ResetSnapshot()
   EducationSync.ResetSnapshot()
   CareerSync.ResetSnapshot()
 end
@@ -570,6 +575,7 @@ PZ2CoopManager.WorldLoad = function(self, _tLoad, _nLoadedVersion)
   AnimalSync.ResetSnapshot()
   ResearchSync.ResetSnapshot()
   OpenSync.ResetSnapshot()
+  ParkSync.ResetSnapshot()
   EducationSync.ResetSnapshot()
   CareerSync.ResetSnapshot()
   Presence.Reset()
@@ -647,6 +653,7 @@ PZ2CoopManager._Advance = function(self)
   PhysicsSync.Update(nDt)
   ResearchSync.Update(nDt, Bridge.GetRole() ~= "none")
   OpenSync.Update(nDt, Bridge.GetRole() ~= "none")
+  ParkSync.Update(nDt, Bridge.GetRole() ~= "none")
   EducationSync.Update(nDt, Bridge.GetRole() ~= "none")
   CareerSync.Update(nDt, Bridge.GetRole() ~= "none")
   Presence.Update(nDt, Bridge.GetRole() ~= "none")
@@ -968,7 +975,7 @@ PZ2CoopManager._OnMessage = function(self, _tMsg)
     return
   elseif ResearchSync.OnPacket(_tMsg) then
     return
-  elseif OpenSync.OnPacket(_tMsg) or EducationSync.OnPacket(_tMsg) then
+  elseif OpenSync.OnPacket(_tMsg) or ParkSync.OnPacket(_tMsg) or EducationSync.OnPacket(_tMsg) then
     return
   elseif CareerSync.OnPacket(_tMsg) then
     return
@@ -1695,6 +1702,26 @@ PZ2CoopManager._OnSessionPacket = function(self, _tData, _nSender)
   end
 end
 
+-- Conservation Credits are whole numbers with a setter (windows.sandboxoptionsmenu.lua:745, components.vipdatamanager.lua:191).
+PZ2CoopManager._ApplyCredits = function(self, _money, _nCredits)
+  if type(_nCredits) ~= "number" or _nCredits ~= _nCredits or _nCredits < 0 or _nCredits > c_nMaxCredits or
+      _money.SetConservationCredits == nil then
+    return
+  end
+  local nWant = math.floor(_nCredits + 0.5)
+  local nBefore = math.floor(_money:GetConservationCredits() + 0.5)
+  if nBefore == nWant then
+    return
+  end
+  Bridge.BeginApply()
+  local bOk, sError = pcall(_money.SetConservationCredits, _money, nWant)
+  Bridge.EndApply()
+  if not self.bCreditsLogged then
+    self.bCreditsLogged = true
+    Bridge.Log(string.format("ledger: credits overwritten %d -> %d%s", nBefore, nWant, bOk and "" or (" FAILED: " .. tostring(sError))))
+  end
+end
+
 -- There is no SetCash, so the client converges with a delta. Game speed mirrors host (0=paused, 1..3=1x/2x/5x).
 PZ2CoopManager._ApplyLedger = function(self, _tData)
   if (Bridge.GetRole() ~= "client" and not Bridge.IsLoopback()) or type(_tData.cash) ~= "number" then
@@ -1721,6 +1748,7 @@ PZ2CoopManager._ApplyLedger = function(self, _tData)
     self.bLedgerLogged = true
     Bridge.Log("ledger: this zoo has unlimited cash, overwrite skipped (test money in a zoo with a budget)")
   end
+  self:_ApplyCredits(money, _tData.cc)
   -- Mirror host simulation speed & time-of-day on real clients (never override locally during solo loopback).
   -- Re-applied whenever the guest differs (not just when the host changes), unless the guest just asked for its own.
   if Bridge.GetRole() == "client" and type(_tData.speed) == "number" then

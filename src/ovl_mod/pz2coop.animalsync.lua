@@ -461,6 +461,26 @@ local AssignedHabitat = function(_animals, _nEntityID)
   return nil
 end
 
+-- ANI-06 (aquarium fish never sent, nothing logged): names what keeps an animal from being tracked, once per animal
+-- and only after c_nUntrackedAfter s, because a bought animal has no habitat until its crate arrives.
+local c_nUntrackedAfter = 60.0
+local c_nUntrackedLogs = 40
+local NoteUntracked = function(_nEntityID, _sSpecies, _bPos, _nHabitat, _bHabitatPos)
+  s.tUntracked = s.tUntracked or {}
+  local nSince = s.tUntracked[_nEntityID]
+  if nSince == nil then
+    s.tUntracked[_nEntityID] = s.nClock
+  elseif nSince ~= false and s.nClock - nSince >= c_nUntrackedAfter then
+    s.tUntracked[_nEntityID] = false
+    s.nUntrackedLogs = (s.nUntrackedLogs or 0) + 1
+    if s.nUntrackedLogs <= c_nUntrackedLogs then
+      Log(string.format("animal %s not synced after %d s: species %s (%s), position %s, habitat %s, habitat position %s",
+        tostring(_nEntityID), c_nUntrackedAfter, tostring(_sSpecies), IsSafeSpecies(_sSpecies) and "ok" or "refused",
+        tostring(_bPos), tostring(_nHabitat), tostring(_bHabitatPos)))
+    end
+  end
+end
+
 -- _bInside: no guess, only the habitat holding that point.
 local FindHabitatAt = function(_xCm, _yCm, _zCm, _bInside)
   local tWorld = api.world.GetWorldAPIs()
@@ -605,6 +625,8 @@ local PollHabitatAnimals = function()
             hz = hz,
           })
         end
+      else
+        NoteUntracked(nEntityID, bSp and sSp or nil, ax ~= nil, nHab, hx ~= nil)
       end
     else
       if ax ~= nil then

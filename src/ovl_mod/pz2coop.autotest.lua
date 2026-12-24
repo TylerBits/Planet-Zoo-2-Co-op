@@ -57,6 +57,8 @@ local c_tPlans = {
   seat_trace_career = { mod = "PZ2Coop.AT_Seat_Trace",   entry = "sx_find",           needsMenu = false, needsHost = true,  loopback = true,  career = "CAREER_0_Career_Zoo_01_01" },
   seat_film_career = { mod = "PZ2Coop.AT_Seat_Trace",    entry = "sx_find",           needsMenu = false, needsHost = true,  loopback = false, career = "CAREER_0_Career_Zoo_01_01" },
   build_queue     = { mod = "PZ2Coop.AT_Build_Queue",     entry = "bq_order",           needsMenu = false, needsHost = true,  loopback = false },
+  -- A scripted builder and viewer against this real host: role checks, edits, prices, lag (no second PC needed).
+  fake_friend     = { mod = "PZ2Coop.AT_Fake_Friend",     entry = "ff_run",             needsMenu = false, needsHost = true,  loopback = false },
   join_hold       = { mod = "PZ2Coop.AT_Join_Hold",       entry = "jh_join",            needsMenu = false, needsHost = true,  loopback = true  },
   guest_resync    = { mod = "PZ2Coop.AT_Guest_Resync",    entry = "gr_run",             needsMenu = false, needsHost = true,  loopback = true  },
   quit_probe      = { mod = "PZ2Coop.AT_Session_Ledger",  entry = "sl_quit",            needsMenu = false, needsHost = false, loopback = false },
@@ -346,7 +348,7 @@ Autotest.Start = function(_sPlan)
   s.bStaffFireSent = false
   s.nStaffCountBefore = 0
   -- Clear every per-plan state table on s so --warm runs never leak state across plans.
-  local tPlanKeys = {"ac", "ae", "ah", "as", "aw", "au", "bw", "cu", "ep", "fw", "gp", "hs",
+  local tPlanKeys = {"ac", "ae", "ah", "as", "aw", "au", "bw", "cu", "ep", "ff", "fw", "gp", "hs",
     "mp", "ms", "pl", "ps", "sc", "sl", "slq", "st", "vb", "vc", "vs"}
   for _, sKey in global.ipairs(tPlanKeys) do
     s[sKey] = nil

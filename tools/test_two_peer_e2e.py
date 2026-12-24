@@ -42,6 +42,7 @@ MODULE_FILES = {
     "PZ2Coop.PhysicsSync": "pz2coop.physicssync.lua",
     "PZ2Coop.ResearchSync": "pz2coop.researchsync.lua",
     "PZ2Coop.OpenSync": "pz2coop.opensync.lua",
+    "PZ2Coop.ParkSync": "pz2coop.parksync.lua",
     "PZ2Coop.EducationSync": "pz2coop.educationsync.lua",
     "PZ2Coop.CareerSync": "pz2coop.careersync.lua",
     "PZ2Coop.Avatar": "pz2coop.avatar.lua",
@@ -90,6 +91,7 @@ end
 
 state = {
   cash = 5000.0,
+  cc = 100,
   gameMode = PEER_MODE,
   scenarioCode = PEER_SCENARIO,
   gameDiff = PEER_DIFF,
@@ -120,7 +122,8 @@ local receivers = {}
 local tWorldAPIs = {
   money = {
     GetCash = function() return state.cash end,
-    GetConservationCredits = function() return 100 end,
+    GetConservationCredits = function() return state.cc end,
+    SetConservationCredits = function(_, n) state.cc = n call("SetConservationCredits", n) end,
     HasUnlimitedCash = function() return false end,
     ModifyCash = function(_, delta) state.cash = state.cash + delta call("ModifyCash", delta) end,
   },
@@ -671,6 +674,7 @@ def main() -> int:
 
     # 1. Connect peers: host status + peer_connected -> handshake 0x01 + baseline save + Green notifications + speed sync
     host.globals().state["cash"] = 12345.0
+    host.globals().state["cc"] = 275
     host.globals().state["simSpeedIdx"] = 3  # 5x speed
     guest.globals().state["cash"] = 5000.0
     guest.globals().state["simSpeedIdx"] = 1
@@ -690,6 +694,8 @@ def main() -> int:
 
     assert any(t == 0x02 for t, _, _ in sent_h), "host never sent baseline 0x02"
     assert abs(guest.globals().state["cash"] - 12345.0) < 0.05, f"guest cash not synced: {guest.globals().state['cash']}"
+    assert guest.globals().state["cc"] == 275, f"guest credits not synced: {guest.globals().state['cc']}"
+    assert host.globals().state["cc"] == 275, "the host's own credits must never be overwritten"
     assert guest.globals().state["simSpeedIdx"] == 3, f"guest sim speed not synced to 5x: {guest.globals().state['simSpeedIdx']}"
     assert any(t == 0x11 and abs(d.get("tod", 0) - 14.5) < 0.05 for t, _, d in sent_h), "time of day not carried in ledger"
 

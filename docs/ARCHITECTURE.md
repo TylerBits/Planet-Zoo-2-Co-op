@@ -2,7 +2,7 @@
 
 ## 0. Status (retail reality)
 [`docs/FEATURE_STATUS.md`](FEATURE_STATUS.md) is the single source of truth for feature and verification status; any public feature claim must match it.
-Build-time `[OFF]` features in Release: WebSocket `ws://127.0.0.1:27099` + named pipe, verbose diagnostic IAT hooks (`PZ2COOP_DEV_DIAG=OFF`), and file-polling bridge (stubbed in retail). `[PLANNED]`: Conservation credits overwrite (no engine setter) and native CPU `IKHeadLook`/`IKFootPlant`.
+Build-time `[OFF]` features in Release: WebSocket `ws://127.0.0.1:27099` + named pipe, verbose diagnostic IAT hooks (`PZ2COOP_DEV_DIAG=OFF`), and file-polling bridge (stubbed in retail). `[PLANNED]`: native CPU `IKHeadLook`/`IKFootPlant`.
 
 ## 1. High-Level Data Flow
 Network transport (`version.dll`) is kept separate from game logic (`.ovl` Lua + UI) across a local, in-process bridge:
@@ -48,7 +48,7 @@ Never send entity IDs as identity.
 - Water (`0x22`, `pz2coop.watersync.lua`): diffs `gameterrain:GetAllLakes()` on `LakeUpdate`, replaying lake add/remove via preview/remove operations.
 
 ### E. Economy, Research, Animals & Staff — `[IMPLEMENTED]` (offline-tested / partial live-verified)
-- Economy: host authoritative; `LEDGER_SYNC_1HZ` (`0x11`) overwrites client cash (float32: $8 steps at $100M), game speed, and apparent time of day. Conservation credits setter `[PLANNED]`.
+- Economy: host authoritative; `LEDGER_SYNC_1HZ` (`0x11`) overwrites client cash (float32: $8 steps at $100M), game speed, and apparent time of day. The ledger also sets the guest's conservation credits (`money:SetConservationCredits`). Ticket prices, opening hours and shop prices: `0x30`, `pz2coop.parksync.lua`.
 - Research (`0x30`, `pz2coop.researchsync.lua`): syncs tier unlocks via `research:SetTierForTopic`.
 - Staff & Animals (`0x30`/`0x31`, `pz2coop.staffsync.lua`, `pz2coop.animalsync.lua`): macro events and periodic waypoints keyed spatially / by deterministic `SyncUUID`.
 

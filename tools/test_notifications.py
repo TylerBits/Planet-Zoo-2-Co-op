@@ -56,6 +56,7 @@ local stubs = {
   ["PZ2Coop.PhysicsSync"] = noopSync,
   ["PZ2Coop.ResearchSync"] = noopSync,
   ["PZ2Coop.OpenSync"] = noopSync,
+  ["PZ2Coop.ParkSync"] = noopSync,
   ["PZ2Coop.EducationSync"] = noopSync,
   ["PZ2Coop.CareerSync"] = noopSync,
   ["PZ2Coop.Presence"] = {Install = function() end, Shutdown = function() end, Update = function() end,

@@ -78,6 +78,7 @@ PLAN_RULES = {
     "src/ovl_mod/pz2coop.researchsync.lua": ["animal_career"],
     "src/ovl_mod/pz2coop.driftsync.lua": ["guest_resync"],
     "src/ovl_mod/pz2coop.opensync.lua": ["mirror_place", "coop_ui"],
+    "src/ovl_mod/pz2coop.parksync.lua": ["fake_friend"],
     "src/ovl_mod/pz2coop.educationsync.lua": ["education_career"],
     # DLL plumbing every session uses (boot, IPC, diag/crash logging): session_ledger boots, hosts and quits cold in
     # ~75 s. file_bridge carries the blueprint files that mirror_place sends, so it keeps that plan.
@@ -106,6 +107,7 @@ PLAN_RULES = {
     "src/proxy_dll/diag_rotate.hpp": [],
     "src/proxy_dll/lz4_codec.hpp": [],
     "src/proxy_dll/peer_hub.hpp": [],
+    "src/proxy_dll/send_rate.hpp": [],
     "src/proxy_dll/spsc_queue.hpp": [],
     "src/proxy_dll/update_check.hpp": [],
     "*": ["mirror_place"],

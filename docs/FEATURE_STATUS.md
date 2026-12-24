@@ -65,12 +65,14 @@ Single source of truth for feature verification status (auto-published to `docs/
 | Career mode objective & cutscene sync (`pz2coop.careersync.lua`, `CAR-01`) | Live 2-PC / Partial | **85%** | `CAR-01` join verified 2-PC; `CAR-02` Career join crash fixed solo, needs 2-PC retest; monitor `ANI-05` |
 | Pause & game speed sync (both directions, host authoritative) (`SIM-02`) | Live 2-PC | **95%** | Verified 2-PC (both Host and Builder pause/speed work) |
 | Park Reputation overlay (`SIM-03`) | Live Solo / Offline | **80%** | Host overlay live; guest side offline only, needs 2-PC |
-| Staff uniform colours, per job and per staff member (`NPC-05`) | Offline Only | **50%** | Offline covers the job colour only; needs live `as_uniform_colour` and 2-PC. Guest clothes cannot be set (no game API) |
+| Staff uniform colours, per job and per staff member (`NPC-05`) | Live Solo | **70%** | `as_uniform_colour` PASS (job and single staff member); needs 2-PC. Guest clothes cannot be set (no game API) |
 | Apparent Time-of-Day lighting & weather sync (`SIM-01`, `SIM-04`, `SIM-05`) | Live 2-PC / Partial (weather/season: Live Solo) | **65%** | Host time change verified 2-PC (v0.6.3); Builder time (`SIM-05`) goes to the host, Live Solo `sl_friend_tod_request` PASS, needs 2-PC; weather and season sync (`SIM-04`) Live Solo `sl_sky` PASS, Host and Builders only (guests never), needs 2-PC; the Host's own season or weather change never reached the Guest (`SIM-06`: the DLL drops those fields from the ledger packet), now a packet of its own (`hostsky`), offline two-peer test, needs 2-PC; guest winter outfits not synced Host setting "Who can change time and weather" (`sky_control`: Builders and Host default / Everyone / Host only), separate from game speed: Offline Only. |
 | Research tier unlocks (`0x30`, `pz2coop.researchsync.lua`) | Offline Only | **70%** | Offline only; needs live & 2-PC verification |
 | Park open/closed & guest spawner open toggles (`0x30`, `pz2coop.opensync.lua`) | Live Solo | **80%** | `coop_ui` & `mirror_place` solo PASS; needs 2-PC |
 | Education board species/topic sync (`SYNC-02`, `0x30 k=edu`, `pz2coop.educationsync.lua`) | Live Solo | **60%** | `education_career` PASS (species edit sent once, builder packet applied without echo, strict guest edit undone; topic change not covered, test board had none); guest education-score lag not addressed; needs 2-PC |
-| Conservation Credits overwrite | Blocked / Planned | **0%** | No engine setter exists (`tWorldAPIs.money` has `ModifyCash` only) |
+| Conservation Credits overwrite (`0x11`) | Live Solo (setter) / Offline | **60%** | `money:SetConservationCredits` works in game (`ff_credits_setter` PASS); the guest following the host is offline only. Open: a builder's own credit purchase may not lower the host's total; needs 2-PC |
+| Ticket prices & opening hours (`0x30 k=parkset`, `pz2coop.parksync.lua`) | Live Solo | **75%** | `fake_friend` PASS (host change sent, builder change applied without echo, viewer refused); needs 2-PC |
+| Shop item prices (`0x30 k=shopprice`, `pz2coop.parksync.lua`) | Live Solo | **75%** | `fake_friend` PASS (host change sent, builder change applied without echo); needs 2-PC |
 
 ---
 
@@ -137,6 +139,9 @@ Indented lines are problems or extra jobs still open. Ticks made on the site are
 - [2] Sending the host's zoo to a friend who joins
 - [0] Recovering when the host's save fails during a join
 - [2] Join progress bar
+- [0] Faster zoo download when the connection has room
+- [0] Getting back into the zoo by itself after a dropped connection
+- [0] Warning on screen when the connection is poor
 - [1] Warning when mod versions or game modes do not match
 - [2] Host re-sending the zoo
 - [2] Guest asking for the zoo again
@@ -211,7 +216,10 @@ Indented lines are problems or extra jobs still open. Ticks made on the site are
 
 ### Money, Time, Weather and Career
 - [1] Money matches the host's money
-- [-] Conservation Credits match
+- [0] Conservation Credits match
+  - Check on two PCs that animals a friend buys with credits also lower the host's credits
+- [1] Ticket prices and opening hours match
+- [1] Shop item prices match
   - The game gives mods no way to set this number yet
 - [2] Joining a Career mode zoo
 - [1] Career mode goals and cutscenes
@@ -304,6 +312,6 @@ Indented lines are problems or extra jobs still open. Ticks made on the site are
 1. **Fix the known problems:** vehicles, sitting on benches, aquarium fish, time of day and weather.
 2. **Test everything on two PCs:** confirm what has only been tried on one PC, then build the final download.
 3. **Publish on Nexus Mods:** screenshots, virus scan and upload.
-4. **After version 1.0:** 3 to 4 players, holding food and drinks, Conservation Credits (if the game ever allows it) and more natural character movement.
+4. **After version 1.0:** 3 to 4 players, holding food and drinks and more natural character movement.
 
 **Bottom line:** The main features work. What is left is fixing the problems listed above, one round of testing on two PCs, and the Nexus page pictures.
