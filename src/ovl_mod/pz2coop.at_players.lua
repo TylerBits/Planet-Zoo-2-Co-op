@@ -423,11 +423,22 @@ Plan.Register = function(ctx)
       local v = cmm:GetPosYPRZoom()
       pl.htX, pl.htZ, pl.htSeen = v:GetX(), v:GetZ(), pl.htVisits
       pl.htModeBefore = CurrentUI()
+      local tBody = Presence().GetOwnBody()
+      pl.htBody = tBody ~= nil and tBody.nAvatar or nil
+      pl.htGone = 0
       api.world.GetScript(api.world.GetActive()):GetHUD():OnWorldTransition_OpenHUB()
       pl.htStep, pl.htAt = 3, s.nStageTime
     elseif pl.htStep == 3 and (pl.htVisits > pl.htSeen or nWait >= 20.0) then
       pl.htStep, pl.htAt = 4, s.nStageTime
+    elseif pl.htStep == 4 and nWait < 2.0 then
+      -- UI-07: the own body stays through Tab and back, instead of being missing while it is built again.
+      local tBody = Presence().GetOwnBody()
+      if pl.htBody ~= nil and (tBody == nil or tBody.nAvatar ~= pl.htBody) then
+        pl.htGone = pl.htGone + 1
+      end
     elseif pl.htStep == 4 and nWait >= 2.0 then
+      Record(bGuest and "pl_hub_body_kept_guest" or "pl_hub_body_kept_builder", pl.htBody ~= nil and pl.htGone == 0,
+        string.format("body=%s frames without it after the return=%d", tostring(pl.htBody), pl.htGone))
       local v = cmm:GetPosYPRZoom()
       local nOff = math.sqrt((v:GetX() - pl.htX) ^ 2 + (v:GetZ() - pl.htZ) ^ 2)
       local sMode, bVisited = CurrentUI(), pl.htVisits > pl.htSeen

@@ -620,6 +620,42 @@ lakeSurfaceY = nil
 shortWallZ = 10.0
 local vBlocked = WalkingCamera.SweepAndSlide(1, vec(5, 11.55, 9.5), vec(5, 11.55, 10.5), 0, 0.15, 4)
 assert(math.abs(vBlocked:GetZ() - 10.0) < 1e-5, "short 0.9 m wall must block walking at z=10, got z=" .. tostring(vBlocked:GetZ()))
+-- AVA-15: a trapped player is put back on the last metres walked; one who only leans on a wall is not.
+do
+  local P, st = Presence, __PZ2CoopPresenceState
+  local T, fnTrap, nClock = P.tTrail, P.IsTrapped, st.nClock
+  local nAsked, bTrap = 0, true
+  P.IsTrapped = function(v) nAsked = nAsked + 1 return bTrap and v:GetX() > 9.0 end
+  local Reset = function() T.tAt, T.vAnchor = {}, nil st.nClock = 100 end
+  local WalkIn = function()
+    Reset()
+    for i = 0, 40 do st.nClock = st.nClock + 0.05 P.StepTrail(vec(i * 0.25, 11, 0), vec((i + 1) * 0.25, 11, 0)) end
+  end
+  local Push = function(nSec)
+    local v = vec(10.25, 11, 0)
+    for _ = 1, math.floor(nSec / 0.05) do st.nClock = st.nClock + 0.05 v = P.StepTrail(v, v) if v:GetX() < 10 then return v end end
+    return v
+  end
+  WalkIn()
+  assert(nAsked == 0, "walking on must not run the costly check")
+  assert(Push(1.0):GetX() == 10.25, "nobody is moved before 1.5 s")
+  local v = Push(1.0)
+  assert(v:GetX() <= 9.0 and v:GetX() >= 7.0, "a trapped player goes back to a free spot on the track, got x=" .. v:GetX())
+  bTrap = false
+  WalkIn()
+  nAsked = 0
+  assert(Push(5.0):GetX() == 10.25, "leaning on a wall must not move the player")
+  assert(nAsked >= 2 and nAsked <= 4, "the check runs every 1.5 s at most, ran " .. nAsked)
+  bTrap = true
+  Reset()
+  assert(Push(5.0):GetX() == 10.25, "no known spot: stay")
+  WalkIn()
+  P.StepTrail(vec(500, 11, 0), vec(500.1, 11, 0))
+  assert(#T.tAt == 1, "a teleport forgets the old track")
+  P.IsTrapped = fnTrap
+  T.tAt, T.vAnchor, st.nClock = {}, nil, nClock
+end
+
 -- AVA-15: walking on the spot for 1.5 s logs once what holds the player
 do
   local n0 = #log

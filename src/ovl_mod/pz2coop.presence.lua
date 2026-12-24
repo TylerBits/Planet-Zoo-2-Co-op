@@ -3151,6 +3151,114 @@ Presence.NoteWalkProgress = function(_nX, _nFeetY, _nZ, _nPart)
   end
 end
 
+-- AVA-15: a walker can step down into a hole or a gap between rocks whose every side is too steep to climb (4 of 1050
+-- simulated walks, plan walk_stuck_career). The last metres walked are remembered; a player who pushes for 1.5 s
+-- without getting anywhere and has no way out in any direction is put back on them.
+Presence.tTrail = {tAt = {}, nKeep = 16, nSpacing = 0.5, nBack = 1.0, nHold = 1.5, nReach = 0.4, bOff = false,
+  vAnchor = nil, nAnchorAt = 0, nLastAt = 0}
+
+-- One step of _nStep m along (_nDx, _nDz) from eye position _v: vanilla AdvanceWalkingWASD (walkingcamera.lua:255-289).
+Presence.WalkStep = function(_v, _nDx, _nDz, _nStep)
+  local tWorld = WorldAPIs()
+  local CameraUtils = require("Components.Cameras.CameraUtils")
+  local WalkingCamera = require("Components.Cameras.WalkingCamera")
+  local nTerrain, nEye, nLow = tWorld.CameraModeManager:GetVoxelTerrainID(), WalkingHeight(), 0.9
+  local vDown, nR = Vector3:new(0, -1, 0), CameraUtils.tweakableRadius:GetValue()
+  local vT = CameraUtils.FocusRaycast(tWorld, nTerrain, _v, vDown, true, true, true)
+  if vT == nil then
+    return _v
+  end
+  local x, z = vT:GetX() + _nDx * _nStep, vT:GetZ() + _nDz * _nStep
+  local vG = CameraUtils.FocusRaycast(tWorld, nTerrain, Vector3:new(x, vT:GetY() + nEye, z), vDown, true, true, true)
+  if vG == nil or math.abs(vG:GetY() - vT:GetY()) >= 2.4 then
+    return _v
+  end
+  local vEnd = Vector3:new(vG:GetX(), vG:GetY() + nLow, vG:GetZ())
+  local nTest = tWorld.voxelterrain:SphereTest(nTerrain, vEnd, nR)
+  if nTest == nil or nTest < 1 then
+    return _v
+  end
+  local nUp = tWorld.voxelterrain:SphereSweep(nTerrain, vEnd, Vector3:new(0, 1, 0), nEye - nLow, nR) or (nEye - nLow)
+  return WalkingCamera.SweepAndSlide(api.entity.FindEntityByName("MainPhysicsWorld"), _v,
+    Vector3:new(vG:GetX(), vG:GetY() + nLow + nUp, vG:GetZ()), WalkingCamera.GetCollisionFlags(true), nR, 4)
+end
+
+-- True when no direction leads nReach m away from eye position _v. Second result: the furthest any of them got.
+Presence.IsTrapped = function(_v)
+  local T, nBest = Presence.tTrail, 0
+  local bOff = T.bOff
+  T.bOff = true
+  local bOk, bTrapped = pcall(function()
+    for k = 0, 15 do
+      -- Opposite directions first: next to a plain wall the first or second one is free.
+      local a = (k % 2 * 8 + math.floor(k / 2)) * math.pi / 8
+      local v = _v
+      for _ = 1, 12 do
+        v = Presence.WalkStep(v, math.sin(a), math.cos(a), 0.05)
+        nBest = math.max(nBest, math.sqrt((v:GetX() - _v:GetX()) ^ 2 + (v:GetZ() - _v:GetZ()) ^ 2))
+        if nBest >= T.nReach then
+          return false
+        end
+      end
+    end
+    return true
+  end)
+  T.bOff = bOff
+  return bOk and bTrapped == true, nBest
+end
+
+-- The newest remembered spot at least nBack m from _v that has a way out itself, or nil.
+Presence.StepBackSpot = function(_v)
+  local T = Presence.tTrail
+  for i = #T.tAt, 1, -1 do
+    local p = T.tAt[i]
+    if (p:GetX() - _v:GetX()) ^ 2 + (p:GetZ() - _v:GetZ()) ^ 2 >= T.nBack ^ 2 and not Presence.IsTrapped(p) then
+      for j = #T.tAt, i + 1, -1 do
+        T.tAt[j] = nil
+      end
+      return p
+    end
+  end
+  return nil
+end
+
+-- After every walking move _vFrom -> _vTo: remembers it, and returns where the player really goes.
+Presence.StepTrail = function(_vFrom, _vTo)
+  local T, nNow = Presence.tTrail, s.nClock or 0
+  if T.bOff or s.tSeatOverride ~= nil or Presence.GetJumpOffset() > 0 then
+    T.vAnchor = nil
+    return _vTo
+  end
+  local Off = function(a, b)
+    return math.sqrt((a:GetX() - b:GetX()) ^ 2 + (a:GetZ() - b:GetZ()) ^ 2)
+  end
+  local vLast = T.tAt[#T.tAt]
+  if vLast ~= nil and Off(vLast, _vFrom) > 2.0 then
+    T.tAt, vLast = {}, nil -- put somewhere else (drop, seat, vehicle, recall)
+  end
+  if vLast == nil or Off(vLast, _vTo) >= T.nSpacing then
+    T.tAt[#T.tAt + 1] = _vTo
+    if #T.tAt > T.nKeep then
+      table.remove(T.tAt, 1)
+    end
+  end
+  if T.vAnchor == nil or nNow - T.nLastAt > 0.5 or Off(T.vAnchor, _vTo) >= T.nReach then
+    T.vAnchor, T.nAnchorAt = _vTo, nNow
+  end
+  T.nLastAt = nNow
+  if nNow - T.nAnchorAt < T.nHold then
+    return _vTo
+  end
+  T.vAnchor = nil -- asked again after another nHold s at the earliest
+  if not Presence.IsTrapped(_vTo) then
+    return _vTo
+  end
+  local vBack = Presence.StepBackSpot(_vTo)
+  Log(string.format("walk: trapped at eye (%.2f,%.2f,%.2f), %s", _vTo:GetX(), _vTo:GetY(), _vTo:GetZ(), vBack ~= nil and
+    string.format("put back to (%.2f,%.2f,%.2f)", vBack:GetX(), vBack:GetY(), vBack:GetZ()) or "no earlier spot known"))
+  return vBack or _vTo
+end
+
 local InstallCameraWrap = function()
   local bOk, WalkingCamera = pcall(require, "Components.Cameras.WalkingCamera")
   if not bOk or type(WalkingCamera) ~= "table" or rawget(WalkingCamera, "__PZ2CoopOriginalAdvance") ~= nil then
@@ -3396,7 +3504,8 @@ local InstallCameraWrap = function()
       end)
       bSweepDepth = false
       if bOkSweep and vBest ~= nil then
-        return vBest
+        local bTrail, vTrail = pcall(Presence.StepTrail, _vStart, vBest)
+        return bTrail and vTrail or vBest
       end
       return fnOrigSweep(_nPhysWorld, _vStart, _vEnd, _nFlags, _nRadius, _nIters)
     end
@@ -6284,6 +6393,11 @@ end
 Presence.HasFriend = function(_nSlot)
   local p = GetPlayer(_nSlot)
   return p ~= nil and p.tFriend ~= nil
+end
+
+-- Autotest path_rails_career: the feet are _nOff m over the ground, as in a jump (nil = standing).
+Presence.SetTestJump = function(_nOff)
+  s.tJump = _nOff ~= nil and {sPhase = "air", nOff = _nOff} or nil
 end
 
 Presence.GetOwnBody = function()
