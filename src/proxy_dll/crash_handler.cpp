@@ -33,6 +33,10 @@ constexpr std::size_t kRingLineMax = 256;
 constexpr std::size_t kMaxStackFrames = 32;
 constexpr std::size_t kActionCapacity = 10;
 constexpr std::size_t kActionLineMax = 160;
+constexpr std::size_t kTraceCapacity = 200;
+constexpr std::size_t kTraceLineMax = 112;
+constexpr std::size_t kTraceFoldReach = 4;
+constexpr std::string_view kTraceDumpPrefix = "LOG  trace @";
 constexpr std::string_view kLuaLinePrefix = "LOG  lua: ";
 constexpr std::size_t kMaxIssueUrlLen = 1800;
 
@@ -52,6 +56,22 @@ struct ActionSlot {
 // Last player/friend actions, kept apart from g_ring: routine lines push them out of it. Guarded by g_ring.lock.
 struct ActionRing {
     ActionSlot slots[kActionCapacity];
+    std::size_t head = 0; // next write slot
+    std::size_t count = 0;
+};
+
+struct TraceSlot {
+    char text[kTraceLineMax]{};
+    DWORD tick = 0; // GetTickCount, the clock of diag.log
+    unsigned repeats = 0;
+    bool dumped = false;
+};
+
+// Everything the mod created, destroyed, bound, sent and received lately (Lua: Bridge.Trace). Never written while
+// playing: only a crash log or a bug report prints it. Slot 0 is the oldest one after `head`.
+struct TraceRing {
+    std::atomic_flag lock = ATOMIC_FLAG_INIT;
+    TraceSlot slots[kTraceCapacity];
     std::size_t head = 0; // next write slot
     std::size_t count = 0;
 };
@@ -76,6 +96,7 @@ struct CrashContext {
 
 CrashRing g_ring;
 ActionRing g_actions;
+TraceRing g_trace;
 CrashContext g_ctx;
 // Thread that last wrote a Lua line: tells a crash inside our own Lua call apart from one on a game worker thread.
 std::atomic<DWORD> g_luaThreadId{0};
@@ -293,6 +314,28 @@ void writeRecentActionsRaw(const RawWriter& w) {
         const ULONGLONG ageMs = now - slot.tick;
         char buf[64] = {};
         std::snprintf(buf, sizeof(buf), "  -%llu.%llu s  ", ageMs / 1000, ageMs % 1000 / 100);
+        w.str(buf);
+        writeScrubbedRaw(w, slot.text, g_ctx.userName, g_ctx.computerName);
+        if (slot.repeats > 1) {
+            std::snprintf(buf, sizeof(buf), " (x%u)", slot.repeats);
+            w.str(buf);
+        }
+        w.line("");
+    }
+}
+
+// Caller holds g_trace.lock (or is the crash handler, after trying to).
+void writeTraceRaw(const RawWriter& w) {
+    w.line("");
+    w.line("--- Mod History (created, destroyed, bound, sent, received; newest last) ---");
+    const DWORD now = GetTickCount();
+    const std::size_t count = std::min(g_trace.count, kTraceCapacity);
+    const std::size_t start = (g_trace.head + kTraceCapacity - count) % kTraceCapacity;
+    for (std::size_t i = 0; i < count; ++i) {
+        const TraceSlot& slot = g_trace.slots[(start + i) % kTraceCapacity];
+        const DWORD ageMs = now - slot.tick;
+        char buf[64] = {};
+        std::snprintf(buf, sizeof(buf), "  -%lu.%02lu s  ", ageMs / 1000, ageMs % 1000 / 10);
         w.str(buf);
         writeScrubbedRaw(w, slot.text, g_ctx.userName, g_ctx.computerName);
         if (slot.repeats > 1) {
@@ -546,6 +589,12 @@ void writeCrashFileRaw(DWORD code, const void* faultAddr, const CONTEXT* cpu, co
 
     writeLastModLinesRaw(w);
     writeRecentDiagRaw(w);
+    // Last, so nothing above it is lost should this part fail; it is also the longest.
+    const bool traceLocked = acquireSpin(g_trace.lock);
+    writeTraceRaw(w);
+    if (traceLocked) {
+        releaseSpin(g_trace.lock);
+    }
 
     FlushFileBuffers(h);
     CloseHandle(h);
@@ -818,7 +867,80 @@ void installCrashHandler() {
     std::signal(SIGABRT, &abortSignalHandler);
 }
 
+void recordTrace(std::string_view text) {
+    // "~" marks routine work (packets): the same thing again within the last few lines is counted, not listed.
+    const bool routine = text.starts_with('~');
+    if (routine) {
+        text.remove_prefix(1);
+    }
+    text = text.substr(0, kTraceLineMax - 1);
+    if (text.empty() || !acquireSpin(g_trace.lock, 500)) {
+        return;
+    }
+    const auto at = [](std::size_t back) -> TraceSlot& { // 1 = newest
+        return g_trace.slots[(g_trace.head + kTraceCapacity - back) % kTraceCapacity];
+    };
+    unsigned repeats = 1;
+    if (routine) {
+        for (std::size_t back = 1; back <= std::min(kTraceFoldReach, g_trace.count); ++back) {
+            if (at(back).repeats != 0 && sameActionShape(at(back).text, text)) {
+                repeats = at(back).repeats + 1;
+                for (std::size_t i = back; i > 1; --i) {
+                    at(i) = at(i - 1); // the newest line stays last
+                }
+                g_trace.head = (g_trace.head + kTraceCapacity - 1) % kTraceCapacity;
+                --g_trace.count;
+                break;
+            }
+        }
+    }
+    TraceSlot& slot = g_trace.slots[g_trace.head];
+    copyFixed(slot.text, sizeof(slot.text), text);
+    slot.tick = GetTickCount();
+    slot.repeats = repeats;
+    slot.dumped = false;
+    g_trace.head = (g_trace.head + 1) % kTraceCapacity;
+    g_trace.count = std::min(g_trace.count + 1, kTraceCapacity);
+    releaseSpin(g_trace.lock);
+}
+
+std::vector<std::string> takeTraceLines() {
+    std::vector<std::string> out;
+    out.reserve(kTraceCapacity);
+    if (!acquireSpin(g_trace.lock)) {
+        return out;
+    }
+    const std::size_t start = (g_trace.head + kTraceCapacity - g_trace.count) % kTraceCapacity;
+    for (std::size_t i = 0; i < g_trace.count; ++i) {
+        TraceSlot& slot = g_trace.slots[(start + i) % kTraceCapacity];
+        if (!slot.dumped) {
+            slot.dumped = true;
+            out.push_back("trace @" + std::to_string(slot.tick) + " " + slot.text +
+                          (slot.repeats > 1 ? " (x" + std::to_string(slot.repeats) + ")" : std::string()));
+        }
+    }
+    releaseSpin(g_trace.lock);
+    return out;
+}
+
+std::string sessionClockLine() {
+    SYSTEMTIME ut{};
+    GetSystemTime(&ut);
+    char room[sizeof(g_ctx.roomHash)] = "";
+    if (acquireSpin(g_ctx.lock)) {
+        std::memcpy(room, g_ctx.roomHash, sizeof(room));
+        releaseSpin(g_ctx.lock);
+    }
+    char buf[96] = {};
+    std::snprintf(buf, sizeof(buf), "clock: room=%s utc=%04u-%02u-%02uT%02u:%02u:%02u.%03uZ", room[0] ? room : "-", ut.wYear,
+                  ut.wMonth, ut.wDay, ut.wHour, ut.wMinute, ut.wSecond, ut.wMilliseconds);
+    return buf;
+}
+
 void recordDiagLineForCrash(std::string_view line) {
+    if (line.starts_with(kTraceDumpPrefix)) {
+        return; // the history of a bug report: a crash log prints it itself
+    }
     if (line.rfind("LOG  lua:", 0) == 0) {
         g_luaThreadId.store(GetCurrentThreadId(), std::memory_order_relaxed);
         // Probe lines come in floods and push the real evidence out of the 120-line ring: keep one in ten.
@@ -956,6 +1078,10 @@ bool writeLuaStallReport(double stalledSeconds) {
         writeRecentActionsRaw(w);
         writeRecentDiagRaw(w);
         releaseSpin(g_ring.lock);
+    }
+    if (acquireSpin(g_trace.lock)) {
+        writeTraceRaw(w);
+        releaseSpin(g_trace.lock);
     }
     w.line("");
     w.line("--- Thread Stacks (module+RVA) ---");

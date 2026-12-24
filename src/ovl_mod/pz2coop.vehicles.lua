@@ -187,6 +187,13 @@ local WorldAPIs = function()
   return api.world and api.world.GetWorldAPIs and api.world.GetWorldAPIs() or nil
 end
 
+-- Mod history for crash logs and bug reports (Bridge.Trace).
+local Trace = function(...)
+  if Bridge ~= nil and Bridge.Trace ~= nil then
+    Bridge.Trace(string.format(...))
+  end
+end
+
 local IsFinite = function(_n)
   return type(_n) == "number" and _n == _n and _n > -1e7 and _n < 1e7
 end
@@ -2413,6 +2420,7 @@ DestroyFriendDriver = function(_tV, _sReason)
     if tFD ~= nil then
       s.tFriendDriver = nil
       if tFD.nHolder ~= nil then
+        Trace("friend driver rig destroy ent=%s", tostring(tFD.nHolder))
         pcall(api.entity.DestroyEntity, tFD.nHolder)
       end
       if sReason ~= nil then
@@ -2430,6 +2438,7 @@ DestroyFriendDriver = function(_tV, _sReason)
     s.tFriendDriver = nil
   end
   if tFD.nHolder ~= nil then
+    Trace("friend driver rig destroy ent=%s car=%s", tostring(tFD.nHolder), tostring(_tV.nVehicle))
     pcall(api.entity.DestroyEntity, tFD.nHolder)
   end
   if _sReason ~= nil then

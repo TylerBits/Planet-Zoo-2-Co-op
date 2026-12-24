@@ -551,10 +551,18 @@ local ShownOf = function(_tWorld, _m)
   return BodyOf(_tWorld, c_nStaff, nVis)
 end
 
+-- Mod history for crash logs and bug reports (Bridge.Trace).
+local Trace = function(...)
+  if Bridge ~= nil and Bridge.Trace ~= nil then
+    Bridge.Trace(string.format(...))
+  end
+end
+
 local Unbind = function(_m)
   if _m.nEnt == nil then
     return
   end
+  Trace("mob h=%s unbind ent=%s vis=%s", tostring(_m.h), tostring(_m.nEnt), tostring(_m.nVis))
   if s.tBound[_m.nEnt] == _m.h then
     s.tBound[_m.nEnt] = nil
   end
@@ -639,6 +647,7 @@ local Bind = function(_tRow, _tLocal)
   end
   m.nKind, m.sSpecies, m.nEnt = _tRow[2], _tRow[4], _tLocal.nEnt
   m.nSteer = (h % 7) * 0.1
+  Trace("mob h=%s bind %s ent=%s", tostring(h), tostring(_tRow[4]), tostring(_tLocal.nEnt))
   s.tBound[_tLocal.nEnt] = h
   _tLocal.bUsed = true
   s.tMissing[h] = nil
@@ -719,7 +728,7 @@ local ApplyRoster = function(_tRows)
     else
       local t = s.tMissing[tRow[1]]
       if t == nil then
-        t = {nSince = s.nClock, nCreates = 0, nNext = 0}
+        t = {nSince = s.nClock, nCreates = 0, nNext = 0, sSpecies = tRow[4]}
         s.tMissing[tRow[1]] = t
       end
       if s.nClock - t.nSince >= c_nMissingAfter and t.nCreates < c_nMaxCreates and s.nClock >= t.nNext then
@@ -991,6 +1000,7 @@ local StepStaff = function(_tWorld, _m)
   end
   local transform = _tWorld.transform
   if _m.nVis ~= nVis then
+    Trace("mob h=%s staff ent=%s body %s -> %s", tostring(_m.h), tostring(_m.nEnt), tostring(_m.nVis), tostring(nVis))
     _m.nVis, _m.trLocal = nVis, transform:GetTransform(nVis) -- put back on release
   end
   local t = _m.tCur
@@ -1179,6 +1189,33 @@ end
 
 MobSync.GetSim = function(_h)
   return s.tMobs[_h] and s.tMobs[_h].tSim or nil
+end
+
+-- Guest: what the host has and this zoo does not: {{sSpecies, nSeconds, nCreates}, ...}.
+MobSync.GetMissing = function()
+  local t = {}
+  for _, m in pairs(s.tMissing) do
+    t[#t + 1] = {sSpecies = m.sSpecies or "?", nSeconds = s.nClock - m.nSince, nCreates = m.nCreates}
+  end
+  return t
+end
+
+-- Animals of this zoo per species: those the sync knows and all of them (ANI-06: which list do fish belong to?).
+MobSync.CountSpecies = function()
+  local tWorld, tSynced, tAll = World(), {}, {}
+  local Count = function(_tList, _tOut)
+    for _, nEnt in ipairs(_tList) do
+      local sSp = AnimalSpecies(tWorld, nEnt) or "?"
+      _tOut[sSp] = (_tOut[sSp] or 0) + 1
+    end
+  end
+  Count(ListAnimals(tWorld), tSynced)
+  local bOk, tList = pcall(function()
+    local dh = tWorld.animalsDataHelpers
+    return dh:GetAllAnimalEntities(dh.AnimalListType_All)
+  end)
+  Count(bOk and type(tList) == "table" and tList or {}, tAll)
+  return tSynced, tAll
 end
 
 MobSync.GetStats = function()

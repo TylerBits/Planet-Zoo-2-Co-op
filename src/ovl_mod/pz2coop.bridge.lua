@@ -245,6 +245,29 @@ Bridge.Log = function(_sMessage)
   Bridge.SendCommand("diag", {msg = (string.gsub(tostring(_sMessage), "[\"\\]", "'"))})
 end
 
+-- Mod history: the last 200 things created, destroyed, bound, sent and received. Kept in version.dll's memory and
+-- printed only by a crash log or a bug report, so it costs no log space. A leading "~" folds repeats of routine work.
+Bridge.Trace = function(_sMessage)
+  Bridge.SendCommand("trace", {msg = (string.gsub(tostring(_sMessage), "[\"\\]", "'"))})
+end
+
+-- Sent every few seconds whatever happens: they would push the real events out of the history.
+local c_tRoutineOps = {vspd = true, hostflags = true, hostsky = true, rep = true}
+
+-- Packet type, kind, operation and count only: never names or text a player wrote.
+local TracePacket = function(_sWay, _nType, _tData, _nSender)
+  local d = type(_tData) == "table" and _tData or nil
+  if d == nil or not (_nType >= 0x20 and _nType <= 0x23 or _nType == 0x12 and type(d.op) == "string" and not c_tRoutineOps[d.op]) then
+    return
+  end
+  local Word = function(_v)
+    return type(_v) == "string" and string.match(_v, "^[%w_]+$") ~= nil and #_v <= 24 and _v or "-"
+  end
+  Bridge.Trace(string.format("~%s 0x%02X%s k=%s op=%s q=%s", _sWay, _nType,
+    _nSender ~= nil and " from=" .. tostring(_nSender) or "", Word(d.k), Word(d.op),
+    math.type(d.q) == "integer" and tostring(d.q) or "-"))
+end
+
 -- Edits that change the zoo itself. Periodic host state (poses, rosters) is always replaced by a newer one.
 local IsZooEdit = function(_nType, _tData)
   return _nType >= 0x20 and _nType ~= 0x31 and
@@ -405,6 +428,9 @@ end
 
 -- Hands a message to the park's manager and counts the edits of others.
 local Dispatch = function(_tMsg)
+  if _tMsg.sKind == "packet" then
+    TracePacket("rx", _tMsg.nType, _tMsg.tData, _tMsg.nSender or 0)
+  end
   s.fnHandler(_tMsg)
   local d = _tMsg.tData
   if _tMsg.sKind ~= "packet" or s.bLoopback or not IsCounted(_tMsg.nType) or type(d) ~= "table" or
@@ -452,6 +478,7 @@ Bridge.SendPacket = function(_nType, _sFile, _tData)
     s.nOwnQ = (s.nOwnQ or 0) + 1
     _tData.q = s.nOwnQ
   end
+  TracePacket("tx", _nType, _tData)
   Queue(string.format("%d %s %s", _nType, _sFile or "-", Encode(_tData)))
   if bCounted and s.sRole == "host" and s.fnOnEdit ~= nil then
     s.fnOnEdit(0, _nType, _tData)

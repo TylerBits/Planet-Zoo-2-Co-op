@@ -25,6 +25,7 @@ local WaterSync = require("PZ2Coop.WaterSync")
 local TerrainSync = require("PZ2Coop.TerrainSync")
 local ConflictSync = require("PZ2Coop.ConflictSync")
 local DriftSync = require("PZ2Coop.DriftSync")
+local SelfCheck = require("PZ2Coop.SelfCheck")
 local StaffSync = require("PZ2Coop.StaffSync")
 local AnimalSync = require("PZ2Coop.AnimalSync")
 local MobSync = require("PZ2Coop.MobSync")
@@ -207,6 +208,9 @@ end
 
 PZ2CoopManager.Init = function(self, _tProperties, _tEnvironment)
   Bridge.Log("park manager Init")
+  if Bridge.Trace ~= nil then
+    Bridge.Trace("zoo loading")
+  end
   Bridge.SendCommand("zoo_loading", {on = "0"})
   self.tEnvironment = _tEnvironment -- the park's environment; api.game.GetEnvironment() is the game-level one
   self.tLoggedErrors = {}
@@ -257,6 +261,7 @@ PZ2CoopManager.Shutdown = function(self)
   ConflictSync.SetReportListener(nil)
   ConflictSync.Reset()
   DriftSync.Reset()
+  SelfCheck.Reset()
   self.nAutoBaselineTimer = nil
   self.nReturnToMenuTimer = nil
   for nType, fnReceiver in pairs(self.tReceivers) do
@@ -284,6 +289,9 @@ PZ2CoopManager.Shutdown = function(self)
   Bridge.SetSyncedPark(false)
   -- The next zoo loads now, which can stop Lua for minutes (freeze watchdog, mem_bridge.hpp).
   Bridge.SendCommand("zoo_loading", {on = "1"})
+  if Bridge.Trace ~= nil then
+    Bridge.Trace("zoo closed")
+  end
   Bridge.Log("park manager shut down")
 end
 
@@ -662,6 +670,7 @@ PZ2CoopManager._Advance = function(self)
   Presence.Update(nDt, Bridge.GetRole() ~= "none")
   Actions.Update(nDt, Bridge.GetRole() ~= "none")
   Vehicles.Update(nDt, Bridge.GetRole() ~= "none")
+  SelfCheck.Update(nDt)
   if self.nGuestSpawnDelay ~= nil then
     if Bridge.IsStrictGuest == nil or not Bridge.IsStrictGuest() then
       self.nGuestSpawnDelay = nil

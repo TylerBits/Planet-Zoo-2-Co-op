@@ -77,6 +77,8 @@ PLAN_RULES = {
     "src/ovl_mod/pz2coop.careersync.lua": ["animal_career"],
     "src/ovl_mod/pz2coop.researchsync.lua": ["animal_career"],
     "src/ovl_mod/pz2coop.driftsync.lua": ["guest_resync"],
+    # Reads friend avatars, cars and mirrored mobs; vehicle_coop has a friend, cars and seats.
+    "src/ovl_mod/pz2coop.selfcheck.lua": ["vehicle_coop"],
     "src/ovl_mod/pz2coop.opensync.lua": ["mirror_place", "coop_ui"],
     "src/ovl_mod/pz2coop.parksync.lua": ["fake_friend"],
     "src/ovl_mod/pz2coop.educationsync.lua": ["education_career"],

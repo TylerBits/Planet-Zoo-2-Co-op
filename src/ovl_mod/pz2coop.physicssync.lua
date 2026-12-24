@@ -480,6 +480,13 @@ local PoseQ = function(_t)
   return Quaternion.FromFU(Vector3:new(_t[4], _t[5], _t[6]), Vector3:new(_t[7], _t[8], _t[9]))
 end
 
+-- Mod history for crash logs and bug reports (Bridge.Trace).
+local Trace = function(...)
+  if Bridge ~= nil and Bridge.Trace ~= nil then
+    Bridge.Trace(string.format(...))
+  end
+end
+
 -- Case B (live 2026-12-04): SetTransform moves only the rendered pose; a peer's own Havok body stays where it last
 -- rolled. After a host hit the guest therefore kept a second, solid ball at the old spot (the duplicate), and after a
 -- guest kick the host kept its body where it was. A fresh instance of the same prefab replaces the local body at the
@@ -510,6 +517,7 @@ local StartReseat = function(_nHandle, _m, _tPose, _nDist)
     TransformQ.FromOrPos(q, Vector3:new(_tPose[1], _tPose[2] + 0.02, _tPose[3])))
   if bNew and nNew ~= nil then
     _m.tReseat = {nEnt = nNew, oToken = oToken}
+    Trace("toy h=%s new body ent=%s for ent=%s", tostring(_nHandle), tostring(nNew), tostring(_m.nEnt))
     s.tReseating[nNew] = true -- neither discovered as a new toy nor bound while it loads
     Log(string.format("re-seat h=%s %s -> %s (%s, off %.2f m, n=%d)", tostring(_nHandle), tostring(_m.nEnt), tostring(nNew),
       tostring(_m.sRawPrefab), _nDist or -1, (_m.nReseats or 0) + 1))
@@ -618,6 +626,7 @@ local FinishReseat = function(_nHandle, _m, _tMap, _tWorld)
     return false
   elseif sAct == "abort" then
     -- The old body stays authoritative where the walker holds it; the normal re-seat path retries after the gap.
+    Trace("toy h=%s destroy new body ent=%s", tostring(_nHandle), tostring(tR.nEnt))
     pcall(api.entity.DestroyEntity, tR.nEnt)
     s.tReseating[tR.nEnt] = nil
     _m.tReseat = nil
@@ -629,6 +638,7 @@ local FinishReseat = function(_nHandle, _m, _tMap, _tWorld)
   -- Logged before the destroy so a crash report's last line names the body being destroyed.
   Log(string.format("re-seat h=%s destroy %s (age %.1f s)", tostring(_nHandle), tostring(_m.nEnt),
     s.nClock - (_m.nSeatedAt or 0)))
+  Trace("toy h=%s destroy old body ent=%s", tostring(_nHandle), tostring(_m.nEnt))
   pcall(api.entity.DestroyEntity, _m.nEnt)
   Log(string.format("re-seat h=%s done %s -> %s", tostring(_nHandle), tostring(_m.nEnt), tostring(_m.tReseat.nEnt)))
   _tMap[_m.nEnt] = nil
@@ -1020,9 +1030,11 @@ local ApplyRoster = function(_tRows)
     if not tSeenHandles[nHandle] then
       -- Bodies we instantiated (re-seats) belong to no spawner, so nothing else would remove them.
       if m.tReseat ~= nil then
+        Trace("toy destroy loading body ent=%s", tostring(m.tReseat.nEnt))
         pcall(api.entity.DestroyEntity, m.tReseat.nEnt)
       end
       if m.bReseated and m.nEnt ~= nil then
+        Trace("toy h=%s gone on host, destroy ent=%s", tostring(nHandle), tostring(m.nEnt))
         pcall(api.entity.DestroyEntity, m.nEnt)
       end
       if m.nEnt ~= nil then
@@ -1320,6 +1332,7 @@ PhysicsSync.ResetSnapshot = function()
   for _, tObjs in ipairs({s.tClientObjs, s.tHostObjs}) do
     for _, m in pairs(tObjs) do
       if m.tReseat ~= nil then
+        Trace("toy destroy loading body ent=%s", tostring(m.tReseat.nEnt))
         pcall(api.entity.DestroyEntity, m.tReseat.nEnt)
       end
     end

@@ -1127,6 +1127,14 @@ Plan.Register = function(ctx)
     local vc = s.vc
     if not vc.bCleaned then
       vc.bCleaned = true
+      -- What a player's bug report would carry, taken with a friend, avatars and cars in the zoo. Its text is in diag.log
+      -- ("snap:", "trace @"); a part the running game refuses counts as failed.
+      local SelfCheck = require("PZ2Coop.SelfCheck")
+      local nParts, nFailed = SelfCheck.Snapshot("autotest")
+      Record("report_snapshot", nParts >= 7 and nFailed == 0, string.format("parts=%d (want 7+) failed=%d (want 0)", nParts, nFailed))
+      -- The plan itself warps cars and seats, but nothing it does may stay wrong long enough to be reported.
+      Record("selfcheck_quiet", SelfCheck.CountLogged() == 0,
+        string.format("self-check findings in a healthy zoo=%d (want 0; see check: in diag.log)", SelfCheck.CountLogged()))
       SetFriendSeat(nil)
       pcall(require("Editors.Shared.BaseUIMode").SetNewMode, "Select")
       return

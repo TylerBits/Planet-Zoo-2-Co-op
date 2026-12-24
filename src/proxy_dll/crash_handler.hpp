@@ -44,6 +44,12 @@ void rearmUnhandledExceptionFilter();
 
 // Lock-free-friendly diag ring buffer update (called by diag.cpp on every line).
 void recordDiagLineForCrash(std::string_view line);
+// One line of mod history (Lua: Bridge.Trace), kept in memory only. A leading "~" folds repeats.
+void recordTrace(std::string_view text);
+// The history not taken yet, as "trace @<GetTickCount> <text>" lines for diag.log (a bug report is being sent).
+std::vector<std::string> takeTraceLines();
+// "clock: room=<hash> utc=<ms>": ties this PC's diag.log ticks to the shared clock and room.
+std::string sessionClockLine();
 
 // Runtime context setters (fixed-size static buffers, safe to read inside an exception handler).
 void setCrashContextLogDir(const std::filesystem::path& dir);

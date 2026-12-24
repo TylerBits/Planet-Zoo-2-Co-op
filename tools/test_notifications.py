@@ -49,6 +49,7 @@ local stubs = {
   ["PZ2Coop.TerrainSync"] = noopSync,
   ["PZ2Coop.ConflictSync"] = noopSync,
   ["PZ2Coop.DriftSync"] = noopSync,
+  ["PZ2Coop.SelfCheck"] = noopSync,
   ["PZ2Coop.StaffSync"] = noopSync,
   ["PZ2Coop.AnimalSync"] = noopSync,
   ["PZ2Coop.MobSync"] = noopSync,

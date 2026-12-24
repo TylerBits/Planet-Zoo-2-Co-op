@@ -333,6 +333,17 @@ assert(#sentOps == 1 and sentOps[1] == "host_left_world" and state.bGuestWorld =
   "NET-06: DarwinEnvironment Shutdown -> StartScreen Activate must send host_left_world")
 Bridge.SendPacket = origSendPacket
 
+-- Mod history: packets by kind only (no text a player wrote), routine broadcasts left out.
+local origTrace, tTrace = Bridge.Trace, {}
+Bridge.Trace = function(t) table.insert(tTrace, t) end
+for _, t in ipairs({{0x20, {k = "part", op = "add", q = 7, name = "My Secret Zoo"}}, {0x21, {k = "sign", op = "My Secret Zoo"}},
+    {0x12, {k = "session", op = "hostflags"}}, {0x12, {k = "vehicle", op = "seat"}}, {0x10, {x = 1}}}) do
+  pcall(Bridge.Dispatch, {sKind = "packet", nType = t[1], nSender = 2, tData = t[2]})
+end
+Bridge.Trace = origTrace
+assert(table.concat(tTrace, "|") == "~rx 0x20 from=2 k=part op=add q=7|~rx 0x21 from=2 k=sign op=- q=-|" ..
+  "~rx 0x12 from=2 k=vehicle op=seat q=-", "history packet lines: " .. table.concat(tTrace, "|"))
+
 return "ok: " .. N .. " lines (" .. #text .. " bytes) through a 65536 byte ring"
 """
 

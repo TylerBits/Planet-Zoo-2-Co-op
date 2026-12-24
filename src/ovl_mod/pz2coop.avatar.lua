@@ -1190,6 +1190,9 @@ Avatar.CreateAnimated = function(_tAvatar, _nParentID, _sRole, _sInitialClipSuff
     local bRootOk, nAvatarID = pcall(api.entity.InstantiatePrefab, tRootPrefab, "Avatar", token,
       TransformQ.FromOrPos(Quaternion.Identity, Vector3:new(0, -1000, 0)), _nParentID, true, nil)
     if bRootOk and nAvatarID ~= nil then
+      if Bridge.Trace ~= nil then
+        Bridge.Trace(string.format("avatar %s building ent=%s parent=%s", tostring(_sRole), tostring(nAvatarID), tostring(_nParentID)))
+      end
       local tWorld = WorldAPIs()
       pcall(tWorld.model.SetHidden, tWorld.model, nAvatarID, true)
       local nFrames = 0
@@ -1292,6 +1295,10 @@ Avatar.CreateAnimated = function(_tAvatar, _nParentID, _sRole, _sInitialClipSuff
         end
         Log(string.format("%s animated avatar ready (id=%s, headRig=%s, group=%s, parts=%d, headParts=%d, clip=%s, base=%s)",
           tostring(_sRole), tostring(nAvatarID), tostring(nHeadRigID), sPrefix, nPartsSpawned, #tHeadParts, sDefaultAnim, tostring(sPrefab)))
+        if Bridge.Trace ~= nil then
+          Bridge.Trace(string.format("avatar %s ready ent=%s head=%s parts=%d", tostring(_sRole), tostring(nAvatarID),
+            tostring(nHeadRigID), nPartsSpawned))
+        end
         return nAvatarID, true, {nHeadRig = nHeadRigID, tHeadParts = tHeadParts, nNeckAttach = nNeckAttach}
       else
         Log(_sRole .. " animated avatar spawned 0 parts; falling back to StartScreenAvatar")

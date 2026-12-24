@@ -5,6 +5,7 @@ SHORT = [
     ('Main-menu update popup (Nexus)', 'Live Solo', 'b', 'Fetches GitHub latest.json live solo; popup layout needs user check'),
     ('Franchise lockout, Guest SaveGuard & Join/Leave HUD toasts', 'Live 2-PC', 'w', 'Verified in 2-PC'),
     ('Release hardening', 'Live 2-PC', 'w', 'LOG-03 freeze watchdog (LuaStall crash log with all thread stacks after 60 s without a Lua heartbeat) offline selftest only; LOG-01 & Report Bug UI verified 2-PC'),
+    ('Report logs: mod history (LOG-05), self-checks (LOG-06), state snapshot (LOG-07),...', 'Live Solo', 'b', 'Unreleased. History: last 200 created / destroyed / bound / sent / received items, in memory only, printed by crash and freeze logs and when the bug reporter opens...'),
     ('Steam P2P & LZ4 compression', 'Live 2-PC', 'w', 'g_steamMutex wraps callbacks; monitor rare steamclient64.dll AV in 2-PC'),
     ('Clean quit without crash reporter', 'Live Solo', 'b', 'Unloads UI overlay & detaches bridge (session_ledger verified)'),
     ('Lobby hosting, room codes (PZ-xxxxxx), UI join', 'Live 2-PC', 'w', 'Room-code, Join Friends, and NET-02 invite verified 2-PC; NET-07 pending 2-PC'),

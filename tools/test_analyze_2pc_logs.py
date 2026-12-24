@@ -115,7 +115,21 @@ def main() -> int:
         assert timeline(out) == [] and "physics   HOST" in out and "outposts  GUEST" in out
         assert a.main(["--host", str(hp), "--guest", str(pathlib.Path(td, "missing.log"))]) == 2
 
-    print("PASS analyze_2pc_logs: parse, align, merge, topics, highlights, context, summary")
+    # Newer logs: shared clock lines beat the anchor; packets seen on both sides beat the clocks.
+    clock = "{} LOG  clock: room=ab12 utc=2026-12-25T10:00:{}Z"
+    h = a.parse(clock.format(1000, "00.000") + "\n9000 LOG  trace @3000 tx 0x20 k=part op=add q=1\n"
+                "9000 LOG  trace @4040 rx 0x21 from=1 k=path op=add q=5\n9001 LOG  lua: connected=true", "HOST")
+    g_clock = clock.format(500, "00.700")
+    g = a.parse(g_clock + "\n700 LOG  lua: connected=true", "GUEST")
+    assert a.align(h, g, None, re.compile("connected=true")) == (1200, "room ab12, PC clocks (may be off by a second or so)")
+    g = a.parse(g_clock + "\n8000 LOG  trace @2540 rx 0x20 from=0 k=part op=add q=1\n"
+                "8000 LOG  trace @3500 tx 0x21 k=path op=add q=5", "GUEST")
+    assert a.align(h, g, None, re.compile("connected=true")) == (500, "room ab12, 2 shared packets")
+    assert g[1].at == 3040 and h[1].tick == 3000, "history lines sit at the moment they happened"
+    other = a.parse(g_clock.replace("ab12", "ffff"), "GUEST")
+    assert a.clock_offset(h, other) is None, "different rooms are never aligned"
+
+    print("PASS analyze_2pc_logs: clock, parse, align, merge, topics, highlights, context, summary")
     return 0
 
 

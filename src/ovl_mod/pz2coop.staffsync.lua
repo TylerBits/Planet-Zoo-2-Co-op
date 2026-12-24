@@ -77,6 +77,13 @@ local s = {
   nColourTimer = 0,
 }
 
+-- Mod history for crash logs and bug reports (Bridge.Trace).
+local Trace = function(...)
+  if Bridge ~= nil and Bridge.Trace ~= nil then
+    Bridge.Trace(string.format(...))
+  end
+end
+
 local Log = function(_s)
   if s.nLogs < c_nLogLimit then
     s.nLogs = s.nLogs + 1
@@ -451,6 +458,7 @@ local Job_ApplyHire = function(_tData)
     if nEntityID == nil then
       error("InstantiatePrefab returned nil")
     end
+    Trace("staff spawn %s ent=%s", tostring(sType), tostring(nEntityID))
     s.tRemoteSpawns[nEntityID] = true
     s.tSpawning[nEntityID] = true
     local nStart = s.nClock
@@ -505,6 +513,7 @@ local Job_ApplyHire = function(_tData)
         end
       end
       Bridge.BeginApply()
+      Trace("staff destroy placeholder ent=%s", tostring(nEntityID))
       pcall(api.entity.DestroyEntity, nEntityID)
       Bridge.EndApply()
     end

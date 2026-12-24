@@ -5,8 +5,9 @@
                                    [--offset-ms N] [--anchor REGEX] [--context-s S] [--summary-only]
 
 diag.log lines are "<GetTickCount ms> <TAG> <text>". Each PC counts from its own boot, so the guest's ticks are shifted
-onto the host's clock: by --offset-ms (guest + offset = host) when given, else by the first line matching --anchor on
-each side (default: the bridge's first "connected=true" event, which both sides log within one round trip of each
+onto the host's clock: by --offset-ms (guest + offset = host) when given, else by the "clock: room=<hash> utc=<time>"
+lines of a room both logs share, made exact by packets found in both mod histories ("trace @<ms> tx/rx ..."), else
+(older logs) by the first line matching --anchor on each side (default: the bridge's first "connected=true" event, which both sides log within one round trip of each
 other). Topics:
   physics   [PhysicsSync] claims, lease grant/refuse/granted/released/expire, re-seats, slot ids (PHY-01)
   vehicles  vehicle enter/exit/seat swap/driver rigs/ownership (VEH-01, VEH-03)
@@ -17,12 +18,18 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import datetime
 import pathlib
 import re
+import statistics
 import sys
 
 LINE_RE = re.compile(r"^﻿?(\d+)\s+([A-Z]+)\s+(.*)$")
 DEFAULT_ANCHOR = r"connected=true"
+TRACE_RE = re.compile(r"^trace @(\d+) (.*)$")
+CLOCK_RE = re.compile(r"^clock: room=([0-9A-Fa-f]+) utc=(\S+)Z$")
+PACKET_RE = re.compile(r"^trace @\d+ (tx|rx) (0x\w+)(?: from=\d+)? (k=\S+ op=\S+ q=\d+)")
+PACKET_WINDOW_MS = 30_000  # PC clocks are rarely further apart than this
 
 TOPICS: dict[str, re.Pattern[str]] = {
     "physics": re.compile(r"\[PhysicsSync\]"),
@@ -73,7 +80,9 @@ def parse(text: str, side: str) -> list[Line]:
     for no, raw in enumerate(text.splitlines(), 1):
         m = LINE_RE.match(raw.rstrip("\r"))
         if m:
-            out.append(Line(side, no, int(m.group(1)), m.group(2), m.group(3).strip()))
+            text = m.group(3).strip()
+            past = TRACE_RE.match(text)  # written with a report, happened earlier
+            out.append(Line(side, no, int(past.group(1) if past else m.group(1)), m.group(2), text))
         elif out and raw.strip():
             out[-1].text += " " + raw.strip()
     return out
@@ -87,10 +96,45 @@ def find_anchor(lines: list[Line], anchor: re.Pattern[str]) -> Line | None:
     return next((ln for ln in lines if anchor.search(ln.text)), None)
 
 
+def clocks(lines: list[Line]) -> dict[str, int]:
+    """room -> (UTC ms - own tick), from the last clock line of each room."""
+    out = {}
+    for ln in lines:
+        m = CLOCK_RE.match(ln.text)
+        if m:
+            when = datetime.datetime.fromisoformat(m.group(2)).replace(tzinfo=datetime.timezone.utc)
+            out[m.group(1)] = round(when.timestamp() * 1000) - ln.tick
+    return out
+
+
+def clock_offset(host: list[Line], guest: list[Line]) -> tuple[int, str] | None:
+    h, g = clocks(host), clocks(guest)
+    room = next((r for r in reversed(h) if r in g), None)
+    if room is None:
+        return None
+    rough = g[room] - h[room]
+    # The same packet in both histories: sent here, received there. Both directions together cancel the travel time.
+    seen: dict[tuple, dict[str, int]] = {}
+    for side, lines in (("h", host), ("g", guest)):
+        for ln in lines:
+            m = PACKET_RE.match(ln.text)
+            if m:
+                sender = side if m.group(1) == "tx" else ("g" if side == "h" else "h")
+                seen.setdefault((sender, m.group(2), m.group(3)), {})[side] = ln.tick
+    gaps = {who: [t["h"] - t["g"] for (sender, *_), t in seen.items() if sender == who and len(t) == 2
+                  and abs(t["h"] - t["g"] - rough) <= PACKET_WINDOW_MS] for who in "hg"}
+    mids = [statistics.median(v) for v in gaps.values() if v]
+    if not mids:
+        return rough, f"room {room}, PC clocks (may be off by a second or so)"
+    return round(sum(mids) / len(mids)), f"room {room}, {sum(map(len, gaps.values()))} shared packets"
+
+
 def align(host: list[Line], guest: list[Line], offset_ms: int | None, anchor: re.Pattern[str]) -> tuple[int, str]:
     """Sets .at on every line; returns (guest offset ms, how it was found)."""
     if offset_ms is not None:
         how = f"--offset-ms {offset_ms}"
+    elif (found := clock_offset(host, guest)) is not None:
+        offset_ms, how = found
     else:
         ha, ga = find_anchor(host, anchor), find_anchor(guest, anchor)
         if ha is not None and ga is not None:

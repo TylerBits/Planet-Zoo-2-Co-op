@@ -18,6 +18,7 @@ Single source of truth for feature verification status (auto-published to `docs/
 | Main-menu **update popup** (Nexus) | Live Solo | **90%** | Fetches GitHub `latest.json` live solo; popup layout needs user check |
 | Franchise lockout, Guest SaveGuard & Join/Leave HUD toasts | Live 2-PC | **100%** | Verified in 2-PC |
 | Release hardening (strip dev IPC/WS/hooks, fixed `rx_*` paths, AppID `3219030`, local crash logging) | Live 2-PC | **99%** | `LOG-03` freeze watchdog (`LuaStall` crash log with all thread stacks after 60 s without a Lua heartbeat) offline selftest only; `LOG-01` & Report Bug UI verified 2-PC; `CRASH-01` VEH/SEH pending 2-PC; `LOG-04` last 10 player/friend actions in crash and freeze logs, game file probes no longer logged (offline selftest only, unreleased); safety audit fixes (unreleased): spaced Windows user folders scrubbed whole from reports (`SAF-01`), freeze log keeps `last_lua_error` and writes diag lines before thread stacks (`SAF-09`/`SAF-10`) — selftest + Live Solo `mirror_place`, real freeze not seen; release zip refuses dev-diag DLLs and any `.ovl` not on the pack allowlist (`SAF-02`/`SAF-06`); report worker keeps a filed report `ok` when GitHub fails and breaks `@` pings in public issues (`SAF-03`/`SAF-04`, offline only, not deployed) |
+| Report logs: mod history (`LOG-05`), self-checks (`LOG-06`), state snapshot (`LOG-07`), shared clock (`LOG-08`) | Live Solo | **90%** | Unreleased. History: last 200 created / destroyed / bound / sent / received items, in memory only, printed by crash and freeze logs and when the bug reporter opens (crash file part: offline selftest). `pz2coop.selfcheck.lua` logs `check: FAIL` for run-in-place, gliding, two cars at one outpost, missing animals, a friend's car off its pose; quiet in a healthy zoo (`selfcheck_quiet`), each fault case offline. `clock:` line (hashed room + UTC) needs a room, so 2-PC. No names or Steam IDs. Reader: `tools/triage_report.py N` |
 | Steam P2P (`ISteamNetworkingSockets` / SDR) & LZ4 compression | Live 2-PC | **95%** | `g_steamMutex` wraps callbacks; monitor rare `steamclient64.dll` AV in 2-PC |
 | Clean quit without crash reporter | Live Solo | **95%** | Unloads UI overlay & detaches bridge (`session_ledger` verified) |
 | Lobby hosting, room codes (`PZ-xxxxxx`), UI join | Live 2-PC | **98%** | Room-code, Join Friends, and `NET-02` invite verified 2-PC; `NET-07` pending 2-PC |
@@ -133,6 +134,9 @@ Indented lines are problems or extra jobs still open. Ticks made on the site are
 - [2] Join and leave messages
 - [2s] Reporting a bug from inside the game
 - [1s] Saving a crash report when the game crashes
+- [1s] Bug reports say what the mod did just before the problem
+- [1s] The mod notices and logs some faults by itself
+- [0] Matching both players' logs by time
 - [1s] Closing the game without a crash message
 - [2] Rejoining after the host goes to the main menu
 - [2] Host opening the market, research or map does not kick friends out

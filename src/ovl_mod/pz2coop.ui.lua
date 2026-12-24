@@ -510,6 +510,8 @@ local c_tCommands = {
     local tSession = Bridge.GetSession()
     tSession.tReportInfo = nil
     tSession.tReportResult = nil
+    -- Taken when the reporter opens: the game still looks the way the player wants to report it.
+    pcall(function() require("PZ2Coop.SelfCheck").Snapshot("bug report") end)
     Bridge.SendCommand("report_info")
   end,
   -- Arg: encodeURIComponent'd "category|title|description|shot,shot|crash|logs" (no quotes or

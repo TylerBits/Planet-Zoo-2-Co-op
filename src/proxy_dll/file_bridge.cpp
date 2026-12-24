@@ -1,3 +1,4 @@
+#include "crash_handler.hpp"
 #include "file_bridge.hpp"
 #include "peer_hub.hpp"
 
@@ -412,6 +413,17 @@ void FileBridge::handleLuaLine(std::string_view line, const Deliver& deliver) {
         }
         if (cmd == "diag") { // Lua's only log channel in retail
             diagLog("lua: " + jsonGetString(line, "msg"));
+            return;
+        }
+        if (cmd == "trace") {
+            recordTrace(jsonGetString(line, "msg"));
+            return;
+        }
+        if (cmd == "trace_dump") {
+            for (const std::string& entry : takeTraceLines()) {
+                diagLog(entry);
+            }
+            diagLog(sessionClockLine());
             return;
         }
         if (cmd == "ack") {

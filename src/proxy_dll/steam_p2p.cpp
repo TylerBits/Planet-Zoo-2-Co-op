@@ -885,6 +885,11 @@ public:
         if (ready_ && now >= nextLink_) {
             nextLink_ = now + 10s;
             logLinks();
+            // Every minute in a room: two players' logs can then be laid on one timeline (analyze_2pc_logs.py).
+            if (lobby_ != 0 && now >= nextClock_) {
+                nextClock_ = now + 60s;
+                diagLog(sessionClockLine());
+            }
         }
     }
 
@@ -1895,6 +1900,7 @@ private:
     Clock::time_point nextUnreliableFlush_{};
     Clock::time_point nextTraffic_{};
     Clock::time_point nextLink_{};
+    Clock::time_point nextClock_{};
     Clock::time_point nextRate_{};
     struct RateSlot {
         steam::HSteamNetConnection conn = 0;

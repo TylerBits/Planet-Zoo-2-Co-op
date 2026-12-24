@@ -451,6 +451,12 @@ end
 -- ---- spawned entities ---------------------------------------------------------------------------
 -- Record: {nId, token, sPrefab, nAge, bReady, bFailed}. _prefab is a prefab name or a prefab table.
 -- Optional _nParent parents the spawned entity directly to an existing entity (e.g. a moving vehicle) in local space.
+Presence.Trace = function(...)
+  if Bridge.Trace ~= nil then
+    Bridge.Trace(string.format(...))
+  end
+end
+
 local Spawn = function(_prefab, _sName, _tProps, _transform, _nParent)
   local sPrefab = type(_prefab) == "string" and _prefab or _sName
   local token = api.entity.CreateRequestCompletionToken()
@@ -461,6 +467,7 @@ local Spawn = function(_prefab, _sName, _tProps, _transform, _nParent)
     Log("spawn " .. sPrefab .. " failed: " .. tostring(nId))
     return {sPrefab = sPrefab, bFailed = true}
   end
+  Presence.Trace("spawn %s ent=%s parent=%s", tostring(_sName or sPrefab), tostring(nId), tostring(_nParent))
   return {nId = nId, token = token, sPrefab = sPrefab, nAge = 0, bReady = false, bFailed = false}
 end
 
@@ -488,6 +495,7 @@ end
 
 local Destroy = function(_tRec)
   if _tRec ~= nil and _tRec.nId ~= nil then
+    Presence.Trace("destroy %s ent=%s ready=%s", tostring(_tRec.sPrefab), tostring(_tRec.nId), tostring(_tRec.bReady))
     pcall(api.entity.DestroyEntity, _tRec.nId)
   end
   return nil

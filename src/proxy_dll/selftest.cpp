@@ -1438,6 +1438,23 @@ int main(int argc, char** argv) {
             pz2::setCrashContextLogDir(dir);
             pz2::setCrashContextRoom("109775243986478921");
             pz2::setCrashContextBusy("building friend avatar");
+            pz2::takeTraceLines();
+            for (int i = 1; i <= 230; ++i) {
+                pz2::recordTrace("spawn body " + std::to_string(i) + (i == 230 ? " last" : ""));
+            }
+            pz2::recordTrace("~rx 0x20 from=1 q=7");
+            pz2::recordTrace("~tx 0x20 q=3");
+            pz2::recordTrace("~rx 0x20 from=1 q=8");
+            const std::vector<std::string> trace = pz2::takeTraceLines();
+            check(trace.size() == 200 && trace.back().ends_with(" rx 0x20 from=1 q=8 (x2)") &&
+                      trace[198].ends_with(" tx 0x20 q=3") && trace[197].ends_with(" spawn body 230 last") &&
+                      trace[0].ends_with(" spawn body 33") && trace[0].starts_with("trace @"),
+                  "history: 200 newest kept, spawns never folded, packets folded across each other");
+            check(pz2::takeTraceLines().empty(), "history: a second report does not repeat it");
+            pz2::recordDiagLineForCrash("LOG  trace @123 dumped history line");
+            check(pz2::sessionClockLine().starts_with("clock: room=") && !pz2::sessionClockLine().starts_with("clock: room=-") &&
+                      pz2::sessionClockLine().find(" utc=20") != std::string::npos,
+                  "clock line: hashed room + utc");
             check(pz2::writeSyntheticCrashReport(), "crash writer: synthetic report written");
             std::string name, summary, text;
             if (pz2::findLatestCrashLog(dir, name, summary)) {
@@ -1457,6 +1474,12 @@ int main(int argc, char** argv) {
             check(text.find("signature: game_functions=") != std::string::npos &&
                       text.find("--- Last Mod Lines") != std::string::npos,
                   "crash writer: signature + last mod lines");
+            const std::size_t history = text.find("--- Mod History");
+            check(history != std::string::npos && history > text.find("--- Recent Diagnostic Lines") &&
+                      text.find("spawn body 230 last", history) != std::string::npos &&
+                      text.find("rx 0x20 from=1 q=8 (x2)", history) != std::string::npos &&
+                      text.find("dumped history line") == std::string::npos,
+                  "crash writer: mod history at the end, not doubled");
             const std::size_t stackAt = text.find("--- Stack Trace");
             check(stackAt != std::string::npos && text.find("#00 ", stackAt) != std::string::npos &&
                       text.find("pz2coop_selftest", stackAt) != std::string::npos,

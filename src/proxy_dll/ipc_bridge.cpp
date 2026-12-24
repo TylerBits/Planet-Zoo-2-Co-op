@@ -195,6 +195,10 @@ private:
                     queueReportEvent(reportResultEvent({false, "", "invalid report"}));
                     return;
                 }
+                for (const std::string& line : takeTraceLines()) {
+                    diagLog(line);
+                }
+                diagLog(sessionClockLine());
                 runReportJob([this, r = *req] {
                     const ReportResult result = submitReport(r);
                     {
