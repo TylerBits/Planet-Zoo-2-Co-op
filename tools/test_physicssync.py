@@ -573,6 +573,39 @@ def test_no_reseat_while_animal_uses_toy():
     print("[test_physicssync] no re-seat at an animal PASS")
 
 
+def test_host_never_swaps_body_in_animal_zoo():
+    """CRS-01 (report #30): the host crashed 2.6 s after swapping a ball's body when a guest's kick ended. In a zoo with
+    animals the host keeps its body, draws and sends the toy where the guest left it, and lets go once its own body moves."""
+    h_lua, H = make_vm("host", 0)
+    h_lua.execute("""
+      entities[1001] = {name='_Prefab en_large_ball_Game 1', pid=nil, x=10.0, y=0.5, z=20.0, fx=0, fy=0, fz=1, ux=0, uy=1, uz=0}
+      entities[7000] = {name='Animal', pid=1, x=400.0, y=0.5, z=20.0, fx=0, fy=0, fz=1, ux=0, uy=1, uz=0}
+      api.world.GetWorldAPIs().animalsDataHelpers = {AnimalListType_Habitat = 1, GetAllAnimalEntities = function() return {7000} end}
+    """)
+    handle = H.BuildRoster()[1].a[1][1]
+    H.OnPacket(h_lua.table(nType=0x12, nSender=2, tData=to_lua(h_lua, {"k": "phys_claim", "h": handle, "seq": 1})))
+    H.OnPacket(h_lua.table(nType=0x12, nSender=2, tData=to_lua(h_lua, {"k": "phys_pose", "h": handle,
+        "r": [handle, 1500, 50, 2000, 0, 0, 1000, 0, 1000, 0, 2, 1]})))
+    o = H.GetStateForTest().tHostObjs[handle]
+    assert o.tRemoteRow is not None
+    H.Update(0.6)
+    for _ in range(40):
+        H.Update(0.1)
+    assert o.nOwner == 0 and o.tReseat is None and o.nEnt == 1001, "host swapped a toy body in a zoo that has animals"
+    assert not to_list(h_lua.globals().destroyed), "host destroyed a toy body in a zoo that has animals"
+    assert h_lua.globals().shownAt[1001] is not None, "toy not drawn where the guest left it"
+    H.GetStateForTest().tSent[handle] = None
+    row = H.TakeRows()[1]
+    assert row[2] == 1500 and row[11] == 0, f"host streams its stale body: {to_py(row)}"
+    assert H.BuildRoster()[1].a[1][3] == 1500, "roster lists the stale body"
+    # Somebody pushes the host's own body: the host's simulation counts again.
+    h_lua.execute("entities[1001].x = 10.6")
+    H.Update(0.1)
+    H.GetStateForTest().tSent[handle] = None
+    assert H.TakeRows()[1][2] == 1060, "moved host body is still hidden"
+    print("[test_physicssync] host keeps the body in an animal zoo PASS")
+
+
 def test_refused_claim_glides_back():
     """A claim the host never grants: once the 0.6 s pending window ends, the overlay must glide from the kicked
     pose to the host pose, not snap there in one frame."""
@@ -656,6 +689,7 @@ if __name__ == "__main__":
     test_fresh_reseat_body_not_destroyed_again()
     test_reseat_capped_and_held_after_build()
     test_no_reseat_while_animal_uses_toy()
+    test_host_never_swaps_body_in_animal_zoo()
     test_refused_claim_glides_back()
     test_idle_zero_overhead()
     print("ALL PHYSICSSYNC OFFLINE TESTS PASSED")

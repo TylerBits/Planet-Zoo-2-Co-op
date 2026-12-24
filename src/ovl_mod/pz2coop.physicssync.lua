@@ -644,12 +644,21 @@ local FinishReseat = function(_nHandle, _m, _tMap, _tWorld)
 end
 
 -- A peer's lease ended: the host takes the toy back where that peer left it (its own body never followed).
-local ExpireLease = function(_nHandle, _o)
+-- CRS-01 (report #30): the host crashed 2.6 s after such a body swap. With habitat animals in the zoo (PHY-03) the body
+-- stays, and the toy is drawn and sent where the peer left it ("parked") until the host's own body moves.
+local c_nParkSeenM = 0.05 -- the engine left our drawn pose in place (body asleep)
+local c_nParkMovedM = 0.3
+local ExpireLease = function(_nHandle, _o, _tWorld)
   Log(string.format("lease expire h=%s slot=%s seq=%s", tostring(_nHandle), tostring(_o.nOwner), tostring(_o.nLeaseSeq)))
   if _o.tRemoteRow ~= nil and _o.tReseat == nil then
     local tPose = PhysicsSync.DequantizePose(_o.tRemoteRow)
     if tPose ~= nil then
-      StartReseat(_nHandle, _o, tPose)
+      if ZooHasAnimals(_tWorld) then
+        _o.tParked = {tRow = _o.tRemoteRow, tPose = tPose}
+        _o.tParked.tRow[11] = 0
+      else
+        StartReseat(_nHandle, _o, tPose)
+      end
       s.tSent[_nHandle] = nil
     end
   end
@@ -658,6 +667,32 @@ local ExpireLease = function(_nHandle, _o)
 end
 
 -- ---- host: discovery, roster & pose streaming -------------------------------------------------------------
+
+-- Draws a parked toy, or lets go of it once the host's own body moved.
+local StepParked = function(_nHandle, _o, _tWorld)
+  local tP = _o.tParked
+  local bOk, tr = pcall(_tWorld.transform.CalculateWorldTransform, _tWorld.transform, _o.nEnt)
+  if not bOk or tr == nil then
+    return
+  end
+  local x, y, z = VecXYZ(tr:GetPos())
+  local DistSq = function(_t)
+    return (x - _t[1]) ^ 2 + (y - _t[2]) ^ 2 + (z - _t[3]) ^ 2
+  end
+  if DistSq(tP.tPose) > c_nParkSeenM * c_nParkSeenM then
+    tP.tBody = tP.tBody or {x, y, z}
+    if DistSq(tP.tBody) > c_nParkMovedM * c_nParkMovedM then
+      _o.tParked = nil
+      Log(string.format("h=%s: own body moved, no longer parked", tostring(_nHandle)))
+      return
+    end
+  end
+  local q = PoseQ(tP.tPose)
+  if q ~= nil and TransformQ ~= nil and Vector3 ~= nil then
+    pcall(_tWorld.transform.SetTransform, _tWorld.transform, _o.nEnt,
+      TransformQ.FromOrPos(q, Vector3:new(tP.tPose[1], tP.tPose[2], tP.tPose[3])))
+  end
+end
 
 local RefreshHostObjects = function(_tWorld)
   local tScanned = ScanDynamicEntities(_tWorld)
@@ -711,6 +746,9 @@ PhysicsSync.BuildRoster = function()
     local bOk, tr = pcall(tWorld.transform.CalculateWorldTransform, tWorld.transform, o.nEnt)
     if bOk and tr ~= nil then
       local x, y, z = VecXYZ(tr:GetPos())
+      if o.tParked ~= nil and o.nOwner == 0 then
+        x, y, z = o.tParked.tPose[1], o.tParked.tPose[2], o.tParked.tPose[3]
+      end
       if IsFinite(x) and IsFinite(y) and IsFinite(z) then
         local a = Array()
         a[1] = nHandle
@@ -758,7 +796,7 @@ PhysicsSync.TakeRows = function()
   for nHandle, o in pairs(s.tHostObjs) do
     -- Expire stale non-host leases automatically.
     if o.nOwner ~= 0 and s.nClock >= o.nExpiresAt then
-      ExpireLease(nHandle, o)
+      ExpireLease(nHandle, o, tWorld)
     end
     local bHasTr, bTr = pcall(tWorld.transform.HasTransform, tWorld.transform, o.nEnt)
     if not (bHasTr and bTr == true) then
@@ -806,6 +844,9 @@ PhysicsSync.TakeRows = function()
     local tRow = nil
     if o.nOwner ~= 0 and o.tRemoteRow ~= nil and (s.nClock - o.nRemoteAt) < c_nLeaseDur then
       tRow = o.tRemoteRow
+    elseif o.tParked ~= nil and o.nOwner == 0 then
+      tRow = o.tParked.tRow
+      tRow[12] = o.nLeaseSeq
     else
       tRow = ReadEntityRow(tWorld, o.nHandle, o.nEnt, o.nOwner, o.nLeaseSeq)
     end
@@ -855,7 +896,7 @@ local HostUpdate = function(_nDt, _tWorld)
         FinishReseat(nHandle, o, s.tEntToHandle, _tWorld)
       end
       if o.nOwner ~= 0 and s.nClock >= o.nExpiresAt then
-        ExpireLease(nHandle, o)
+        ExpireLease(nHandle, o, _tWorld)
       end
       if o.nOwner ~= 0 and o.tRemoteRow ~= nil and s.nClock < o.nExpiresAt then
         local tPose = PhysicsSync.DequantizePose(o.tRemoteRow)
@@ -864,6 +905,8 @@ local HostUpdate = function(_nDt, _tWorld)
           pcall(_tWorld.transform.SetTransform, _tWorld.transform, o.nEnt,
             TransformQ.FromOrPos(q, Vector3:new(tPose[1], tPose[2], tPose[3])))
         end
+      elseif o.tParked ~= nil and o.nOwner == 0 then
+        StepParked(nHandle, o, _tWorld)
       end
     end
     if Bridge ~= nil then
