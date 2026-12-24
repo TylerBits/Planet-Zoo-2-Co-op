@@ -1321,6 +1321,44 @@ do
   vehLocalVel = makeVec(0, 0, 0)
 end
 
+-- VEH-11: at a steady speed a friend's car is drawn where it is now, not where it was.
+do
+  local D = Vehicles.TravelDir
+  local tOld = {x = 0, y = 0, z = 0, rxAt = 1.0}
+  local tNew = {x = 0, y = 0, z = 1.0, rxAt = 1.05, spd = 20}
+  tNew.tDir = D(tOld, tNew)
+  assert(tNew.tDir ~= nil and math.abs(tNew.tDir[3] - 1) < 1e-6, "direction from two poses")
+  assert(D(nil, tNew) == nil, "the first pose has no direction")
+  assert(D({x = 0, y = 0, z = -50, rxAt = 1.0}, tNew) == nil, "a teleport is not travel")
+  assert(D({x = 0, y = 0, z = 0, rxAt = 0.1}, tNew) == nil, "an old pose gives no direction")
+  -- 20 m/s, 20 poses a second, 60 frames a second, 100 ms ping: simulated as StepRemoteVehiclePose does it.
+  local Lag = function(_fnTarget)
+    local nDt, z, tP, nMax = 1 / 60, 0, nil, 0
+    for i = 1, 240 do
+      local t = i * nDt
+      local nSent = math.floor((t - 0.05) / 0.05) * 0.05 -- newest pose that has arrived (50 ms on the way)
+      if nSent >= 0 and (tP == nil or nSent > tP.sent) then
+        local p = {x = 0, y = 0, z = 20 * nSent, spd = 20, rxAt = t, sent = nSent}
+        p.tDir = D(tP, p)
+        tP = p
+      end
+      if tP ~= nil then
+        z = z + (_fnTarget(tP, t - tP.rxAt) - z) * (1 - math.exp(-14.0 * nDt))
+        if t > 2 then nMax = math.max(nMax, math.abs(20 * t - z)) end
+      end
+    end
+    return nMax
+  end
+  local nBefore = Lag(function(p) return p.z end)
+  local nAfter = Lag(function(p, a) return select(3, Vehicles.LeadPosition(p, a, 100)) end)
+  assert(nBefore > 2.0 and nAfter < 0.6, string.format("car lag %.2f m, was %.2f m", nAfter, nBefore))
+  -- A lost link or a wild ping must not throw the car ahead; a standing car stays put.
+  local _, _, zMax = Vehicles.LeadPosition({x = 0, y = 0, z = 0, spd = 60, tDir = {0, 0, 1}}, 1.9, 99999)
+  assert(zMax <= 8.0, "lead is capped, got " .. zMax)
+  local _, _, zStill = Vehicles.LeadPosition({x = 0, y = 0, z = 5, spd = 0.1, tDir = {0, 0, 1}}, 0.1, 100)
+  assert(zStill == 5, "a standing car must not creep")
+end
+
 print("ok: 4-seat research vehicle tests passed")
 """
 

@@ -3729,6 +3729,37 @@ local SendDriverPose = function()
   end)
 end
 
+-- VEH-11: a friend's car was drawn where it had been: 1 / c_nPoseSmoothRate s of smoothing (1.4 m at 20 m/s), plus the
+-- age of the last pose, plus the way here. Racing side by side, the friend always looked slower. The car is now aimed
+-- that much further along its own track. nMaxAge / nMaxLink / nMaxDist keep a lost link from sending it far ahead.
+Vehicles.tLead = {nMaxAge = 0.15, nMaxLink = 0.15, nMaxDist = 8.0, nMinSpd = 0.5}
+
+-- Unit direction of travel between two poses of one car, or nil (standing, first pose, teleport, old pose).
+Vehicles.TravelDir = function(_tOld, _tNew)
+  if type(_tOld) ~= "table" or (_tNew.rxAt or 0) - (_tOld.rxAt or 0) > 0.5 then
+    return nil
+  end
+  local dx, dy, dz = _tNew.x - _tOld.x, _tNew.y - _tOld.y, _tNew.z - _tOld.z
+  local nLen = math.sqrt(dx * dx + dy * dy + dz * dz)
+  if nLen < 0.01 then
+    return _tOld.tDir -- two packets in one frame can hold the same place
+  elseif nLen > 10.0 then
+    return nil
+  end
+  return {dx / nLen, dy / nLen, dz / nLen}
+end
+
+-- Where the car of pose _tP is by now, seen through the smoothing. _nAge: s since it arrived, _nPing: round trip in ms.
+Vehicles.LeadPosition = function(_tP, _nAge, _nPing)
+  local L, d, nSpd = Vehicles.tLead, _tP.tDir, math.abs(_tP.spd or 0)
+  if d == nil or nSpd < L.nMinSpd then
+    return _tP.x, _tP.y, _tP.z
+  end
+  local nLink = IsFinite(_nPing) and Clamp(_nPing / 2000, 0, L.nMaxLink) or 0
+  local nAhead = math.min(nSpd * (1 / c_nPoseSmoothRate + Clamp(_nAge, 0, L.nMaxAge) + nLink), L.nMaxDist)
+  return _tP.x + d[1] * nAhead, _tP.y + d[2] * nAhead, _tP.z + d[3] * nAhead
+end
+
 local StepRemoteVehiclePose = function(_nDt, _tV)
   if type(_tV) ~= "table" or _tV.nVehicle == nil then
     return
@@ -3762,9 +3793,11 @@ local StepRemoteVehiclePose = function(_nDt, _tV)
   else
     local nDt = (type(_nDt) == "number" and _nDt > 0) and math.min(_nDt, 0.1) or (1 / 60)
     local k = 1 - math.exp(-c_nPoseSmoothRate * nDt)
-    sp.x = sp.x + (rp.x - sp.x) * k
-    sp.y = sp.y + (rp.y - sp.y) * k
-    sp.z = sp.z + (rp.z - sp.z) * k
+    local tSess = Bridge.GetSession ~= nil and Bridge.GetSession() or nil
+    local nX, nY, nZ = Vehicles.LeadPosition(rp, nAge, type(tSess) == "table" and tSess.nPing or nil)
+    sp.x = sp.x + (nX - sp.x) * k
+    sp.y = sp.y + (nY - sp.y) * k
+    sp.z = sp.z + (nZ - sp.z) * k
     sp.yaw = WrapAngle(sp.yaw + WrapAngle(rp.yaw - sp.yaw) * k)
     sp.pitch = sp.pitch + (rp.pitch - sp.pitch) * k
     sp.roll = sp.roll + (rp.roll - sp.roll) * k
@@ -4227,6 +4260,7 @@ Vehicles.OnPacket = function(_tMsg)
     end
     tV.tParkedPose = nil
     tPose.rxAt = s.nClock or 0
+    tPose.tDir = Vehicles.TravelDir(tV.tRemotePose, tPose)
     tV.tRemotePose = tPose
     SyncActiveVehicleAliases(true)
     return true
