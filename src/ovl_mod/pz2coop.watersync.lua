@@ -6,7 +6,9 @@
 --   apply:   add = TerrainEditMode.AsyncCreateLake recipe (PreviewLakeAddition -> IsPreviewLakeAdditionDone ->
 --            CreateLakeAddOperationFromLakePreview -> undo preview/commit -> ResetPreviewLakeAddition);
 --            remove = gameterrain:FindLakesWithSphereCheck(vPos, r) -> CreateLakeRemoveOperation -> commit.
--- Packet 0x22 (ACTION_PATH_STAMP, JSON): {k = "water", op = "add"|"remove", x, y, z (cm), ...}.
+-- Packet 0x22 (ACTION_PATH_STAMP, JSON): {k = "water", op = "add"|"remove"|"look", x, y, z (cm), ...}.
+--   look:    a standing lake's colour, clarity, particles or surface changed in its info panel ("tropical", ...); applied
+--            with the panel's own CreateLakeModifyOperation (components.ui.lakeinfopopup.lua, _RequestModify).
 -- Plumbing (water treatment pipes and junctions, BLD-04) travels as k = "plumb"; see the plumbing section.
 -- ox (cm, solo loopback only): receiver shifts x by ox.
 local global = _G
@@ -38,6 +40,7 @@ local c_nQuiet = 0.5
 local c_nIgnoreAfterApply = 1.5
 local c_nEchoRadiusCm = 200 -- 2 m: lakes arriving near a just-applied point are echoes
 local c_nEchoWindow = 10.0
+local c_nLookInterval = 1.0
 local c_nRemoveSearchRadiusM = 3.0
 local c_nPreviewTimeout = 10.0 -- seconds to wait for IsPreviewLakeAdditionDone
 local c_nLogLimit = 300
@@ -57,6 +60,8 @@ local s = {
   nLogs = 0,
   fnReceiver = nil,
   tKnown = {}, -- nLakeID -> {x, y, z (cm), tProps = packed properties}
+  tLooks = {}, -- nLakeID -> {sSent, sLast} text forms of its look
+  nLookAt = 0,
   tRecentRemote = {}, -- {x, y, z (cm), nTime}
   tPlumb = {}, -- queued remote plumbing ops {d = packet, nAt}
 }
@@ -133,6 +138,57 @@ local UnpackTable = function(_t)
     end
   end
   return next(tOut) ~= nil and tOut or nil
+end
+
+-- The look of a lake: only the fields the info panel changes, each of its own type.
+local c_tLookFields = {"vAbsorptionColour", "nAbsorption", "vFogColour", "nFogging", "bUseNaturalColour", "vMistColour",
+  "nMist", "nBubbles", "nMotes"}
+local c_nLookMax = 10.0
+local PackLook = function(_tSnap)
+  local t = {}
+  for _, sKey in ipairs(c_tLookFields) do
+    local v = nil
+    if _tSnap.col ~= nil then
+      v = _tSnap.col[sKey]
+    end
+    if v == nil and _tSnap.part ~= nil then
+      v = _tSnap.part[sKey]
+    end
+    t[sKey] = v
+  end
+  return t
+end
+
+-- A received look as the engine takes it; anything of the wrong type or size is left out.
+local UnpackLook = function(_t)
+  local tOut = {}
+  for _, sKey in ipairs(type(_t) == "table" and c_tLookFields or {}) do
+    local v, sType = _t[sKey], string.sub(sKey, 1, 1)
+    if sType == "b" and type(v) == "boolean" then
+      tOut[sKey] = v
+    elseif sType == "n" and IsFinite(v) then
+      tOut[sKey] = math.max(0, math.min(v, c_nLookMax))
+    elseif sType == "v" and type(v) == "table" and IsFinite(v[1]) and IsFinite(v[2]) and IsFinite(v[3]) then
+      tOut[sKey] = Vector3:new(math.max(0, math.min(v[1], c_nLookMax)), math.max(0, math.min(v[2], c_nLookMax)),
+        math.max(0, math.min(v[3], c_nLookMax)))
+    end
+  end
+  return tOut
+end
+
+-- Text form of a look, to 0.001, to see whether it changed.
+local LookSig = function(_tSnap)
+  local tLook, tOut = PackLook(_tSnap), {tostring(_tSnap.surf), tostring(_tSnap.under)}
+  for _, sKey in ipairs(c_tLookFields) do
+    local v = tLook[sKey]
+    if type(v) == "table" then
+      v = string.format("%.3f,%.3f,%.3f", v[1], v[2], v[3])
+    elseif type(v) == "number" then
+      v = string.format("%.3f", v)
+    end
+    table.insert(tOut, tostring(v))
+  end
+  return table.concat(tOut, "|")
 end
 
 -- ---- lake inspection -------------------------------------------------------------------------------------
@@ -526,6 +582,55 @@ local Job_ApplyRemoveLake = function(_tData)
     xCm / 100, yCm / 100, zCm / 100, bCommitted and "applied" or "rejected"))
 end
 
+-- A friend changed the look of a lake that stands here too.
+local Job_ApplyLakeLook = function(_tData)
+  if not BuildSync.IsUndoFree() then
+    BuildSync.RequestRetry()
+    return
+  end
+  local gameterrain = api.world.GetWorldAPIs().gameterrain
+  local xCm = _tData.x + (_tData.ox or 0)
+  local bFound, tLakes = pcall(gameterrain.FindLakesWithSphereCheck, gameterrain,
+    Vector3:new(xCm / 100, _tData.y / 100, _tData.z / 100), c_nRemoveSearchRadiusM)
+  local nLakeID = bFound and type(tLakes) == "table" and tLakes[1] or nil
+  if nLakeID == nil then
+    Log(string.format("remote water look: no lake near (%.1f,%.1f,%.1f)", xCm / 100, _tData.y / 100, _tData.z / 100))
+    BuildSync.Fail("water")
+    return
+  end
+  local tEntries = UnpackLook(_tData.look)
+  if IsSafeIdent(_tData.surf) and IsSafeIdent(_tData.under) then
+    tEntries.sSurfaceMaterialName, tEntries.sUndersideMaterialName = _tData.surf, _tData.under
+  end
+  if next(tEntries) == nil then
+    Log("water look packet without a look dropped")
+    return
+  end
+  BuildSync.Breadcrumb(string.format("apply water look at %.1f,%.1f,%.1f", xCm / 100, _tData.y / 100, _tData.z / 100))
+  local tBefore = LakeSet()
+  local bOp, oChangeList = pcall(gameterrain.CreateLakeModifyOperation, gameterrain, nLakeID, tEntries)
+  if not bOp or oChangeList == nil then
+    Log("CreateLakeModifyOperation failed: " .. tostring(oChangeList))
+    BuildSync.Fail("water")
+    return
+  end
+  local bCommitted = Yielding_CommitChangeList(oChangeList)
+  if bCommitted == nil then
+    return
+  end
+  LearnRemote(tBefore)
+  if LakeSet()[nLakeID] then
+    s.tKnown[nLakeID] = SnapshotLake(gameterrain, nLakeID)
+    s.tLooks[nLakeID] = nil -- learned again, not sent back
+  end
+  if bCommitted then
+    BuildSync.Count("applied water look")
+  else
+    BuildSync.Fail("water")
+  end
+  Log(string.format("remote water look lake %s %s", tostring(nLakeID), bCommitted and "applied" or "rejected"))
+end
+
 -- ---- detection & diff ------------------------------------------------------------------------------------
 local WaterArea = function(_t)
   if _t == nil or not (IsFinite(_t.x) and IsFinite(_t.z)) then
@@ -565,6 +670,38 @@ local ReplayWater = function(_tSnap, _bAdd)
     Bridge.SendPacket(c_nRegionPacket, nil, tPkt)
     BuildSync.QueueRemote(function() Job_ApplyRemoveLake(tPkt) end, false, false, tArea)
   end
+end
+
+-- The game announces no look change (live: lake_look), so the looks are read once a second. A new one goes out once it
+-- stands still for a round (sliders). The first look seen of a lake is only learned.
+local ReadLook = function(_gameterrain, _nLakeID)
+  local tMat = _gameterrain:GetLakeMaterialData(_nLakeID)
+  return {col = PackTable(_gameterrain:GetLakeColourData(_nLakeID)), part = PackTable(_gameterrain:GetLakeParticleData(_nLakeID)),
+    surf = tMat ~= nil and tMat.sSurfaceMaterialName or nil, under = tMat ~= nil and tMat.sUndersideMaterialName or nil}
+end
+
+local StepLooks = function()
+  local tLakes, gameterrain = ListLakes()
+  local tNow = {}
+  for _, nLakeID in ipairs(tLakes or {}) do
+    local bOk, tRead = pcall(ReadLook, gameterrain, nLakeID)
+    if bOk then
+      local sSig, tOld = LookSig(tRead), s.tLooks[nLakeID]
+      tNow[nLakeID] = {sSent = tOld ~= nil and tOld.sSent or sSig, sLast = sSig}
+      local tSnap = s.tKnown[nLakeID]
+      if tOld ~= nil and tSnap ~= nil and sSig ~= tOld.sSent and sSig == tOld.sLast then
+        tNow[nLakeID].sSent = sSig
+        tSnap.col, tSnap.part, tSnap.surf, tSnap.under = tRead.col, tRead.part, tRead.surf or tSnap.surf,
+          tRead.under or tSnap.under
+        BuildSync.Count("sent water look")
+        Log(string.format("local water look lake %s at (%.1f,%.1f,%.1f)", tostring(nLakeID), tSnap.x / 100, tSnap.y / 100,
+          tSnap.z / 100))
+        Bridge.SendPacket(c_nRegionPacket, nil, {k = "water", op = "look", x = tSnap.x, y = tSnap.y, z = tSnap.z,
+          look = PackLook(tRead), surf = tRead.surf, under = tRead.under})
+      end
+    end
+  end
+  s.tLooks = tNow
 end
 
 local ProcessDiff = function()
@@ -864,7 +1001,7 @@ WaterSync.Install = function()
   s.bDirty = false
   s.nStartedAt = s.nClock
   s.nIgnoreUntil = -1
-  s.tKnown = {}
+  s.tKnown, s.tLooks = {}, {}
   s.tRecentRemote = {}
   s.tPlumb = {}
   local nMsg = api.messaging.MsgType_LakeUpdateMessage
@@ -885,13 +1022,13 @@ WaterSync.Uninstall = function()
   end
   s.bInstalled = false
   s.bSeeded = false
-  s.tKnown = {}
+  s.tKnown, s.tLooks = {}, {}
 end
 
 WaterSync.ResetSnapshot = function()
   s.bSeeded = false
   s.bDirty = false
-  s.tKnown = {}
+  s.tKnown, s.tLooks = {}, {}
   s.tRecentRemote = {}
   s.tPlumb = {}
   s.nStartedAt = s.nClock
@@ -917,6 +1054,14 @@ WaterSync.Update = function(_nDt, _bSending)
   if not s.bSeeded and s.nClock >= s.nStartedAt + c_nStartupIgnore then
     RefreshSnapshot()
     return
+  end
+  if s.bSeeded and _bSending and s.nClock >= s.nLookAt and s.nClock >= s.nIgnoreUntil and not Bridge.IsApplying() and
+    BuildSync.IsUndoFree() then
+    s.nLookAt = s.nClock + c_nLookInterval
+    local bLook, sLookError = pcall(StepLooks)
+    if not bLook then
+      Log("look error: " .. tostring(sLookError))
+    end
   end
   if not s.bDirty or not _bSending or Bridge.IsApplying() or s.nClock < s.nIgnoreUntil then
     return
@@ -969,6 +1114,8 @@ WaterSync.OnPacket = function(_tMsg)
     BuildSync.QueueRemote(function() Job_ApplyAddLake(d) end, false, false, tArea)
   elseif d.op == "remove" then
     BuildSync.QueueRemote(function() Job_ApplyRemoveLake(d) end, false, false, tArea)
+  elseif d.op == "look" then
+    BuildSync.QueueRemote(function() Job_ApplyLakeLook(d) end, false, false, tArea)
   else
     Log("unknown water op " .. tostring(d.op))
   end
