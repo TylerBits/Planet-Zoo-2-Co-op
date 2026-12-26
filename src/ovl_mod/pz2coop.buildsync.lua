@@ -132,7 +132,9 @@ local s = {
   tRemoteEdits = {}, -- recent remote edits {tArea, x, y, z, sName, nSeq} for undo conflict detection
   nEditSeq = 0, -- increments on each remote edit applied
   fnOnUndoBlocked = nil, -- optional (sReason) callback when Ctrl+Z refuses to clobber a partner's edit
+  tHeldUndo = {}, -- Ctrl+Z / Ctrl+Y presses waiting for the change being applied to end
   tTouched = {}, -- part IDs from commit messages since the last settle
+  tTouchedIn = {}, -- part ID -> number of the commit message list it came in (one list = one change)
   tRemoteTouched = {}, -- part IDs committed by a replayed remote action (never sent back)
   -- Object -> position the remote player knows it by. A replayed blueprint can land off its target, so
   -- deletes are matched and sent by this shared position, not the local key.
@@ -167,6 +169,7 @@ local s = {
   nPremadeFrom = -1e9,
   tPerf = {nJobs = 0, nWait = 0, nMax = 0, nRun = 0, nQueue = 0, nSince = 0}, -- see LogPerf
   tMoved = {}, -- where own objects were placed or moved to / from moments ago: {x, z (cm), nTime}
+  tOtherPremades = {}, -- {x0..z1, nUntil} each: remote premades whose window a later premade took over
   bPremadeRemote = false, -- the window belongs to a premade applied from the partner
   bSending = false,
   worker = nil,
@@ -1284,6 +1287,30 @@ local InPremade = function(_x0, _z0, _x1, _z1, _nLonger)
   return a ~= nil and s.nClock < s.nPremadeUntil + (_nLonger or 0) and _x0 <= a.x1 and _x1 >= a.x0 and _z0 <= a.z1 and _z1 >= a.z0
 end
 
+-- Before the next premade (own or the friend's) takes over the window of one the friend placed moments ago: its walls can
+-- still come. Without this, the first of three quick habitats had its walls sent back to the friend, who then could not
+-- undo it ("another player edited this area"; two PCs, 2026-12-27).
+BuildSync.KeepOtherPremade = function()
+  local a = s.tPremadeBox
+  if s.bPremadeRemote and a ~= nil and s.nClock < s.nPremadeUntil then
+    table.insert(s.tOtherPremades, {x0 = a.x0, x1 = a.x1, z0 = a.z0, z1 = a.z1,
+      nUntil = math.max(s.nPremadeUntil, s.nClock + c_nPremadeQuiet)})
+  end
+end
+
+-- A change of a premade the friend placed moments before another premade took over the window.
+local InOtherPremade = function(_x0, _z0, _x1, _z1)
+  for i = #s.tOtherPremades, 1, -1 do
+    local a = s.tOtherPremades[i]
+    if s.nClock >= a.nUntil then
+      table.remove(s.tOtherPremades, i)
+    elseif _x0 >= a.x0 and _x1 <= a.x1 and _z0 >= a.z0 and _z1 <= a.z1 then
+      return true
+    end
+  end
+  return false
+end
+
 -- Opens the absorb window over the box the move object's control points give, doubled.
 -- Large habitat/aviary premades (ContainsHabitatBoundary) can span 55+ m with loose rocks/perches past the core
 -- control box, so enforce a 35 m minimum half-extent on habitats to prevent loose pieces leaking out (BLD-11).
@@ -1340,10 +1367,21 @@ end
 -- _tBatch (optional): {places = {...}, deletes = {...}} for batching >= c_nPartBatchMin loose parts.
 local Emit = function(_sWhat, _obj, _tKey, _bSending, _nMv, _tBatch)
   local tRemote = IsRemoteEcho(_sWhat, _tKey)
+  -- A piece of the player's own premade is no echo of what the friend placed there before that premade.
+  if tRemote ~= nil and _sWhat == "place" and not s.bPremadeRemote and tRemote.nTime < (s.nPremadeFrom or 0) - 1 and
+      InPremade(_tKey.x, _tKey.z, _tKey.x, _tKey.z) then
+    tRemote = nil
+  end
   if tRemote ~= nil then
     -- A replayed remote action: never sent back; a placed object keeps the position the peer knows it by.
     s.tNetKey[_obj] = _sWhat == "place" and {x = tRemote.x, y = tRemote.y, z = tRemote.z} or nil
     Bridge.Log("build sync: " .. _sWhat .. " " .. Label(_obj, _tKey) .. " came from the remote player, not sent back")
+    return false
+  end
+  if _sWhat == "place" and not InPremade(_tKey.x, _tKey.z, _tKey.x, _tKey.z) and
+      InOtherPremade(_tKey.x, _tKey.z, _tKey.x, _tKey.z) then
+    s.tNetKey[_obj] = {x = _tKey.x, y = _tKey.y, z = _tKey.z}
+    Bridge.Log("build sync: place " .. Label(_obj, _tKey) .. " came with the remote premade blueprint, not sent back")
     return false
   end
   -- A premade blueprint travels whole (k = "bp"): its groups/parts are never sent one by one, which mirrored
@@ -1359,7 +1397,7 @@ local Emit = function(_sWhat, _obj, _tKey, _bSending, _nMv, _tBatch)
     if _bSending then
       Bridge.Log("build sync: local place " .. Label(_obj, _tKey) .. " is part of premade blueprint " ..
         tostring(s.nPremadeID) .. ", not sent separately")
-      local op = {sKind = IsPart(_obj) and "part" or "group", sWhat = _sWhat, tKey = _tKey}
+      local op = {sKind = IsPart(_obj) and "part" or "group", sWhat = _sWhat, tKey = _tKey, bPremade = true}
       table.insert(s.tPendingOps, op)
       s.tNetKey[_obj] = nil
       if not IsPart(_obj) then
@@ -1605,6 +1643,8 @@ local ProcessSettled = function(_bSending, _bLocal)
   end
   -- The batch is taken first, so an error in it drops this batch instead of repeating every frame.
   local tPre, tTouched, bUndoSettle = s.tPre, s.tTouched, s.bUndoSettle
+  local tTouchedIn, tListOf = s.tTouchedIn, {}
+  s.tTouchedIn = {}
   s.tPre = {}
   s.tTouched = {}
   s.bUndoSettle = false
@@ -1621,6 +1661,7 @@ local ProcessSettled = function(_bSending, _bLocal)
         nParts = nParts + 1
       end
       tObjs[obj] = true
+      tListOf[obj] = tTouchedIn[nPartID]
     end
   end
   -- Pure placement commits already list every touched part; skip scanning unrelated live objects (O(1) per click).
@@ -1650,6 +1691,26 @@ local ProcessSettled = function(_bSending, _bLocal)
   for i = #s.tMoved, 1, -1 do
     if s.nClock - s.tMoved[i].nTime > c_nMovedWindow then
       table.remove(s.tMoved, i)
+    end
+  end
+  -- The pieces of the player's own premade arrive in one commit message list, so they show its real size. The move
+  -- object's box can be far too small: pieces outside it were sent alone too, and the friend got them twice (BLD-21).
+  local tBox = s.tPremadeBox
+  if tBox ~= nil and not s.bPremadeRemote and not bUndoSettle and not tBox.bPiecesSeen and s.nClock < s.nPremadeUntil then
+    local tNew, tInside = {}, {}
+    for obj in pairs(tObjs) do
+      local tNow = s.tKnown[obj] == nil and not tPre[obj] and KeyOf(obj) or nil
+      if tNow ~= nil and tListOf[obj] ~= nil and IsRemoteEcho("place", tNow) == nil then
+        tNew[tNow] = tListOf[obj]
+        tInside[tListOf[obj]] = tInside[tListOf[obj]] or InPremade(tNow.x, tNow.z, tNow.x, tNow.z)
+      end
+    end
+    for tNow, nList in pairs(tNew) do
+      if tInside[nList] then
+        tBox.bPiecesSeen = true
+        tBox.x0, tBox.x1 = math.min(tBox.x0, tNow.x), math.max(tBox.x1, tNow.x)
+        tBox.z0, tBox.z1 = math.min(tBox.z0, tNow.z), math.max(tBox.z1, tNow.z)
+      end
     end
   end
   for obj in pairs(tObjs) do
@@ -1748,7 +1809,18 @@ end
     end
   end
   if #s.tPendingOps > 0 then
-    table.insert(s.tUndo, {ops = s.tPendingOps, nRemoteSeq = s.nEditSeq, tArea = EntryAreaFromOps(s.tPendingOps)})
+    local tEntry = {ops = s.tPendingOps, nRemoteSeq = s.nEditSeq, tArea = EntryAreaFromOps(s.tPendingOps)}
+    -- A step that is one whole premade is redone by placing the blueprint again. Not when its pieces came in two steps.
+    local bPremade, tLast = s.tPremadeOwn ~= nil, s.tUndo[#s.tUndo]
+    for _, op in ipairs(tEntry.ops) do
+      bPremade = bPremade and op.bPremade == true
+    end
+    if bPremade and tLast ~= nil and tLast.tPremade == s.tPremadeOwn then
+      tLast.tPremade = nil
+    elseif bPremade then
+      tEntry.tPremade, tEntry.nPremadeAt = s.tPremadeOwn, s.nClock
+    end
+    table.insert(s.tUndo, tEntry)
     if #s.tUndo > c_nJournalLimit then
       table.remove(s.tUndo, 1)
     end
@@ -2272,6 +2344,7 @@ local Job_ApplyPremade = function(_tData)
       coroutine.yield()
     end
   end
+  BuildSync.KeepOtherPremade()
   s.bPremadeRemote = true
   s.nPremadeID = nID
   NoteRemote(_tData.x, _tData.y, _tData.z, "place")
@@ -2874,6 +2947,16 @@ local SceneryFlags = function(_spatial)
   return nFlags
 end
 
+-- The transform parent of an entity, nil for one that is gone. The game's GetParent has no check for that and crashes
+-- (CRS-01, PlanetZoo2.exe+0x21F0F6), past any pcall; a query result can hold such entities while a delete runs.
+BuildSync.ParentOf = function(_nEntity)
+  local tr = api.world.GetWorldAPIs().transform
+  if _nEntity == nil or tr == nil or tr.GetParent == nil or (tr.HasTransform ~= nil and tr:HasTransform(_nEntity) ~= true) then
+    return nil
+  end
+  return tr:GetParent(_nEntity)
+end
+
 local AddSpatialCandidates = function(_tCandidates, _bPart, _xCm, _yCm, _zCm, _nRadiusCm)
   local tWorld = api.world.GetWorldAPIs()
   local spatial = tWorld.spatial
@@ -2947,16 +3030,6 @@ local Yielding_ListNear = function(_xCm, _yCm, _zCm, _nRadiusCm)
   local bOk, tHits = pcall(spatial.SphereQuery, spatial, Vector3:new(_xCm / 100, _yCm / 100, _zCm / 100), _nRadiusCm / 100,
     SceneryFlags(spatial), 0, c_nListMaxHits)
   local tList = bOk and type(tHits) == "table" and tHits or {}
--- The transform parent of an entity, nil for one that is gone. The game's GetParent has no check for that and crashes
--- (CRS-01, PlanetZoo2.exe+0x21F0F6), past any pcall; a query result can hold such entities while a delete runs.
-BuildSync.ParentOf = function(_nEntity)
-  local tr = api.world.GetWorldAPIs().transform
-  if _nEntity == nil or tr == nil or tr.GetParent == nil or (tr.HasTransform ~= nil and tr:HasTransform(_nEntity) ~= true) then
-    return nil
-  end
-  return tr:GetParent(_nEntity)
-end
-
   -- Truncated spatial queries return arbitrary subsets on Host vs Guest (441-515 false-positive diffs/cell, PERF-01).
   if #tList >= c_nListMaxHits then
     return tOut, true
@@ -3593,6 +3666,11 @@ local PerformOp = function(_op, _sWhat)
       Bridge.SendPacket(c_nDeleteSpatial, nil, tData)
       QueueRemote(function() Job_ApplyDelete(tData, true) end, false, true, DeleteArea(tData), false, true)
     end
+    -- Neighbouring parts merge into one change, as received ones do (CRS-01, BLD-22).
+    local tQueued = s.tJobs[#s.tJobs]
+    tQueued.sPartBatchOp = _sWhat == "place" and "place" or "delete"
+    tQueued.tPartData = tData
+    tQueued.bPartReplay = true
     return true
   end
   if _sWhat == "place" then
@@ -3712,10 +3790,27 @@ BuildSync.HandleUndoRedo = function(_bUndo)
     Bridge.Log("undo: cannot " .. sWhat .. " that " .. tEntry.sRegion .. " edit (the partner built since)")
     return true
   end
+  if not _bUndo and tEntry.tPremade ~= nil then
+    -- Exact and much faster than redoing every piece, wall and the ground on their own.
+    local tData = tEntry.tPremade
+    Bridge.SendPacket(c_nPlaceObject, nil, tData)
+    QueueRemote(function() Job_ApplyPremade(tData) end, true, false, PlaceArea(tData))
+    tEntry.nRemoteSeq = s.nEditSeq
+    table.insert(tTo, tEntry)
+    Count(sWhat)
+    Bridge.Log("undo: redo of premade blueprint " .. tData.id .. ", placed again whole")
+    return true
+  end
   if _bUndo and tEntry.fnFollowUp ~= nil then
     tEntry.fnFollowUp(true)
   end
+  if not _bUndo and tEntry.fnAfterPieces ~= nil then
+    tEntry.fnAfterPieces(false)
+  end
   local nDone, nSkipped = ReplayEntry(tEntry, _bUndo)
+  if _bUndo and tEntry.fnAfterPieces ~= nil then
+    tEntry.fnAfterPieces(true)
+  end
   if not _bUndo and tEntry.fnFollowUp ~= nil then
     tEntry.fnFollowUp(false)
   end
@@ -3747,8 +3842,18 @@ end
 -- or a scenery set / premade stamps embedded path chunks (BLD-12). When _sKind is nil, matches an overlapping
 -- scenery ops entry (or any region entry with fnReplay). Undo removes the follow-up before the edit, redo redoes
 -- it after. _tPinnedFiles (optional) pins blueprint files on that journal entry so the clip ring never reuses them.
-BuildSync.JournalFollowUp = function(_sKind, _tArea, _fnReplay, _tPinnedFiles)
+-- _bAfterPieces: undone after the edit's own pieces are gone, not before (ground under them).
+BuildSync.JournalFollowUp = function(_sKind, _tArea, _fnReplay, _tPinnedFiles, _bAfterPieces)
   local tLast = s.tUndo[#s.tUndo]
+  -- The late walls, ground or water of an own premade that is not the newest step any more.
+  for i = #s.tUndo, math.max(1, #s.tUndo - 5), _sKind == nil and -1 or -1000 do
+    local t = s.tUndo[i]
+    if t.tPremade ~= nil and _tArea ~= nil and t.tArea ~= nil and AreasTouch(t.tArea, _tArea) and
+        s.nClock <= t.nPremadeAt + c_nPremadeCap + c_nPremadeLakes then
+      tLast = t
+      break
+    end
+  end
   if tLast == nil or _tArea == nil or tLast.tArea == nil then
     return false
   end
@@ -3765,13 +3870,23 @@ BuildSync.JournalFollowUp = function(_sKind, _tArea, _fnReplay, _tPinnedFiles)
     return false
   end
   tLast.tArea = UnionArea(tLast.tArea, _tArea)
+  -- The premade's own walls, paths, ground and lakes have joined by then.
+  if tLast.tPremade ~= nil and s.nClock > tLast.nPremadeAt + c_nPremadeCap + c_nPremadeLakes then
+    tLast.tPremade = nil -- a later edit, not part of the blueprint
+  end
   if type(_tPinnedFiles) == "table" then
     tLast.tPinnedFiles = tLast.tPinnedFiles or {}
     for _, sPin in pairs(_tPinnedFiles) do
       table.insert(tLast.tPinnedFiles, sPin)
     end
   end
-  if bOpsMatch then
+  if bOpsMatch and _bAfterPieces then
+    local fnPrev = tLast.fnAfterPieces
+    tLast.fnAfterPieces = function(_bUndo)
+      if fnPrev ~= nil then fnPrev(_bUndo) end
+      _fnReplay(_bUndo)
+    end
+  elseif bOpsMatch then
     local fnPrev = tLast.fnFollowUp
     tLast.fnFollowUp = function(_bUndo)
       if _bUndo then
@@ -3821,7 +3936,17 @@ local HookUndoKeys = function()
       return table.unpack(tResults, 2, tResults.n)
     end)
   end
-  rawset(MainHUD, "RequestUndoRedo", function(self, _bUndo, ...)
+  local RequestUndoRedo
+  RequestUndoRedo = function(self, _bUndo, ...)
+    -- While a change is being applied the bridge sends no edits, so an undo now would never reach the friend: the second
+    -- and third of three quick Ctrl+Z were done here only (two PCs, 2026-12-27). It waits for that change to end.
+    if Bridge.GetRole() ~= "none" and s.rawUndo ~= nil and Bridge.IsApplying() then
+      local tArgs = table.pack(...)
+      if #s.tHeldUndo < c_nJournalLimit then
+        table.insert(s.tHeldUndo, function() RequestUndoRedo(self, _bUndo, table.unpack(tArgs, 1, tArgs.n)) end)
+      end
+      return
+    end
     if Bridge.GetRole() ~= "none" and s.rawUndo ~= nil then
       local bOkHandle, bHandled = pcall(BuildSync.HandleUndoRedo, _bUndo == true)
       if not bOkHandle then
@@ -3831,7 +3956,8 @@ local HookUndoKeys = function()
       end
     end
     return fnOriginal(self, _bUndo, ...)
-  end)
+  end
+  rawset(MainHUD, "RequestUndoRedo", RequestUndoRedo)
   Bridge.Log("undo: Ctrl+Z/Ctrl+Y hook installed (own undo per player while co-op is on)")
 end
 
@@ -3985,6 +4111,7 @@ end
 -- ---- lifecycle -----------------------------------------------------------------------------------
 -- A different park was loaded into the same environment: object IDs and keys no longer apply.
 BuildSync.ResetSnapshot = function()
+  s.tHeldUndo = {}
   s.tKnown = {}
   s.tSeen, s.tPlainKey, s.tSwap = {}, {}, {}
   s.tLive = {}
@@ -3997,6 +4124,7 @@ BuildSync.ResetSnapshot = function()
   s.tMoved = {}
   s.tGone = {}
   s.tPremadeBox = nil
+  s.tOtherPremades = {}
   s.tNetKey = {}
   s.tPendingNetKey = nil
   s.bUndoSettle = false
@@ -4120,6 +4248,7 @@ BuildSync.Install = function(_fnOnLocalChange)
           table.insert(s.tRemoteTouched, tMessage.nPlacementPartID)
         else
           table.insert(s.tTouched, tMessage.nPlacementPartID)
+          s.tTouchedIn[tMessage.nPlacementPartID] = s.nCommitMessages
           s.nLastLocalCommit = s.nClock
         end
       end
@@ -4333,7 +4462,7 @@ BuildSync.IsEditorChangeActive = IsEditorChangeActive
 BuildSync.Count = Count
 -- No remote job waits or runs, and no own commit is still to be processed.
 BuildSync.IsIdle = function()
-  return s.worker == nil and #s.tJobs == 0 and #s.tTouched == 0 and #s.tRemoteTouched == 0 and #s.tCommitTokens == 0 and
+  return s.worker == nil and #s.tJobs == 0 and #s.tHeldUndo == 0 and #s.tTouched == 0 and #s.tRemoteTouched == 0 and #s.tCommitTokens == 0 and
     #s.tOutPartPlaces == 0 and s.nUndoRedoTimer == nil
 end
 BuildSync.RequestRetry = function()
@@ -4412,8 +4541,13 @@ end
 -- A box (cm) that may belong to the blueprint of the absorb window.
 BuildSync.InPremade = InPremade
 BuildSync.GrowPremade = GrowPremade
+BuildSync.InOtherPremade = InOtherPremade
 BuildSync.InPremadeLake = function(_x, _z)
-  return InPremade(_x, _z, _x, _z, c_nPremadeLakes)
+  if InPremade(_x, _z, _x, _z, c_nPremadeLakes) then
+    return true
+  end
+  local a = s.tPrevPremade -- the one before, whose water may still be filling
+  return a ~= nil and s.nClock < a.nUntil and _x >= a.x0 and _x <= a.x1 and _z >= a.z0 and _z <= a.z1
 end
 
 -- BlueprintPlacementMode.OnTryCommitCheck: remember a game blueprint's ID and final transform, and open the
@@ -4468,7 +4602,13 @@ BuildSync.NotePremadeCommit = function(_tGameBlueprint, _cMoveObject)
     t.dcx, t.dcy, t.dcz = Cm((cx - t.x) / 100), Cm((cy - t.y) / 100), Cm((cz - t.z) / 100)
   end
   s.tPremade = t
+  s.tPremadeOwn = t
   s.nPremadeID = nID
+  BuildSync.KeepOtherPremade()
+  if s.tPremadeBox ~= nil and s.nClock < (s.nPremadeUntil or 0) + c_nPremadeLakes then
+    local a = s.tPremadeBox
+    s.tPrevPremade = {x0 = a.x0, x1 = a.x1, z0 = a.z0, z1 = a.z1, nUntil = s.nPremadeUntil + c_nPremadeLakes}
+  end
   s.bPremadeRemote = false
   OpenPremade(_cMoveObject, t.x, t.z)
   t.ex, t.ez = s.tPremadeBox.x1 - s.tPremadeBox.x0, s.tPremadeBox.z1 - s.tPremadeBox.z0
@@ -4583,6 +4723,13 @@ BuildSync.Update = function(_nDeltaTime, _bSending)
       (s.nOutPartFirstAt ~= nil and s.nClock - s.nOutPartFirstAt >= c_nPartOutMaxHold) or
       not IsBrushTool(s.sTool)) then
     FlushOutPartPlaces()
+  end
+  -- Ctrl+Z / Ctrl+Y pressed while a change was being applied, in the order pressed.
+  while #s.tHeldUndo > 0 and s.worker == nil and not Bridge.IsApplying() do
+    local bOk, sError = pcall(table.remove(s.tHeldUndo, 1))
+    if not bOk then
+      Bridge.Log("undo: error " .. tostring(sError))
+    end
   end
   -- Run queued jobs one at a time in a coroutine (blueprint save/load and commits yield).
   if s.worker == nil then

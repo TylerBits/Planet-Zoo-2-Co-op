@@ -42,6 +42,8 @@ local c_nFlushInterval = 0.35
 local c_nMaxDabsPerPacket = 48
 local c_nMaxPacketDabs = 64
 local c_nMaxReceiveDabs = 128
+local c_nMaxGroundCells = 20000 -- heights in one ground packet (a 128 m habitat has about 4200)
+local c_nMaxRestoreDabs = 1024 -- small flatten dabs (Ctrl+Z / Ctrl+Y of ground): cheap, thousands at once
 local c_nMaxRemoteQueueDabs = 8192 -- three players sculpting while this one holds a preview for minutes
 local c_nMinCommitInterval = 0.45 -- cap remote CommitChangeListSync voxel rebuilds to ~2.2/s
 local c_nRemoteCoalesceWindow = 0.10 -- brief window so burst packets merge into one commit
@@ -361,11 +363,22 @@ end
 
 -- Dabs 2.5 x the grid step, two passes: one pass of 1.5 x step refilled only 64 cm of a 95 cm pit, this leaves 1 cm
 -- (tools/eval_probes/terrain_undo_restore.lua, 2026-12-04).
--- _nPasses: 2 by default; a premade's deep cut (4.4 m live, mp_rotated_aviary_premade) needs 3.
+-- _nPasses: 2 by default; a premade's deep cut (4.4 m live, mp_rotated_aviary_premade) needs 4, the last two narrower: on two PCs
+-- (2026-12-26) the redo of a habitat was then 6 cm off on average (worst 46) instead of 12 (worst 101).
+-- In a fixed order: overlapping dabs give another ground in another order, and both PCs must end up the same.
 local BuildFlattenDabsFromGrid = function(_tGrid, _nPasses)
-  local tDabs = {}
-  local nSzCm = Cm(c_nUndoStepM * 2.5)
+  local tDabs, tCells = {}, {}
   for _, c in pairs(_tGrid) do
+    table.insert(tCells, c)
+  end
+  table.sort(tCells, function(a, b)
+    if a.ix ~= b.ix then
+      return a.ix < b.ix
+    end
+    return a.iz < b.iz
+  end)
+  local nSzCm = Cm(c_nUndoStepM * 2.5)
+  for _, c in ipairs(tCells) do
     local wx, wz = c.ix * c_nUndoStepM, c.iz * c_nUndoStepM
     local hWant = c.h
     if IsFinite(hWant) then
@@ -382,23 +395,114 @@ local BuildFlattenDabsFromGrid = function(_tGrid, _nPasses)
     end
   end
   local nOnePass = #tDabs
-  for _ = 2, _nPasses or 2 do
+  local nNarrowCm = Cm(c_nUndoStepM * 1.5)
+  for nPass = 2, _nPasses or 2 do
     for i = 1, nOnePass do
-      table.insert(tDabs, tDabs[i])
+      local tDab = tDabs[i]
+      if nPass > 2 then
+        tDab = {}
+        for k, v in pairs(tDabs[i]) do
+          tDab[k] = v
+        end
+        tDab.sz = nNarrowCm
+      end
+      table.insert(tDabs, tDab)
     end
   end
   return tDabs
 end
 
+-- The dabs of a ground packet: cells = {ix, iz, height in cm, ...} on the 2 m grid, n = passes. nil when it is not valid.
+local DabsOfGround = function(_tData)
+  local t = _tData.cells
+  if type(t) ~= "table" or #t == 0 or #t % 3 ~= 0 or #t > 3 * c_nMaxGroundCells or not IsFinite(_tData.n) then
+    return nil
+  end
+  local tGrid = {}
+  for i = 1, #t, 3 do
+    if not (IsFinite(t[i]) and IsFinite(t[i + 1]) and IsFinite(t[i + 2])) then
+      return nil
+    end
+    local ix, iz = math.floor(t[i]), math.floor(t[i + 1])
+    tGrid[ix .. "," .. iz] = {ix = ix, iz = iz, h = t[i + 2] / 100}
+  end
+  local nPasses = math.max(1, math.min(6, math.floor(_tData.n)))
+  local tDabs = BuildFlattenDabsFromGrid(tGrid, nPasses)
+  local nWide, tParts = #tDabs / nPasses * math.min(2, nPasses), {{}}
+  for i, tDab in ipairs(tDabs) do
+    if i == nWide + 1 then
+      table.insert(tParts, {})
+    end
+    table.insert(tParts[#tParts], tDab)
+  end
+  return tParts
+end
+
+-- The wide passes and the narrow ones are two changes: in one change the narrow ones left a bump of 19 cm where a habitat
+-- had raised the ground 4.6 m, as a second change 3 cm (two PCs, 2026-12-26). _tState.nDone: changes already made.
+-- Then each PC looks at its own ground and does the squares that are still off once more, on their own: after an aviary's
+-- 4.6 m hill some were 6 cm off on both (two PCs, 2026-12-27).
+local c_nGroundOffM, c_nGroundTouchUps = 0.03, 2
+local GroundStillOff = function(_tDabs)
+  local tOff, tSeen = {}, {}
+  pcall(function()
+    local vt, nTerrainId, vDown = GetTerrainRayContext()
+    for _, tDab in ipairs(vt ~= nil and _tDabs or {}) do
+      local sKey = tDab.x .. "," .. tDab.z
+      if not tSeen[sKey] then
+        tSeen[sKey] = true
+        local nDist = vt:RayCast(nTerrainId, Vector3:new(tDab.x / 100, 400, tDab.z / 100), vDown, 800)
+        if IsFinite(nDist) and math.abs(400 - nDist - tDab.y / 100) > c_nGroundOffM then
+          table.insert(tOff, tDab)
+        end
+      end
+    end
+  end)
+  return tOff
+end
+local Yielding_ApplyGround = function(_tParts, _tState)
+  for i = (_tState.nDone or 0) + 1, #_tParts do
+    local bDone = TerrainSync.Yielding_ApplyDabs(_tParts[i])
+    if bDone ~= true then
+      return bDone
+    end
+    _tState.nDone = i
+  end
+  for _ = 1, c_nGroundTouchUps do
+    local tOff = GroundStillOff(_tParts[#_tParts])
+    if #tOff == 0 or TerrainSync.Yielding_ApplyDabs(tOff) ~= true then
+      break -- the restore itself is done; what is left is a few cm
+    end
+  end
+  return true
+end
+
 local ReplayTerrainGrid = function(_tEntry, _bUndo)
   -- Undo flattens back to the sampled 2 m before-grid; redo replays the stroke's own dabs (TER-03: the after-grid
   -- flatten did not restore the edit 1:1).
-  local tDabs = (not _bUndo and type(_tEntry.tDabs) == "table" and #_tEntry.tDabs > 0) and _tEntry.tDabs or
-    BuildFlattenDabsFromGrid(_bUndo and _tEntry.tBefore or _tEntry.tAfter, _tEntry.nPasses)
-  if #tDabs == 0 then
+  local tMt = api.json and api.json.GetArrayMetatable and api.json.GetArrayMetatable() or nil
+  if _bUndo or type(_tEntry.tDabs) ~= "table" or #_tEntry.tDabs == 0 then
+    -- The heights travel once and whole, and both PCs make the same dabs of them in one change. As dabs a habitat was
+    -- 340 KB, took the friend 15 s, and the ground of the two PCs ended up to 7 cm apart.
+    local tCells = {}
+    for _, c in pairs(_bUndo and _tEntry.tBefore or _tEntry.tAfter) do
+      table.insert(tCells, c.ix)
+      table.insert(tCells, c.iz)
+      table.insert(tCells, Cm(c.h))
+    end
+    if #tCells == 0 then
+      return
+    end
+    local tData = {k = "terrain", op = "ground", cells = tMt ~= nil and setmetatable(tCells, tMt) or tCells,
+      n = _tEntry.nPasses or 2}
+    Bridge.SendPacket(c_nTerrainPacket, nil, tData)
+    local tParts = DabsOfGround(tData)
+    BuildSync.QueueRemote(function()
+      Yielding_ApplyGround(tParts, {})
+    end, false, false, _tEntry.tArea)
     return
   end
-  local tMt = api.json and api.json.GetArrayMetatable and api.json.GetArrayMetatable() or nil
+  local tDabs = _tEntry.tDabs
   for i = 1, #tDabs, c_nMaxDabsPerPacket do
     local tChunk = {}
     for j = i, math.min(#tDabs, i + c_nMaxDabsPerPacket - 1) do
@@ -522,9 +626,9 @@ local FinalizePremadeGround = function()
   if tArea == nil then
     return
   end
-  local tEntry = {tArea = tArea, tBefore = tBefore, tAfter = tAfter, nPasses = 3}
+  local tEntry = {tArea = tArea, tBefore = tBefore, tAfter = tAfter, nPasses = 4}
   tEntry.fnReplay = function(_bUndo) ReplayTerrainGrid(tEntry, _bUndo) end
-  if not BuildSync.JournalFollowUp(nil, tArea, tEntry.fnReplay) then
+  if not BuildSync.JournalFollowUp(nil, tArea, tEntry.fnReplay, nil, true) then
     BuildSync.JournalRegion("terrain", tEntry)
   end
   Log("journaled premade ground: " .. nCells .. " cells for Ctrl+Z/Ctrl+Y")
@@ -1283,6 +1387,24 @@ local Job_ApplyTerrainStamp = function(_tEntry)
     PutBack({_tEntry})
     return
   end
+  if _tData.op == "ground" then
+    local tParts = DabsOfGround(_tData)
+    if tParts == nil then
+      Log("bad ground packet dropped")
+      return
+    end
+    local bDone = Yielding_ApplyGround(tParts, _tEntry)
+    if bDone == nil then
+      PutBack({_tEntry})
+    elseif bDone then
+      s.nFails = 0
+      BuildSync.Count("applied ground")
+    else
+      RetryOrReport({_tEntry})
+    end
+    Log(string.format("remote ground (%d changes) %s", #tParts, bDone and "applied" or bDone == nil and "waits" or "rejected"))
+    return
+  end
   local tWorld = api.world.GetWorldAPIs()
   local gt = tWorld.gameterrain
   local editors = tWorld.editors
@@ -1426,6 +1548,12 @@ local AreaOf = function(_tEntries)
     local d = t.stamp
     if d ~= nil and d.op == "shapestamp" and IsFinite(d.sx) and IsFinite(d.sy) and IsFinite(d.sz) then
       Add((IsFinite(d.x) and d.x or 0) + (IsFinite(d.ox) and d.ox or 0), d.z, math.min(c_nMaxBrushSizeM * 100, math.max(d.sx, d.sy, d.sz)))
+    elseif d ~= nil and d.op == "ground" and type(d.cells) == "table" then
+      for i = 1, #d.cells - 2, 3 do
+        if IsFinite(d.cells[i]) and IsFinite(d.cells[i + 1]) then
+          Add(d.cells[i] * c_nUndoStepM * 100, d.cells[i + 1] * c_nUndoStepM * 100, c_nUndoStepM * 250)
+        end
+      end
     elseif d ~= nil then
       return nil
     elseif type(t.dab) == "table" and IsFinite(t.dab.x) and IsFinite(t.dab.sz) then
@@ -1455,6 +1583,16 @@ TerrainSync.LowestWaiting = function(_nSlot)
     end
   end
   return n
+end
+
+-- True while a batch of _n queued entries may take this one too.
+local FitsBatch = function(_n, _tNext)
+  if _n < c_nMaxReceiveDabs then
+    return true
+  end
+  local tDab = _tNext.dab
+  return _n < c_nMaxRestoreDabs and type(tDab) == "table" and tDab.op == "flatten" and IsFinite(tDab.sz) and
+    tDab.sz <= Cm(c_nUndoStepM * 2.5)
 end
 
 local PumpRemoteQueue = function()
@@ -1489,7 +1627,7 @@ local PumpRemoteQueue = function()
   end
   -- Strictly in arrival order: one stamp, or the strokes up to the next stamp of the same player.
   local tBatch = {}
-  while #tBatch < c_nMaxReceiveDabs and s.tRemoteQueue[1] ~= nil do
+  while s.tRemoteQueue[1] ~= nil and FitsBatch(#tBatch, s.tRemoteQueue[1]) do
     local tNext, tFirst = s.tRemoteQueue[1], tBatch[1]
     if tFirst ~= nil and (tFirst.stamp ~= nil or tNext.stamp ~= nil or tNext.nSender ~= tFirst.nSender) then
       break
@@ -1671,6 +1809,14 @@ TerrainSync.OnPacket = function(_tMsg)
     else
       BuildSync.NeedRepair("terrain", nil, _tMsg.nSender)
     end
+    PumpRemoteQueue()
+    return true
+  end
+  if d.op == "ground" then
+    if BuildSync.NoteRemoteEdit ~= nil then
+      BuildSync.NoteRemoteEdit(TerrainSync.PacketArea(d), nil, nil, nil, nil, _tMsg.nSender ~= nil)
+    end
+    table.insert(s.tRemoteQueue, {stamp = d, nSender = _tMsg.nSender, nQ = d.q})
     PumpRemoteQueue()
     return true
   end

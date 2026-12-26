@@ -1070,16 +1070,31 @@ end
 -- 2026-12-06). Received pieces are kept as the replayable state; a received blueprint lives in a reused receive
 -- file and a refused or shifted (loopback ox) apply left an unknown state: those are "unknown", and an edit over
 -- them is journaled without a replay (native undo only).
-local RememberRemoteFence = function(_tData, _bPieces)
+-- _bEmptied: the partner removed every fence there and that worked, so the state is known: nothing stands there.
+local RememberRemoteFence = function(_tData, _bPieces, _bEmptied)
   local nOx = (_tData.ox or 0) / 100
-  local bKeep = _bPieces and nOx == 0
-  RememberHistory(s.tFenceHistory, Shift(Logic.RegionFromData(_tData), nOx),
-    bKeep and {sMode = "pieces", tData = _tData} or {sMode = "unknown"})
+  local r = Logic.RegionFromData(_tData)
+  local tState = {sMode = "unknown"}
+  if nOx == 0 and _bPieces then
+    tState = {sMode = "pieces", tData = _tData}
+  elseif nOx == 0 and _bEmptied then
+    tState = {sMode = "habitat", tData = RegionFields({k = "fence", n = 0}, r)}
+  end
+  RememberHistory(s.tFenceHistory, Shift(r, nOx), tState)
+end
+
+-- What an own undo or redo leaves behind is the "before" of the next edit there.
+local RememberReplayedFence = function(_sMode, _sFile, _tData)
+  local r = Logic.RegionFromData(_tData)
+  if r ~= nil then
+    RememberHistory(s.tFenceHistory, r, {sMode = _sMode, sFile = _sFile, tData = _tData})
+  end
 end
 
 local ReplayFencePieces = function(_tEntry, _bUndo)
   local tState = _bUndo and _tEntry.tBefore or _tEntry.tAfter
   local tArea = _tEntry.tArea
+  RememberReplayedFence("pieces", nil, tState)
   Bridge.SendPacket(c_nRegionPacket, nil, tState)
   BuildSync.QueueRemote(function() Job_ApplyFencePieces(tState) end, false, c_bLiveFences, tArea)
 end
@@ -1087,6 +1102,7 @@ end
 local ReplayFenceBlueprint = function(_tEntry, _bUndo)
   local tState = _bUndo and _tEntry.tBefore or _tEntry.tAfter
   local tArea = _tEntry.tArea
+  RememberReplayedFence(tState.sMode, tState.sFile, tState.tData)
   if tState.sMode == "pieces" then
     Bridge.SendPacket(c_nRegionPacket, nil, tState.tData)
     BuildSync.QueueRemote(function() Job_ApplyFencePieces(tState.tData) end, false, c_bLiveFences, tArea)
@@ -1990,6 +2006,8 @@ Job_ApplyFence = function(_sFile, _tData)
   else
     BuildSync.Count("applied fence region")
     Log("remote fence region " .. RegionText(r) .. ": removed " .. nOld .. " own pieces, nothing to place")
+    IgnoreArea(r)
+    return true
   end
   IgnoreArea(r)
 end
@@ -2477,8 +2495,7 @@ RegionSync.OnPacket = function(_tMsg)
   elseif tData.k == "fence" then
     BuildSync.QueueRemote(function()
       if fnMine() then
-        Job_ApplyFence(sFile, tData)
-        RememberRemoteFence(tData, false)
+        RememberRemoteFence(tData, false, Job_ApplyFence(sFile, tData) == true)
       end
     end, sFile ~= nil, false, tArea)
   else
@@ -2504,6 +2521,22 @@ local IsPremadeQuiet = function(_tBox)
     Log("changes belong to a premade blueprint sent whole, not sent as regions")
   end
   return true
+end
+
+-- The late walls and paths of a friend's premade, while the player's own premade holds the window.
+local IsOtherPremade = function(_tBox)
+  return BuildSync.InOtherPremade(Cm(_tBox.x0), Cm(_tBox.z0), Cm(_tBox.x1), Cm(_tBox.z1))
+end
+
+-- The area of an own premade's walls for its undo step. One change message can span both this premade and something far
+-- away (the friend's premade of the same moment), so the area ends at this premade's own box.
+local PremadeFenceArea = function(_a)
+  local p = s.tPremadeOwnBox -- cm; grows with the premade's real walls (BuildSync GrowPremade)
+  if p == nil then
+    return Expand(_a, c_nMarginM)
+  end
+  return Expand({x0 = math.max(_a.x0, p.x0 / 100), z0 = math.max(_a.z0, p.z0 / 100), x1 = math.min(_a.x1, p.x1 / 100),
+    z1 = math.min(_a.z1, p.z1 / 100), y0 = _a.y0, y1 = _a.y1}, c_nMarginM)
 end
 
 -- A change during a remote apply, unless it is too far from it to be its effect: then it is the player's own.
@@ -2555,7 +2588,7 @@ local OnSpatialChanged = function(_tMessages)
               s.tPremadeFenceBox = BoxUnion(s.tPremadeFenceBox, tBox)
               s.nPremadeFenceLast = s.nClock
             end
-          elseif not IsRemoteChange(tBox) then
+          elseif not IsRemoteChange(tBox) and not IsOtherPremade(tBox) then
             if IsIgnored(tBox) or BuildSync.IsNearRecentRemote(tMessage.vAABBMin, tMessage.vAABBMax) then
               if nPathBit ~= nil and HasFlag(nFlags, nPathBit) and not IsIgnored(tBox, true) then
                 table.insert(s.tDoubt, {sKind = "path", r = tBox, nTime = s.nClock, b = Bridge.GetBase()})
@@ -2634,7 +2667,8 @@ local OnHabitatEvent = function(_tMessages)
       if tBox ~= nil then
         ClaimPremadeWalls(tBox)
       end
-      if tBox ~= nil and not IsPremadeQuiet(tBox) and not IsRemoteChange(tBox) and not IsIgnored(tBox) then
+      if tBox ~= nil and not IsPremadeQuiet(tBox) and not IsRemoteChange(tBox) and not IsOtherPremade(tBox) and
+          not IsIgnored(tBox) then
         s.tAcc.fence = BoxUnion(s.tAcc.fence, tBox)
         s.tAccBase.fence = s.tAccBase.fence or Bridge.GetBase()
         s.nLastChange = s.nClock
@@ -2662,8 +2696,30 @@ local OnHabitatEvent = function(_tMessages)
   end
 end
 
+-- Captures the walls and paths of the own premade without waiting for them to be quiet. True when there were any.
+local JournalPremadeNow = function()
+  local bAny = false
+  if s.tPremadePathBox ~= nil then
+    local rPath, tWatch = s.tPremadePathBox, s.tPremadePathWatch
+    s.tPremadePathBox = nil
+    s.tPremadePathWatch = nil
+    s.nPremadePathLast = -1
+    BuildSync.QueueJob(function() Job_JournalPremadePath(rPath, tWatch) end, true)
+    bAny = true
+  end
+  if s.tPremadeFenceBox ~= nil then
+    local rFence = PremadeFenceArea(s.tPremadeFenceBox)
+    s.tPremadeFenceBox = nil
+    BuildSync.QueueJob(function() Job_SendFence(rFence, nil, nil, false, true) end, true)
+    bAny = true
+  end
+  return bAny
+end
+
 local OnPremadeEvent = function(_sPhase, _tBoxCm)
   if _sPhase == "before" and _tBoxCm ~= nil then
+    JournalPremadeNow() -- an earlier premade placed moments ago keeps its own walls and paths
+    s.tPremadeOwnBox = _tBoxCm
     local r = {
       x0 = _tBoxCm.x0 / 100 - c_nMarginM, x1 = _tBoxCm.x1 / 100 + c_nMarginM,
       z0 = _tBoxCm.z0 / 100 - c_nMarginM, z1 = _tBoxCm.z1 / 100 + c_nMarginM,
@@ -2679,21 +2735,7 @@ local OnPremadeEvent = function(_sPhase, _tBoxCm)
 end
 
 local FlushPendingForUndo = function()
-  local bFlushed = false
-  if s.tPremadePathBox ~= nil then
-    local rPath, tWatch = s.tPremadePathBox, s.tPremadePathWatch
-    s.tPremadePathBox = nil
-    s.tPremadePathWatch = nil
-    s.nPremadePathLast = -1
-    BuildSync.QueueJob(function() Job_JournalPremadePath(rPath, tWatch) end, true)
-    bFlushed = true
-  end
-  if s.tPremadeFenceBox ~= nil then
-    local rFence = Expand(s.tPremadeFenceBox, c_nMarginM)
-    s.tPremadeFenceBox = nil
-    BuildSync.QueueJob(function() Job_SendFence(rFence, nil, nil, false, true) end, true)
-    bFlushed = true
-  end
+  local bFlushed = JournalPremadeNow()
   if s.tAcc.path ~= nil then
     local r = Expand(s.tAcc.path, c_nMarginM)
     local b = s.tAccBase.path
@@ -2823,7 +2865,7 @@ RegionSync.Update = function(_nDeltaTime, _bSending)
     BuildSync.QueueJob(function() Job_JournalPremadePath(rPath, tWatch) end, true)
   end
   if s.tPremadeFenceBox ~= nil and s.nClock - s.nPremadeFenceLast >= c_nQuiet and not BuildSync.IsPremadeQuiet() then
-    local rFence = Expand(s.tPremadeFenceBox, c_nMarginM)
+    local rFence = PremadeFenceArea(s.tPremadeFenceBox)
     s.tPremadeFenceBox = nil
     BuildSync.QueueJob(function() Job_SendFence(rFence, nil, nil, false, true) end, true)
   end

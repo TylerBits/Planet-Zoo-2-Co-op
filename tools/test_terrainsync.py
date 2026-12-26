@@ -260,12 +260,60 @@ assert(nRedos == 1 and #tHist == 1, "TER-01: friend's stamp redo not applied:\n"
 Feed("stampundo", 8)
 assert(nUndos == 1, "TER-01: undid something other than the named stamp")
 
+-- The ground packet of an undo: every height as wanted, and the friend's PC makes the very same dabs in the same order.
+local Flattens = function()
+  local t = {}
+  for _, c in ipairs(calls) do
+    if c.name == "AddFlatten" then
+      table.insert(t, table.concat({c.args[1], c.args[2], c.args[3], c.args[4]}, ","))
+    end
+  end
+  return t
+end
+local CheckGround = function(_nFrom, _nWantCm, _sWhat)
+  tick(40)
+  local tNew, nWant = {}, 0
+  for i = _nFrom + 1, #packets do
+    local d = packets[i].d
+    assert(d.k == "terrain" and (d.op == "ground" and #d.cells >= 3 and #d.cells % 3 == 0 or d.dabs ~= nil),
+      _sWhat .. ": not a ground packet:\n" .. dump())
+    table.insert(tNew, d)
+    nWant = nWant + (d.op == "ground" and #d.cells / 3 * d.n or 0)
+  end
+  local bAll = false
+  for _, d in ipairs(tNew) do
+    local bThis = d.op == "ground"
+    for i = 3, bThis and #d.cells or 0, 3 do
+      bThis = bThis and d.cells[i] == _nWantCm
+    end
+    bAll = bAll or bThis
+  end
+  assert(bAll, _sWhat .. ": no ground packet with the wanted heights:\n" .. dump())
+  local tOwn, nCommits = Flattens(), count("CommitPreview")
+  calls = {}
+  for _, d in ipairs(tNew) do
+    assert(TerrainSync.OnPacket({nType = 0x23, tData = d}) == true)
+  end
+  tick(60)
+  local tFriend = Flattens()
+  assert(#tOwn == nWant and table.concat(tOwn, ";") == table.concat(tFriend, ";") and count("CommitPreview") == nCommits,
+    _sWhat .. ": the friend's ground is made differently: " .. #tOwn .. " / " .. #tFriend .. " dabs, want " .. nWant)
+  calls = {}
+end
+
 -- 6) Terrain brush stroke undo: pre-stroke RayCast heights are captured and replayed as flatten dabs on Ctrl+Z
 local nGroundHeight = 2.0
 tWorldAPIs.CameraModeManager = {GetVoxelTerrainID = function() return 1 end}
 tWorldAPIs.voxelterrain = {
   RayCast = function(_, _, _, _, _) return 400.0 - nGroundHeight end,
 }
+-- like the game: a flatten levels the ground. nLeftOver: how far off the first tries leave it.
+local nLeftOver, nTries = 0, 0
+local fnFlatten = rawGameTerrain.AddPlaneFlattenWithLakeSupportToChangeList
+rawGameTerrain.AddPlaneFlattenWithLakeSupportToChangeList = function(self, clh, x, vPos, ...)
+  nGroundHeight = vPos:GetY() + (count("CommitPreview") < nTries and nLeftOver or 0)
+  return fnFlatten(self, clh, x, vPos, ...)
+end
 packets = {}
 local tBrushMode = {bMouseHeld = true, GameTerrainAPI = tWorldAPIs.gameterrain}
 TerrainEditMode.TransitionIn(tBrushMode)
@@ -274,11 +322,9 @@ nGroundHeight = 6.0 -- simulate terrain raised by +4 m during stroke
 tBrushMode.bMouseHeld = false
 tick(5)
 local nPktsAfterStroke = #packets
+calls = {}
 assert(BuildSync.HandleUndoRedo(true) == true, "terrain undo not handled")
-tick(5)
-assert(#packets > nPktsAfterStroke and packets[#packets].d.k == "terrain" and
-  packets[#packets].d.dabs[1].op == "flatten" and packets[#packets].d.dabs[1].y == 200,
-  "terrain undo did not send pre-stroke flatten dabs:\n" .. dump())
+CheckGround(nPktsAfterStroke, 200, "terrain undo")
 -- TER-03: Ctrl+Y replays the stroke's own pushpull dab (1:1), not a flatten to the sampled after-grid
 local nPktsAfterUndo = #packets
 assert(BuildSync.HandleUndoRedo(false) == true, "terrain redo not handled")
@@ -299,15 +345,29 @@ local bJournaled = false
 for _, l in ipairs(log) do bJournaled = bJournaled or string.find(l, "journaled premade ground", 1, true) ~= nil end
 assert(bJournaled, "BLD-19: premade ground not journaled for undo:\n" .. dump())
 local nPkPremade = #packets
+calls = {}
 assert(BuildSync.HandleUndoRedo(true) == true, "BLD-19: undo not handled")
-tick(5)
-assert(#packets > nPkPremade and packets[#packets].d.k == "terrain" and packets[#packets].d.dabs[1].op == "flatten" and
-  packets[#packets].d.dabs[1].y == 200, "BLD-19: Ctrl+Z did not restore the premade's ground:\n" .. dump())
+CheckGround(nPkPremade, 200, "BLD-19 Ctrl+Z")
 nPkPremade = #packets
 assert(BuildSync.HandleUndoRedo(false) == true, "BLD-19: redo not handled")
-tick(5)
-assert(#packets > nPkPremade and packets[#packets].d.k == "terrain" and packets[#packets].d.dabs[1].y == 300,
-  "BLD-19: Ctrl+Y did not re-flatten the premade's ground:\n" .. dump())
+CheckGround(nPkPremade, 300, "BLD-19 Ctrl+Y")
+-- squares still off after both changes are done once more, alone; ground that never gets there does not loop
+for _, t in ipairs({{nLeft = 0.06, nTries = 2, nCommits = 3}, {nLeft = 0.06, nTries = 99, nCommits = 4}, {nLeft = 0.02, nTries = 99, nCommits = 2}}) do
+  calls = {}
+  nLeftOver, nTries = t.nLeft, t.nTries
+  TerrainSync.OnPacket({nType = 0x23, tData = {k = "terrain", op = "ground", cells = {5, 5, 200, 6, 5, 200}, n = 4}})
+  tick(60)
+  assert(count("CommitPreview") == t.nCommits and TerrainSync.IsIdle(),
+    "ground " .. t.nLeft .. " m off: " .. count("CommitPreview") .. " changes, want " .. t.nCommits)
+end
+nLeftOver, nTries = 0, 0
+calls = {}
+-- a bad ground packet changes nothing
+for _, tBad in ipairs({{}, {1, 2}, {1, 2, "x"}, {1, 0 / 0, 3}}) do
+  TerrainSync.OnPacket({nType = 0x23, tData = {k = "terrain", op = "ground", cells = tBad, n = 2}})
+end
+tick(25)
+assert(count("AddFlatten") == 0 and TerrainSync.IsIdle(), "a bad ground packet was applied")
 
 -- 7) TER-02: remote terrain push & stamp pause cleanly while local player is actively placing a building, then resume
 local tBuildMode = {sSubMode = "Placement", HasRequestedChange = function() return false end, RequestUndoOperation = function() return true end}
@@ -362,6 +422,31 @@ for _, c in ipairs(calls) do
 end
 assert(math.abs(nMinX - 100.0) < 0.05 and math.abs(nMaxX - 199.0) < 0.05,
   string.format("PERF-03a: sculpt span truncated [%.2f, %.2f]", nMinX, nMaxX))
+
+-- 8b) The friend's Ctrl+Z of a ready-made habitat: about 2700 small flatten dabs. At 128 per 0.45 s the friend waited 15 s
+--     for what the player's own PC does in one change; real brush strokes keep the small batches.
+do
+  local Burst = function(_op, _sz)
+    for _ = 1, 25 do tick(1) end
+    calls, log = {}, {}
+    for p = 0, 41 do
+      local tD = {}
+      for i = 1, 48 do
+        tD[i] = {op = _op, x = p * 200, y = 200, z = i * 200, sz = _sz, int = 1000, dx = 0, dy = 1000, dz = 0,
+          ox0 = p * 200, oy0 = 200, oz0 = i * 200}
+      end
+      TerrainSync.OnPacket({nType = 0x23, tData = {k = "terrain", dabs = tD}})
+    end
+    local n = 0
+    while not TerrainSync.IsIdle() and n < 400 do tick(1); n = n + 1 end
+    return count("CommitPreview"), count("AddFlatten")
+  end
+  local nCommits, nDabs = Burst("flatten", 500)
+  assert(nDabs == 2016, "restore dabs lost: " .. nDabs)
+  assert(nCommits <= 3, "a ground restore of 2016 small dabs took " .. nCommits .. " commits")
+  nCommits, nDabs = Burst("flatten", 3000)
+  assert(nDabs == 2016 and nCommits >= 15, "large brush dabs must keep the small batches: " .. nCommits .. " commits, " .. nDabs)
+end
 
 -- 9) PERF-03b: Sender-side coalescing merges near-identical consecutive half-intensity dabs
 --    (preserving cumulative intensity), thins redundant paint dabs, and skips RayCast on paint strokes.

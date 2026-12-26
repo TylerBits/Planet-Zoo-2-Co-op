@@ -807,6 +807,85 @@ assert(#tU19 == 1 and #tR19 == 1 and tR19[1].d.n == 1 and tR19[1].f ~= nil and
   (tU19[1].d.n == 0 or tU19[1].f ~= tR19[1].f),
   "BLD-19: Ctrl+Z/Ctrl+Y of a premade habitat did not send its walls (undo " .. #tU19 .. ", redo " .. #tR19 .. "):\n" .. dump())
 
+-- 16b) two PCs, 2026-12-26: the ground of a habitat stayed cut on the friend's PC after Ctrl+Z. The friend had removed
+--      walls there before, that left an "unknown" state, and the premade's walls became an undo step of their own.
+--      And what the player's own undo left behind is the "before" of the next edit, not the walls it removed.
+do
+  local function premade()
+    BuildSync.NotePremadeCommit({blueprintID = 108}, {GetTransform = function() return {GetPosition = function() return vec(7, 0, 5) end,
+      GetOrientation = function() return {ToYawPitchRoll = function() return vec(0, 0, 0) end} end} end})
+    spatial(FLAG_FENCE, 5, 9)
+    BuildSync.SendPremade()
+    for _ = 1, 60 do tick(1) end
+  end
+  local function undone(_sWhat)
+    local n0 = #packets
+    assert(BuildSync.HandleUndoRedo(true) == true, _sWhat .. ": left to the game's own undo:\n" .. dump())
+    tick(25)
+    local t = fencePackets(n0)
+    assert(#t == 1 and t[1].d.n == 0 and t[1].f == nil, _sWhat .. ": Ctrl+Z must leave the place empty (" .. #t ..
+      " packets, n=" .. tostring(t[1] and t[1].d.n) .. ")")
+  end
+  BuildSync.HandleUndoRedo(true) -- step 16's habitat; what stood there before it is an earlier step's fence
+  tick(25)
+  local d = packets[#packets].d
+  RegionSync.OnPacket({nType = 0x22, tData = {k = "fence", n = 0, x0 = d.x0, y0 = d.y0, z0 = d.z0, x1 = d.x1, y1 = d.y1, z1 = d.z1}})
+  for _ = 1, 40 do tick(1) end
+  premade()
+  undone("habitat where the friend removed walls")
+  premade()
+  undone("second habitat on the same place")
+end
+
+-- 16c) two PCs, 2026-12-26: the friend's ready-made habitat arrives, and the player places one 140 m away a second later.
+--      The late changes of the friend's walls went back to the friend as an own fence edit, and one box around both
+--      became the player's undo step, so Ctrl+Z put the friend's removed walls back.
+do
+  for _ = 1, 60 do tick(1) end
+  local n0 = #packets
+  stubs["Editors.Blueprint.BlueprintPlacementMode"] = {_GetBlueprintFileFromDatabase = function() return "Blueprints/Hab.bp" end}
+  require("Quaternion").FromYawPitchRoll = function() return {} end
+  require("TransformQ").FromOrPos = function(_, v) return v end
+  stubs["Editors.Scenery.Utils.SceneryUtils"] = {SetInitialBoundingBoxPlacement = function() end}
+  BuildSync.OnPacket({nType = 0x20, nSender = 1, tData = {k = "bp", id = 42, x = 14700, y = 0, z = 500, yaw = 0, pitch = 0, roll = 0}})
+  for _ = 1, 4 do tick(1) end
+  assert(BuildSync.IsPremadeRemote() and BuildSync.IsPremadeQuiet(), "no remote premade window:\n" .. dump())
+  BuildSync.NotePremadeCommit({blueprintID = 108}, {GetTransform = function() return {GetPosition = function() return vec(7, 0, 5) end,
+    GetOrientation = function() return {ToYawPitchRoll = function() return vec(0, 0, 0) end} end} end})
+  spatial(FLAG_FENCE, 5, 9)
+  BuildSync.SendPremade()
+  for _ = 1, 12 do tick(1) end
+  spatial(FLAG_FENCE, 145, 149) -- the friend's roof net, late
+  spatial(FLAG_FENCE, 5, 149) -- one box around both
+  log = {}
+  for _ = 1, 60 do tick(1) end
+  assert(#fencePackets(n0) == 0, "the friend's walls were sent back:\n" .. dump())
+  local nX1 = string.match(dump(), "journaled premade[%a ]* fence %([-%d.]+,[-%d.]+,[-%d.]+%)%-%(([-%d.]+),")
+  assert(nX1 ~= nil and tonumber(nX1) < 100, "the undo step reaches to the friend's habitat (x1=" .. tostring(nX1) .. "):\n" .. dump())
+end
+
+-- 16d) two PCs, 2026-12-26: a second own habitat a second after the first: the first one's walls were never journaled,
+--      and stayed standing on both PCs after Ctrl+Z.
+do
+  for _ = 1, 60 do tick(1) end
+  log = {}
+  local At = function(_x) return {GetTransform = function() return {GetPosition = function() return vec(_x, 0, 5) end,
+    GetOrientation = function() return {ToYawPitchRoll = function() return vec(0, 0, 0) end} end} end} end
+  BuildSync.NotePremadeCommit({blueprintID = 108}, At(7))
+  spatial(FLAG_FENCE, 5, 9)
+  BuildSync.SendPremade()
+  for _ = 1, 4 do tick(1) end
+  BuildSync.NotePremadeCommit({blueprintID = 108}, At(147))
+  spatial(FLAG_FENCE, 145, 149)
+  BuildSync.SendPremade()
+  for _ = 1, 60 do tick(1) end
+  local tX = {}
+  for sX0, sX1 in string.gmatch(dump(), "journaled premade[%a ]* fence %(([-%d.]+),[-%d.]+,[-%d.]+%)%-%(([-%d.]+),") do
+    table.insert(tX, {tonumber(sX0), tonumber(sX1)})
+  end
+  assert(#tX == 2 and tX[1][2] < 100, "the first habitat's walls are not in an undo step of their own:\n" .. dump())
+end
+
 -- 17) reports #10/#11: a premade aviary far away forms its habitat; the gate message arrives empty, so the fallback
 --     scans the zoo's habitats. Habitat 5 was there since the park loaded and was never edited: it must not be sent
 --     (retail sent every loaded habitat's walls as one 374-post pieces packet and froze the host).

@@ -312,11 +312,72 @@ assert(#packets == nP + 1 and bp.n == 0x20 and bp.f == nil and bp.d.k == "bp" an
 assert(BuildSync.IsPremadeQuiet(), "premade window not open after placement")
 for _ = 1, 40 do BuildSync.Update(0.1, true) end
 assert(not BuildSync.IsPremadeQuiet(), "premade window never closed")
+-- Ctrl+Y of a ready-made habitat places the blueprint again, here and at the friend: 17 single changes and a rebuilt
+-- ground took over 4 s and left the ground up to 1 m off (two PCs, 2026-12-26)
+do
+  BPM.Shutdown(mode) -- blueprints wait while the blueprint tool is open
+  local nU = #packets
+  -- Ctrl+Z while a change is being applied: the bridge would drop its packets, so the friend kept the building
+  -- (two PCs, 2026-12-27). It waits for the change to end, and runs once.
+  Bridge_applying = true
+  MainHUD.RequestUndoRedo(MainHUD, true)
+  BuildSync.Update(0.1, true)
+  assert(#packets == nU, "Ctrl+Z ran while a change was being applied")
+  Bridge_applying = false
+  for _ = 1, 20 do BuildSync.Update(0.1, true) end
+  assert(#packets == nU + 1 and packets[#packets].n == 0x21, "premade undo does not delete its piece")
+  parts[901] = nil
+  loaded = nil
+  assert(BuildSync.HandleUndoRedo(false) == true)
+  local d = packets[#packets].d
+  assert(#packets == nU + 2 and d.k == "bp" and d.id == 42 and d.x == 10050 and d.z == -3025 and d.yaw == 0.785398,
+    "premade redo is not one blueprint packet")
+  for _ = 1, 20 do BuildSync.Update(0.1, true) end
+  assert(loaded == "Blueprints/Aviary42.bp", "premade redo did not place the blueprint here")
+  assert(#packets == nU + 2, "premade redo sent more than the blueprint")
+  for _ = 1, 60 do BuildSync.Update(0.1, true) end
+  -- the step can be undone again
+  assert(BuildSync.HandleUndoRedo(true) == true)
+  assert(packets[#packets].n == 0x21, "premade redo cannot be undone")
+  for _ = 1, 20 do BuildSync.Update(0.1, true) end
+  -- a later edit that joined the step is not in the blueprint: then every change is redone as before
+  BuildSync.HandleUndoRedo(false)
+  for _ = 1, 300 do BuildSync.Update(0.1, true) end
+  local nFollow = 0
+  assert(BuildSync.JournalFollowUp(nil, {x0 = 10000, x1 = 10100, z0 = -3100, z1 = -3000}, function() nFollow = nFollow + 1 end))
+  BuildSync.HandleUndoRedo(true)
+  for _ = 1, 20 do BuildSync.Update(0.1, true) end
+  BuildSync.HandleUndoRedo(false)
+  assert(nFollow == 2 and packets[#packets].d.k == "p", "a joined later edit was lost by the redo")
+  for _ = 1, 40 do BuildSync.Update(0.1, true) end
+  nP = #packets - 1
+  BPM.Init(mode)
+end
 -- refused commit: nothing sent, window closed at once
 BPM.OnTryCommitCheck(mode, mo)
 BPM.OnFailedCommit(mode)
 BPM.FeaturePlaced(mode)
 assert(#packets == nP + 1 and not BuildSync.IsPremadeQuiet(), "refused premade commit sent or kept the window")
+-- A premade far wider than its move object's box: a piece 60 m from the centre was sent alone too, so the friend had it
+-- twice (habitat 55502: 26 objects instead of 21, two PCs, 2026-12-26)
+do
+  local nW, nU = #packets, 0
+  BPM.OnTryCommitCheck(mode, mo)
+  parts[911] = {name = "pl_aviary_perch", pos = vec(101, 12, -30)}
+  parts[912] = {name = "pl_aviary_perch", pos = vec(160.5, 12, -30)}
+  receivers.MsgType_PlacementPartCommittedMessage({{nPlacementPartID = 911}, {nPlacementPartID = 912}})
+  BuildSync.Update(0.1, true)
+  assert(#packets == nW, "a far piece of the premade was sent on its own")
+  BPM.FeaturePlaced(mode)
+  assert(#packets == nW + 1 and packets[#packets].d.k == "bp", "wide premade not sent whole")
+  for _ = 1, 40 do BuildSync.Update(0.1, true) end
+  -- the window closed: an own piece at that distance is an edit again
+  parts[913] = {name = "pl_rock_01", pos = vec(161, 12, -34)}
+  receivers.MsgType_PlacementPartCommittedMessage({{nPlacementPartID = 913}})
+  for _ = 1, 5 do BuildSync.Update(0.1, true) end
+  assert(#packets == nW + 2, "an own piece after the premade was not sent")
+  nP = #packets - 1
+end
 -- own (local save) blueprint: no k = "bp", pieces go as before
 local mLocal = {tLocalBlueprint = {saveToken = 1}}
 BPM.OnTryCommitCheck(mLocal, mo)
@@ -340,6 +401,18 @@ assert(terrainEdits == true and terrainAction == 3, "premade committed without t
 assert(gridOn == false and previewCleared == 77, "terrain grid preview left on after the remote premade")
 assert(has("remote premade blueprint 42 applied"), table.concat(log, "\n"))
 assert(BuildSync.IsPremadeQuiet(), "receiver does not absorb its own premade echoes")
+-- a second premade of the friend right after: late walls of the first are still the friend's, not an own edit
+do
+  assert(not BuildSync.InOtherPremade(15000, -3100, 15100, -3000), "a window was kept with nothing taking it over")
+  local tKeep = lastTransform
+  BuildSync.OnPacket({nType = 0x20, tData = {k = "bp", id = 42, x = 45050, y = 200, z = -3025, yaw = 0, pitch = 0, roll = 0}})
+  for _ = 1, 10 do BuildSync.Update(0.1, true) end
+  assert(lastTransform ~= tKeep, "second remote premade not placed")
+  assert(BuildSync.InOtherPremade(15000, -3100, 15100, -3000), "walls of the first of two quick premades would be sent back")
+  assert(not BuildSync.InOtherPremade(25000, -3100, 25100, -3000), "an own edit elsewhere would be swallowed")
+  for _ = 1, 60 do BuildSync.Update(0.1, true) end
+  assert(not BuildSync.InOtherPremade(15000, -3100, 15100, -3000), "the kept window never closes")
+end
 for _ = 1, 40 do BuildSync.Update(0.1, true) end
 -- bad ids never load anything (the path always comes from the local database)
 loaded = nil
@@ -481,6 +554,101 @@ for i = 1, 3 do
 end
 for _ = 1, 15 do BuildSync.Update(0.1, true) end
 assert(editorRuns == nRunsBefore + 1, "3 coalesced single-part packets should run in 1 editor op, ran " .. tostring(editorRuns - nRunsBefore))
+-- CRS-01: own undo and redo of loose parts run in one editor change too, not one each (a guest crashed among 12 of them)
+do
+  local tMsgs = {}
+  for i = 1, 5 do
+    parts[930 + i] = {name = "Bush_OwnUndo", pos = vec(260 + i * 2, 2, 260)}
+    table.insert(tMsgs, {nPlacementPartID = 930 + i})
+  end
+  receivers.MsgType_PlacementPartCommittedMessage(tMsgs)
+  for _ = 1, 15 do BuildSync.Update(0.1, true) end
+  for _, bUndo in ipairs({true, false}) do
+    local nRuns0 = editorRuns
+    assert(BuildSync.HandleUndoRedo(bUndo) == true)
+    for _ = 1, 30 do BuildSync.Update(0.1, true) end
+    assert(editorRuns == nRuns0 + 1, "own " .. (bUndo and "undo" or "redo") .. " of 5 parts should be 1 editor op, ran " ..
+      tostring(editorRuns - nRuns0))
+    for i = 1, 5 do parts[930 + i] = nil end -- the stand-in editor removes nothing from this list itself
+  end
+end
+-- A piece of the own ready-made habitat, where the friend placed and removed the same piece 5 s before, is the player's
+-- own: it was taken for an echo, missed the undo step and stayed on both PCs (two PCs, 2026-12-26)
+do
+  for _ = 1, 150 do BuildSync.Update(0.1, true) end
+  BPM.Init(mode)
+  BPM.Shutdown(mode)
+  BuildSync.OnPacket({nType = 0x20, nSender = 1, tData = {k = "p", n = "pl_echo", x = 90000, y = 200, z = 90000, yaw = 0, pitch = 0, roll = 0}})
+  for _ = 1, 50 do BuildSync.Update(0.1, true) end
+  BPM.Init(mode)
+  BPM.OnTryCommitCheck(mode, {GetTransform = function() return {GetPosition = function() return vec(900, 2, 900) end,
+    GetOrientation = function() return {ToYawPitchRoll = function() return vec(0, 0, 0) end} end} end})
+  parts[940] = {name = "pl_echo", pos = vec(900, 2, 900)}
+  receivers.MsgType_PlacementPartCommittedMessage({{nPlacementPartID = 940}})
+  BuildSync.Update(0.1, true)
+  BPM.FeaturePlaced(mode)
+  BPM.Shutdown(mode)
+  for _ = 1, 40 do BuildSync.Update(0.1, true) end
+  local n0 = #packets
+  BuildSync.HandleUndoRedo(true)
+  assert(#packets == n0 + 1 and packets[#packets].n == 0x21 and packets[#packets].d.n == "pl_echo",
+    "the own habitat's piece is missing from its undo step")
+  for _ = 1, 40 do BuildSync.Update(0.1, true) end
+  parts[940] = nil
+end
+-- Walls, ground and water of a ready-made habitat arrive after the next one was placed: they join their own habitat's
+-- undo step, not a step of their own on top (Ctrl+Z three times left walls standing, two PCs, 2026-12-26)
+do
+  BPM.Init(mode)
+  for i = 0, 1 do
+    BPM.OnTryCommitCheck(mode, {GetTransform = function() return {GetPosition = function() return vec(1200 + 200 * i, 2, 1200) end,
+      GetOrientation = function() return {ToYawPitchRoll = function() return vec(0, 0, 0) end} end} end})
+    parts[950 + i] = {name = "pl_two", pos = vec(1200 + 200 * i, 2, 1200)}
+    receivers.MsgType_PlacementPartCommittedMessage({{nPlacementPartID = 950 + i}})
+    BuildSync.Update(0.1, true)
+    BPM.FeaturePlaced(mode)
+  end
+  BPM.Shutdown(mode)
+  for _ = 1, 30 do BuildSync.Update(0.1, true) end
+  assert(BuildSync.InPremadeLake(120000, 120000) and BuildSync.InPremadeLake(140000, 120000) and
+    not BuildSync.InPremadeLake(300000, 0), "the water of the habitat before would be sent as an edit of its own")
+  local nWalls = 0
+  assert(BuildSync.JournalFollowUp(nil, {x0 = 119900, x1 = 120100, z0 = 119900, z1 = 120100}, function() nWalls = nWalls + 1 end),
+    "late walls did not join their own habitat")
+  assert(not BuildSync.JournalFollowUp(nil, {x0 = 300000, x1 = 300100, z0 = 0, z1 = 100}, function() end), "joined a far habitat")
+  -- The ground goes back after the pieces are gone: under a standing object the brush left a bump of 19 cm.
+  local nAtGround = nil
+  assert(BuildSync.JournalFollowUp(nil, {x0 = 119900, x1 = 120100, z0 = 119900, z1 = 120100}, function() nAtGround = #packets end,
+    nil, true))
+  BuildSync.HandleUndoRedo(true)
+  assert(nWalls == 0, "the first habitat's walls went with the second")
+  BuildSync.HandleUndoRedo(true)
+  assert(nWalls == 1, "the first habitat's walls stayed")
+  assert(nAtGround == #packets and packets[#packets].n == 0x21, "the ground was restored before the pieces were removed")
+  for _ = 1, 60 do BuildSync.Update(0.1, true) end
+  parts[950], parts[951] = nil, nil
+end
+-- CRS-01: GetParent of an entity that is gone ends the game (PlanetZoo2.exe+0x21F0F6), pcall does not help. A list of
+-- hits can hold such entities while a delete runs, so every one is checked first.
+do
+  local tW = api.world.GetWorldAPIs()
+  local fnQuery, fnParent, fnHas, fnPlacement = tW.spatial.SphereQuery, tW.transform.GetParent, tW.transform.HasTransform,
+    tW.scenery_puppets.EntityIDToPlacementID
+  local bGameDied, nAsked = false, 0
+  tW.spatial.SphereQuery = function() return {7001, 7002} end
+  tW.scenery_puppets.EntityIDToPlacementID = function() return nil end
+  tW.transform.HasTransform = function(_, e) return e ~= 7002 end
+  tW.transform.GetParent = function(_, e)
+    nAsked = nAsked + 1
+    bGameDied = bGameDied or e == 7002
+    return nil
+  end
+  BuildSync.Yielding_ListNear(0, 0, 0, 1000)
+  assert(nAsked == 1 and not bGameDied, "CRS-01: asked for the parent of an entity that is gone")
+  assert(BuildSync.ParentOf(7002) == nil and BuildSync.ParentOf(nil) == nil and not bGameDied, "CRS-01: ParentOf")
+  tW.spatial.SphereQuery, tW.transform.GetParent, tW.transform.HasTransform = fnQuery, fnParent, fnHas
+  tW.scenery_puppets.EntityIDToPlacementID = fnPlacement
+end
 -- Undo blueprint file pinning: a pinned clip file is skipped by NextClipFile
 BuildSync.JournalRegion("path", {tPinnedFiles = {"clip_1.bin", "clip_2.bin"}})
 assert(BuildSync.IsFilePinned("clip_1.bin") == true and BuildSync.IsFilePinned("clip_99.bin") == false, "file pinning check failed")
