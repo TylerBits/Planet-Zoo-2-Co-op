@@ -1595,7 +1595,7 @@ local BoundaryKinds = function(_x, _y, _z, _nR)
   local tN, tD, tSeen = {}, {}, {}
   for _, e in ipairs(tW.spatial:SphereQuery(Vector3:new(_x, _y, _z), _nR, tW.spatial.Flag_HabitatBoundary or 0, 0, 8000) or {}) do
     local nKind, nOwner = 6, e
-    local bUp, nUp = pcall(function() return tW.transform:GetParent(e) end)
+    local bUp, nUp = pcall(require("PZ2Coop.BuildSync").ParentOf, e)
     for _, nTry in ipairs({bUp and nUp or e, e}) do
       local t = table.pack(pcall(function() return tW.habitatboundary:GetBoundaryObjectFromEntity(nTry) end))
       if t[1] and t[2] and nKind == 6 then

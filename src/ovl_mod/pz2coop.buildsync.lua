@@ -2922,8 +2922,8 @@ local AddSpatialCandidates = function(_tCandidates, _bPart, _xCm, _yCm, _zCm, _n
       pcall(function()
         if pih ~= nil and pih.HasParentEntityID ~= nil and pih:HasParentEntityID(nCur) then
           nNext = pih:GetParentID(nCur)
-        elseif tr ~= nil and tr.GetParent ~= nil then
-          nNext = tr:GetParent(nCur)
+        else
+          nNext = BuildSync.ParentOf(nCur)
         end
       end)
       if nNext == nil or nNext == nCur then
@@ -2947,6 +2947,16 @@ local Yielding_ListNear = function(_xCm, _yCm, _zCm, _nRadiusCm)
   local bOk, tHits = pcall(spatial.SphereQuery, spatial, Vector3:new(_xCm / 100, _yCm / 100, _zCm / 100), _nRadiusCm / 100,
     SceneryFlags(spatial), 0, c_nListMaxHits)
   local tList = bOk and type(tHits) == "table" and tHits or {}
+-- The transform parent of an entity, nil for one that is gone. The game's GetParent has no check for that and crashes
+-- (CRS-01, PlanetZoo2.exe+0x21F0F6), past any pcall; a query result can hold such entities while a delete runs.
+BuildSync.ParentOf = function(_nEntity)
+  local tr = api.world.GetWorldAPIs().transform
+  if _nEntity == nil or tr == nil or tr.GetParent == nil or (tr.HasTransform ~= nil and tr:HasTransform(_nEntity) ~= true) then
+    return nil
+  end
+  return tr:GetParent(_nEntity)
+end
+
   -- Truncated spatial queries return arbitrary subsets on Host vs Guest (441-515 false-positive diffs/cell, PERF-01).
   if #tList >= c_nListMaxHits then
     return tOut, true
@@ -2954,7 +2964,7 @@ local Yielding_ListNear = function(_xCm, _yCm, _zCm, _nRadiusCm)
   for i, nHit in ipairs(tList) do
     local bP, nPartID = pcall(puppets.EntityIDToPlacementID, puppets, nHit)
     if not (bP and type(nPartID) == "number") then
-      local bParent, nParent = pcall(function() return tWorld.transform:GetParent(nHit) end)
+      local bParent, nParent = pcall(BuildSync.ParentOf, nHit)
       bP, nPartID = pcall(puppets.EntityIDToPlacementID, puppets, bParent and nParent or nHit)
     end
     if bP and type(nPartID) == "number" then

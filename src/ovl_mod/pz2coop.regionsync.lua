@@ -180,7 +180,7 @@ local QueryHits = function(_r, _nFlag)
         nOwner = pih:GetParentID(nOwner)
       end
       if not pih:HasPlayerInteractionHandlerComponent(nOwner) then
-        nOwner = tWorldAPIs.transform:GetParent(nOwner) or nOwner
+        nOwner = BuildSync.ParentOf(nOwner) or nOwner
       end
     end)
     tPair.nOwner = nOwner
@@ -377,9 +377,7 @@ local ChunkOf = function(_ms, _volumes, _tPair)
   table.insert(tCandidates, {_tPair.nOwner, "owner"})
   local nParent = _tPair.nRaw
   for i = 1, c_nParentDepth do
-    local bParent, nNext = pcall(function()
-      return tWorldAPIs.transform:GetParent(nParent)
-    end)
+    local bParent, nNext = pcall(BuildSync.ParentOf, nParent)
     if not bParent or nNext == nil or nNext == nParent then
       break
     end

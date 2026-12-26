@@ -82,7 +82,7 @@ local CountFenceInBox = function(_x, _y, _z, _r)
     local nOwner = nHit
     pcall(function()
       if pih:HasParentEntityID(nOwner) then nOwner = pih:GetParentID(nOwner) end
-      if not pih:HasPlayerInteractionHandlerComponent(nOwner) then nOwner = tWorld.transform:GetParent(nOwner) or nOwner end
+      if not pih:HasPlayerInteractionHandlerComponent(nOwner) then nOwner = require("PZ2Coop.BuildSync").ParentOf(nOwner) or nOwner end
     end)
     for _, nEnt in ipairs({nOwner, nHit}) do
       if nEnt ~= nil and not tSeen[nEnt] then
