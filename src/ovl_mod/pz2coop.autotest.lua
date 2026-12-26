@@ -76,6 +76,9 @@ local c_tPlans = {
   join_hold       = { mod = "PZ2Coop.AT_Join_Hold",       entry = "jh_join",            needsMenu = false, needsHost = true,  loopback = true  },
   guest_resync    = { mod = "PZ2Coop.AT_Guest_Resync",    entry = "gr_run",             needsMenu = false, needsHost = true,  loopback = true  },
   quit_probe      = { mod = "PZ2Coop.AT_Session_Ledger",  entry = "sl_quit",            needsMenu = false, needsHost = false, loopback = false },
+  -- Two real PCs in one room (tools/pair_test.py): the host opens a room, the guest joins it from the main menu.
+  pair_host       = { mod = "PZ2Coop.AT_Pair",            entry = "pair_idle",          needsMenu = false, needsHost = true,  loopback = false },
+  pair_guest      = { mod = "PZ2Coop.AT_Pair",            entry = "pair_join",          needsMenu = false, needsHost = false, loopback = false, guest = true },
   eval            = { mod = "PZ2Coop.AT_Eval",            entry = "eval_run",           needsMenu = false, needsHost = false, loopback = false },
 }
 
@@ -168,6 +171,18 @@ local EnterPark = function()
 end
 
 local StepMenu = function()
+  if s.tPlan.guest then
+    -- Loads no zoo of its own: the host's zoo arrives with the join.
+    local tMenu = rawget(global, "__PZ2CoopUIState")
+    if Bridge.IsStartScreenActive() and tMenu ~= nil and tMenu.bMenuListenerAdded == true then
+      Record("guest_menu", true, "main menu ready")
+      EnterPlan()
+    elseif s.nStageTime >= 90.0 then
+      Record("guest_menu", false, "main menu not ready after 90 s")
+      SetStage("cleanup")
+    end
+    return
+  end
   if Bridge.IsSyncedPark() then
     Record("park_load", true, "entered synced park")
     EnterPark()
@@ -320,15 +335,20 @@ local c_tBaseStages = {
 
 Autotest.Start = function(_sPlan)
   if s.bActive then
+    -- A pair plan stays up between its cases and takes them one by one.
+    if s.pair ~= nil and string.match(tostring(_sPlan), "^pairstep,") then
+      s.pair.OnTrigger(tostring(_sPlan))
+    end
     return
   end
   s.bActive = true
-  -- Trigger "<plan>,run.<run_id>[,expref.<n>][,case.<name>][,hot][,flat][,stopfail][,lag.<ms>]" (tools/test_live_game.py).
+  -- Trigger "<plan>,run.<run_id>[,expref.<n>][,case.<name>][,hot][,flat][,stopfail][,lag.<ms>][,join.<code>]" (tools/test_live_game.py).
   local sTrigger = tostring(_sPlan or "full")
   s.sPlan = string.match(sTrigger, "^([^,]+)") or "full"
   s.sRunId = string.match(sTrigger, ",run%.([%w_-]+)") or "none"
   s.nExpRef = tonumber(string.match(sTrigger, ",expref%.(%d+)") or "")
   s.sCase = string.match(sTrigger, ",case%.([%w_]+)")
+  s.sJoin = string.match(sTrigger, ",join%.([%w-]+)") -- pair_guest: the host's room code
   s.bFlat = string.find(sTrigger, ",flat", 1, true) ~= nil -- load the flat zoo, not the user's test zoo
   s.bStopOnFail = string.find(sTrigger, ",stopfail", 1, true) ~= nil
   -- ,lag.<ms> (--lag-ms): every loopback packet arrives that much later; plans' own lag cases restore this value.
@@ -363,7 +383,7 @@ Autotest.Start = function(_sPlan)
   s.nStaffCountBefore = 0
   -- Clear every per-plan state table on s so --warm runs never leak state across plans.
   local tPlanKeys = {"ac", "ae", "ah", "as", "aw", "au", "bw", "cu", "ep", "ff", "fw", "om", "ac", "mc", "ll", "pr", "vf", "ws", "gp", "hs",
-    "mp", "ms", "pl", "ps", "sc", "sl", "slq", "st", "vb", "vc", "vs"}
+    "mp", "ms", "pl", "ps", "sc", "sl", "slq", "st", "vb", "vc", "vs", "pair"}
   for _, sKey in global.ipairs(tPlanKeys) do
     s[sKey] = nil
   end

@@ -26,6 +26,7 @@ local DecodeHex = function(_sHex)
   end
   return table.concat(tOut)
 end
+Plan.DecodeHex = DecodeHex -- also used by pz2coop.at_pair.lua
 
 local FormatResult = function(_v)
   if _v == nil then

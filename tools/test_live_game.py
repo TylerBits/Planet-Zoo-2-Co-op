@@ -32,6 +32,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from extract_all_lua import find_game_dir  # noqa: E402
 import autotest_learn  # noqa: E402
+import peer  # noqa: E402
 import verify_gate  # noqa: E402
 
 CRASH_DIR = pathlib.Path(os.environ.get("LOCALAPPDATA", "")) / "Temp" / "Frontier Developments" / "Planet Zoo 2" / "CrashDumps"
@@ -802,6 +803,64 @@ def run_single_plan(
     return False, False
 
 
+# Flags that need the game on this PC: an open game, its files, or a build step that closes it.
+PC_ONLY_FLAGS = ("keep_open", "warm", "fast_batch", "auto", "build_dll", "install", "offline", "hot_logic",
+                 "save_path_fixture", "eval_code", "eval_file")
+NO_SAVE_RE = re.compile(r"AUTOTEST_CHECK park_load FAIL career save \S+ not loaded: missing")
+
+
+def laptop_verdict(plan: str, code: int, lines: list[str], root: pathlib.Path = ROOT) -> tuple[bool, str]:
+    """(passed, last line to print) for a plan that ran on the laptop. This PC's own code hashes decide the stamp."""
+    if any(NO_SAVE_RE.search(x) for x in lines):
+        return False, f"SKIPPED {plan}: the laptop's account has no such career save; run it with --on pc"
+    metas = [m for m in map(parse_meta, lines) if m]
+    ok = code == 0 and any(x.startswith("ALL PASSED") for x in lines) and len(metas) >= 1
+    if not ok:
+        return False, f"FAILED {plan} on the laptop (exit {code})"
+    if metas[-1].get("plan") != plan:
+        return False, f"FAILED {plan}: the laptop ran {metas[-1].get('plan')}"
+    if metas[-1].get("hot") == "1":
+        return True, "ALL PASSED on the laptop (hot run: stamp not written)"
+    stamped = record_result(root, plan, metas[-1].get("run_id", ""), metas[-1], ok)
+    return True, f"ALL PASSED on the laptop (stamp {'written' if stamped else 'NOT written'})"
+
+
+def run_on_laptop(args: argparse.Namespace, plans: list[str]) -> int:
+    """Each plan alone and cold on the laptop. Nothing on this PC is closed; no fallback to this PC."""
+    used = [f"--{f.replace('_', '-')}" for f in PC_ONLY_FLAGS if getattr(args, f)]
+    if used:
+        sys.exit(f"[live_test] {', '.join(used)}: only with --on pc (build for the laptop: tools/dev_cycle.py)")
+    extra = ["--retries", str(args.retries)]
+    for flag, value in (("--timeout", args.timeout), ("--case", args.case), ("--lag-ms", args.lag_ms or None)):
+        extra += [flag, str(value)] if value is not None else []
+    extra += [f for f, on in (("--quiet", args.quiet), ("--stop-on-fail", args.stop_on_fail),
+                              ("--with-intro", args.with_intro)) if on]
+    try:
+        cfg = peer.load_config()
+        problems = [p for p in peer.check(cfg) if not p.startswith("first copy")]
+        if problems:
+            raise peer.PeerError("; ".join(problems))
+        peer.push(cfg)
+        for plan in plans:
+            lines: list[str] = []
+
+            def show(line: str) -> None:
+                lines.append(line)
+                if line and not line.startswith("ALL PASSED"):  # the laptop's stamp is not ours
+                    print(line, flush=True)
+
+            limit = ((args.timeout or 600) + 120) * (args.retries + 1)
+            code = peer.run_job(cfg, ["tools/test_live_game.py", "--plan", plan, "--on", "pc", *extra], limit, show)
+            ok, verdict = laptop_verdict(plan, code, lines)
+            print(verdict)
+            if not ok:
+                return 1
+    except peer.PeerError as exc:
+        print(f"NOT READY {exc} (the plan was NOT run on this PC instead)")
+        return 1
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Autonomous live Planet Zoo 2 feature test runner")
     parser.add_argument("--timeout", type=int, default=None, help="Max seconds to wait for AUTOTEST_DONE per plan")
@@ -829,7 +888,10 @@ def main() -> int:
     parser.add_argument("--save-path-fixture", nargs="?", const="test_path.bin", default=None,
                         help="Newest <game>/PZ2Coop/path_*.bin -> test_path.bin (or test_stairs.bin) + "
                              "build/fixtures backup, then exit")
+    parser.add_argument("--on", choices=("pc", "laptop"), default=None,
+                        help="Which PC runs the game (default: build/live_target.txt, else pc)")
     args = parser.parse_args()
+    on_laptop = (args.on or peer.default_target()) == "laptop"
 
     if args.save_path_fixture:
         game = find_game_dir()
@@ -869,6 +931,8 @@ def main() -> int:
         plans = reordered
     if not 0 <= args.lag_ms <= 5000:
         sys.exit("--lag-ms: 0..5000")
+    if on_laptop:
+        return run_on_laptop(args, plans)
     # A whole plan under simulated latency is a diagnosis run, never stamp proof.
     hot = bool(args.warm or args.case or args.hot_logic or args.fast_batch or args.lag_ms)
 
