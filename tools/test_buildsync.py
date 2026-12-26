@@ -1188,6 +1188,24 @@ BuildSync.SetExternalBusyCheck(nil)
 BaseEditMode.SetNewMode("Select")
 
 assert(not has("job failed"), "a job failed:\n" .. table.concat(log, "\n"))
+-- Placing many parts: the editor takes a frame per new part, so they are made side by side, not one after the other
+do
+  for _ = 1, 20 do BuildSync.Update(0.1, true) end
+  local SEH, tMany, nMade = require("Editors.Scenery.SceneryEditHelper"), {}, 0
+  local fnCreate = SEH.Yielding_CreateNewPart_Scenery
+  SEH.Yielding_CreateNewPart_Scenery = function(clh, name)
+    coroutine.yield()
+    nMade = nMade + 1
+    return fnCreate(clh, name)
+  end
+  for i = 1, 64 do
+    tMany[i] = {k = "p", n = "Bush_Side", x = 170000 + i * 20, y = 200, z = 170000, yaw = 0, pitch = 0, roll = 0}
+  end
+  BuildSync.OnPacket({nType = 0x20, nSender = 1, tData = {k = "pb", x = 170600, y = 200, z = 170000, ex = 1300, ez = 100, parts = tMany}})
+  for _ = 1, 12 do BuildSync.Update(0.1, true) end
+  assert(nMade == 64, "only " .. nMade .. " of 64 parts made after 12 frames")
+  SEH.Yielding_CreateNewPart_Scenery = fnCreate
+end
 -- Deleting many of many known parts: each part is looked at a few times, not once per deleted part (live 2026-12-27:
 -- undo of 500 parts froze the friend's game for 7 s and the own one for 3 s)
 do

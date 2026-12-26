@@ -2801,6 +2801,33 @@ local BuildOnePartInClh = function(_clh, _tData)
   return true
 end
 
+-- Many parts in one change. The vanilla helper waits about a frame for each new part, so 500 took 17 s; these waits run
+-- side by side, as the scenery brush requests all its parts at once (editors.scenery.brushplacement.lua:1001).
+Guard.Yielding_BuildPartsInClh = function(_clh, _tParts)
+  local nTogether = 32
+  for nFirst = 1, #_tParts, nTogether do
+    local tRunning = {}
+    for i = nFirst, math.min(#_tParts, nFirst + nTogether - 1) do
+      table.insert(tRunning, coroutine.create(function() BuildOnePartInClh(_clh, _tParts[i]) end))
+    end
+    while #tRunning > 0 do
+      local tWaiting = {}
+      for _, co in ipairs(tRunning) do
+        local bOk, sError = coroutine.resume(co)
+        if not bOk then
+          error(sError, 0)
+        elseif coroutine.status(co) ~= "dead" then
+          table.insert(tWaiting, co)
+        end
+      end
+      tRunning = tWaiting
+      if #tRunning > 0 then
+        coroutine.yield()
+      end
+    end
+  end
+end
+
 -- Only parts the scenery database knows AND whose DLC pack is owned locally can be created by name:
 -- CreateNewPart on anything else (Guest_Spawner or unowned DLC assets, BLD-13) crashed the game.
 local tPlaceable = {}
@@ -2885,8 +2912,8 @@ Job_ApplyPlacePartBatch = function(_tParts, _bReplay)
   local bDone = Yielding_ModeOperation("part batch (" .. #tTodo .. ")", tFirst, function(clh)
     for _, tP in ipairs(tTodo) do
       NoteRemote(tP.x, tP.y, tP.z, "place", tP.n)
-      BuildOnePartInClh(clh, tP)
     end
+    Guard.Yielding_BuildPartsInClh(clh, tTodo)
   end)
   if bDone == nil then
     s.bRetry = true
