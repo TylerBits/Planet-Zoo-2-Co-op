@@ -66,7 +66,9 @@ local w = {
     GetTransform = function(_, e) return {x = 0, y = 0, z = 0, own = true} end,
     SetPosition = function(_, e, v) pos[e] = {v:GetX(), v:GetY(), v:GetZ()} end,
   },
-  motiongraph = {SetEnumVariable = function(_, e, _, _, v) call("State", e, v) end},
+  -- CRS-05: the by-name call looks up an engine resource each time and crashed guests; the enum's number is safe.
+  motiongraph = {SetEnumVariable = function() error("SetEnumVariable crashes the game") end,
+    SetVariable = function(_, e, k, v) assert(k == "StaffState" and not noGraph, "no motiongraph component"); call("State", e, ({[0] = "Normal", "InCrowd"})[v]) end},
   navigationworld = {GetNavigationModeFilter = function() return 911 end, GetAreaCostsFilterID = function() return 32 end},
   navigationrequests = {
     HasNavigationRequests = function(_, e) return boxed[e - 1000] ~= true end, -- the crate has none (live)
@@ -251,6 +253,10 @@ def main() -> int:
     assert to_py(g.lastCall("State", 5063))[2] == "Normal" and abs(guest.eval("pos[5063][1]") - 8.48) < 0.06, "standing"
     assert g.count("TravelTo", 63) + g.count("TravelTo", 5063) == 0, "TravelTo throws staff off their path chunk"
     assert guest.eval("staff[63].suspended") is None and guest.eval("pos[63][1]") == 5.2, "staff AI touched"
+    guest.execute("noGraph = true")  # a body whose animation is not there yet still follows (live: a vet, 2026-12-27)
+    g.tick(5)
+    assert g.Mob.GetEntity(23) == 63 or g.Mob.GetEntity(21) == 63, "staff dropped because it has no motion graph"
+    guest.execute("noGraph = nil")
     assert g.toLocal(21) == 63 and g.toHost(63) == 21, "fires are addressed by the host's handle"
     host.execute("staff[23].inside = true")
     advance(host, guest, 2)

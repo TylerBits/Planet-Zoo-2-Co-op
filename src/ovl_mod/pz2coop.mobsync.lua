@@ -1008,7 +1008,15 @@ local StepStaff = function(_tWorld, _m)
   local vPos = Vector3:new(t[1], t[2] - (_m.bInside and c_nHideDepthM or 0), t[3])
   transform:SetTransform(nVis, transform:CalculateWorldTransform(_m.nEnt):ToLocal(TransformQ.FromOrPos(q, vPos)))
   -- Only these two values: others (e.g. Action) need matching variables and crashed the game.
-  _tWorld.motiongraph:SetEnumVariable(nVis, "StaffState", "StaffState", _m.bMoving and "InCrowd" or "Normal")
+  -- By number (staffstate.enumnamer: 0 Normal, 1 InCrowd). SetEnumVariable finds the enum by name on every call, and
+  -- that lookup races with the engine: every frame for every staff member, it crashed guests (CRS-05, +0x25B64EE).
+  -- A body can be without its graph for a moment: it still follows, only the animation waits.
+  local mg = _tWorld.motiongraph
+  local bOk, sError = pcall(mg.SetVariable, mg, nVis, "StaffState", _m.bMoving and 1 or 0)
+  if not bOk and not _m.bNoGraph then
+    Log("no walk animation for " .. tostring(_m.sSpecies) .. " " .. tostring(_m.h) .. ": " .. tostring(sError))
+  end
+  _m.bNoGraph = not bOk
 end
 
 -- Once a second: drop copies that are gone.
