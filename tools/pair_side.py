@@ -83,7 +83,7 @@ class LocalSide:
             cut = raw.rfind(b"\n") + 1  # a line the game is still writing waits for the next poll
             self.pos += cut
             lines = raw[:cut].decode("utf-8", errors="replace").splitlines()
-        return {"lines": lines, "running": live.is_game_running(), "dumps": new_dumps(self.dumps)}
+        return {"lines": lines, "running": live.is_game_running(), "exit": live.last_exit_code, "dumps": new_dumps(self.dumps)}
 
     def stop(self) -> bool:
         self._clear_triggers()

@@ -18,7 +18,9 @@ import lupa
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
+import pair_build_cases  # noqa: E402
 import pair_cases  # noqa: E402
+import pair_life_cases  # noqa: E402
 import pair_side  # noqa: E402
 import pair_test  # noqa: E402
 import peer  # noqa: E402
@@ -45,7 +47,17 @@ class World:
     def __init__(self) -> None:
         self.linked = False
         self.sync = True
+        self.viewer = False
+        self.tool = ""
         self.host = self.guest = None
+
+
+def at_z(code: str) -> float:
+    """The z of the spot a habitat or area step was made for."""
+    if m := re.search(r"-- at z (-?[\d.]+)", code):
+        return float(m[1])
+    return float(re.search(r"SphereQuery\(Vector3:new\([^,]+, [^,]+, (-?[\d.]+)\)|nY, (-?[\d.]+)\)", code).group(1, 2)[0] or
+                 re.search(r"nY, (-?[\d.]+)\)", code)[1])
 
 
 class FakeSide:
@@ -58,6 +70,11 @@ class FakeSide:
         self.parts: list = []
         self.undone: list = []
         self.price = 1000
+        self.staff, self.colours = 2, {"Shirt": "1.00,1.00,1.00"}
+        self.ground, self.built, self.redo = [0] * 25, [], []
+        self.park = {"adult": 1000, "child": 300, "open": 300, "close": 1380}
+        self.sky = {"weather": 1, "season": 0.5, "time": 12.0, "speed": 1, "fixed": {"1": False, "2": False, "3": False}}
+        self.money = {"cash": 1000, "credits": 5, "unlimited": True}
         self.mute = self.die_on = None
         self.hashes = HASHES
         self.closed = False
@@ -118,10 +135,37 @@ class FakeSide:
         if name in ("leave", "kick"):
             self._drop()
         elif name == "spot":
-            return {"x": 1, "y": 0.5, "z": 2}
+            return {"x": 1, "y": 0.5, "z": int(re.search(r"GetZ\(\) \+ (-?\d+)", code)[1])}
         elif name == "place":
             for s in sides:
                 s.parts = [["PL_WaterButt" if s is self else "pl_waterbutt", 100, 50, 200]]
+        elif name == "ground":
+            return self.ground
+        elif name == "area":
+            n = sum(z == at_z(code) for _, z in self.built)
+            return {"n": n, "names": {"a": n} if n else {}, "centre": [0, 0, 0], "posts": n, "panels": n, "lakes": 0, "idle": True}
+        elif name == "edit":
+            self.world.tool = "ground"
+            for s in sides:
+                s.ground = [-100] * 25
+        elif name == "paths":
+            n = sum(z == at_z(code) for _, z in self.built)
+            return {"n": n, "squares": {"0,0": 50} if n else {}, "idle": True}
+        elif name == "lakes":
+            return sum(z == at_z(code) for _, z in self.built)
+        elif name in ("habitat", "path", "lake"):
+            self.world.tool = "habitat"
+            for s in sides:
+                s.built, s.redo = [*s.built, (self.role, at_z(code))], []
+        elif name in ("undo", "redo") and self.world.tool == "ground":
+            for s in sides:
+                s.ground = [0 if name == "undo" else -100] * 25
+        elif name in ("undo", "redo") and self.world.tool == "habitat":
+            for s in sides:
+                a, b = (s.built, s.redo) if name == "undo" else (s.redo, s.built)
+                own = [e for e in a if e[0] == self.role][-1]
+                a.remove(own)
+                b.append(own)
         elif name == "undo":
             for s in sides:
                 s.undone, s.parts = s.parts, []
@@ -130,6 +174,39 @@ class FakeSide:
                 s.parts = s.undone
         elif name == "list":
             return {"n": len(self.parts), "objects": self.parts}
+        elif name in ("park", "sky", "money"):
+            return dict(getattr(self, name))
+        elif name in ("viewer", "builder"):
+            self.world.viewer = name == "viewer"
+        elif name.removeprefix("set_") in self.park:
+            field = name.removeprefix("set_")
+            for s in sides if self.role == "host" or not self.world.viewer else []:
+                s.park[field] = int(re.search(r":Set\w+\((\d+)", code).group(1))
+        elif name in ("set_weather", "set_season", "set_time"):
+            field = name.removeprefix("set_")
+            want = 5 if field == "weather" else float(re.search(r"return ([\d.]+)\n$", code).group(1))
+            for s in sides:
+                s.sky[field] = want
+            return want
+        elif name in ("set_speed", "pause", "set_pause", "run"):
+            m = re.search(r"Settings\((\w+), (\w+)\)", code)
+            for s in sides:
+                s.sky["speed"] = 0 if m.group(1) == "true" else int(m.group(2))
+        elif name == "staff":
+            return {"n": self.staff, "colours": dict(self.colours)}
+        elif name in ("hire", "fire", "rehire", "fire_again"):
+            for s in sides:
+                s.staff += 1 if "hire" in name else -1
+        elif name == "uniform":
+            tag, rgb = re.search(r'"(\w+)", Vector3:new\(([^)]+)\)', code).groups()
+            for s in sides:
+                s.colours[tag] = rgb.replace(" ", "")
+        elif name == "unlimited":
+            self.money["unlimited"] = "Cash(true)" in code
+        elif name in ("credits", "cash"):
+            field, by = ("credits", 1) if name == "credits" else ("cash", 1)
+            for s in sides if self.role == "host" else []:  # the ledger overwrites what a guest makes up
+                s.money[field] += by * int(re.search(r"(\d+)[,)]", code.rsplit("Cash(", 1)[-1].rsplit("+ ", 1)[-1]).group(1))
         elif name == "price":
             return self.price
         elif name == "set_price":
@@ -163,7 +240,10 @@ def test_all_cases_pass_with_working_sync():
 def test_broken_sync_fails():
     def off(_h, _g, w):
         w.sync = False
-    for case, want in (("parts", "part_host_place"), ("prices", "price_host")):
+    for case, want in (("parts", "part_host_place"), ("prices", "price_host"), ("park_hours", "park_child_host"),
+                       ("sky", "sky_weather_host"), ("money", "money_credits_host"),
+                       ("terrain", "dig_host"), ("habitats", "habitats_host_place"), ("paths", "paths_host_draw_1"),
+                       ("lakes", "lake_host"), ("staff", "staff_host_hire")):
         ok, results, _ = play([case], off)
         assert not ok and want in failure(results), results
 
@@ -367,9 +447,11 @@ def test_list_answer_is_marked_as_arrays():
 
 def test_case_lua_compiles_and_fits():
     rt = lupa.LuaRuntime()
-    fields = {"x": 1.5, "y": 2.5, "z": 3.5, "dx": 1, "dz": 2, "part": "p", "undo": "true", "price": 5}
+    fields = {"x": 1.5, "y": 2.5, "z": 3.5, "dx": 1, "dz": 2, "part": "p", "undo": "true", "price": 5,
+              "role": "viewer", "kind": "Rain", "button": "rain", "value": 1, "paused": "false", "index": 1, "on": "true", "n": 1,
+              "step": 3, "first": 1, "last": 2, "tag": "Shirt", "rgb": "1, 2, 3", "id": 7, "name": "HAB", "yaw": 0.5, "r": 40}
     n = 0
-    for name, text in vars(pair_cases).items():
+    for name, text in {**vars(pair_cases), **vars(pair_build_cases), **vars(pair_life_cases)}.items():
         if name.isupper() and isinstance(text, str) and "return" in text:
             code = text % fields if "%(" in text else text
             assert len(code) < 16384 and rt.eval("function(c) return load(c) ~= nil end")(code), name

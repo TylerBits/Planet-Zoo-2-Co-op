@@ -29,6 +29,8 @@ import uuid
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import dev_cycle  # noqa: E402
+import pair_build_cases  # noqa: E402,F401  (adds its cases to pair_cases.CASES)
+import pair_life_cases  # noqa: E402,F401
 import pair_cases  # noqa: E402
 import pair_side  # noqa: E402
 import peer  # noqa: E402
@@ -36,7 +38,7 @@ import test_live_game as live  # noqa: E402
 import verify_gate  # noqa: E402
 
 STAMP = ROOT / "build" / "pair_stamp.json"
-CASE_FILES = ("tools/pair_cases.py", "tools/pair_test.py", "tools/pair_side.py")
+CASE_FILES = ("tools/pair_cases.py", "tools/pair_build_cases.py", "tools/pair_life_cases.py", "tools/pair_test.py", "tools/pair_side.py")
 BOOT_TIMEOUT, HOST_TIMEOUT, JOIN_TIMEOUT, STEP_TIMEOUT = 120, 180, 330, 130
 STEP_RE = re.compile(r"AUTOTEST_STEP (\S+) (OK|ERR) (.*)$")
 CHECK_RE = re.compile(r"AUTOTEST_CHECK (\S+) (PASS|FAIL)(?: \| (.*))?$")
@@ -90,7 +92,7 @@ class Pc:
         self.gone = 0 if got["running"] else self.gone + 1
         self.seen_running = self.seen_running or got["running"]
         if self.seen_running and self.gone >= 2:
-            raise PairFail(f"{self}: the game closed by itself")
+            raise PairFail(f"{self}: the game closed by itself (exit code {got.get('exit')})")
 
     def step(self, name: str, code: str = "", extra: str = ""):
         sid = uuid.uuid4().hex[:12]
@@ -103,15 +105,17 @@ class Pc:
 
 
 class Run:
-    def __init__(self, sides: dict[str, tuple[str, object]], zoo_flat: bool = True, clock=time) -> None:
+    def __init__(self, sides: dict[str, tuple[str, object]], zoo_flat: bool = True, clock=time, career: bool = False) -> None:
         """sides: {"host": (where, side), "guest": (where, side)}."""
         self.run_id = uuid.uuid4().hex
         self.clock = clock
         self.flat = zoo_flat
+        self.plan = "pair_host_career" if career else "pair_host"
         self.host = Pc("host", *sides["host"], self)
         self.guest = Pc("guest", *sides["guest"], self)
         self.results: list[tuple[str, bool, str]] = []
         self.code = ""
+        self.sync_off = False
 
     def pump(self) -> None:
         self.host.pump()
@@ -171,7 +175,7 @@ class Run:
     def start(self) -> None:
         for pc in (self.host, self.guest):
             pc.side.launch()
-        self.host.side.send(f"pair_host,run.{self.run_id}" + (",flat" if self.flat else ""))
+        self.host.side.send(f"{self.plan},run.{self.run_id}" + (",flat" if self.flat and self.plan == "pair_host" else ""))
         self.until(lambda: self.host.meta is not None, BOOT_TIMEOUT, f"{self.host}: the game did not start the test")
         detail = self._own_check(self.host, "host_room", HOST_TIMEOUT)
         m = CODE_RE.search(detail)
@@ -201,6 +205,10 @@ class Run:
         name = "start"
         try:
             self.start()
+            if self.sync_off:
+                pair_cases.session(self)
+                for pc in (self.host, self.guest):
+                    pc.step("mute", pair_cases.MUTE)
             end = self.clock.monotonic() + soak_s
             while True:
                 for name in names:
@@ -331,8 +339,11 @@ def main() -> int:
     parser.add_argument("--case", action="append", choices=list(pair_cases.CASES))
     parser.add_argument("--host", choices=("pc", "laptop"), default="pc")
     parser.add_argument("--test-zoo", action="store_true", help="host the test zoo instead of the flat one")
+    parser.add_argument("--career", action="store_true", help="this PC hosts its own Career Zoo 2 (no stamp)")
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--soak-min", type=float, default=0)
+    parser.add_argument("--sync-off", action="store_true",
+                        help="nobody sends edits: proves that the cases can FAIL (no stamp, not in the night report)")
     parser.add_argument("--close-game", action="store_true", help="close a game that is open on this PC")
     parser.add_argument("--night", type=pathlib.Path, help="report folder, e.g. build/night/2026-12-27")
     parser.add_argument("--status", action="store_true")
@@ -352,9 +363,14 @@ def main() -> int:
         print("REFUSED: Planet Zoo 2 is open on this PC (--close-game closes it, unsaved progress is lost)")
         return 2
 
+    if args.career and args.host != "pc":
+        parser.error("--career needs --host pc: the laptop's account has no such save")
+    if args.sync_off:
+        args.night = None
     peer.keep_awake()
     names = args.case or list(pair_cases.CASES)
-    title = f"pair {'+'.join(names) if args.case else 'all'}, {args.host} hosts" + (" (soak)" if args.soak_min else "")
+    title = f"pair {'+'.join(names) if args.case else 'all'}, {args.host} hosts" + (" (career)" if args.career else "") + \
+        (" (soak)" if args.soak_min else "")
     ok = False
     try:
         cfg = peer.load_config()
@@ -366,7 +382,8 @@ def main() -> int:
         for n in range(args.repeat):
             sides = {"pc": pair_side.LocalSide(), "laptop": pair_side.RemoteSide(cfg)}
             other = "laptop" if args.host == "pc" else "pc"
-            run = Run({"host": (args.host, sides[args.host]), "guest": (other, sides[other])}, not args.test_zoo)
+            run = Run({"host": (args.host, sides[args.host]), "guest": (other, sides[other])}, not args.test_zoo, career=args.career)
+            run.sync_off = args.sync_off
             try:
                 ok = run.play(names, args.soak_min * 60)
             finally:
@@ -376,7 +393,7 @@ def main() -> int:
                     except peer.PeerError as exc:
                         print(f"[pair] {exc}")
             logs = save_logs(run).relative_to(ROOT).as_posix()
-            stamped = ok and not args.test_zoo and write_stamp(STAMP, code_hashes(), names, args.host)
+            stamped = ok and not args.test_zoo and not args.career and not args.sync_off and write_stamp(STAMP, code_hashes(), names, args.host)
             passed = sum(r[1] for r in run.results)
             print(f"{'ALL PASSED' if ok else 'FAILED'} run {n + 1}/{args.repeat} ({passed}/{len(run.results)})"
                   f"{' (pair stamp written)' if stamped else ''} logs: {logs}")

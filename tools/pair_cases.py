@@ -117,6 +117,68 @@ for nSlot, p in pairs((Bridge.GetPlayers())) do
 end
 global.error("no guest in the room")
 """
+SET_ROLE = MAKE_BUILDER.replace('"builder"', '"%(role)s"')
+# Every module sends through this one function.
+MUTE = PRELUDE + "Bridge.SendPacket = function() return false end\nreturn true\n"
+
+# {adult, child, opening minute, closing minute}, read as in pz2coop.parksync.lua.
+GET_PARK = PRELUDE + """
+local nOpen, nClose = W.park:GetOpeningClosingProps()
+local R = function(n) return math.floor(n + 0.5) end
+return {adult = R(W.park:GetParkEntranceAdultTicketPrice()), child = R(W.park:GetParkEntranceChildTicketPrice()),
+  open = R(nOpen * 1440), close = R(nClose * 1440)}
+"""
+SET_PARK = {
+    "adult": "W.park:SetParkEntranceAdultTicketPrice(%d)",
+    "child": "W.park:SetParkEntranceChildTicketPrice(%d)",
+    "open": "W.park:SetOpeningProp(%d / 1440)",
+    "close": "W.park:SetClosingProp(%d / 1440)",
+}
+
+HUD = PRELUDE + "local hud = api.world.GetScript(api.world.GetActive()):GetHUD()\n"
+GET_SKY = HUD + """
+local tSim = hud:GetSimulationTimeSettings()
+local nHour, nMinute = W.park:GetApparentTimeOfDay()
+local oMonth = W.park:GetApparentTimeOfMonth()
+return {speed = tSim.bPaused and 0 or tSim.nTimeScaleIndex, weather = W.weather:GetCurrentWeatherTypeForUI(),
+  season = oMonth:Season() + oMonth:SeasonProp(), time = nHour + (nMinute or 0) / 60,
+  fixed = {W.weather:IsWeatherOverriden() == true, W.park:IsApparentTimeOfMonthOverridden() == true,
+    W.park:IsApparentTimeOfDayOverridden() == true}}
+"""
+# What the buttons and sliders of the weather panel do (windows.mainhud.lua). Each returns the value both PCs must show.
+SET_WEATHER = HUD + """
+local nDay, nNight = W.weather.WeatherType_%(kind)s, W.weather.WeatherType_%(kind)sNight
+local nWant = W.park:IsDay() and nDay or nNight
+hud:_SetWeatherOverride("%(button)s", nDay, nNight)
+return nWant
+"""
+SET_SEASON = HUD + """
+hud.bApparentSeasonEnabled, hud.nApparentSeason = true, %(value)f
+hud:_UpdateApparentSeasonOverride()
+return %(value)f
+"""
+SET_TIME = HUD + """
+hud.bApparentEnabled, hud.nApparentHour, hud.nApparentMinute = true, %(value)d, 0
+hud:_UpdateApparentTimeOverride()
+return %(value)d
+"""
+RESET_SKY = HUD + """
+hud:_ClearWeatherOverride()
+hud.bApparentEnabled, hud.bApparentSeasonEnabled = false, false
+hud:_UpdateApparentTimeOverride()
+hud:_UpdateApparentSeasonOverride()
+return true
+"""
+SET_SPEED = HUD + "hud:ChangeSimulationSpeedSettings(%(paused)s, %(index)s)\nreturn true\n"
+
+GET_MONEY = PRELUDE + """
+return {cash = math.floor(W.money:GetCash() + 0.5), credits = math.floor(W.money:GetConservationCredits() + 0.5),
+  unlimited = W.money:HasUnlimitedCash() == true}
+"""
+# helpers.parksettingsdata.lua:197. The flat zoo has unlimited cash, and then there is no total to compare.
+UNLIMITED = PRELUDE + "W.money:SetUnlimitedCash(%(on)s)\nreturn true\n"
+ADD_CREDITS = PRELUDE + "W.money:SetConservationCredits(W.money:GetConservationCredits() + %(n)d)\nreturn true\n"
+ADD_CASH = PRELUDE + "W.money:ModifyCash(%(n)d, W.park.ExpenditureCategory_Rewards)\nreturn true\n"
 LEAVE = PRELUDE + 'Bridge.SendCommand("leave")\nreturn true\n'
 
 
@@ -194,6 +256,108 @@ def prices(t) -> None:
     t.host.step("set_price", SET_PRICE % {"price": old})
 
 
+def park_hours(t) -> None:
+    """Child price, opening and closing time follow whoever changes them; a viewer's change is put back (SYNC-16)."""
+    old = t.host.step("park", GET_PARK)
+
+    def change(pc, field: str, value: int) -> None:
+        pc.step(f"set_{field}", PRELUDE + SET_PARK[field] % value + "\nreturn true\n")
+
+    def both(want: dict):
+        def look():
+            h, g = t.host.step("park", GET_PARK), t.guest.step("park", GET_PARK)
+            return h == g == want, f"host={h} guest={g} wanted={want}"
+        return look
+
+    want = dict(old)
+    for who, pc, step in (("host", t.host, 1), ("guest", t.guest, 2)):
+        for field, plus in (("child", 100), ("open", 30), ("close", -30)):
+            want[field] = old[field] + plus * step
+            change(pc, field, want[field])
+            t.check(f"park_{field}_{who}", *t.wait(both(want), 20))
+    t.settle(3)
+    t.check("park_stays", *both(want)())
+    t.host.step("viewer", SET_ROLE % {"role": "viewer"})
+    t.settle(3)
+    change(t.guest, "adult", old["adult"] + 300)
+    t.settle(5)
+    t.check("park_viewer_refused", *both(want)())
+    t.host.step("builder", MAKE_BUILDER)
+    for field, value in old.items():
+        change(t.host, field, value)
+    t.check("park_restored", *t.wait(both(old), 20))
+
+
+def sky(t) -> None:
+    """Weather, season, time of day and game speed follow whoever changes them (SIM-01, SIM-04, SIM-05, SIM-06)."""
+    near = {"speed": 0, "weather": 0, "season": 0.03, "time": 0.05}
+
+    def both():
+        return t.host.step("sky", GET_SKY), t.guest.step("sky", GET_SKY)
+
+    def shows(field: str, want: float):
+        def look():
+            h, g = both()
+            return all(abs(s[field] - want) <= near[field] for s in (h, g)), f"wanted {field}={want} host={h} guest={g}"
+        return look
+
+    def natural():
+        h, g = both()
+        hours = abs(h["time"] - g["time"])
+        ok = not any(_values(h["fixed"])) and h["weather"] == g["weather"] and abs(h["season"] - g["season"]) <= 0.05 and \
+            min(hours, 24 - hours) <= 0.3
+        return ok, f"host={h} guest={g}"
+
+    for who, pc, weather, season, hour, index in (("host", t.host, ("Rain", "rain"), 1.5, 9, 2),
+                                                  ("guest", t.guest, ("Snow", "snow"), 3.2, 15, 3)):
+        for field, code in (("weather", SET_WEATHER % {"kind": weather[0], "button": weather[1]}),
+                            ("season", SET_SEASON % {"value": season}), ("time", SET_TIME % {"value": hour})):
+            want = pc.step(f"set_{field}", code)
+            t.check(f"sky_{field}_{who}", *t.wait(shows(field, want), 15))
+            t.settle(4)  # past the time in which the other side holds back its own value
+            t.check(f"sky_{field}_{who}_stays", *shows(field, want)())
+        for name, paused, want in (("speed", "false", index), ("pause", "true", 0)):
+            pc.step(f"set_{name}", SET_SPEED % {"paused": paused, "index": index if want else "nil"})
+            t.check(f"sky_{name}_{who}", *t.wait(shows("speed", want), 15))
+        pc.step("run", SET_SPEED % {"paused": "false", "index": 1})
+        t.check(f"sky_run_{who}", *t.wait(shows("speed", 1), 15))
+        pc.step("reset", RESET_SKY)
+        t.check(f"sky_reset_{who}", *t.wait(natural, 20))
+
+
+def _values(v) -> list:
+    """A Lua list arrives as {"1": ...} unless it was marked as an array."""
+    return list(v.values()) if isinstance(v, dict) else list(v)
+
+
+def money(t) -> None:
+    """The guest's cash and Conservation Credits follow the host's (SYNC-04, SYNC-15). Paused: no income."""
+    was_unlimited = t.host.step("money", GET_MONEY)["unlimited"]
+    for pc in (t.host, t.guest):
+        pc.step("unlimited", UNLIMITED % {"on": "false"})
+    t.host.step("pause", SET_SPEED % {"paused": "true", "index": "nil"})
+    t.settle(3)
+
+    def both(credits: int | None = None, cash: int | None = None):
+        def look():
+            h, g = t.host.step("money", GET_MONEY), t.guest.step("money", GET_MONEY)
+            ok = h == g and not h["unlimited"] and credits in (None, h["credits"]) and cash in (None, h["cash"])
+            return ok, f"host={h} guest={g} wanted credits={credits} cash={cash}"
+        return look
+
+    old = t.host.step("money", GET_MONEY)
+    t.host.step("credits", ADD_CREDITS % {"n": 250})
+    t.check("money_credits_host", *t.wait(both(credits=old["credits"] + 250), 15))
+    t.host.step("cash", ADD_CASH % {"n": 1234})
+    t.check("money_cash_host", *t.wait(both(cash=old["cash"] + 1234), 15))
+    t.guest.step("cash", ADD_CASH % {"n": 777})  # money made up on the guest does not count
+    t.settle(3)
+    t.check("money_guest_cash_overwritten", *both(cash=old["cash"] + 1234)())
+    for pc in (t.host, t.guest):
+        pc.step("unlimited", UNLIMITED % {"on": str(was_unlimited).lower()})
+    t.host.step("run", SET_SPEED % {"paused": "false", "index": 1})
+
+
 def _gone(t, name: str) -> None:
     def alone():
         h, g = t.host.step("session", SESSION_ANYWHERE), t.guest.step("session", SESSION_ANYWHERE)
@@ -220,4 +384,5 @@ def rejoin(t) -> None:
 
 
 # In this order: every case needs the guest in the room, and rejoin puts it back.
-CASES = {"session": session, "parts": parts, "prices": prices, "rejoin": rejoin}
+CASES = {"session": session, "parts": parts, "prices": prices, "park_hours": park_hours, "sky": sky, "money": money,
+         "rejoin": rejoin}

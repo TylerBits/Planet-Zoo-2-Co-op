@@ -78,6 +78,8 @@ local c_tPlans = {
   quit_probe      = { mod = "PZ2Coop.AT_Session_Ledger",  entry = "sl_quit",            needsMenu = false, needsHost = false, loopback = false },
   -- Two real PCs in one room (tools/pair_test.py): the host opens a room, the guest joins it from the main menu.
   pair_host       = { mod = "PZ2Coop.AT_Pair",            entry = "pair_idle",          needsMenu = false, needsHost = true,  loopback = false },
+  -- Career Zoo 2 of this PC's own account (CAR-02, soak). The guest needs no such save: the zoo comes with the join.
+  pair_host_career = { mod = "PZ2Coop.AT_Pair",           entry = "pair_idle",          needsMenu = false, needsHost = true,  loopback = false, career = "CAREER_0_Career_Zoo_02_02" },
   pair_guest      = { mod = "PZ2Coop.AT_Pair",            entry = "pair_join",          needsMenu = false, needsHost = false, loopback = false, guest = true },
   eval            = { mod = "PZ2Coop.AT_Eval",            entry = "eval_run",           needsMenu = false, needsHost = false, loopback = false },
 }

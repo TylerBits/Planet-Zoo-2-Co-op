@@ -96,19 +96,25 @@ if os.name == "nt":
     _kernel32.WaitForSingleObject.argtypes = (ctypes.c_void_p, ctypes.c_uint32)
     _kernel32.WaitForSingleObject.restype = ctypes.c_uint32
     _kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
+    _kernel32.GetExitCodeProcess.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32))
 else:
     _kernel32 = None
-_SYNCHRONIZE, _WAIT_TIMEOUT = 0x00100000, 0x102
+_SYNCHRONIZE, _QUERY_LIMITED, _WAIT_TIMEOUT = 0x00100000, 0x1000, 0x102
 _game_handle: int | None = None  # held handle of the game seen last: its pid cannot be reused while we hold it
 _GAME_PID_RE = re.compile(r'^"PlanetZoo2\.exe","(\d+)"', re.IGNORECASE | re.MULTILINE)
 
 
+last_exit_code: int | None = None  # of the last game process seen to end: how it closed when it left no dump
+
+
 def is_game_running() -> bool:
     """tasklist (~140 ms) only until the game is seen; then a 0 ms wait on a held process handle."""
-    global _game_handle
+    global _game_handle, last_exit_code
     if _game_handle is not None:
         if _kernel32.WaitForSingleObject(_game_handle, 0) == _WAIT_TIMEOUT:
             return True
+        code = ctypes.c_uint32()
+        last_exit_code = code.value if _kernel32.GetExitCodeProcess(_game_handle, ctypes.byref(code)) else None
         _kernel32.CloseHandle(_game_handle)
         _game_handle = None
     res = subprocess.run(["tasklist", "/FI", "IMAGENAME eq PlanetZoo2.exe", "/FO", "CSV", "/NH"],
@@ -117,7 +123,7 @@ def is_game_running() -> bool:
     if m is None:
         return False
     if _kernel32 is not None:
-        _game_handle = _kernel32.OpenProcess(_SYNCHRONIZE, 0, int(m.group(1))) or None
+        _game_handle = _kernel32.OpenProcess(_SYNCHRONIZE | _QUERY_LIMITED, 0, int(m.group(1))) or None
     return True
 
 
