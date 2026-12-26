@@ -1188,6 +1188,33 @@ BuildSync.SetExternalBusyCheck(nil)
 BaseEditMode.SetNewMode("Select")
 
 assert(not has("job failed"), "a job failed:\n" .. table.concat(log, "\n"))
+-- Deleting many of many known parts: each part is looked at a few times, not once per deleted part (live 2026-12-27:
+-- undo of 500 parts froze the friend's game for 7 s and the own one for 3 s)
+do
+  local tMsgs, tDel = {}, {}
+  for i = 1, 400 do
+    parts[20000 + i] = {name = "Bush_Many", pos = vec(1500 + (i % 20), 2, 1500 + math.floor(i / 20))}
+    table.insert(tMsgs, {nPlacementPartID = 20000 + i})
+    if i % 2 == 0 then
+      table.insert(tDel, {k = "p", n = "Bush_Many", x = 150000 + (i % 20) * 100, y = 200, z = 150000 + math.floor(i / 20) * 100, r = 250})
+    end
+  end
+  receivers.MsgType_PlacementPartCommittedMessage(tMsgs)
+  for _ = 1, 30 do BuildSync.Update(0.1, true) end
+  local nLooks, fnName = 0, tWorldAPIs.placement.GetPartResourceName
+  tWorldAPIs.placement.GetPartResourceName = function(...) nLooks = nLooks + 1 return fnName(...) end
+  destroyed = {}
+  BuildSync.OnPacket({nType = 0x21, nSender = 1, tData = {k = "pb", x = 151000, y = 200, z = 151000, ex = 2000, ez = 2000, parts = tDel}})
+  for _ = 1, 3 do BuildSync.Update(0.1, true) end
+  tWorldAPIs.placement.GetPartResourceName = fnName
+  assert(#destroyed == 200, "deleted " .. #destroyed .. " of 200")
+  for _, id in ipairs(destroyed) do assert(id % 2 == 0, "wrong part deleted: " .. id) end
+  assert(nLooks < 8000, "200 deletes among 400 parts looked " .. nLooks .. " times")
+  for i = 1, 400 do parts[20000 + i] = nil end
+  receivers.MsgType_PlacementPartCommittedMessage(tMsgs)
+  for _ = 1, 30 do BuildSync.Update(0.1, true) end
+  destroyed = {}
+end
 return "ok: " .. BuildSync.Summary()
 """
 

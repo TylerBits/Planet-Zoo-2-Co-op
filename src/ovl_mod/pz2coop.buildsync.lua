@@ -2865,10 +2865,11 @@ end
 local Job_ApplyPlacePartBatch
 Job_ApplyPlacePartBatch = function(_tParts, _bReplay)
   local tTodo = {}
+  local tIndex = _bReplay and Guard.IndexParts() or nil
   for _, tP in ipairs(_tParts) do
     if type(tP) == "table" and type(tP.n) == "string" and IsNum(tP.x) and IsNum(tP.y) and IsNum(tP.z) and
         IsPlaceablePart(tP.n, tP.dlc) then
-      if not (_bReplay and IsAlreadyThere({bReplay = true}, tP)) then
+      if not (_bReplay and IsAlreadyThere({bReplay = true}, tP, tIndex)) then
         table.insert(tTodo, tP)
       end
     end
@@ -3073,13 +3074,39 @@ end
 -- the spatial key (and, for parts, the resource name) always decides (CLAUDE.md rule 3).
 -- Second result: how many matched. _bAll: also look for objects of the save when a known one matched.
 -- _tExclude (optional): objects already taken by other edits of the same batch.
-FindNear = function(_tData, _bAll, _tExclude)
+-- Every known part by 1 m square, for a change of many parts: looking at all of them for each part froze the game
+-- (500 undone parts: 7 s for the friend). Only valid until the next yield.
+Guard.IndexParts = function()
+  local tIndex = {}
+  for obj in pairs(s.tSeen) do
+    local tKey = IsPart(obj) and KeyOf(obj) or nil
+    if tKey ~= nil then
+      local tAt = s.tNetKey[obj] or tKey
+      local sCell = math.floor(tAt.x / 100) .. ":" .. math.floor(tAt.z / 100)
+      tIndex[sCell] = tIndex[sCell] or {}
+      table.insert(tIndex[sCell], obj)
+    end
+  end
+  return tIndex
+end
+
+FindNear = function(_tData, _bAll, _tExclude, _tIndex)
   local bPart = _tData.k == "p"
   local nRadiusCm = (_tData.r or c_nSearchRadiusMm) / 10
   local tCandidates = {}
-  for obj in pairs(s.tSeen) do
-    if IsPart(obj) == bPart then
-      tCandidates[obj] = true
+  if _tIndex ~= nil and bPart and nRadiusCm <= 1000 then
+    for cx = math.floor((_tData.x - nRadiusCm) / 100), math.floor((_tData.x + nRadiusCm) / 100) do
+      for cz = math.floor((_tData.z - nRadiusCm) / 100), math.floor((_tData.z + nRadiusCm) / 100) do
+        for _, obj in ipairs(_tIndex[cx .. ":" .. cz] or {}) do
+          tCandidates[obj] = true
+        end
+      end
+    end
+  else
+    for obj in pairs(s.tSeen) do
+      if IsPart(obj) == bPart then
+        tCandidates[obj] = true
+      end
     end
   end
   if type(_tData.h) == "number" and _tData.h > 0 then
@@ -3113,7 +3140,7 @@ end
 
 -- A delete found nothing at its place. "gone": it was deleted here moments ago. Else the one object of that kind a
 -- little further off (a copy that landed beside its target), or nil: this zoo does not match the sender's.
-local FindDrifted = function(_tData)
+local FindDrifted = function(_tData, _tIndex)
   for _, t in ipairs(s.tGone) do
     if DistCm(t, _tData.x, _tData.y, _tData.z) <= c_nDriftSearchMm / 10 and
         (t.sName == nil or _tData.n == nil or t.sName == _tData.n) then
@@ -3121,17 +3148,18 @@ local FindDrifted = function(_tData)
     end
   end
   local obj, nFound = FindNear({k = _tData.k, n = _tData.n, x = _tData.x, y = _tData.y, z = _tData.z, r = c_nDriftSearchMm,
-    ex = _tData.ex, ey = _tData.ey, ez = _tData.ez, m = _tData.m}, true)
+    ex = _tData.ex, ey = _tData.ey, ez = _tData.ez, m = _tData.m}, true, nil, _tIndex)
   return nFound == 1 and obj or nil
 end
 
 -- Edits received while the host's zoo was loading (Bridge bReplay): the save may already hold the object. Also a retry:
 -- the editor may have placed it after all.
-IsAlreadyThere = function(_tMsg, _tData)
+IsAlreadyThere = function(_tMsg, _tData, _tIndex)
   if (_tMsg.bReplay ~= true and not IsRetry()) or not IsNum(_tData.x) or not IsNum(_tData.y) or not IsNum(_tData.z) then
     return false
   end
-  local obj = FindNear({k = _tData.k, n = _tData.n, x = _tData.x, y = _tData.y, z = _tData.z, r = c_nSameSpotMm})
+  local obj = FindNear({k = _tData.k, n = _tData.n, x = _tData.x, y = _tData.y, z = _tData.z, r = c_nSameSpotMm},
+    nil, nil, _tIndex)
   if obj == nil then
     return false
   end
@@ -3223,12 +3251,13 @@ Job_ApplyDeletePartBatch = function(_tParts, _bReplay)
   -- holding a part twice never finishes its preview (the editor stays "previewing a change" until the 30 s
   -- timeout; probe build_water 2026-12-06: ids=655,652,651,653,654,655 unique=5).
   local tTaken = {}
+  local tIndex = Guard.IndexParts()
   for _, tP in ipairs(_tParts) do
     if type(tP) == "table" and IsNum(tP.x) and IsNum(tP.y) and IsNum(tP.z) then
       NoteRemote(tP.x, tP.y, tP.z, "delete", tP.n)
-      local obj = FindNear(tP, nil, tTaken)
+      local obj = FindNear(tP, nil, tTaken, tIndex)
       if obj == nil then
-        local alt = FindDrifted(tP)
+        local alt = FindDrifted(tP, tIndex)
         if alt ~= "gone" and alt ~= nil and not tTaken[alt] then
           obj = alt
         elseif alt == nil and not (_bReplay or IsRetry()) then
