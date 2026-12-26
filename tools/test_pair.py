@@ -351,6 +351,20 @@ def test_lua_join():
     assert g.checks.pair_joined is False and "session_full" in g.s.sDetail
 
 
+def test_list_answer_is_marked_as_arrays():
+    """The game serialises an unmarked list as an object (live 2026-12-26: "not enough values to unpack")."""
+    rt = lupa.LuaRuntime()
+    ok = rt.eval("""function(code)
+      local mark = {}
+      _G.global = _G
+      api = {json = {GetArrayMetatable = function() return mark end}, world = {GetWorldAPIs = function() return {} end}}
+      require = function() return {Yielding_ListNear = function() return {{sName = "p", x = 1.4, y = 2, z = 3}}, false end} end
+      local v = assert(load(code))()()
+      return getmetatable(v.objects) == mark and getmetatable(v.objects[1]) == mark and v.n == 1 and v.objects[1][2] == 1
+    end""")(pair_cases.LIST % {"x": 0, "y": 0, "z": 0})
+    assert ok
+
+
 def test_case_lua_compiles_and_fits():
     rt = lupa.LuaRuntime()
     fields = {"x": 1.5, "y": 2.5, "z": 3.5, "dx": 1, "dz": 2, "part": "p", "undo": "true", "price": 5}

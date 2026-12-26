@@ -18,6 +18,8 @@ local pcall, type, tostring, pairs, ipairs = global.pcall, global.type, global.t
 local math, string, table, coroutine = global.math, global.string, global.table, global.coroutine
 local Bridge = require("PZ2Coop.Bridge")
 local W = api.world.GetWorldAPIs()
+-- The game writes a plain Lua list as {"1": ...}; only a marked one becomes a JSON array.
+local List = function(t) return global.setmetatable(t, api.json.GetArrayMetatable()) end
 """
 
 SESSION = PRELUDE + """
@@ -75,9 +77,9 @@ return function()
     if bCut then
       global.error("too many objects here to compare")
     end
-    local t = {}
+    local t = List({})
     for _, o in ipairs(tOut) do
-      t[#t + 1] = {o.sName, math.floor(o.x + 0.5), math.floor(o.y + 0.5), math.floor(o.z + 0.5)}
+      t[#t + 1] = List({o.sName, math.floor(o.x + 0.5), math.floor(o.y + 0.5), math.floor(o.z + 0.5)})
     end
     return {n = #t, objects = t}
   end
@@ -173,7 +175,7 @@ def _part(t, name: str, me, friend, dx: int) -> None:
 def parts(t) -> None:
     """A part placed, undone and redone by either player stands (or not) at the same spot on both PCs."""
     _part(t, "part_host", t.host, t.guest, -60)
-    _part(t, "part_guest", t.guest, t.host, 60)
+    _part(t, "part_guest", t.guest, t.host, -90)  # +60 has a building of the flat zoo
 
 
 def prices(t) -> None:
