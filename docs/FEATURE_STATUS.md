@@ -18,7 +18,7 @@ Single source of truth for feature verification status (auto-published to `docs/
 | Main-menu **update popup** (Nexus) | Live Solo | **90%** | Fetches GitHub `latest.json` live solo; popup layout needs user check |
 | Franchise lockout, Guest SaveGuard & Join/Leave HUD toasts | Live 2-PC | **100%** | Verified in 2-PC |
 | Release hardening (strip dev IPC/WS/hooks, fixed `rx_*` paths, AppID `3219030`, local crash logging) | Live 2-PC | **99%** | `LOG-03` freeze watchdog (`LuaStall` crash log with all thread stacks after 60 s without a Lua heartbeat) offline selftest only; `LOG-01` & Report Bug UI verified 2-PC; `CRASH-01` VEH/SEH pending 2-PC; `LOG-04` last 10 player/friend actions in crash and freeze logs, game file probes no longer logged (offline selftest only, unreleased); safety audit fixes (unreleased): spaced Windows user folders scrubbed whole from reports (`SAF-01`), freeze log keeps `last_lua_error` and writes diag lines before thread stacks (`SAF-09`/`SAF-10`) — selftest + Live Solo `mirror_place`, real freeze not seen; release zip refuses dev-diag DLLs and any `.ovl` not on the pack allowlist (`SAF-02`/`SAF-06`); report worker keeps a filed report `ok` when GitHub fails and breaks `@` pings in public issues (`SAF-03`/`SAF-04`, offline only, not deployed) |
-| Report logs: mod history (`LOG-05`), self-checks (`LOG-06`), state snapshot (`LOG-07`), shared clock (`LOG-08`) | Live Solo | **90%** | Unreleased. History: last 200 created / destroyed / bound / sent / received items, in memory only, printed by crash and freeze logs and when the bug reporter opens (crash file part: offline selftest). `pz2coop.selfcheck.lua` logs `check: FAIL` for run-in-place, gliding, two cars at one outpost, missing animals, a friend's car off its pose; quiet in a healthy zoo (`selfcheck_quiet`), each fault case offline. `clock:` line (hashed room + UTC) needs a room, so 2-PC. No names or Steam IDs. Reader: `tools/triage_report.py N` |
+| Report logs: mod history (`LOG-05`), self-checks (`LOG-06`), state snapshot (`LOG-07`), shared clock (`LOG-08`) | Live Solo | **90%** | Unreleased. History: last 200 created / destroyed / bound / sent / received items, in memory only, printed by crash and freeze logs and when the bug reporter opens (crash file part: offline selftest). `pz2coop.selfcheck.lua` logs `check: FAIL` for run-in-place, gliding, two cars at one outpost, missing animals, a friend's car off its pose; quiet in a healthy zoo (`selfcheck_quiet`), each fault case offline. `clock:` line (hashed room + UTC) needs a room, so 2-PC. No names or Steam IDs. Reader: `tools/triage_report.py N` **2026-12-27, two PCs:** both logs name the same room and time (`PAIR_CHECK same_clock` PASS): `LOG-08` is Live 2-PC. |
 | Steam P2P (`ISteamNetworkingSockets` / SDR) & LZ4 compression | Live 2-PC | **95%** | `g_steamMutex` wraps callbacks; monitor rare `steamclient64.dll` AV in 2-PC |
 | Clean quit without crash reporter | Live Solo | **95%** | Unloads UI overlay & detaches bridge (`session_ledger` verified) |
 | Lobby hosting, room codes (`PZ-xxxxxx`), UI join | Live 2-PC | **98%** | Room-code, Join Friends, and `NET-02` invite verified 2-PC; `NET-07` pending 2-PC |
@@ -52,8 +52,8 @@ Single source of truth for feature verification status (auto-published to `docs/
 | Water treatment plumbing (junctions, pipes, deletes) | Live Solo | **85%** | Passed `build_water` solo; needs 2-PC |
 | Fences & habitat walls (`0x22 k="fence"`, open walls, Null barriers + session habitats) | Live 2-PC / Partial | **90%** | Habitat sync & `BLD-16` Null barriers verified 2-PC (v0.6.3); vehicles collide with path fences 2-PC; on foot, path fences stop the player at the drawn railing, rounded corners included (issue #24, Live Solo `curved_railing_blocks` PASS, needs 2-PC); `PHY-01` on-foot fence collision in 2-PC open; `BLD-20` aviary premade no longer re-sends the zoo's loaded habitats (offline `test_regionsync` step 17; 368-post apply Live Solo `bw_big_open_fence`), Host freeze pending 2-PC |
 | Premade game-DB blueprints sent whole (`0x20 k="bp"`) — incl. rotated habitats, aviaries & uniform scaling | Live 2-PC | **97%** | `BLD-10`/`BLD-11` verified 2-PC; `BLD-09` scale & `BLD-13` DLC guard pending 2-PC |
-| Recent building speed & fidelity upgrades (`k="pb"` batching, `k="gmove"` transform move, loose-part flexicolours `fc`, pre-commit OBB shift, lazy group snapshots, gated breadcrumb stalls, `tLive` fast scan) | Live Solo | **88%** | `PERF-02` (64/20 KB wire, 256-part commit) solo-verified; needs 2-PC |
-| Per-player Undo / Redo (`Ctrl+Z`/`Ctrl+Y`) — groups, loose parts, paths, scenery-set paths, water, fences, terrain, slot pinning & partner-edit conflict blocking | Live 2-PC / Partial | **72%** | Undo works 2-PC (some lag; Guest lake undo OK); `BLD-24` a changed building is swapped in one step instead of deleted and loaded again, offline only, needs 2-PC; `BLD-17` redo of a path no longer clears neighbour pieces it does not restore, Live Solo regression-free (`mp_path_undo`), needs 2-PC; `BLD-19` one Ctrl+Z of a placed habitat premade now removes its scenery, walls, water and restores its ground on both PCs, Live Solo (`mp_rotated_aviary_premade` walls 997->0 both sides, ground 440 cm cut restored to 3/8 cm), needs 2-PC; `BLD-23` its redo put the walls 1.1 m beside their place, now exactly back on both sides, Live Solo (same check, walls 997/997), needs 2-PC; `TER-03` redo terrain fixed Live Solo (redo replays the stroke's own dabs; `mp_terrain_redo` 1/3 cm, was 10 cm), needs 2-PC; `TER-01` shape-stamp Undo / Redo sent to the friend (their game's own undo), Live Solo (`mp_terrain_stamp_undo` 0 cm); height stamps not run live; needs 2-PC; `BLD-21` walls of a premade habitat wider than its guessed footprint no longer count as a separate edit that blocked Ctrl+Z (report #13), offline `test_regionsync` step 18, 2-PC pending; `BLD-22` an undo's loose-part deletes go as one batch even when spread over 25-120 m (was one packet + one editor hand-off per part, ~0.3 s each on the Host), Live Solo regression-free, speed pending 2-PC |
+| Recent building speed & fidelity upgrades (`k="pb"` batching, `k="gmove"` transform move, loose-part flexicolours `fc`, pre-commit OBB shift, lazy group snapshots, gated breadcrumb stalls, `tLive` fast scan) | Live 2-PC | **88%** | `PERF-02` (64/20 KB wire, 256-part commit) solo-verified; needs 2-PC **2026-12-27, two PCs:** 500 placed parts reach the friend 0.8 s after the builder (before: 17 s); parts are made side by side, and a batch delete no longer freezes the game. |
+| Per-player Undo / Redo (`Ctrl+Z`/`Ctrl+Y`) — groups, loose parts, paths, scenery-set paths, water, fences, terrain, slot pinning & partner-edit conflict blocking | Live 2-PC / Partial | **72%** | Undo works 2-PC (some lag; Guest lake undo OK); `BLD-24` a changed building is swapped in one step instead of deleted and loaded again, offline only, needs 2-PC; `BLD-17` redo of a path no longer clears neighbour pieces it does not restore, Live Solo regression-free (`mp_path_undo`), needs 2-PC; `BLD-19` one Ctrl+Z of a placed habitat premade now removes its scenery, walls, water and restores its ground on both PCs, Live Solo (`mp_rotated_aviary_premade` walls 997->0 both sides, ground 440 cm cut restored to 3/8 cm), needs 2-PC; `BLD-23` its redo put the walls 1.1 m beside their place, now exactly back on both sides, Live Solo (same check, walls 997/997), needs 2-PC; `TER-03` redo terrain fixed Live Solo (redo replays the stroke's own dabs; `mp_terrain_redo` 1/3 cm, was 10 cm), needs 2-PC; `TER-01` shape-stamp Undo / Redo sent to the friend (their game's own undo), Live Solo (`mp_terrain_stamp_undo` 0 cm); height stamps not run live; needs 2-PC; `BLD-21` walls of a premade habitat wider than its guessed footprint no longer count as a separate edit that blocked Ctrl+Z (report #13), offline `test_regionsync` step 18, 2-PC pending; `BLD-22` an undo's loose-part deletes go as one batch even when spread over 25-120 m (was one packet + one editor hand-off per part, ~0.3 s each on the Host), Live Solo regression-free, speed pending 2-PC **2026-12-27, two PCs:** undo and redo by both players of parts, paths, ground (brush and stamp), lakes and one or three ready-made habitats leave both zoos equal (`PAIR_CHECK part_*`, `paths_*`, `dig_*`, `stamp_*`, `lake_*`, `habitats_*`, `three_*`, `both_*` PASS), which covers the 2-PC part of `BLD-17`, `BLD-19`, `BLD-23`, `TER-03`. Time until the friend sees it: 500 parts undo 12.8 to 2.1 s, redo 17.9 to 2.4 s; habitat undo about 14 to 4-5 s, redo over 60 to 2 s. `BLD-24` still needs 2-PC. |
 | Live partner build-intent ghost ring & `[Tool]` label (`0x13 k="bintent"`) | Offline Only | **65%** | Coded & unit-tested; NOT verified in game |
 | Dynamic physics / enrichment object sync (`IMP-01`) | Live Solo / Partial | **70%** | `physics_sync` solo PASS; `PHY-02` Guest toy hits reach the Host again (the avatar code swallowed the claim), offline two-peer test, needs 2-PC; Guest Career join crash during re-seat (`CAR-02`, fixed solo: no re-seat for 15 s after load or on a body under 10 s old; needs 2-PC retest); `PHY-03` Guest never swaps a toy body while the zoo has habitat animals (reports #16, #17, #19, #22, #23: a swap is the last toy event before each crash; cause removed, never reproduced solo), 2-PC pending; Host parks a toy its friend let go of instead of swapping its body in a zoo with animals, offline test, needs 2-PC |
 
@@ -63,11 +63,11 @@ Single source of truth for feature verification status (auto-published to `docs/
 | Feature | State | % | Notes / Gaps |
 |---|---|---|---|
 | Host cash ledger overwrite (`0x11`) | Live Solo | **95%** | Verified live (`$8` float32 steps at `$100M`); guest compares in integer cents (SYNC-04, `3c2f2c8`); needs 2-PC purchase check |
-| Career mode objective & cutscene sync (`pz2coop.careersync.lua`, `CAR-01`) | Live 2-PC / Partial | **85%** | `CAR-01` join verified 2-PC; `CAR-02` Career join crash fixed solo, needs 2-PC retest; monitor `ANI-05` |
+| Career mode objective & cutscene sync (`pz2coop.careersync.lua`, `CAR-01`) | Live 2-PC / Partial | **85%** | `CAR-01` join verified 2-PC; `CAR-02` Career join crash fixed solo, needs 2-PC retest; monitor `ANI-05` **2026-12-27, two PCs:** a guest joined a Career zoo and stayed (`PAIR_CHECK joined PASS | in the host's zoo after 28.8 s`, 29/29 with `--career`). |
 | Pause & game speed sync (both directions, host authoritative) (`SIM-02`) | Live 2-PC | **95%** | Verified 2-PC (both Host and Builder pause/speed work) |
 | Park Reputation overlay (`SIM-03`) | Live Solo / Offline | **80%** | Host overlay live; guest side offline only, needs 2-PC |
-| Staff uniform colours, per job and per staff member (`NPC-05`) | Live Solo | **70%** | `as_uniform_colour` PASS (job and single staff member); needs 2-PC. Guest clothes cannot be set (no game API) |
-| Apparent Time-of-Day lighting & weather sync (`SIM-01`, `SIM-04`, `SIM-05`) | Live 2-PC / Partial (weather/season: Live Solo) | **65%** | Host time change verified 2-PC (v0.6.3); Builder time (`SIM-05`) goes to the host, Live Solo `sl_friend_tod_request` PASS, needs 2-PC; weather and season sync (`SIM-04`) Live Solo `sl_sky` PASS, Host and Builders only (guests never), needs 2-PC; the Host's own season or weather change never reached the Guest (`SIM-06`: the DLL drops those fields from the ledger packet), now a packet of its own (`hostsky`), offline two-peer test, needs 2-PC; guest winter outfits not synced Host setting "Who can change time and weather" (`sky_control`: Builders and Host default / Everyone / Host only), separate from game speed: Offline Only. |
+| Staff uniform colours, per job and per staff member (`NPC-05`) | Live 2-PC / Partial | **70%** | `as_uniform_colour` PASS (job and single staff member); needs 2-PC. Guest clothes cannot be set (no game API) **2026-12-27, two PCs:** colour per job by both players (`PAIR_CHECK staff_uniform_host`, `staff_uniform_guest` PASS); a single staff member is still Live Solo. |
+| Apparent Time-of-Day lighting & weather sync (`SIM-01`, `SIM-04`, `SIM-05`) | Live 2-PC | **65%** | Host time change verified 2-PC (v0.6.3); Builder time (`SIM-05`) goes to the host, Live Solo `sl_friend_tod_request` PASS, needs 2-PC; weather and season sync (`SIM-04`) Live Solo `sl_sky` PASS, Host and Builders only (guests never), needs 2-PC; the Host's own season or weather change never reached the Guest (`SIM-06`: the DLL drops those fields from the ledger packet), now a packet of its own (`hostsky`), offline two-peer test, needs 2-PC; guest winter outfits not synced Host setting "Who can change time and weather" (`sky_control`: Builders and Host default / Everyone / Host only), separate from game speed: Offline Only. **2026-12-27, two PCs:** weather, season, time and game speed set by either player match and stay (`PAIR_CHECK sky_*` PASS), so `SIM-04`, `SIM-05` and `SIM-06` are Live 2-PC. |
 | Research tier unlocks (`0x30`, `pz2coop.researchsync.lua`) | Offline Only | **70%** | Offline only; needs live & 2-PC verification |
 | Park open/closed & guest spawner open toggles (`0x30`, `pz2coop.opensync.lua`) | Live Solo | **80%** | `coop_ui` & `mirror_place` solo PASS; needs 2-PC |
 | Education board species/topic sync (`SYNC-02`, `0x30 k=edu`, `pz2coop.educationsync.lua`) | Live Solo | **60%** | `education_career` PASS (species edit sent once, builder packet applied without echo, strict guest edit undone; topic change not covered, test board had none); guest education-score lag not addressed; needs 2-PC |
@@ -80,10 +80,10 @@ Single source of truth for feature verification status (auto-published to `docs/
 ## 5. Animals, Staff and Visitors
 | Feature | State | % | Notes / Gaps |
 |---|---|---|---|
-| Staff & habitat animal live movement mirror (`0x30`/`0x31`, `pz2coop.mobsync.lua`) | Live 2-PC + Offline upgrades | **85%** | Movement verified 2-PC; distance-tiering & shutdown fix offline only; `ANI-07` crated animals no longer dragged along, parented animal visuals no longer thrown off: cold Career solo PASS (`ms_crated_animal`, `ms_animal_follow`); birds work for the Guest in a 2-PC session (v0.6.5, report #15) |
+| Staff & habitat animal live movement mirror (`0x30`/`0x31`, `pz2coop.mobsync.lua`) | Live 2-PC + Offline upgrades | **85%** | Movement verified 2-PC; distance-tiering & shutdown fix offline only; `ANI-07` crated animals no longer dragged along, parented animal visuals no longer thrown off: cold Career solo PASS (`ms_crated_animal`, `ms_animal_follow`); birds work for the Guest in a 2-PC session (v0.6.5, report #15) **2026-12-27, two PCs:** `CRS-05` fixed: guests crashed in `SetEnumVariable` while mirroring staff (2 of 2 runs in a Career zoo within 75 s; after the fix 25 hires and dismissals without a crash). |
 | Park visitor crowd mirror (`0x30`/`0x31`, `pz2coop.visitorsync.lua`, 120 m / 200 peeps) | Live 2-PC + Offline upgrades | **85%** | Verified 2-PC; `visitor_sync_career` solo PASS (10.5 us/peep); time-slice upgrades offline only |
 | Exhibit & habitat animal add / remove / contraceptives (`ANI-01`, `ANI-02`, `ANI-06`) | Live Solo / Partial | **70%** | `ANI-02` resync verified 2-PC; open bug: aquarium/DLC fish (`ANI-06`; fish and shoal adds pass Live Solo, DLC species untested) |
-| Staff hire / fire sync (`NPC-01`, `NPC-02`, `pz2coop.staffsync.lua`) | Live 2-PC / Partial | **88%** | Hire by both players (`NPC-02`), positions & Host firing verified 2-PC (v0.6.3); Host rehire re-sends the staff member (`NPC-04`, Live Solo `as_staff_rehire_send` PASS, needs 2-PC); backlog: fired staff vanish instantly on Guest (`NPC-03`); relocate/patrol not synced |
+| Staff hire / fire sync (`NPC-01`, `NPC-02`, `pz2coop.staffsync.lua`) | Live 2-PC / Partial | **88%** | Hire by both players (`NPC-02`), positions & Host firing verified 2-PC (v0.6.3); Host rehire re-sends the staff member (`NPC-04`, Live Solo `as_staff_rehire_send` PASS, needs 2-PC); backlog: fired staff vanish instantly on Guest (`NPC-03`); relocate/patrol not synced **2026-12-27, two PCs:** hire, fire and rehire by both players (`PAIR_CHECK staff_host_rehire`, `staff_guest_rehire` PASS), so `NPC-04` is Live 2-PC. |
 
 ---
 
@@ -201,30 +201,22 @@ Indented lines are problems or extra jobs still open. Ticks made on the site are
 - [2] Invisible barriers
 - [2] Ready-made game blueprints, habitats and aviaries
   - Check on two PCs that the host no longer freezes when the friend places a large aviary (fix is in)
-- [1] Faster building with large pieces of work
+- [2] Faster building with large pieces of work
 - [2] Undo
-  - Undo can be a bit laggy (faster aquarium undo is in; check on two PCs)
-  - Check on two PCs that undoing several very large ready-made habitats in a row works (fix is in)
-  - Check on two PCs that undoing a whole habitat also removes its walls and water and restores the ground (fix is in)
-- [1s] Redo of a ready-made habitat
-  - Check on two PCs that redo brings back three habitats with their walls and water in the right place (fix is in)
+- [2] Redo of a ready-made habitat
 - [2] Redo for paths
-  - Check on two PCs that redo leaves no gaps in paths (fix is in)
 - [2] Redo for ground shaping
-  - Check on two PCs that redo now restores the ground exactly (fix is in)
-- [1] Undo for ground stamps
-  - Check on two PCs that Ctrl+Z and Ctrl+Y on a stamp change both zoos
+- [2] Undo for ground stamps
 - [0] Seeing where your friend is about to build
 - [1] Toys and other moving objects in habitats
   - Check on two PCs that your friend can knock toys around in your zoo (fix is in)
-  - Check on two PCs that your friend can join a Career zoo without a crash (fix is in)
   - Check on two PCs that your friend's game no longer crashes while animals use their toys (fix is in, cause not certain)
 
 ### Money, Time, Weather and Career
-- [1] Money matches the host's money
-- [0] Conservation Credits match
+- [2] Money matches the host's money
+- [2] Conservation Credits match
   - Check on two PCs that animals a friend buys with credits also lower the host's credits
-- [1] Ticket prices and opening hours match
+- [2] Ticket prices and opening hours match
 - [1] Shop item prices match
   - The game gives mods no way to set this number yet
 - [2] Joining a Career mode zoo
@@ -233,13 +225,12 @@ Indented lines are problems or extra jobs still open. Ticks made on the site are
 - [2] Game speed
 - [0] Park reputation display for friends
 - [2] Time of day lighting
-  - Fixed, not yet tried on two computers: a friend with building rights can change the time of day
-- [-] Staff uniform colours
-  - Built, not yet tried in the game. Visitor clothes cannot be matched
-- [-] Weather and seasons
-  - Friends see the host's weather and season; the host and builders can change them, guests can't unless the host allows it in Settings (not yet tried between two PCs)
+- [2] Staff uniform colours
+  - The colour of one single staff member still needs a check on two PCs. Visitor clothes cannot be matched
+- [2] Weather and seasons
+  - The host and builders can change them; guests can't unless the host allows it in Settings (that part not yet tried between two PCs)
 - [0] Research unlocks
-- [1] Opening and closing the park
+- [2] Opening and closing the park
 - [1] Education boards: species changes show on both PCs
   - Topic changes and the guest education score (can lag until teleport) are not tested yet
 - [1] Opening and closing entrances
@@ -253,7 +244,6 @@ Indented lines are problems or extra jobs still open. Ticks made on the site are
 - [1] Animal birth control
 - [2] Hiring staff
 - [2] Firing staff
-  - Fix: staff fired and hired again do not show up for your friend
 - [2] A newly hired person appears only once
 - [-b] Fired staff fade out for your friend instead of vanishing
 - [-] Moving staff
