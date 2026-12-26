@@ -429,7 +429,12 @@ local DabsOfGround = function(_tData)
   local nPasses = math.max(1, math.min(6, math.floor(_tData.n)))
   local tDabs = BuildFlattenDabsFromGrid(tGrid, nPasses)
   local nWide, tParts = #tDabs / nPasses * math.min(2, nPasses), {{}}
+  local nOxCm, tShifted = IsFinite(_tData.ox) and _tData.ox or 0, {} -- solo loopback; two passes share a dab
   for i, tDab in ipairs(tDabs) do
+    if not tShifted[tDab] then
+      tShifted[tDab] = true
+      tDab.x, tDab.ox0 = tDab.x + nOxCm, tDab.ox0 + nOxCm
+    end
     if i == nWide + 1 then
       table.insert(tParts, {})
     end
@@ -1551,7 +1556,7 @@ local AreaOf = function(_tEntries)
     elseif d ~= nil and d.op == "ground" and type(d.cells) == "table" then
       for i = 1, #d.cells - 2, 3 do
         if IsFinite(d.cells[i]) and IsFinite(d.cells[i + 1]) then
-          Add(d.cells[i] * c_nUndoStepM * 100, d.cells[i + 1] * c_nUndoStepM * 100, c_nUndoStepM * 250)
+          Add(d.cells[i] * c_nUndoStepM * 100 + (IsFinite(d.ox) and d.ox or 0), d.cells[i + 1] * c_nUndoStepM * 100, c_nUndoStepM * 250)
         end
       end
     elseif d ~= nil then

@@ -362,6 +362,14 @@ for _, t in ipairs({{nLeft = 0.06, nTries = 2, nCommits = 3}, {nLeft = 0.06, nTr
 end
 nLeftOver, nTries = 0, 0
 calls = {}
+-- the solo loopback shift moves the ground too (live mirror_place, 2026-12-27: the mirror's pit stayed after Ctrl+Z)
+TerrainSync.OnPacket({nType = 0x23, tData = {k = "terrain", op = "ground", cells = {5, 5, 200, 6, 5, 200}, n = 4, ox = 5000}})
+tick(60)
+for _, c in ipairs(calls) do
+  assert(c.name ~= "AddFlatten" or (c.args[1] == 60 or c.args[1] == 62) and c.args[6] == c.args[1], "ground not shifted: " .. tostring(c.args[1]))
+end
+assert(count("AddFlatten") == 8, "shifted ground: " .. count("AddFlatten") .. " dabs")
+calls = {}
 -- a bad ground packet changes nothing
 for _, tBad in ipairs({{}, {1, 2}, {1, 2, "x"}, {1, 0 / 0, 3}}) do
   TerrainSync.OnPacket({nType = 0x23, tData = {k = "terrain", op = "ground", cells = tBad, n = 2}})
