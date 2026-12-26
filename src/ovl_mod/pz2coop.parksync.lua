@@ -152,7 +152,10 @@ local Job_Park = function(_d)
   end
   local tSet, bDiff = {}, false
   for _, k in ipairs(c_tFields) do
-    if _d[k] ~= nil and _d[k] ~= tNow[k] then
+    -- A value we already knew is the host's repeat. If ours differs now, the player changed it since the last poll:
+    -- writing the repeat would lose that change before it was ever sent (two PCs, 2026-12-26).
+    local bRepeat = s.tPark ~= nil and _d[k] == s.tPark[k]
+    if _d[k] ~= nil and _d[k] ~= tNow[k] and not bRepeat then
       tSet[k], bDiff = _d[k], true
     end
   end

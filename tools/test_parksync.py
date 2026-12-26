@@ -7,6 +7,7 @@ Verifies:
   4) A strict guest's own change is undone and not sent.
   5) Invalid packets and shops nobody has change nothing; without a role nothing is sent.
   6) The host repeats the park settings while a friend is connected, a guest never does.
+  7) That repeat, arriving before the next poll, does not swallow a change just made here; a new value still wins.
 """
 import pathlib
 import sys
@@ -139,6 +140,18 @@ assert(#packets == 5 and tLast.k == "parkset" and tLast.a == 1300 and tLast.c ==
 role = "client"
 tick(130)
 assert(#packets == 5, "a guest repeated the park settings")
+
+-- 7) live 2026-12-26 (two PCs): the repeat landed 0.4 s after the guest's click and the click was lost
+prices.a = 1700
+remote({k = "parkset", a = 1300, c = 800, o = 540, e = 1200})
+tick(1)
+assert(prices.a == 1700, "the host's repeat overwrote a change made since the last poll")
+tick(8)
+assert(#packets == 6 and packets[6].d.a == 1700 and packets[6].d.c == nil, "the change was not sent:\n" .. dump())
+prices.a = 1800
+remote({k = "parkset", a = 1900})
+tick(9)
+assert(prices.a == 1900 and #packets == 6, "a new remote price must win over an unsent one")
 return "ok: park sync"
 """
 
