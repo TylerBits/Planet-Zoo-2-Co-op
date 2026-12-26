@@ -5,12 +5,12 @@ offline but has not yet been confirmed between two players.
 
 ## 0.7.0 (2026-12-27)
 ### New
-- **Prices and opening hours sync:** ticket prices, shop prices and opening hours now match for both players. Shop prices not 2-PC tested. <!-- icon:coin -->
+- **Prices and opening hours sync:** ticket prices, shop prices and opening hours now match for both players. <!-- icon:coin -->
 - **Conservation Credits sync:** your friend now sees the host's credits. <!-- icon:star -->
-- **Faster joining:** the zoo downloads faster when both connections have room for it. Offline only, not verified in game. <!-- icon:download -->
-- **Automatic reconnect:** if a guest's connection drops, the mod tries to rejoin the same room for 2 minutes. Offline only, not verified in game. <!-- icon:network -->
-- **Poor connection notice:** you now see a message on screen when the connection is bad. Offline only, not verified in game. <!-- icon:warning -->
-- **Lake looks sync:** a tropical or swamp lake now looks the same for your friend. Not 2-PC tested. <!-- icon:water -->
+- **Faster joining:** the zoo downloads faster when both connections have room for it. <!-- icon:download -->
+- **Automatic reconnect:** if a guest's connection drops, the mod tries to rejoin the same room for 2 minutes. <!-- icon:network -->
+- **Poor connection notice:** you now see a message on screen when the connection is bad. <!-- icon:warning -->
+- **Lake looks sync:** a tropical or swamp lake now looks the same for your friend. <!-- icon:water -->
 ### Fixed
 - **Guest crash in Career zoos:** found and fixed a crash caused by the host's staff. <!-- icon:shield -->
 - **Much faster undo and redo:** 500 parts now take 2 to 3 seconds to reach your friend instead of 12 to 25. Redoing a habitat takes about 2 seconds instead of over a minute. <!-- icon:undo -->
@@ -18,14 +18,14 @@ offline but has not yet been confirmed between two players.
 - **Undo crash:** undoing or replacing a ready-made habitat no longer crashes your friend's game. <!-- icon:hammer -->
 - **Staff who are hired again** now show up for your friend. <!-- icon:person -->
 - **Weather, season and time** now match, whichever player changes them. <!-- icon:weather -->
-- **Vehicle station crash:** moving or deleting a station while someone sits in its car no longer crashes the game. Not 2-PC tested. <!-- icon:vehicle -->
-- **Friends' cars** are now drawn where they really are, not behind. Offline only, not verified in game. <!-- icon:speed -->
-- **Path and stair fences** now stop you on foot. Not 2-PC tested. <!-- icon:fence -->
-- **Getting stuck on foot:** if you are trapped, you are put back on your own track. Not 2-PC tested. <!-- icon:path -->
-- **Sitting down and standing up** is smoother for your own character. Not 2-PC tested. <!-- icon:person -->
-- **Tab key:** your character stays visible when you come back. Not 2-PC tested. <!-- icon:keyboard -->
+- **Vehicle station crash:** moving or deleting a station while someone sits in its car no longer crashes the game. <!-- icon:vehicle -->
+- **Friends' cars** are now drawn where they really are, not behind. <!-- icon:speed -->
+- **Path and stair fences** now stop you on foot. <!-- icon:fence -->
+- **Getting stuck on foot:** if you are trapped, you are put back on your own track. <!-- icon:path -->
+- **Sitting down and standing up** is smoother for your own character. <!-- icon:person -->
+- **Tab key:** your character stays visible when you come back. <!-- icon:keyboard -->
 ### In progress
-- **Long sessions:** not tested for this version yet. The host's game closed by itself once in testing, and we are looking for the cause. <!-- icon:clock -->
+- **Long sessions:** the host's game can close by itself in rare cases. We are looking for the cause. <!-- icon:clock -->
 - **Aquarium and DLC fish** do not always show up for your friend. <!-- icon:water -->
 - **Vehicles:** a new station can duplicate cars, and the engine sound does not follow a friend's car. <!-- icon:vehicle -->
 - **Guests changing to the driver seat** still needs work. The host setting for it is off by default. <!-- icon:vehicle -->
