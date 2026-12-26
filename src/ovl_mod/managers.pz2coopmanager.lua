@@ -1743,10 +1743,10 @@ PZ2CoopManager._ApplyLedger = function(self, _tData)
   local money = tWorldAPIs.money
   if not money:HasUnlimitedCash() then
     local nBefore = money:GetCash()
-    -- Compare in integer cents: a 1-cent gap as a float delta can come out 0.00999.. and never converge (SYNC-04).
-    local nDeltaCents = math.floor(_tData.cash + 0.5) - math.floor(nBefore * 100 + 0.5)
-    local nDelta = nDeltaCents / 100
-    if nDeltaCents ~= 0 then
+    -- Whole dollars: the game ignores an amount with a fraction (SYNC-04), and its 32-bit Lua numbers cannot hold the
+    -- cents of a zoo with more than $167,772, so a rich host's cents arrive up to half a dollar off.
+    local nDelta = math.floor(_tData.cash / 100 + 0.5) - math.floor(nBefore + 0.5)
+    if nDelta ~= 0 then
       Bridge.BeginApply()
       money:ModifyCash(nDelta, tWorldAPIs.park.ExpenditureCategory_Rewards)
       Bridge.EndApply()

@@ -126,7 +126,8 @@ local tWorldAPIs = {
     GetConservationCredits = function() return state.cc end,
     SetConservationCredits = function(_, n) state.cc = n call("SetConservationCredits", n) end,
     HasUnlimitedCash = function() return false end,
-    ModifyCash = function(_, delta) state.cash = state.cash + delta call("ModifyCash", delta) end,
+    -- The game ignores an amount with a fraction (ModifyCash(1233.92) changed nothing, two PCs 2026-12-26).
+    ModifyCash = function(_, delta) if delta ~= math.floor(delta) then return end state.cash = state.cash + delta call("ModifyCash", delta) end,
   },
   park = {ExpenditureCategory_Rewards = 1, GetTimeOfDay = function() return state.todHour, state.todMinute end,
     OverrideApparentTimeOfDay = function(_, bOn, nProp) state.todOverride = bOn and nProp or nil end,
@@ -695,6 +696,11 @@ def main() -> int:
 
     assert any(t == 0x02 for t, _, _ in sent_h), "host never sent baseline 0x02"
     assert abs(guest.globals().state["cash"] - 12345.0) < 0.05, f"guest cash not synced: {guest.globals().state['cash']}"
+    # The game's Lua numbers are 32-bit floats: a host with 4501234 sends 450123392 cents (two PCs, 2026-12-26).
+    guest.globals().state["cash"] = 4500000.0
+    guest.globals().deliverPacket(0x11, None, json.dumps({"cash": 450123392, "cc": 275, "speed": 3, "tod": 12}))
+    assert guest.globals().state["cash"] == 4501234.0, f"a rich zoo's cash is not synced: {guest.globals().state['cash']}"
+    guest.globals().state["cash"] = 12345.0
     assert guest.globals().state["cc"] == 275, f"guest credits not synced: {guest.globals().state['cc']}"
     assert host.globals().state["cc"] == 275, "the host's own credits must never be overwritten"
     assert guest.globals().state["simSpeedIdx"] == 3, f"guest sim speed not synced to 5x: {guest.globals().state['simSpeedIdx']}"
