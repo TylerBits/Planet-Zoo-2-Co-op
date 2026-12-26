@@ -1313,6 +1313,7 @@ private:
         // lobby as soon as it resolves because role_ is None by then.
         role_ = Role::None;
         lobby_ = 0;
+        setCrashContextRoom({});
         pendingJoinLobby_ = 0;
         hostId_ = 0;
         listen_ = 0;
@@ -1506,6 +1507,7 @@ private:
                 return;
             }
             lobby_ = result.lobby;
+            setCrashContextRoom(std::to_string(lobby_)); // logs name the room also while the co-op menu is closed (LOG-08)
             hub_.reset(true);
             const auto option = statusCallbackOption();
             listen_ = api_.CreateListenSocketP2P(api_.sockets, steam::kVirtualPort, 1, &option);
@@ -1540,6 +1542,7 @@ private:
             return;
         }
         lobby_ = result.lobby;
+        setCrashContextRoom(std::to_string(lobby_)); // logs name the room also while the co-op menu is closed (LOG-08)
         hub_.reset(false);
         const std::uint64_t selfId = (api_.user && api_.GetSteamID) ? api_.GetSteamID(api_.user) : 0;
         const std::uint64_t ownerId = api_.GetLobbyOwner(api_.matchmaking, lobby_);
