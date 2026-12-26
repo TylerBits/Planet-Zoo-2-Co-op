@@ -70,6 +70,7 @@ class FakeSide:
         self.parts: list = []
         self.undone: list = []
         self.price = 1000
+        self.cars, self.seat, self.taken = {}, 0, []
         self.staff, self.colours = 2, {"Shirt": "1.00,1.00,1.00"}
         self.ground, self.built, self.redo = [0] * 25, [], []
         self.park = {"adult": 1000, "child": 300, "open": 300, "close": 1380}
@@ -136,7 +137,21 @@ class FakeSide:
             self._drop()
         elif name == "spot":
             return {"x": 1, "y": 0.5, "z": int(re.search(r"GetZ\(\) \+ (-?\d+)", code)[1])}
+        elif name == "cars":
+            return {"n": len(self.cars), "cars": self.cars, "seat": self.seat, "taken": self.taken}
+        elif name in ("sit", "get_out"):
+            self.seat = int(re.search(r"nSeat = (\d)", code)[1]) if name == "sit" else 0
+            for s in sides:
+                s.taken = [x for x in {self.seat, self.other().seat} if x]
+        elif name == "place" and "ResearchOutpost" in code:
+            self.world.tool = "car"
+            for s in sides:
+                s.cars = {"v1": [1, 2, 3]}
+        elif name == "undo" and self.world.tool == "car":
+            for s in sides:
+                s.cars = {}
         elif name == "place":
+            self.world.tool = "part"
             for s in sides:
                 s.parts = [["PL_WaterButt" if s is self else "pl_waterbutt", 100, 50, 200]]
         elif name == "ground":
@@ -243,7 +258,7 @@ def test_broken_sync_fails():
     for case, want in (("parts", "part_host_place"), ("prices", "price_host"), ("park_hours", "park_child_host"),
                        ("sky", "sky_weather_host"), ("money", "money_credits_host"),
                        ("terrain", "dig_host"), ("habitats", "habitats_host_place"), ("paths", "paths_host_draw_1"),
-                       ("lakes", "lake_host"), ("staff", "staff_host_hire")):
+                       ("lakes", "lake_host"), ("staff", "staff_host_hire"), ("car", "car_outpost")):
         ok, results, _ = play([case], off)
         assert not ok and want in failure(results), results
 
@@ -449,7 +464,7 @@ def test_case_lua_compiles_and_fits():
     rt = lupa.LuaRuntime()
     fields = {"x": 1.5, "y": 2.5, "z": 3.5, "dx": 1, "dz": 2, "part": "p", "undo": "true", "price": 5,
               "role": "viewer", "kind": "Rain", "button": "rain", "value": 1, "paused": "false", "index": 1, "on": "true", "n": 1,
-              "step": 3, "first": 1, "last": 2, "tag": "Shirt", "rgb": "1, 2, 3", "id": 7, "name": "HAB", "yaw": 0.5, "r": 40}
+              "step": 3, "first": 1, "last": 2, "seat": 1, "tag": "Shirt", "rgb": "1, 2, 3", "id": 7, "name": "HAB", "yaw": 0.5, "r": 40}
     n = 0
     for name, text in {**vars(pair_cases), **vars(pair_build_cases), **vars(pair_life_cases)}.items():
         if name.isupper() and isinstance(text, str) and "return" in text:

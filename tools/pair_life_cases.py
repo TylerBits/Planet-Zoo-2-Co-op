@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Living-park cases of tools/pair_test.py: staff. Importing this adds them to pair_cases.CASES."""
+"""Living-park cases of tools/pair_test.py: staff and the outpost's car. Importing this adds them to pair_cases.CASES."""
 from __future__ import annotations
 
-from pair_cases import CASES, PRELUDE
+from pair_cases import CASES, PLACE, PRELUDE, SPOT, UNDO
 
 # Staff at work (dismissed ones that still walk out do not count), and the keeper uniform's colours.
 GET_STAFF = PRELUDE + """
@@ -91,4 +91,72 @@ def staff(t) -> None:
     t.check("staff_uniform_restored", *t.wait(both(n, colours), 20))
 
 
-CASES["staff"] = staff
+# The cars by the key both PCs share, where they stand (dm), and who sits where.
+GET_CARS = PRELUDE + """
+local V = require("PZ2Coop.Vehicles")
+local tCars, tTaken, n = {}, List({}), 0
+for _, t in pairs(V.GetVehicles()) do
+  if t.nVehicle ~= nil and W.transform:HasTransform(t.nVehicle) == true then
+    local v = W.transform:CalculateWorldTransform(t.nVehicle):GetPos()
+    n = n + 1
+    tCars[tostring(V.GetVehicleKey(t.nVehicle))] = List({math.floor(v:GetX() * 10 + 0.5), math.floor(v:GetY() * 10 + 0.5),
+      math.floor(v:GetZ() * 10 + 0.5)})
+  end
+end
+for i = 1, 4 do
+  if V.GetState().tSeats[i] ~= nil then
+    tTaken[#tTaken + 1] = i
+  end
+end
+return {n = n, cars = tCars, seat = V.GetLocalSeat() or 0, taken = tTaken}
+"""
+SIT = PRELUDE + """
+local _, tCar = global.next(require("PZ2Coop.Vehicles").GetVehicles())
+require("Editors.Shared.BaseUIMode").SetNewMode("DriveVehicle", {nVehicle = tCar.nVehicle, nSeat = %(seat)d,
+  bThirdPersonCamera = true})
+return true
+"""
+GET_OUT = PRELUDE + 'require("Editors.Shared.BaseUIMode").SetNewMode("Select")\nreturn true\n'
+
+
+def car(t) -> None:
+    """A research outpost brings one car, in the same place on both PCs; both players see who sits in it (VEH-10)."""
+    def look():
+        return t.host.step("cars", GET_CARS), t.guest.step("cars", GET_CARS)
+
+    def cars(n: int):
+        def same():
+            h, g = look()
+            near = h["cars"].keys() == g["cars"].keys() and all(
+                abs(a - b) <= 5 for k in h["cars"] for a, b in zip(h["cars"][k], g["cars"][k]))
+            return h["n"] == g["n"] == n and near, f"host={h} guest={g} wanted={n}"
+        return same
+
+    def seats(host: int, guest: int):
+        want = sorted(s for s in (host, guest) if s)
+
+        def same():
+            h, g = look()
+            ok = (h["seat"], g["seat"]) == (host, guest) and all(set(s["taken"]) | ({s["seat"]} - {0}) == set(want) for s in (h, g))
+            return ok, f"host={h} guest={g} wanted host in {host}, guest in {guest}"
+        return same
+
+    t.check("car_none_before", *t.wait(cars(0), 5))
+    spot = t.host.step("spot", SPOT % {"dx": 40, "dz": 40})
+    t.host.step("place", PLACE % {**spot, "part": "FAC_Wild_ResearchOutpost"})
+    t.check("car_outpost", *t.wait(cars(1), 40))
+    t.settle(3)
+    for name, me, seat, host, guest in (("host_drives", t.host, 1, 1, 0), ("guest_rides", t.guest, 2, 1, 2)):
+        me.step("sit", SIT % {"seat": seat})
+        t.check(f"car_{name}", *t.wait(seats(host, guest), 20))
+    t.settle(5)
+    t.check("car_stays", *cars(1)())
+    for name, me, host, guest in (("host_out", t.host, 0, 2), ("guest_out", t.guest, 0, 0)):
+        me.step("get_out", GET_OUT)
+        t.check(f"car_{name}", *t.wait(seats(host, guest), 20))
+    t.check("car_stays_empty", *t.wait(cars(1), 10))
+    t.host.step("undo", UNDO % {"undo": "true"})
+    t.check("car_gone_with_outpost", *t.wait(cars(0), 30))
+
+
+CASES.update({"staff": staff, "car": car})
